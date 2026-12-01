@@ -1,0 +1,7 @@
+{
+  "name": "asfound-spike",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Forge app registering the As-Found remote agent connector",
+  "license": "UNLICENSED"
+}

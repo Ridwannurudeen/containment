@@ -1,0 +1,537 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  type Calibration,
+  canonical,
+  type Failure,
+  type Instrument,
+  type Lab,
+  type LookBackReport,
+  lookBack,
+  type Measurement,
+  type Model,
+} from "./engine.js";
+import { sampleLab } from "./sample-lab.js";
+
+/** A failure recorded under another work item or chat. */
+export interface OpenFailure {
+  key: string;
+  failure: Failure;
+}
+
+export interface RecordedLookBack {
+  report: LookBackReport;
+  replayed: boolean;
+  /** The look-back this run replaced, when the result changed. */
+  superseded?: LookBackReport;
+  /** Failures of the same item recorded under other keys that this run replaced. */
+  replaced: OpenFailure[];
+  /** The key's latest recorded version already had this exact result (same hash), so it was posted before. */
+  repeat: boolean;
+  /** Other work items whose recorded look-back no longer matches the lab. */
+  stale: string[];
+}
+
+/**
+ * Look-backs and failure rows are never deleted when a result changes: the
+ * old ones are marked superseded (ISO/IEC 17025 7.5.2 keeps amended records).
+ */
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS labs (
+  cloud_id TEXT PRIMARY KEY,
+  seeded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS instruments (
+  cloud_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL,
+  nominal REAL, unit TEXT NOT NULL,
+  PRIMARY KEY (cloud_id, id)
+);
+CREATE TABLE IF NOT EXISTS calibrations (
+  cloud_id TEXT NOT NULL, id TEXT NOT NULL, instrument_id TEXT NOT NULL,
+  at TEXT NOT NULL, standard_id TEXT, link TEXT NOT NULL, point REAL,
+  result TEXT NOT NULL, as_found REAL NOT NULL, as_found_u REAL NOT NULL,
+  superseded_at TEXT,
+  PRIMARY KEY (cloud_id, id)
+);
+CREATE TABLE IF NOT EXISTS measurements (
+  cloud_id TEXT NOT NULL, id TEXT NOT NULL, instrument_id TEXT NOT NULL,
+  at TEXT NOT NULL, value REAL NOT NULL, lower REAL NOT NULL, upper REAL NOT NULL,
+  u REAL NOT NULL, lot TEXT NOT NULL, customer TEXT, shipped INTEGER NOT NULL,
+  PRIMARY KEY (cloud_id, id)
+);
+CREATE TABLE IF NOT EXISTS lookbacks (
+  cloud_id TEXT NOT NULL, issue_key TEXT NOT NULL, version INTEGER NOT NULL,
+  hash TEXT NOT NULL, report TEXT NOT NULL, created_at TEXT NOT NULL,
+  confirmed_by TEXT, superseded_at TEXT,
+  PRIMARY KEY (cloud_id, issue_key, version)
+);
+`;
+
+interface InstrumentRow {
+  id: string;
+  kind: Instrument["kind"];
+  nominal: number | null;
+  unit: string;
+}
+
+interface CalibrationRow {
+  id: string;
+  instrument_id: string;
+  at: string;
+  standard_id: string | null;
+  link: Calibration["link"];
+  point: number | null;
+  result: Calibration["result"];
+  as_found: number;
+  as_found_u: number;
+}
+
+interface MeasurementRow {
+  id: string;
+  instrument_id: string;
+  at: string;
+  value: number;
+  lower: number;
+  upper: number;
+  u: number;
+  lot: string;
+  customer: string | null;
+  shipped: number;
+}
+
+interface LookBackRow {
+  issue_key: string;
+  version: number;
+  report: string;
+}
+
+const failureRowId = (issueKey: string, version: number) =>
+  `FAIL-${issueKey}-${version}`;
+
+/** The report without its hash: what a person reads. Equal bodies mean the same answer. */
+const answer = ({ hash: _, ...body }: LookBackReport) => canonical(body);
+
+export class LabStore {
+  private readonly db: DatabaseSync;
+
+  constructor(file: string) {
+    if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec(SCHEMA);
+  }
+
+  /** The site's lab: current calibrations only (superseded failure rows are left out). */
+  labFor(cloudId: string): Lab {
+    if (!this.db.prepare("SELECT 1 FROM labs WHERE cloud_id = ?").get(cloudId))
+      this.seed(cloudId);
+    const instruments = (
+      this.db
+        .prepare(
+          "SELECT id, kind, nominal, unit FROM instruments WHERE cloud_id = ? ORDER BY id",
+        )
+        .all(cloudId) as unknown as InstrumentRow[]
+    ).map(
+      (r): Instrument => ({
+        id: r.id,
+        kind: r.kind,
+        nominal: r.nominal ?? undefined,
+        unit: r.unit,
+      }),
+    );
+    const calibrations = (
+      this.db
+        .prepare(
+          "SELECT * FROM calibrations WHERE cloud_id = ? AND superseded_at IS NULL ORDER BY at, id",
+        )
+        .all(cloudId) as unknown as CalibrationRow[]
+    ).map(
+      (r): Calibration => ({
+        id: r.id,
+        instrumentId: r.instrument_id,
+        at: r.at,
+        standardId: r.standard_id ?? undefined,
+        link: r.link,
+        point: r.point ?? undefined,
+        result: r.result,
+        asFound: r.as_found,
+        asFoundU: r.as_found_u,
+      }),
+    );
+    const measurements = (
+      this.db
+        .prepare(
+          "SELECT * FROM measurements WHERE cloud_id = ? ORDER BY at, id",
+        )
+        .all(cloudId) as unknown as MeasurementRow[]
+    ).map(
+      (r): Measurement => ({
+        id: r.id,
+        instrumentId: r.instrument_id,
+        at: r.at,
+        value: r.value,
+        lower: r.lower,
+        upper: r.upper,
+        u: r.u,
+        lot: r.lot,
+        customer: r.customer ?? undefined,
+        shipped: r.shipped === 1,
+      }),
+    );
+    return { instruments, calibrations, measurements };
+  }
+
+  /**
+   * The site's lab as a work item's look-back sees it: without that item's own
+   * recorded failure, and without the failures of other keys it replaces.
+   */
+  labWithout(cloudId: string, issueKey: string, replacing: string[] = []): Lab {
+    const lab = this.labFor(cloudId);
+    const current = this.current(cloudId, issueKey);
+    const gone = new Set(
+      [
+        ...(current ? [current] : []),
+        ...this.currentOf(cloudId, replacing),
+      ].map((row) => failureRowId(row.issue_key, row.version)),
+    );
+    return {
+      ...lab,
+      calibrations: lab.calibrations.filter((c) => !gone.has(c.id)),
+    };
+  }
+
+  /**
+   * Failures of the same item recorded under other keys in the same
+   * calibration interval: the item has not been recalibrated since, so the
+   * person must say whether the new one replaces them or is a further reading.
+   */
+  openFailures(
+    cloudId: string,
+    issueKey: string,
+    failure: Failure,
+  ): OpenFailure[] {
+    const lab = this.labFor(cloudId);
+    const ms = (iso: string) => Date.parse(iso);
+    const t = ms(failure.at);
+    const resets = lab.calibrations
+      .filter(
+        (c) =>
+          c.instrumentId === failure.instrumentId &&
+          (c.result === "pass" || c.standardId !== undefined),
+      )
+      .map((c) => ms(c.at));
+    const start = Math.max(-Infinity, ...resets.filter((r) => r < t));
+    const end = Math.min(Infinity, ...resets.filter((r) => r >= t));
+    const others = this.db
+      .prepare(
+        "SELECT issue_key, version, report FROM lookbacks WHERE cloud_id = ? AND issue_key <> ? AND superseded_at IS NULL ORDER BY issue_key",
+      )
+      .all(cloudId, issueKey) as unknown as LookBackRow[];
+    return others
+      .filter((row) => {
+        const own = lab.calibrations.find(
+          (c) => c.id === failureRowId(row.issue_key, row.version),
+        );
+        return (
+          own?.instrumentId === failure.instrumentId &&
+          ms(own.at) > start &&
+          ms(own.at) <= end
+        );
+      })
+      .map((row) => ({
+        key: row.issue_key,
+        failure: (JSON.parse(row.report) as LookBackReport).failure,
+      }));
+  }
+
+  /**
+   * Failures recorded under other keys whose presence changes this look-back:
+   * each is left out in turn and the answer compared.
+   */
+  knownStates(
+    cloudId: string,
+    issueKey: string,
+    failure: Failure,
+    policy: Model,
+    replacing: string[] = [],
+  ): OpenFailure[] {
+    const base = answer(
+      lookBack(this.labWithout(cloudId, issueKey, replacing), failure, policy),
+    );
+    const others = this.db
+      .prepare(
+        "SELECT issue_key, version, report FROM lookbacks WHERE cloud_id = ? AND issue_key <> ? AND superseded_at IS NULL ORDER BY issue_key",
+      )
+      .all(cloudId, issueKey) as unknown as LookBackRow[];
+    return others
+      .filter(
+        (row) =>
+          !replacing.includes(row.issue_key) &&
+          answer(
+            lookBack(
+              this.labWithout(cloudId, issueKey, [
+                ...replacing,
+                row.issue_key,
+              ]),
+              failure,
+              policy,
+            ),
+          ) !== base,
+      )
+      .map((row) => ({
+        key: row.issue_key,
+        failure: (JSON.parse(row.report) as LookBackReport).failure,
+      }));
+  }
+
+  /** The look-back currently recorded for a work item, if any. */
+  recorded(cloudId: string, issueKey: string): LookBackReport | undefined {
+    const row = this.current(cloudId, issueKey);
+    return row ? (JSON.parse(row.report) as LookBackReport) : undefined;
+  }
+
+  /**
+   * Runs the look-back for a failure raised on a work item and records it.
+   * When the work item already has a look-back with the same answer, that one
+   * is replayed (same hash). When the answer differs, because the values or
+   * the lab changed, the earlier record is superseded, not deleted. With
+   * `replace`, the item's open failures under other keys are superseded too.
+   */
+  recordFailure(
+    cloudId: string,
+    issueKey: string,
+    failure: Failure,
+    policy: Model,
+    options: { replace?: boolean; confirmedBy?: string } = {},
+  ): RecordedLookBack {
+    const current = this.current(cloudId, issueKey);
+    const previous = current
+      ? (JSON.parse(current.report) as LookBackReport)
+      : undefined;
+    const replaced = options.replace
+      ? this.openFailures(cloudId, issueKey, failure)
+      : [];
+    const report = lookBack(
+      this.labWithout(
+        cloudId,
+        issueKey,
+        replaced.map((r) => r.key),
+      ),
+      failure,
+      policy,
+    );
+    const now = new Date().toISOString();
+    const others = this.currentOf(
+      cloudId,
+      replaced.map((r) => r.key),
+    );
+    if (previous && answer(previous) === answer(report)) {
+      if (!replaced.length)
+        return {
+          report: previous,
+          replayed: true,
+          replaced,
+          repeat: false,
+          stale: [],
+        };
+      this.db.exec("BEGIN");
+      try {
+        this.supersede(cloudId, others, now);
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+      return {
+        report: previous,
+        replayed: true,
+        replaced,
+        repeat: false,
+        stale: this.staleAfter(cloudId, issueKey),
+      };
+    }
+
+    const latest = this.db
+      .prepare(
+        "SELECT version, hash FROM lookbacks WHERE cloud_id = ? AND issue_key = ? ORDER BY version DESC LIMIT 1",
+      )
+      .get(cloudId, issueKey) as { version: number; hash: string } | undefined;
+    const version = (latest?.version ?? 0) + 1;
+    this.db.exec("BEGIN");
+    try {
+      this.supersede(cloudId, [...(current ? [current] : []), ...others], now);
+      this.insertCalibration(cloudId, {
+        id: failureRowId(issueKey, version),
+        instrumentId: failure.instrumentId,
+        at: failure.at,
+        link: "relative",
+        point: failure.point,
+        result: "fail",
+        asFound: failure.asFound,
+        asFoundU: failure.asFoundU,
+      });
+      this.db
+        .prepare(
+          "INSERT INTO lookbacks (cloud_id, issue_key, version, hash, report, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          cloudId,
+          issueKey,
+          version,
+          report.hash,
+          JSON.stringify(report),
+          now,
+          options.confirmedBy ?? null,
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return {
+      report,
+      replayed: false,
+      superseded: previous,
+      replaced,
+      repeat: latest?.hash === report.hash,
+      stale: this.staleAfter(cloudId, issueKey),
+    };
+  }
+
+  lookBackCount(cloudId: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM lookbacks WHERE cloud_id = ? AND superseded_at IS NULL",
+      )
+      .get(cloudId) as { n: number };
+    return row.n;
+  }
+
+  resetLab(cloudId: string): void {
+    this.db.exec("BEGIN");
+    try {
+      for (const table of [
+        "labs",
+        "instruments",
+        "calibrations",
+        "measurements",
+        "lookbacks",
+      ]) {
+        this.db.prepare(`DELETE FROM ${table} WHERE cloud_id = ?`).run(cloudId);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.seed(cloudId);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private current(cloudId: string, issueKey: string): LookBackRow | undefined {
+    return this.db
+      .prepare(
+        "SELECT issue_key, version, report FROM lookbacks WHERE cloud_id = ? AND issue_key = ? AND superseded_at IS NULL",
+      )
+      .get(cloudId, issueKey) as LookBackRow | undefined;
+  }
+
+  /** Marks look-backs and their failure rows superseded; call inside a transaction. */
+  private supersede(cloudId: string, rows: LookBackRow[], now: string): void {
+    for (const row of rows) {
+      this.db
+        .prepare(
+          "UPDATE lookbacks SET superseded_at = ? WHERE cloud_id = ? AND issue_key = ? AND version = ?",
+        )
+        .run(now, cloudId, row.issue_key, row.version);
+      this.db
+        .prepare(
+          "UPDATE calibrations SET superseded_at = ? WHERE cloud_id = ? AND id = ?",
+        )
+        .run(now, cloudId, failureRowId(row.issue_key, row.version));
+    }
+  }
+
+  private currentOf(cloudId: string, issueKeys: string[]): LookBackRow[] {
+    return issueKeys.flatMap((key) => this.current(cloudId, key) ?? []);
+  }
+
+  /** Other current look-backs whose answer the lab, as it now stands, would change. */
+  private staleAfter(cloudId: string, issueKey: string): string[] {
+    const others = this.db
+      .prepare(
+        "SELECT issue_key, version, report FROM lookbacks WHERE cloud_id = ? AND issue_key <> ? AND superseded_at IS NULL ORDER BY issue_key",
+      )
+      .all(cloudId, issueKey) as unknown as LookBackRow[];
+    return others
+      .filter((row) => {
+        const stored = JSON.parse(row.report) as LookBackReport;
+        const again = lookBack(
+          this.labWithout(cloudId, row.issue_key),
+          stored.failure,
+          stored.policy,
+        );
+        return answer(again) !== answer(stored);
+      })
+      .map((row) => row.issue_key);
+  }
+
+  private seed(cloudId: string): void {
+    const lab = sampleLab();
+    this.db.exec("BEGIN");
+    try {
+      const instrument = this.db.prepare(
+        "INSERT INTO instruments (cloud_id, id, kind, nominal, unit) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const i of lab.instruments)
+        instrument.run(cloudId, i.id, i.kind, i.nominal ?? null, i.unit);
+      for (const c of lab.calibrations) this.insertCalibration(cloudId, c);
+      const measurement = this.db.prepare(
+        "INSERT INTO measurements (cloud_id, id, instrument_id, at, value, lower, upper, u, lot, customer, shipped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const m of lab.measurements)
+        measurement.run(
+          cloudId,
+          m.id,
+          m.instrumentId,
+          m.at,
+          m.value,
+          m.lower,
+          m.upper,
+          m.u,
+          m.lot,
+          m.customer ?? null,
+          m.shipped ? 1 : 0,
+        );
+      this.db
+        .prepare("INSERT INTO labs (cloud_id, seeded_at) VALUES (?, ?)")
+        .run(cloudId, new Date().toISOString());
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private insertCalibration(cloudId: string, c: Calibration): void {
+    this.db
+      .prepare(
+        "INSERT INTO calibrations (cloud_id, id, instrument_id, at, standard_id, link, point, result, as_found, as_found_u) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        cloudId,
+        c.id,
+        c.instrumentId,
+        c.at,
+        c.standardId ?? null,
+        c.link,
+        c.point ?? null,
+        c.result,
+        c.asFound,
+        c.asFoundU,
+      );
+  }
+}

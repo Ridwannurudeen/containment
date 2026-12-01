@@ -1,0 +1,148 @@
+export type TokenKind = "user" | "system";
+
+export interface CommentResult {
+  tokenKind: TokenKind;
+  status: number;
+  ok: boolean;
+  commentId?: string;
+  authorAccountId?: string;
+  authorDisplayName?: string;
+  error?: string;
+}
+
+interface CommentResponse {
+  id?: string;
+  author?: { accountId?: string; displayName?: string };
+  errorMessages?: string[];
+}
+
+export async function postComment(
+  fetchImpl: typeof fetch,
+  apiBaseUrl: string,
+  token: string,
+  tokenKind: TokenKind,
+  issueKey: string,
+  headline: string,
+  evidence: string,
+): Promise<CommentResult> {
+  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
+  const body = {
+    body: {
+      type: "doc",
+      version: 1,
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: headline }] },
+        { type: "codeBlock", content: [{ type: "text", text: evidence }] },
+      ],
+    },
+  };
+  try {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    let parsed: CommentResponse = {};
+    try {
+      parsed = JSON.parse(text) as CommentResponse;
+    } catch {
+      parsed = { errorMessages: [text.slice(0, 300)] };
+    }
+    return {
+      tokenKind,
+      status: response.status,
+      ok: response.ok,
+      commentId: parsed.id,
+      authorAccountId: parsed.author?.accountId,
+      authorDisplayName: parsed.author?.displayName,
+      error: response.ok
+        ? undefined
+        : (parsed.errorMessages ?? []).join("; ") || text.slice(0, 300),
+    };
+  } catch (error) {
+    return {
+      tokenKind,
+      status: 0,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export interface IssueText {
+  ok: boolean;
+  status: number;
+  summary?: string;
+  description?: string;
+  created?: string;
+  error?: string;
+}
+
+interface AdfNode {
+  type?: string;
+  text?: string;
+  content?: AdfNode[];
+}
+
+interface IssueResponse {
+  fields?: {
+    summary?: string;
+    description?: AdfNode | string | null;
+    created?: string;
+  };
+  errorMessages?: string[];
+}
+
+const BLOCKS = new Set(["paragraph", "heading", "listItem", "codeBlock", "blockquote"]);
+
+/** Flattens an Atlassian Document Format tree to plain text, one line per block. */
+export function adfText(node: AdfNode | string | null | undefined): string {
+  if (!node) return "";
+  if (typeof node === "string") return node;
+  if (node.type === "hardBreak") return "\n";
+  const inner = (node.content ?? []).map(adfText).join("");
+  const own = node.text ?? "";
+  return BLOCKS.has(node.type ?? "") ? `${own}${inner}\n` : `${own}${inner}`;
+}
+
+export async function getIssue(
+  fetchImpl: typeof fetch,
+  apiBaseUrl: string,
+  token: string,
+  issueKey: string,
+): Promise<IssueText> {
+  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,created`;
+  try {
+    const response = await fetchImpl(url, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    });
+    const text = await response.text();
+    let parsed: IssueResponse = {};
+    try {
+      parsed = JSON.parse(text) as IssueResponse;
+    } catch {
+      parsed = { errorMessages: [text.slice(0, 300)] };
+    }
+    return {
+      ok: response.ok,
+      status: response.status,
+      summary: parsed.fields?.summary,
+      description: adfText(parsed.fields?.description).trim(),
+      created: parsed.fields?.created,
+      error: response.ok
+        ? undefined
+        : (parsed.errorMessages ?? []).join("; ") || text.slice(0, 300),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}

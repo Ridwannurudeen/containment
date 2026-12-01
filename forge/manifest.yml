@@ -1,0 +1,46 @@
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52
+modules:
+  rovo:agentConnector:
+    - key: asfound-balance
+      name: As-Found
+      description: When a reference standard or instrument fails calibration, re-judges
+        every measurement it touched down the traceability chain and reports which
+        lots and customers need review.
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: '1.0'
+          jsonRpcTransport:
+            endpoint: a2a-json-rpc
+            streaming: true
+  endpoint:
+    - key: a2a-json-rpc
+      remote: asfound-remote
+      route:
+        path: /a2a/json-rpc
+      auth:
+        appUserToken:
+          enabled: true
+        appSystemToken:
+          enabled: true
+remotes:
+  - key: asfound-remote
+    # BASE_URL: the public HTTPS host of the remote A2A service.
+    baseUrl: https://asfound.gudman.xyz
+    operations:
+      - compute
+    auth:
+      appUserToken:
+        enabled: true
+      appSystemToken:
+        enabled: true
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:app-user-token
+    - read:app-system-token
