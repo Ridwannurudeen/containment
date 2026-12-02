@@ -5,9 +5,12 @@ import api, {
   type AppContext,
 } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
+import { randomUUID } from "node:crypto";
 import { sampleLab } from "../../shared/sample-lab.ts";
 import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
+import { ContainmentService } from "./containment.ts";
+import { WorkflowSetup } from "./workflow.ts";
 import { parseMeasurement, parseRecord, type SiteSettings } from "./records.ts";
 import {
   eventIssueId,
@@ -71,6 +74,7 @@ interface AdminDependencies {
   >;
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
+  installGate(site: string): Promise<{ message: string }>;
 }
 
 function payloadObject(value: unknown): Context {
@@ -172,6 +176,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return { message: "Settings saved." };
   });
   define("createSample", (site) => dependencies.service.createSample(site));
+  define("installReleaseGate", (site) => dependencies.installGate(site));
   define("resetSample", async (site, input) => {
     if (payloadObject(input).confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
@@ -205,6 +210,10 @@ interface LabDependencies {
     "snapshot" | "panel" | "saveRecord" | "saveMeasurements"
   >;
   appContext(): InstallationContext;
+  containment: Pick<
+    ContainmentService,
+    "snapshot" | "hold" | "draftNotice" | "sign"
+  >;
 }
 
 function contextId(value: unknown): string | undefined {
@@ -224,6 +233,9 @@ export function createLabResolver(dependencies: LabDependencies) {
     "panelSnapshot",
     "saveRecord",
     "saveMeasurements",
+    "holdLot",
+    "draftNotice",
+    "signRelease",
   ]) {
     handlers[name] = async ({ context, payload }) => {
       try {
@@ -234,9 +246,16 @@ export function createLabResolver(dependencies: LabDependencies) {
             "Choose a software space and save the lab settings first.",
           );
         const extension = payloadObject(context.extension);
+        const isContainment = [
+          "holdLot",
+          "draftNotice",
+          "signRelease",
+        ].includes(name);
         const panelIssueId =
-          name === "panelSnapshot" ? contextId(extension.issue) : undefined;
-        if (name === "panelSnapshot") {
+          name === "panelSnapshot" || isContainment
+            ? contextId(extension.issue)
+            : undefined;
+        if (name === "panelSnapshot" || isContainment) {
           if (!panelIssueId)
             throw new Error(
               "The current work item could not be verified. Reload the panel.",
@@ -304,12 +323,108 @@ export function createLabResolver(dependencies: LabDependencies) {
             }),
           );
         };
+        const actor =
+          typeof context.accountId === "string" && context.accountId.trim()
+            ? context.accountId
+            : undefined;
+        const authorizeTarget = async (
+          issueId: string,
+          action: "edit" | "transition" | "link",
+        ) => {
+          const issue = await dependencies.user.issue(issueId);
+          if (
+            issue.id !== issueId ||
+            issue.fields.project.id !== settings.projectId
+          )
+            throw new Error(
+              "A containment item is outside the configured software space.",
+            );
+          await dependencies.user.requirePermission(
+            settings.projectId,
+            action === "transition"
+              ? "TRANSITION_ISSUES"
+              : action === "link"
+                ? "LINK_ISSUES"
+                : "EDIT_ISSUES",
+            issueId,
+          );
+          if (action === "edit")
+            await dependencies.user.requirePermission(
+              settings.projectId,
+              "ADD_COMMENTS",
+              issueId,
+            );
+        };
+        if (isContainment) {
+          const input = payloadObject(payload);
+          if (!actor)
+            throw new Error(
+              "The invoking Jira user could not be verified. Reload and retry.",
+            );
+          if (
+            typeof input.lotId !== "string" ||
+            typeof input.hash !== "string" ||
+            !/^[a-f0-9]{64}$/.test(input.hash)
+          )
+            throw new Error(
+              "Choose a lot from the current look-back and refresh its evidence.",
+            );
+          const lot = records.find(
+            (entry) =>
+              entry.record.kind === "lot" &&
+              entry.record.data.id === input.lotId,
+          );
+          if (!lot?.issueId)
+            throw new Error("Choose a mapped lot from the current look-back.");
+          await authorizeTarget(lot.issueId, "edit");
+          if (name === "draftNotice")
+            await dependencies.user.requirePermission(
+              settings.projectId,
+              "CREATE_ISSUES",
+            );
+          const operation =
+            name === "holdLot"
+              ? "hold"
+              : name === "signRelease"
+                ? "sign"
+                : "draftNotice";
+          const value = await dependencies.containment[operation](
+            site,
+            panelIssueId!,
+            input.lotId,
+            input.hash,
+            actor,
+            authorizeTarget,
+          );
+          if (value.noticeIssueId)
+            await authorizeTarget(value.noticeIssueId, "edit");
+          return { ok: true, value };
+        }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =
             name === "labSnapshot"
               ? await dependencies.service.snapshot(site)
               : await dependencies.service.panel(site, panelIssueId!);
           await verifySnapshot(value);
+          if (name === "panelSnapshot" && "report" in value && value.report) {
+            const containment = await dependencies.containment.snapshot(
+              site,
+              panelIssueId!,
+              actor,
+            );
+            for (const hold of containment.holds) {
+              if (!hold.noticeIssueId) continue;
+              const notice = await dependencies.user.issue(hold.noticeIssueId);
+              if (
+                notice.id !== hold.noticeIssueId ||
+                notice.fields.project.id !== settings.projectId
+              )
+                throw new Error(
+                  "A notice is outside the configured software space.",
+                );
+            }
+            return { ok: true, value: { ...value, containment } };
+          }
           return { ok: true, value };
         }
         const input = payloadObject(payload);
@@ -441,6 +556,10 @@ const service = new LabService(db, jira, async (...[, projectId, revision]) => {
   });
   if (!response.ok) throw new Error(message);
 });
+const containment = new ContainmentService(db, jira, service);
+const workflows = new WorkflowSetup((path, options) =>
+  api.asUser().requestJira(assumeTrustedRoute(path), options),
+);
 
 export const handler = createAdminResolver({
   db,
@@ -450,6 +569,25 @@ export const handler = createAdminResolver({
   appContext: getAppContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
+  async installGate(site) {
+    const owner = randomUUID();
+    if (!(await db.acquireLease(site, "sample", owner, 300)))
+      throw new Error("Another lab operation is running. Retry shortly.");
+    try {
+      const settings = await service.settings(site);
+      const runtime = getAppContext();
+      return await workflows.install({
+        projectId: settings.projectId,
+        issueTypeId: settings.issueTypeId,
+        releaseStatus: settings.releaseStatus ?? "Released",
+        appId: runtime.appAri.appId,
+        environmentId: runtime.environmentAri.environmentId,
+        moduleKey: "asfound-release-gate",
+      });
+    } finally {
+      await db.releaseLease(site, "sample", owner);
+    }
+  },
 });
 
 export const labHandler = createLabResolver({
@@ -457,6 +595,50 @@ export const labHandler = createLabResolver({
   user,
   service,
   appContext: getAppContext,
+  containment,
+});
+
+export function createReleaseValidator(dependencies: {
+  appContext(): InstallationContext;
+  jira: Pick<Jira, "status">;
+  containment: Pick<ContainmentService, "validateRelease">;
+}) {
+  return async (
+    event: unknown,
+  ): Promise<{ result: boolean; errorMessage?: string }> => {
+    try {
+      const input = payloadObject(event);
+      const site = trustedSite(input.context, dependencies.appContext());
+      const issueId = contextId(input.issue);
+      const targetId = contextId(payloadObject(input.transition).to);
+      if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
+      const target = await dependencies.jira.status(targetId);
+      const result = await dependencies.containment.validateRelease(
+        site,
+        issueId,
+        target.name,
+      );
+      return result
+        ? { result: true }
+        : {
+            result: false,
+            errorMessage:
+              "This lot is held. A different person must sign its current evidence before release. Open the source calibration Look-back panel.",
+          };
+    } catch {
+      return {
+        result: false,
+        errorMessage:
+          "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second signature.",
+      };
+    }
+  };
+}
+
+export const releaseValidator = createReleaseValidator({
+  appContext: getAppContext,
+  jira,
+  containment,
 });
 
 export async function issueUpdated(

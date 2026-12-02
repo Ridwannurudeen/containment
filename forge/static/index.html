@@ -46,6 +46,16 @@
             </select>
           </div>
           <div class="field">
+            <label for="release-status">Release status</label>
+            <input
+              id="release-status"
+              name="releaseStatus"
+              value="Released"
+              required
+              maxlength="255"
+            />
+          </div>
+          <div class="field">
             <label for="write-back">Summary comment</label>
             <select id="write-back" name="writeBack">
               <option value="system">Post as the app</option>
@@ -76,7 +86,7 @@
           <summary>Reset sample lab</summary>
           <p>
             Deletes this sample's work items and measurements. Lab settings are
-            retained.
+            retained. Customer-notice drafts are retained for human review.
           </p>
           <div class="field">
             <label for="confirmation">Type RESET to confirm</label>
@@ -90,6 +100,25 @@
           <button id="reset" class="danger" type="button" disabled>
             Reset sample lab
           </button>
+        </details>
+      </section>
+      <section aria-labelledby="gate-title">
+        <h2 id="gate-title">Release gate</h2>
+        <p>
+          Install the second-person check on every transition to the saved
+          release status in this space's selected workflow. Existing workflow
+          rules are preserved.
+        </p>
+        <button id="install-gate" type="button" disabled>
+          Install release gate
+        </button>
+        <details>
+          <summary>Manual workflow setup</summary>
+          <p>
+            Open the space workflow editor and select each transition to the
+            release status. Add this app's release gate validator, then
+            publish the workflow.
+          </p>
         </details>
       </section>
       <p class="evidence">

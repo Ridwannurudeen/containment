@@ -1,7 +1,7 @@
 {
   "provenance": {
     "source": "https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json",
-    "retrievedAt": "2026-12-02T09:10:42.056Z",
+    "retrievedAt": "2026-12-02T12:42:45.543Z",
     "sourceSha256": "6959d1b5b20c5388a006d56fd33dff35634c82c652d53416b87cc61f135ce00a",
     "fields": [
       "operationId",
@@ -261,6 +261,36 @@
             "state": "Beta"
           }
         ]
+      },
+      "put": {
+        "operationId": "editIssue",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:issue:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
       }
     },
     "/rest/api/3/search/jql": {
@@ -470,6 +500,259 @@
               "read:user:jira",
               "write:comment:jira",
               "read:avatar:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/transitions": {
+      "get": {
+        "operationId": "getTransitions",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue.transition:jira",
+              "read:status:jira",
+              "read:field-configuration:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "doTransition",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:issue:jira",
+              "write:issue.property:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/status/{idOrName}": {
+      "get": {
+        "operationId": "getStatus",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:status:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/workflows": {
+      "post": {
+        "operationId": "readWorkflows",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:workflow:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/workflows/capabilities": {
+      "get": {
+        "operationId": "workflowCapabilities",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:workflow:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/workflows/update/validation": {
+      "post": {
+        "operationId": "validateUpdateWorkflows",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:workflow:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/workflows/update": {
+      "post": {
+        "operationId": "updateWorkflows",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:workflow:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/workflow/{workflowId}/projectUsages": {
+      "get": {
+        "operationId": "getProjectUsagesForWorkflow",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:project:jira",
+              "read:workflow:jira"
             ],
             "state": "Beta"
           }

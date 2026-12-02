@@ -81,7 +81,11 @@ for (const name of [
   );
 }
 
-const source = await readFile("src/jira.ts", "utf8");
+const source = (
+  await Promise.all(
+    ["src/jira.ts", "src/workflow.ts"].map((file) => readFile(file, "utf8")),
+  )
+).join("\n");
 const tree = ts.createSourceFile(
   "src/jira.ts",
   source,

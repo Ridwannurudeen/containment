@@ -100,6 +100,10 @@ function fixture() {
     },
     appContext: () => ({}),
     recordsMode: "forge-storage",
+    async installGate(site) {
+      calls.push({ name: "install-gate", site });
+      return { message: "Release gate installed." };
+    },
   });
   return {
     calls,
@@ -131,6 +135,7 @@ describe("admin invocation boundary", () => {
       "createSample",
       "resetSample",
       "runLookBack",
+      "installReleaseGate",
     ]) {
       app.revoke();
       const response = await app.invoke(name, {
@@ -145,7 +150,7 @@ describe("admin invocation boundary", () => {
       });
       assert.equal(app.calls.length, 0);
     }
-    assert.equal(app.checks(), 6);
+    assert.equal(app.checks(), 7);
   });
   test("does not cache permission from a successful page load", async () => {
     const app = fixture();

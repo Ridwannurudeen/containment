@@ -146,6 +146,7 @@ export function Lab({
         const point = numeric(form, "point", true);
         const asLeft = numeric(form, "asLeft", true);
         const asLeftU = numeric(form, "asLeftU", true);
+        const validUntil = String(form.get("validUntil") ?? "").trim();
         await saveRecord(
           parseRecord({
             ...record,
@@ -161,6 +162,7 @@ export function Lab({
               point,
               asLeft,
               asLeftU,
+              validUntil: validUntil || undefined,
             },
           }),
         );
@@ -336,6 +338,13 @@ export function Lab({
                   <label>
                     Timestamp (ISO, with timezone)
                     <input name="at" defaultValue={record.data.at} required />
+                  </label>
+                  <label>
+                    Calibration valid until (ISO, optional)
+                    <input
+                      name="validUntil"
+                      defaultValue={record.data.validUntil ?? ""}
+                    />
                   </label>
                   <label>
                     Result

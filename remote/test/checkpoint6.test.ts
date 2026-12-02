@@ -1,0 +1,542 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import type { Calibration } from "../../shared/engine.ts";
+import { adfText } from "../src/jira.js";
+import { readNotebook } from "../src/notebook.js";
+import {
+  assignmentRequest,
+  pinNotebook,
+  startHarness,
+  type Harness,
+  type JsonRpcEnvelope,
+} from "./helpers.js";
+import { notebookFixture } from "./notebook-fixture.js";
+
+const taskKey = "LAB-900";
+const taskText = (response: JsonRpcEnvelope) =>
+  String(response.result?.task?.status?.message?.parts?.[0]?.text ?? "");
+const call = async (harness: Harness, request: object) =>
+  (await (await harness.rpc(request)).json()) as JsonRpcEnvelope;
+
+function measurementFixture(summary = "Measure the fill using BAL-01") {
+  const fixture = notebookFixture();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === `/rest/api/3/issue/${taskKey}`) {
+      fixture.requests.push({
+        path,
+        token: new Headers(init?.headers).get("authorization"),
+      });
+      return Response.json({
+        id: "900",
+        key: taskKey,
+        fields: {
+          summary,
+          description: "private-measurement-description-sentinel",
+          project: { id: fixture.settings.projectId },
+          status: { name: "To Do" },
+        },
+      });
+    }
+    if (path === `/rest/api/3/issue/${taskKey}/comment`) {
+      fixture.requests.push({
+        path,
+        token: new Headers(init?.headers).get("authorization"),
+      });
+      if (init?.method === "POST") {
+        fixture.comments.push(JSON.parse(String(init.body)) as unknown);
+        return Response.json(
+          { id: String(fixture.comments.length) },
+          { status: 201 },
+        );
+      }
+      return Response.json({
+        comments: fixture.comments.map((comment) => ({
+          ...(comment as object),
+          author: { accountType: "app" },
+        })),
+        total: fixture.comments.length,
+      });
+    }
+    return fixture.fetchImpl(input, init);
+  };
+  return { fixture, fetchImpl };
+}
+
+function currentCalibration(
+  fixture: ReturnType<typeof notebookFixture>,
+  id: string,
+) {
+  const entry = fixture.records.find(
+    ({ record }) => record.kind === "calibration" && record.data.id === id,
+  );
+  assert.ok(entry?.record.kind === "calibration");
+  return entry.record.data;
+}
+
+function instrumentIssue(
+  fixture: ReturnType<typeof notebookFixture>,
+  id: string,
+) {
+  const entry = fixture.records.find(
+    ({ record }) => record.kind === "instrument" && record.data.id === id,
+  );
+  assert.ok(entry);
+  return fixture.issues.get(entry.issueId)!;
+}
+
+function addCalibration(
+  fixture: ReturnType<typeof notebookFixture>,
+  data: Calibration,
+) {
+  const record = {
+    version: 1 as const,
+    kind: "calibration" as const,
+    sample: true as const,
+    data,
+  };
+  const issueId = String(800 + fixture.records.length);
+  const issueKey = `LAB-${issueId}`;
+  fixture.records.push({ record, issueId, issueKey, ready: true });
+  fixture.issues.set(issueId, {
+    id: issueId,
+    key: issueKey,
+    fields: {
+      summary: "",
+      description: null,
+      project: { id: "10" },
+      status: { name: "To Do" },
+      labels: ["asfound-sample-v1"],
+      issuelinks: [
+        data.instrumentId,
+        ...(data.standardId ? [data.standardId] : []),
+      ].map((id) => ({
+        type: { id: "12" },
+        outwardIssue: {
+          id: fixture.records.find(
+            (entry) =>
+              entry.record.kind === "instrument" && entry.record.data.id === id,
+          )!.issueId,
+        },
+      })),
+    },
+    properties: { asfound: record },
+  });
+  fixture.publish();
+}
+
+async function assigned(
+  source: ReturnType<typeof measurementFixture>,
+  dbFile?: string,
+) {
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: source.fetchImpl,
+    dbFile,
+  });
+  try {
+    await pinNotebook(harness, source.fixture.revision);
+    return {
+      response: await call(
+        harness,
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+      ),
+      logs: harness.logs,
+    };
+  } finally {
+    await harness.close();
+  }
+}
+
+test("an assigned measurement completes with a posted app refusal for a recorded calibration expiry", async () => {
+  const source = measurementFixture();
+  currentCalibration(source.fixture, "CAL-BAL01-JUN").validUntil =
+    "2026-07-01T00:00:00.000Z";
+  const { response } = await assigned(source);
+  assert.equal(
+    response.result?.task.status.state,
+    "TASK_STATE_COMPLETED",
+    taskText(response),
+  );
+  assert.match(
+    taskText(response),
+    /Measurement declined:.*BAL-01.*lapsed.*2026-07-01/s,
+  );
+  assert.equal(source.fixture.comments.length, 1);
+  assert.match(
+    JSON.stringify(source.fixture.comments[0]),
+    /Measurement declined/,
+  );
+  assert.match(taskText(response), /Posted on LAB-900 as the app/);
+  assert.ok(
+    source.fixture.requests.every((request) =>
+      request.token?.startsWith("Bearer system-token"),
+    ),
+  );
+});
+
+for (const status of ["Lapsed", "Expired", "Failed", "Suspect"])
+  test(`an authoritative instrument ${status} status refuses a new measurement`, async () => {
+    const source = measurementFixture();
+    instrumentIssue(source.fixture, "BAL-01").fields.status.name = status;
+    const { response } = await assigned(source);
+    assert.match(
+      taskText(response),
+      new RegExp(`Measurement declined:.*BAL-01.*${status}`, "s"),
+    );
+    assert.equal(source.fixture.comments.length, 1);
+  });
+
+test("a failed ancestor refuses a depth-three measurement with the recorded chain", async () => {
+  const source = measurementFixture("Weigh the next lot with DOSE-01");
+  const { response } = await assigned(source);
+  assert.match(
+    taskText(response),
+    /Measurement declined:.*REF-100G.*failed.*DOSE-01/s,
+  );
+  assert.equal(source.fixture.comments.length, 1);
+});
+
+test("a suspect ancestor status refuses even when its calibration property still says pass", async () => {
+  const source = measurementFixture("Measure with DOSE-01");
+  assert.ok(source.fixture.failure.record.kind === "calibration");
+  source.fixture.failure.record.data.result = "pass";
+  source.fixture.issues.get(
+    source.fixture.failure.issueId,
+  )!.fields.status.name = "To Do";
+  instrumentIssue(source.fixture, "REF-100G").fields.status.name = "Suspect";
+  const { response } = await assigned(source);
+  assert.match(taskText(response), /Measurement declined:.*REF-100G.*Suspect/s);
+});
+
+test("a healthy instrument is not refused and no expiry interval or reading is invented", async () => {
+  const source = measurementFixture("Measure with REF-B");
+  const { response } = await assigned(source);
+  assert.doesNotMatch(taskText(response), /Measurement declined/);
+  assert.match(taskText(response), /No refusal condition/);
+  assert.match(taskText(response), /No expiry recorded.*REF-B/);
+  assert.match(taskText(response), /No measurement was taken/);
+  assert.equal(source.fixture.comments.length, 0);
+});
+
+test("the newest passing calibration clears an old expiry but a future calibration cannot clear it", async () => {
+  for (const future of [false, true]) {
+    const source = measurementFixture("Measure with REF-B");
+    const original = currentCalibration(source.fixture, "CAL-REFB-2026");
+    original.validUntil = "2026-02-01T00:00:00.000Z";
+    addCalibration(source.fixture, {
+      ...original,
+      id: "CAL-REFB-RENEWED",
+      at: future ? "2099-01-01T00:00:00.000Z" : "2026-11-01T00:00:00.000Z",
+      validUntil: "2099-02-01T00:00:00.000Z",
+    });
+    const { response } = await assigned(source);
+    if (future)
+      assert.match(taskText(response), /Measurement declined:.*lapsed/s);
+    else assert.match(taskText(response), /No refusal condition/);
+  }
+});
+
+test("a recalibrated reference is no longer refused for an old failed certificate", async () => {
+  const source = measurementFixture("Measure with REF-100G");
+  addCalibration(source.fixture, {
+    ...currentCalibration(source.fixture, "CAL-REF100G-2026"),
+    id: "CAL-REF-RESTORED",
+    at: "2026-11-20T00:00:00.000Z",
+    validUntil: "2099-01-01T00:00:00.000Z",
+  });
+  const { response } = await assigned(source);
+  assert.match(taskText(response), /No refusal condition/);
+  assert.equal(source.fixture.comments.length, 0);
+});
+
+test("restoring a parent does not clear an inherited failure until the child is recalibrated", async () => {
+  for (const restoreChild of [false, true]) {
+    const source = measurementFixture();
+    addCalibration(source.fixture, {
+      ...currentCalibration(source.fixture, "CAL-REF100G-2026"),
+      id: "CAL-REF-RESTORED",
+      at: "2026-11-20T00:00:00.000Z",
+    });
+    if (restoreChild)
+      addCalibration(source.fixture, {
+        ...currentCalibration(source.fixture, "CAL-BAL01-JUN"),
+        id: "CAL-BAL-RESTORED",
+        at: "2026-11-21T00:00:00.000Z",
+      });
+    const { response } = await assigned(source);
+    if (restoreChild) assert.match(taskText(response), /No refusal condition/);
+    else
+      assert.match(
+        taskText(response),
+        /Measurement declined:.*REF-100G.*remains in its traceability window/s,
+      );
+  }
+});
+
+test("the current certificate status can lapse without an invented expiry date", async () => {
+  const source = measurementFixture("Measure with REF-B");
+  const calibration = source.fixture.records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.instrumentId === "REF-B",
+  )!;
+  source.fixture.issues.get(calibration.issueId)!.fields.status.name = "Lapsed";
+  const { response } = await assigned(source);
+  assert.match(
+    taskText(response),
+    /Measurement declined:.*REF-B.*calibration.*Lapsed/s,
+  );
+});
+
+test("the authenticated Forge-storage transport retains calibration expiry metadata", async () => {
+  const source = measurementFixture();
+  source.fixture.settings.recordsMode = "forge-storage";
+  currentCalibration(source.fixture, "CAL-BAL01-JUN").validUntil =
+    "2026-07-01T00:00:00.000Z";
+  source.fixture.publish();
+  const notebook = await readNotebook(
+    source.fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+    undefined,
+    undefined,
+    "10",
+  );
+  assert.equal(
+    notebook?.lab.calibrations.find(
+      (calibration) => calibration.id === "CAL-BAL01-JUN",
+    )?.validUntil,
+    "2026-07-01T00:00:00.000Z",
+  );
+  const { response } = await assigned(source);
+  assert.match(taskText(response), /Measurement declined:.*lapsed/s);
+});
+
+test("concurrent measurement assignments post only one app refusal for the same evidence", async () => {
+  const source = measurementFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: source.fetchImpl,
+  });
+  try {
+    await pinNotebook(harness, source.fixture.revision);
+    const results = await Promise.all(
+      [1, 2].map(() =>
+        call(
+          harness,
+          assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+        ),
+      ),
+    );
+    for (const result of results)
+      assert.equal(
+        result.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        taskText(result),
+      );
+    assert.equal(source.fixture.comments.length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a lost refusal response is recovered from the app comment instead of posting twice", async () => {
+  const source = measurementFixture();
+  let lost = false;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const response = await source.fetchImpl(input, init);
+    if (
+      !lost &&
+      init?.method === "POST" &&
+      new URL(String(input)).pathname.endsWith("/comment")
+    ) {
+      lost = true;
+      throw new Error("local response-loss fixture");
+    }
+    return response;
+  };
+  const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
+  try {
+    await pinNotebook(harness, source.fixture.revision);
+    const first = await call(
+      harness,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    assert.equal(
+      first.result?.task.status.state,
+      "TASK_STATE_FAILED",
+      taskText(first),
+    );
+    const second = await call(
+      harness,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    assert.equal(
+      second.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      taskText(second),
+    );
+    assert.match(taskText(second), /Already posted/);
+    assert.equal(source.fixture.comments.length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a measurement task cannot borrow a different space's lab", async () => {
+  const source = measurementFixture();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const response = await source.fetchImpl(input, init);
+    if (new URL(String(input)).pathname === `/rest/api/3/issue/${taskKey}`) {
+      const task = (await response.json()) as {
+        fields: { project: { id: string } };
+      };
+      task.fields.project.id = "20";
+      return Response.json(task);
+    }
+    return response;
+  };
+  const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
+  try {
+    await pinNotebook(harness, source.fixture.revision);
+    const result = await call(
+      harness,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    assert.equal(
+      result.result?.task.status.state,
+      "TASK_STATE_FAILED",
+      taskText(result),
+    );
+    assert.equal(source.fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("measurement refusal honours read-only instructions and disabled site write-back", async () => {
+  for (const restriction of ["instructions", "settings"]) {
+    const source = measurementFixture();
+    if (restriction === "settings") {
+      source.fixture.settings.writeBack = "none";
+      source.fixture.publish();
+    }
+    const harness = await startHarness({
+      loadNotebook: readNotebook,
+      fetchImpl: source.fetchImpl,
+    });
+    try {
+      await pinNotebook(harness, source.fixture.revision);
+      const request = assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        taskKey,
+      );
+      if (restriction === "instructions")
+        request.params.message.parts[0].text =
+          "## Space Instructions\nDo not post comments.";
+      const result = await call(harness, request);
+      assert.equal(
+        result.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        taskText(result),
+      );
+      assert.match(taskText(result), /Measurement declined/);
+      assert.match(taskText(result), /No work item comment written/);
+      assert.equal(source.fixture.comments.length, 0);
+    } finally {
+      await harness.close();
+    }
+  }
+});
+
+test("ambiguous measurement instruments complete without choosing or taking a reading", async () => {
+  const source = measurementFixture("Measure with BAL-01 or BAL-02");
+  const { response } = await assigned(source);
+  assert.match(taskText(response), /Name exactly one known instrument/);
+  assert.equal(source.fixture.comments.length, 0);
+});
+
+test("daily checks and look-back investigations are not classified as production measurement requests", async () => {
+  for (const summary of [
+    "Daily check BAL-01: weigh the check weight",
+    "Investigate failed calibration of BAL-01",
+  ]) {
+    const source = measurementFixture(summary);
+    instrumentIssue(source.fixture, "BAL-01").fields.status.name = "Lapsed";
+    const { response } = await assigned(source);
+    assert.doesNotMatch(taskText(response), /Measurement declined/);
+    assert.equal(source.fixture.comments.length, 0);
+  }
+});
+
+test("a failed Calibration assignment still runs its look-back despite suspect instrument status", async () => {
+  const source = measurementFixture();
+  instrumentIssue(source.fixture, "REF-100G").fields.status.name = "Suspect";
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: source.fetchImpl,
+  });
+  try {
+    await pinNotebook(harness, source.fixture.revision);
+    const result = await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        source.fixture.failure.issueKey,
+      ),
+    );
+    assert.match(taskText(result), /^REF-100G look-back:/);
+    assert.equal(source.fixture.comments.length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("refusal task and log persistence retain no personal data, task text, lab data or tokens", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".cp6-test-"));
+  const dbFile = join(directory, "state.db");
+  t.after(() => {
+    rmSync(dbFile);
+    rmdirSync(directory);
+  });
+  const source = measurementFixture(
+    "Measure with BAL-01 for private-customer-sentinel",
+  );
+  instrumentIssue(source.fixture, "BAL-01").fields.status.name = "Lapsed";
+  const { response, logs } = await assigned(source, dbFile);
+  assert.match(taskText(response), /Measurement declined/);
+  const bytes = readFileSync(dbFile).toString("utf8");
+  const serializedLogs = JSON.stringify(logs);
+  for (const value of [
+    "private-customer-sentinel",
+    "private-measurement-description-sentinel",
+    "22222",
+    "11111",
+    "system-token",
+    "user-token",
+    "BAL-01",
+    "Fictional Customer",
+  ])
+    for (const stored of [bytes, serializedLogs])
+      assert.equal(stored.includes(value), false, value);
+  const database = new DatabaseSync(dbFile);
+  assert.equal(
+    database.prepare("SELECT count(*) AS count FROM continuations").get()!
+      .count,
+    0,
+  );
+  database.close();
+  const body = source.fixture.comments[0] as {
+    body: Parameters<typeof adfText>[0];
+  };
+  assert.match(
+    adfText(body.body),
+    /computed evidence; disposition by a qualified person/,
+  );
+});

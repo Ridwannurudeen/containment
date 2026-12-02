@@ -6,6 +6,12 @@ import type {
   Overall,
 } from "../../../shared/engine.ts";
 import type { PanelSnapshot } from "../../src/service.ts";
+import type { LotContainmentView } from "../../src/containment.ts";
+
+export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+export type PanelData = PanelSnapshot & {
+  containment?: { holds: LotContainmentView[] };
+};
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 const VERDICTS: Overall[] = [
@@ -294,9 +300,13 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
 export function Panel({
   data,
   openIssue,
+  busy = false,
+  onContainment,
 }: {
-  data: PanelSnapshot;
+  data: PanelData;
   openIssue(key: string): void;
+  busy?: boolean;
+  onContainment?(action: ContainmentAction, lotId: string): void;
 }) {
   const [selectedModel, setSelectedModel] = useState<Model>(
     data.settings.policy,
@@ -382,6 +392,9 @@ export function Panel({
           <tbody>
             {report.lots.map((lot) => {
               const mapped = data.lots.find((entry) => entry.id === lot.lot);
+              const state = data.containment?.holds.find(
+                (entry) => entry.lotId === lot.lot,
+              );
               const record = data.records.find(
                 (entry) =>
                   entry.record.kind === "lot" &&
@@ -411,21 +424,48 @@ export function Panel({
                     {lot.verdict}
                   </td>
                   <td data-label="Disposition">
+                    {state?.held && (
+                      <p>
+                        {state.approved
+                          ? "Held · second signature recorded"
+                          : "Held · awaiting second signature"}
+                      </p>
+                    )}
                     <div className="actions">
                       <button
                         type="button"
-                        disabled
-                        aria-describedby="containment-unavailable"
+                        disabled={busy || !onContainment || !state}
+                        onClick={() => onContainment?.("holdLot", lot.lot)}
                       >
-                        Hold
+                        {state?.held ? "Repair hold" : "Hold"}
                       </button>
                       <button
                         type="button"
-                        disabled
-                        aria-describedby="containment-unavailable"
+                        disabled={busy || !onContainment || !state}
+                        onClick={() => onContainment?.("draftNotice", lot.lot)}
                       >
                         Draft notice
                       </button>
+                      {state?.held && (
+                        <button
+                          type="button"
+                          disabled={busy || !onContainment || !state.maySign}
+                          onClick={() =>
+                            onContainment?.("signRelease", lot.lot)
+                          }
+                        >
+                          Sign release
+                        </button>
+                      )}
+                      {state?.noticeIssueKey && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => openIssue(state.noticeIssueKey!)}
+                        >
+                          Open draft {state.noticeIssueKey}
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -433,9 +473,10 @@ export function Panel({
             })}
           </tbody>
         </table>
-        <p id="containment-unavailable" className="muted">
-          Hold and Draft notice are unavailable until containment is enabled. No
-          lot state changes or notices are created here.
+        <p className="muted">
+          Holds and notices use the saved {data.settings.policy} policy. Release
+          requires a second person's signature. Notices are drafts for a human
+          to send.
         </p>
       </section>
       <details className="assumptions">

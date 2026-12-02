@@ -28,6 +28,8 @@ const issueType = element<HTMLSelectElement>("issue-type");
 const linkType = element<HTMLSelectElement>("link-type");
 const policy = element<HTMLSelectElement>("policy");
 const writeBack = element<HTMLSelectElement>("write-back");
+const releaseStatus = element<HTMLInputElement>("release-status");
+const installGate = element<HTMLButtonElement>("install-gate");
 const create = element<HTMLButtonElement>("create");
 const run = element<HTMLButtonElement>("run");
 const reset = element<HTMLButtonElement>("reset");
@@ -63,6 +65,7 @@ function controls(): void {
   confirmation.disabled = busy || !state?.sample.count;
   openFailure.disabled = busy;
   retry.disabled = busy;
+  installGate.disabled = busy || !state?.settings || dirty;
   root.setAttribute("aria-busy", String(busy));
 }
 
@@ -144,6 +147,7 @@ async function load(preserve = false): Promise<void> {
       linkType.value = next.settings.linkTypeId;
       policy.value = next.settings.policy;
       writeBack.value = next.settings.writeBack;
+      releaseStatus.value = next.settings.releaseStatus ?? "Released";
     }
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
@@ -201,6 +205,7 @@ form.addEventListener("submit", (event) => {
       linkTypeId: linkType.value,
       policy: policy.value,
       writeBack: writeBack.value,
+      releaseStatus: releaseStatus.value,
     });
     dirty = false;
     await load(true);
@@ -260,6 +265,12 @@ openFailure.addEventListener("click", () => {
 });
 retry.addEventListener("click", () => {
   void retryAction?.();
+});
+installGate.addEventListener("click", () => {
+  void action(async () => {
+    const result = await request<{ message: string }>("installReleaseGate");
+    status.textContent = result.message;
+  }, "Installing release gate…");
 });
 
 void view.theme.enable().catch(() => {

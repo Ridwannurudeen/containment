@@ -93,6 +93,7 @@ export interface IssueText {
   description?: string;
   created?: string;
   statusName?: string;
+  projectId?: string;
   asfound?: unknown;
   error?: string;
 }
@@ -109,6 +110,7 @@ interface IssueResponse {
     description?: AdfNode | string | null;
     created?: string;
     status?: { name?: string };
+    project?: { id?: string };
   };
   properties?: { asfound?: unknown };
   errorMessages?: string[];
@@ -138,7 +140,7 @@ export async function getIssue(
   token: string,
   issueKey: string,
 ): Promise<IssueText> {
-  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,created,status&properties=asfound`;
+  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,created,status,project&properties=asfound`;
   try {
     const response = await fetchImpl(url, {
       headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
@@ -160,6 +162,7 @@ export async function getIssue(
         typeof parsed.fields?.status?.name === "string"
           ? parsed.fields.status.name
           : undefined,
+      projectId: parsed.fields?.project?.id,
       asfound: parsed.properties?.asfound,
       error: response.ok
         ? undefined

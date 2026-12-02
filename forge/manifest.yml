@@ -3,6 +3,14 @@ app:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52
 modules:
+  jira:workflowValidator:
+    - key: asfound-release-gate
+      name: As-Found release gate
+      description: Requires a different person to sign the current evidence before a held lot can be released.
+      function: lab-release-validator
+      projectTypes:
+        - company-managed
+        - team-managed
   jira:issuePanel:
     - key: asfound-lookback
       title: Look-back
@@ -30,6 +38,8 @@ modules:
         function: lab-resolver
       useAsConfig: true
   function:
+    - key: lab-release-validator
+      handler: generated/forge/src/index.releaseValidator
     - key: lab-ui-resolver
       handler: generated/forge/src/index.labHandler
     - key: lab-resolver
@@ -98,5 +108,8 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - read:workflow:jira
+    - read:project:jira
+    - write:workflow:jira
     - read:app-user-token
     - read:app-system-token

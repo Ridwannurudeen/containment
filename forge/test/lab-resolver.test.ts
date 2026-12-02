@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sampleLab } from "../../shared/sample-lab.ts";
+import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import { lookBack } from "../../shared/engine.ts";
 import { createLabResolver } from "../src/index.ts";
 import { Jira, type JiraIssue } from "../src/jira.ts";
 import type { MappedRecord } from "../src/database.ts";
@@ -47,6 +49,10 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   let canBrowse = true;
   let canEdit = true;
   let canCreate = true;
+  let actor: string | undefined = "person-a";
+  let deniedPermission: string | undefined;
+  let failurePanel = false;
+  let noticeId: string | undefined;
   let hiddenIssue: string | undefined;
   let movedIssue: string | undefined;
   let itemEdit = true;
@@ -68,6 +74,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     user: {
       async requirePermission(_project, permission, issueId) {
         calls.push({ name: permission, issueId });
+        if (permission === deniedPermission)
+          throw new Error(`${permission} denied`);
         if (permission === "BROWSE_PROJECTS" && !canBrowse)
           throw new Error("Browse denied");
         if (
@@ -100,7 +108,12 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
       async panel(site, issueId) {
         calls.push({ name: "panel", site, issueId });
-        return { ...snapshot, report: null, reports: null, lots: [] };
+        return {
+          ...snapshot,
+          report: failurePanel ? lookBack(sampleLab(), SAMPLE_FAILURE) : null,
+          reports: null,
+          lots: [],
+        };
       },
       async saveRecord(site, revision, value, authorize) {
         await onSave?.(authorize);
@@ -117,9 +130,78 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
     },
     appContext: () => ({}),
+    containment: {
+      async snapshot() {
+        return {
+          holds: noticeId
+            ? [
+                {
+                  lotId: "2292",
+                  held: true,
+                  approved: false,
+                  maySign: false,
+                  noticeIssueId: noticeId,
+                },
+              ]
+            : [],
+        };
+      },
+      async hold(site, source, lotId, hash, actor, authorize) {
+        const lot = records.find(
+          (entry) =>
+            entry.record.kind === "lot" && entry.record.data.id === lotId,
+        )!;
+        await authorize!(lot.issueId!, "transition");
+        calls.push({
+          name: "hold",
+          site,
+          value: { source, lotId, hash, actor },
+        });
+        return { lotId, held: true, approved: false, maySign: false };
+      },
+      async sign(site, source, lotId, hash, actor) {
+        calls.push({
+          name: "sign",
+          site,
+          value: { source, lotId, hash, actor },
+        });
+        return { lotId, held: true, approved: true, maySign: false };
+      },
+      async draftNotice(site, source, lotId, hash, actor, authorize) {
+        const lot = records.find(
+          (entry) =>
+            entry.record.kind === "lot" && entry.record.data.id === lotId,
+        )!;
+        await authorize!(lot.issueId!, "link");
+        await authorize!("99998", "edit");
+        calls.push({
+          name: "draft",
+          site,
+          value: { source, lotId, hash, actor },
+        });
+        return {
+          lotId,
+          held: false,
+          approved: false,
+          maySign: false,
+          noticeIssueId: "99998",
+          noticeIssueKey: "LAB-99",
+        };
+      },
+    },
   });
   return {
     calls,
+    setActor: (value: string | undefined) => {
+      actor = value;
+    },
+    denyPermission: (value: string | undefined) => {
+      deniedPermission = value;
+    },
+    showFailedPanel: (value?: string) => {
+      failurePanel = true;
+      noticeId = value;
+    },
     records,
     snapshot,
     failure,
@@ -159,10 +241,17 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         issue: { id: failure.issueId },
       },
     ) =>
-      resolver({
-        call: { functionKey, payload },
-        context: { cloudId: "site-a", extension },
-      }),
+      resolver(
+        {
+          call: { functionKey, payload },
+          context: {
+            cloudId: "site-a",
+            extension,
+            accountId: "forged-context",
+          },
+        },
+        { principal: actor ? { accountId: actor } : undefined },
+      ),
   };
 }
 
@@ -503,5 +592,98 @@ test("Jira permission checks scope the current user to project and optional item
   await assert.rejects(
     jira.requirePermission("10000", "EDIT_ISSUES", "20000"),
     /Edit work items/,
+  );
+});
+
+test("containment uses the trusted source, site and invoking actor rather than forged payload", async () => {
+  const app = fixture();
+  const input = {
+    lotId: "2292",
+    hash: "a".repeat(64),
+    actor: "forged",
+    accountId: "forged",
+    site: "site-b",
+    issueId: "99999",
+  };
+  assert.equal(
+    ((await app.invoke("holdLot", input)) as { ok: boolean }).ok,
+    true,
+  );
+  assert.deepEqual(
+    app.calls.find((call) => call.name === "hold"),
+    {
+      name: "hold",
+      site: "site-a",
+      value: {
+        source: app.failure.issueId,
+        lotId: "2292",
+        hash: "a".repeat(64),
+        actor: "person-a",
+      },
+    },
+  );
+  app.setActor(undefined);
+  assert.match(
+    ((await app.invoke("signRelease", input)) as { error: string }).error,
+    /user could not be verified/,
+  );
+  assert.equal(app.calls.filter((call) => call.name === "sign").length, 0);
+});
+
+test("containment denies Create, Link, Transition and comment permission before the corresponding effect", async () => {
+  for (const [action, permission] of [
+    ["draftNotice", "CREATE_ISSUES"],
+    ["draftNotice", "LINK_ISSUES"],
+    ["holdLot", "TRANSITION_ISSUES"],
+    ["signRelease", "ADD_COMMENTS"],
+  ]) {
+    const app = fixture();
+    app.denyPermission(permission);
+    const result = (await app.invoke(action, {
+      lotId: "2292",
+      hash: "a".repeat(64),
+    })) as { ok: boolean; error: string };
+    assert.equal(result.ok, false);
+    assert.match(result.error, new RegExp(permission));
+    assert.equal(
+      app.calls.filter((call) => ["hold", "sign", "draft"].includes(call.name))
+        .length,
+      0,
+    );
+  }
+});
+
+test("containment rejects hidden new notices and source context substitutions", async () => {
+  const app = fixture();
+  app.hide("99998");
+  assert.match(
+    (
+      (await app.invoke("draftNotice", {
+        lotId: "2292",
+        hash: "a".repeat(64),
+      })) as { error: string }
+    ).error,
+    /hidden/,
+  );
+  assert.equal(app.calls.filter((call) => call.name === "draft").length, 0);
+  assert.equal(
+    (
+      (await app.invoke(
+        "holdLot",
+        { lotId: "2292", hash: "a".repeat(64) },
+        { project: { id: "99999" }, issue: { id: app.failure.issueId } },
+      )) as { ok: boolean }
+    ).ok,
+    false,
+  );
+});
+
+test("panel checks notice issue security before returning its link", async () => {
+  const app = fixture();
+  app.showFailedPanel("99998");
+  app.hide("99998");
+  assert.match(
+    ((await app.invoke("panelSnapshot")) as { error: string }).error,
+    /hidden/,
   );
 });

@@ -41,6 +41,7 @@ export interface SiteSettings {
   policy: Model;
   writeBack: "system" | "none";
   recordsMode: "jira" | "forge-storage";
+  releaseStatus?: string;
 }
 
 const OVERALL: Overall[] = [
@@ -272,6 +273,7 @@ function calibration(input: unknown): Calibration {
     "adjusted",
     "asLeft",
     "asLeftU",
+    "validUntil",
   ]);
   const instrumentId = id(value.instrumentId, "instrumentId");
   const standardId =
@@ -287,16 +289,25 @@ function calibration(input: unknown): Calibration {
     throw new Error("asLeft and asLeftU must be recorded together");
   if (adjusted && value.asLeft === undefined)
     throw new Error("An adjusted calibration requires asLeft and asLeftU");
+  const timestamp = at(value.at);
+  const validUntil =
+    value.validUntil === undefined ? undefined : at(value.validUntil);
+  if (
+    validUntil !== undefined &&
+    Date.parse(validUntil) <= Date.parse(timestamp)
+  )
+    throw new Error("Calibration validUntil must be after its timestamp");
   return {
     id: id(value.id, "id"),
     instrumentId,
-    at: at(value.at),
+    at: timestamp,
     link: choice(value.link, ["relative", "offset"], "link"),
     result: choice(value.result, ["pass", "fail"], "result"),
     asFound: number(value.asFound, "asFound"),
     asFoundU: number(value.asFoundU, "asFoundU", 0),
     k: positive(value.k, "k"),
     adjusted,
+    ...(validUntil === undefined ? {} : { validUntil }),
     ...(standardId === undefined ? {} : { standardId }),
     ...(value.point === undefined
       ? {}
@@ -456,6 +467,7 @@ export function parseSettings(input: unknown): SiteSettings {
     "policy",
     "writeBack",
     "recordsMode",
+    "releaseStatus",
   ]);
   return {
     projectId: id(value.projectId, "projectId"),
@@ -468,5 +480,10 @@ export function parseSettings(input: unknown): SiteSettings {
       ["jira", "forge-storage"],
       "recordsMode",
     ),
+    ...(value.releaseStatus === undefined
+      ? {}
+      : {
+          releaseStatus: text(value.releaseStatus, "releaseStatus", 255).trim(),
+        }),
   };
 }

@@ -38,6 +38,8 @@ export interface Calibration {
   id: string;
   instrumentId: string;
   at: string;
+  /** Recorded expiry instant; absence does not imply a calibration interval. */
+  validUntil?: string;
   /** The standard or instrument this item was calibrated against. */
   standardId?: string;
   /** relative: the parent's error carries as a fraction of the reading (span). offset: as an absolute error. */

@@ -25,13 +25,19 @@ export interface JiraIssue {
     project: { id: string };
     status: { name: string };
     labels: string[];
+    description?: unknown;
     issuelinks: {
       type: { id: string };
       outwardIssue?: { id: string };
       inwardIssue?: { id: string };
     }[];
   };
-  properties?: { asfound?: unknown; "asfound-lookback"?: LookBackSummary };
+  properties?: {
+    asfound?: unknown;
+    "asfound-lookback"?: LookBackSummary;
+    "asfound-containment"?: unknown;
+    "asfound-notice"?: unknown;
+  };
 }
 
 export interface Project {
@@ -89,7 +95,13 @@ export class Jira {
 
   async requirePermission(
     projectId: string,
-    permission: "BROWSE_PROJECTS" | "EDIT_ISSUES" | "CREATE_ISSUES",
+    permission:
+      | "BROWSE_PROJECTS"
+      | "EDIT_ISSUES"
+      | "CREATE_ISSUES"
+      | "LINK_ISSUES"
+      | "TRANSITION_ISSUES"
+      | "ADD_COMMENTS",
     issueId?: string,
   ): Promise<void> {
     const query = new URLSearchParams({ permissions: permission, projectId });
@@ -103,7 +115,13 @@ export class Jira {
           ? "Edit work items permission is required for this lab."
           : permission === "CREATE_ISSUES"
             ? "Create work items permission is required to mirror this failed calibration."
-            : "Browse space permission is required for this lab.",
+            : permission === "LINK_ISSUES"
+              ? "Link work items permission is required."
+              : permission === "ADD_COMMENTS"
+                ? "Add comments permission is required."
+                : permission === "TRANSITION_ISSUES"
+                  ? "Transition work items permission is required."
+                  : "Browse space permission is required for this lab.",
       );
   }
 
@@ -151,7 +169,7 @@ export class Jira {
 
   issue(id: string): Promise<JiraIssue> {
     return this.json(
-      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks&properties=asfound,asfound-lookback`,
+      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description&properties=asfound,asfound-lookback,asfound-containment,asfound-notice`,
     );
   }
 
@@ -165,7 +183,7 @@ export class Jira {
       {
         jql: `project = ${Number(projectId)} AND labels = "${identityLabel}"`,
         fields: ["project", "status", "labels", "issuelinks"],
-        properties: ["asfound"],
+        properties: ["asfound", "asfound-notice"],
         maxResults: 2,
       },
     );
@@ -228,6 +246,65 @@ export class Jira {
       "PUT",
       record,
     );
+  }
+
+  async setContainment(issueId: string, value: unknown): Promise<void> {
+    await this.json(
+      `/rest/api/3/issue/${segment(issueId)}/properties/asfound-containment`,
+      "PUT",
+      value,
+    );
+  }
+
+  async addHeldLabel(issueId: string): Promise<void> {
+    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
+      update: { labels: [{ add: "asfound-held" }] },
+    });
+  }
+
+  async transitions(
+    issueId: string,
+  ): Promise<{ id: string; name: string; to: { id: string; name: string } }[]> {
+    const result = await this.json<{
+      transitions: {
+        id: string;
+        name: string;
+        to: { id: string; name: string };
+      }[];
+    }>(`/rest/api/3/issue/${segment(issueId)}/transitions`);
+    return result.transitions;
+  }
+
+  status(id: string): Promise<{ name: string }> {
+    return this.json(`/rest/api/3/status/${segment(id)}`);
+  }
+
+  async transition(issueId: string, transitionId: string): Promise<void> {
+    await this.json(
+      `/rest/api/3/issue/${segment(issueId)}/transitions`,
+      "POST",
+      { transition: { id: transitionId } },
+    );
+  }
+
+  createNotice(
+    projectId: string,
+    issueTypeId: string,
+    lotId: string,
+    label: string,
+    text: string,
+    property: unknown,
+  ): Promise<{ id: string; key: string }> {
+    return this.json("/rest/api/3/issue", "POST", {
+      fields: {
+        project: { id: projectId },
+        issuetype: { id: issueTypeId },
+        summary: `Draft customer notice: ${lotId}`,
+        description: commentBody(text),
+        labels: [SAMPLE_LABEL, label, "asfound-draft-notice"],
+      },
+      properties: [{ key: "asfound-notice", value: property }],
+    });
   }
 
   async invalidateNotebook(issueIds: string[]): Promise<void> {
@@ -295,6 +372,7 @@ export class Jira {
   async findComment(
     issueId: string,
     text: string,
+    actor?: string,
   ): Promise<string | undefined> {
     let startAt = 0;
     for (;;) {
@@ -311,7 +389,7 @@ export class Jira {
       const found = page.comments.find(
         (c) =>
           c.author?.accountType === "app" &&
-          isDeepStrictEqual(c.body, commentBody(text)),
+          isDeepStrictEqual(c.body, commentBody(text, actor)),
       );
       if (found) return found.id;
       startAt += page.comments.length;
@@ -319,25 +397,42 @@ export class Jira {
     }
   }
 
-  async comment(issueId: string, text: string): Promise<string> {
+  async comment(
+    issueId: string,
+    text: string,
+    actor?: string,
+  ): Promise<string> {
     const result = await this.json<{ id: string }>(
       `/rest/api/3/issue/${segment(issueId)}/comment`,
       "POST",
       {
-        body: commentBody(text),
+        body: commentBody(text, actor),
       },
     );
     return result.id;
   }
 }
 
-function commentBody(text: string) {
+export function commentBody(text: string, actor?: string) {
   return {
     type: "doc",
     version: 1,
-    content: text.split("\n").map((line) => ({
-      type: "paragraph",
-      content: [{ type: "text", text: line || " " }],
-    })),
+    content: [
+      ...text.split("\n").map((line) => ({
+        type: "paragraph",
+        content: [{ type: "text", text: line || " " }],
+      })),
+      ...(actor
+        ? [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Action by " },
+                { type: "mention", attrs: { id: actor, text: "Jira user" } },
+              ],
+            },
+          ]
+        : []),
+    ],
   };
 }

@@ -12,7 +12,13 @@ import {
 } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
-import { Arithmetic, MODELS, number, Panel } from "../src/Panel.tsx";
+import {
+  Arithmetic,
+  MODELS,
+  number,
+  Panel,
+  type PanelData,
+} from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
@@ -53,12 +59,17 @@ function fixture() {
     failNotify: false,
     failWatch: false,
     empty: false,
+    failContainment: false,
+    secondPerson: false,
   };
   const calls: { name: string; payload?: Record<string, unknown> }[] = [];
   const watchers = new Set<() => void>();
   let version = 1;
+  const held = new Set<string>();
+  const signed = new Set<string>();
+  const notices = new Set<string>();
   const measurements = sampleLab().measurements;
-  function snapshot(): PanelSnapshot {
+  function snapshot(): PanelData {
     const lab = sampleLab();
     lab.instruments = records.flatMap(({ record }) =>
       record.kind === "instrument" ? [record.data] : [],
@@ -98,6 +109,26 @@ function fixture() {
           ? [{ id: record.data.id, issueId, issueKey }]
           : [],
       ),
+      containment: {
+        holds: records.flatMap(({ record }) =>
+          record.kind === "lot"
+            ? [
+                {
+                  lotId: record.data.id,
+                  held: held.has(record.data.id),
+                  approved: signed.has(record.data.id),
+                  maySign:
+                    held.has(record.data.id) &&
+                    !signed.has(record.data.id) &&
+                    flags.secondPerson,
+                  ...(notices.has(record.data.id)
+                    ? { noticeIssueId: "99901", noticeIssueKey: "LAB-99" }
+                    : {}),
+                },
+              ]
+            : [],
+        ),
+      },
     });
   }
   const client: Client = {
@@ -106,6 +137,14 @@ function fixture() {
       payload?: Record<string, unknown>,
     ): Promise<T> {
       calls.push({ name, payload: structuredClone(payload) });
+      if (["holdLot", "signRelease", "draftNotice"].includes(name)) {
+        if (flags.failContainment)
+          throw new Error("The evidence changed. Reload before continuing.");
+        const lotId = String(payload?.lotId);
+        if (name === "holdLot") held.add(lotId);
+        if (name === "signRelease") signed.add(lotId);
+        if (name === "draftNotice") notices.add(lotId);
+      }
       if (name.endsWith("Snapshot") && flags.failRead)
         throw new Error("Jira permission denied. Check access and retry.");
       if (name.startsWith("save")) {
@@ -253,16 +292,83 @@ test("empty state contains no fictitious chain, timeline or containment action",
   assert.equal(view.queryByRole("button", { name: "Hold" }), null);
 });
 
-test("Hold and Draft notice remain explicitly disabled before containment exists", () => {
+test("containment controls fail closed without an action handler", () => {
   const view = render(
     <Panel data={fixture().snapshot()} openIssue={() => {}} />,
   );
   for (const action of ["Hold", "Draft notice"])
     for (const button of view.getAllByRole("button", { name: action }))
       assert(button.hasAttribute("disabled"));
+  assert(view.getByText(/Notices are drafts for a human to send/));
+});
+
+test("Hold, second-person signing and draft navigation use the saved policy evidence", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  fireEvent.click(view.getByRole("radio", { name: "Linear" }));
+  const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+  fireEvent.click(within(lot).getByRole("button", { name: "Hold" }));
+  await waitFor(() =>
+    assert.match(lot.textContent!, /awaiting second signature/),
+  );
+  assert.deepEqual(app.calls.find((call) => call.name === "holdLot")!.payload, {
+    lotId: "2292",
+    hash: app.snapshot().report!.hash,
+  });
+  assert(
+    within(lot)
+      .getByRole("button", { name: "Sign release" })
+      .hasAttribute("disabled"),
+  );
+  app.flags.secondPerson = true;
+  await act(async () => app.externalChange());
+  fireEvent.click(within(lot).getByRole("button", { name: "Sign release" }));
+  await waitFor(() =>
+    assert.match(lot.textContent!, /second signature recorded/),
+  );
+  fireEvent.click(within(lot).getByRole("button", { name: "Draft notice" }));
+  fireEvent.click(
+    await within(lot).findByRole("button", { name: "Open draft LAB-99" }),
+  );
+  assert.deepEqual(app.calls.at(-1), {
+    name: "openIssue",
+    payload: { key: "LAB-99" },
+  });
+});
+
+test("failed containment preserves the lot state and reports the rejection", async () => {
+  const app = fixture();
+  app.flags.failContainment = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  fireEvent.click(view.getAllByRole("button", { name: "Hold" })[0]);
   assert.match(
-    view.getByText(/^Hold and Draft notice are unavailable/).textContent!,
-    /No lot state changes/,
+    (await view.findByRole("alert")).textContent!,
+    /evidence changed/,
+  );
+  assert.equal(view.queryByText(/Held ·/), null);
+});
+
+test("Lab retains an explicit calibration expiry in the saved record", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByLabelText("Recorded value");
+  fireEvent.click(view.getByRole("button", { name: "Calibrations" }));
+  fireEvent.change(
+    view.getByLabelText("Calibration valid until (ISO, optional)"),
+    { target: { value: "2027-01-01T00:00:00.000Z" } },
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    assert.match(view.getByRole("status").textContent!, /Saved/),
+  );
+  const saved = app.calls.find((call) => call.name === "saveRecord")!.payload!
+    .record as LabRecord;
+  assert.equal(saved.kind, "calibration");
+  assert(
+    saved.kind === "calibration" &&
+      saved.data.validUntil === "2027-01-01T00:00:00.000Z",
   );
 });
 

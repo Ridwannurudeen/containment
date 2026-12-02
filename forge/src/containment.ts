@@ -1,0 +1,600 @@
+import { createHash, randomUUID } from "node:crypto";
+import { canonical, type LookBackReport } from "../../shared/engine.ts";
+import type { Database } from "./database.ts";
+import {
+  Jira,
+  JiraError,
+  SAMPLE_LABEL,
+  commentBody,
+  type JiraIssue,
+} from "./jira.ts";
+import { parseRecord } from "./records.ts";
+import type { LabService, PanelSnapshot } from "./service.ts";
+
+export const HELD_LABEL = "asfound-held";
+
+export interface ContainmentRecord {
+  version: 1;
+  lotId: string;
+  lotIssueId: string;
+  hold?: {
+    calibrationIssueId: string;
+    hash: string;
+    revision: string;
+    generation: string;
+    by: string;
+    signer?: string;
+    ready: boolean;
+  };
+  notice?: {
+    calibrationIssueId: string;
+    hash: string;
+    revision: string;
+    label: string;
+    pending: boolean;
+    ready: boolean;
+    issueId?: string;
+    issueKey?: string;
+  };
+}
+
+export interface LotContainmentView {
+  lotId: string;
+  held: boolean;
+  approved: boolean;
+  maySign: boolean;
+  hash?: string;
+  generation?: string;
+  noticeIssueId?: string;
+  noticeIssueKey?: string;
+}
+
+type Store = Pick<
+  Database,
+  | "getSettings"
+  | "listRecords"
+  | "getContainment"
+  | "putContainment"
+  | "acquireLease"
+  | "releaseLease"
+>;
+type Authorize = (
+  issueId: string,
+  action: "edit" | "transition" | "link",
+) => Promise<void>;
+
+export function draftNoticeText(
+  report: LookBackReport,
+  lotId: string,
+  evidenceLink: string,
+): string {
+  const lot = report.lots.find((entry) => entry.lot === lotId);
+  const rows = report.results.filter((entry) => entry.lot === lotId);
+  if (!lot || !rows.length)
+    throw new Error("This lot is not in the current engine evidence.");
+  return [
+    "DRAFT CUSTOMER NOTICE — human review and sending required.",
+    "Computed evidence; disposition by a qualified person.",
+    `Customer: ${rows[0].customer ?? "customer not recorded"}. Lot: ${lot.lot}.`,
+    `Policy: ${report.policy}. Lot verdict: ${lot.verdict}. Measurements: ${lot.measurements}.`,
+    `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
+    ...rows.map((row) => {
+      const model = row.models[report.policy];
+      return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction [${-model.bias[1]}, ${-model.bias[0]}]; corrected [${model.corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
+    }),
+    ...report.assumptions,
+    `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
+    "Review the evidence and agree disposition before sending this draft to the customer.",
+  ].join("\n");
+}
+
+function mirror(state: ContainmentRecord, evidenceLink: string) {
+  const hold = state.hold!;
+  return {
+    version: 1,
+    held: true,
+    lotId: state.lotId,
+    calibrationIssueId: hold.calibrationIssueId,
+    hash: hold.hash,
+    revision: hold.revision,
+    generation: hold.generation,
+    heldBy: hold.by,
+    ...(hold.signer ? { signedBy: hold.signer } : {}),
+    evidenceLink,
+  };
+}
+
+function view(
+  state: ContainmentRecord | undefined,
+  lotId: string,
+  snapshot: PanelSnapshot,
+  actor?: string,
+): LotContainmentView {
+  const hold = state?.hold;
+  const current =
+    hold?.hash === snapshot.report?.hash &&
+    hold?.revision === snapshot.revision;
+  return {
+    lotId,
+    held: !!hold,
+    approved: !!(hold?.ready && hold.signer && current),
+    maySign: !!(
+      actor &&
+      hold &&
+      hold.by !== actor &&
+      current &&
+      ((hold.ready && !hold.signer) || (!hold.ready && hold.signer === actor))
+    ),
+    ...(hold ? { hash: hold.hash, generation: hold.generation } : {}),
+    ...(state?.notice?.ready
+      ? {
+          noticeIssueId: state.notice.issueId,
+          noticeIssueKey: state.notice.issueKey,
+        }
+      : {}),
+  };
+}
+
+export class ContainmentService {
+  constructor(
+    private readonly db: Store,
+    private readonly jira: Jira,
+    private readonly lab: Pick<LabService, "panelUnderLease">,
+  ) {}
+
+  private async locked<T>(site: string, action: () => Promise<T>): Promise<T> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error(
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    try {
+      return await action();
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
+  private async current(
+    site: string,
+    calibrationIssueId: string,
+    lotId?: string,
+    expectedHash?: string,
+  ) {
+    const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+    if (!snapshot.report)
+      throw new Error(
+        "Open a failed calibration with current engine evidence.",
+      );
+    if (expectedHash !== undefined && expectedHash !== snapshot.report.hash)
+      throw new Error("The evidence changed. Reload before continuing.");
+    const mapped =
+      lotId === undefined
+        ? undefined
+        : snapshot.records.find(
+            (entry) =>
+              entry.record.kind === "lot" && entry.record.data.id === lotId,
+          );
+    if (
+      lotId !== undefined &&
+      (!mapped?.issueId ||
+        !snapshot.report.lots.some((lot) => lot.lot === lotId))
+    )
+      throw new Error("Choose a mapped lot from the current engine evidence.");
+    const calibration = snapshot.records.find(
+      (entry) => entry.issueId === calibrationIssueId,
+    );
+    if (!calibration?.issueKey)
+      throw new Error("The calibration has no evidence work-item link.");
+    const evidenceLink = `/browse/${encodeURIComponent(calibration.issueKey)}`;
+    let issue: JiraIssue | undefined;
+    if (mapped?.issueId) {
+      issue = await this.jira.issue(mapped.issueId);
+      const record = parseRecord(issue.properties?.asfound);
+      if (
+        issue.fields.project.id !== snapshot.settings.projectId ||
+        !issue.fields.labels.includes(SAMPLE_LABEL) ||
+        record.kind !== "lot" ||
+        record.data.id !== lotId
+      )
+        throw new Error(
+          "The lot work item no longer identifies this lab record.",
+        );
+    }
+    return { snapshot, report: snapshot.report, mapped, issue, evidenceLink };
+  }
+
+  async snapshot(
+    site: string,
+    calibrationIssueId: string,
+    actor?: string,
+  ): Promise<{ holds: LotContainmentView[] }> {
+    return this.locked(site, async () => {
+      const { snapshot } = await this.current(site, calibrationIssueId);
+      const holds = await Promise.all(
+        snapshot.lots.map(async (lot) => {
+          const state = lot.issueId
+            ? await this.db.getContainment(site, lot.issueId)
+            : undefined;
+          const value = view(state, lot.id, snapshot, actor);
+          if (state?.hold && lot.issueId) {
+            const issue = await this.jira.issue(lot.issueId);
+            const calibration = snapshot.records.find(
+              (entry) => entry.issueId === state.hold!.calibrationIssueId,
+            );
+            if (
+              !calibration?.issueKey ||
+              !issue.fields.labels.includes(HELD_LABEL) ||
+              canonical(issue.properties?.["asfound-containment"]) !==
+                canonical(
+                  mirror(
+                    state,
+                    `/browse/${encodeURIComponent(calibration.issueKey)}`,
+                  ),
+                )
+            ) {
+              value.approved = false;
+              if (state.hold.ready || state.hold.signer !== actor)
+                value.maySign = false;
+            }
+          }
+          return value;
+        }),
+      );
+      return { holds };
+    });
+  }
+
+  async hold(
+    site: string,
+    calibrationIssueId: string,
+    lotId: string,
+    expectedHash: string,
+    actor: string,
+    authorize?: Authorize,
+  ): Promise<LotContainmentView> {
+    return this.locked(site, async () => {
+      const current = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      const { snapshot, issue, evidenceLink } = current;
+      await authorize?.(issue!.id, "edit");
+      const transitions = await this.jira.transitions(issue!.id);
+      const target = transitions.find((entry) =>
+        ["held", "hold"].includes(entry.to.name.trim().toLowerCase()),
+      );
+      if (
+        target &&
+        !["held", "hold"].includes(
+          issue!.fields.status.name.trim().toLowerCase(),
+        )
+      )
+        await authorize?.(issue!.id, "transition");
+      const state = (await this.db.getContainment(site, issue!.id)) ?? {
+        version: 1,
+        lotId,
+        lotIssueId: issue!.id,
+      };
+      if (
+        !state.hold ||
+        state.hold.hash !== expectedHash ||
+        state.hold.revision !== snapshot.revision ||
+        state.hold.calibrationIssueId !== calibrationIssueId
+      )
+        state.hold = {
+          calibrationIssueId,
+          hash: expectedHash,
+          revision: snapshot.revision,
+          generation: randomUUID(),
+          by: actor,
+          ready: false,
+        };
+      if (state.hold.by !== actor && !state.hold.ready)
+        throw new Error(
+          "The person who started the hold must finish its interrupted write.",
+        );
+      state.hold.ready = false;
+      await this.db.putContainment(site, state);
+      await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
+      if (!issue!.fields.labels.includes(HELD_LABEL))
+        await this.jira.addHeldLabel(issue!.id);
+      if (
+        target &&
+        !["held", "hold"].includes(
+          issue!.fields.status.name.trim().toLowerCase(),
+        )
+      )
+        await this.jira.transition(issue!.id, target.id);
+      const text = `Lot ${lotId} held for review. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${state.hold.generation}.`;
+      if (!(await this.jira.findComment(issue!.id, text, state.hold.by)))
+        await this.jira.comment(issue!.id, text, state.hold.by);
+      const fresh = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      if (fresh.snapshot.revision !== snapshot.revision)
+        throw new Error(
+          "The evidence changed during the hold. Place a new hold from the refreshed evidence.",
+        );
+      if (
+        !fresh.issue!.fields.labels.includes(HELD_LABEL) ||
+        canonical(fresh.issue!.properties?.["asfound-containment"]) !==
+          canonical(mirror(state, evidenceLink))
+      )
+        throw new Error(
+          "The held state changed during the hold. Repair the hold before signing.",
+        );
+      state.hold.ready = true;
+      await this.db.putContainment(site, state);
+      return view(state, lotId, snapshot, actor);
+    });
+  }
+
+  async sign(
+    site: string,
+    calibrationIssueId: string,
+    lotId: string,
+    expectedHash: string,
+    actor: string,
+    authorize?: Authorize,
+  ): Promise<LotContainmentView> {
+    return this.locked(site, async () => {
+      const { snapshot, issue, evidenceLink } = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      await authorize?.(issue!.id, "edit");
+      const state = await this.db.getContainment(site, issue!.id);
+      const hold = state?.hold;
+      if (!state || !hold)
+        throw new Error("Place a hold before requesting a second signature.");
+      if (hold.by === actor)
+        throw new Error("A different person must sign the release review.");
+      if (
+        hold.hash !== expectedHash ||
+        hold.revision !== snapshot.revision ||
+        hold.calibrationIssueId !== calibrationIssueId
+      )
+        throw new Error(
+          "The evidence changed. Place a new hold before signing.",
+        );
+      if (!hold.ready && !hold.signer)
+        throw new Error("Finish the interrupted hold before signing.");
+      if (hold.signer && hold.signer !== actor)
+        throw new Error("This hold already has a second signer.");
+      if (
+        hold.ready &&
+        !hold.signer &&
+        (canonical(issue!.properties?.["asfound-containment"]) !==
+          canonical(mirror(state, evidenceLink)) ||
+          !issue!.fields.labels.includes(HELD_LABEL))
+      )
+        throw new Error(
+          "The held state changed. Repair the hold before signing.",
+        );
+      hold.signer = actor;
+      hold.ready = false;
+      await this.db.putContainment(site, state);
+      await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
+      const text = `Second-person release review signed for lot ${lotId}. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${hold.generation}. This signature permits the configured release transition; it does not send a customer notice.`;
+      if (!(await this.jira.findComment(issue!.id, text, actor)))
+        await this.jira.comment(issue!.id, text, actor);
+      const fresh = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      if (fresh.snapshot.revision !== snapshot.revision)
+        throw new Error(
+          "The evidence changed during signing. Place a new hold before signing.",
+        );
+      if (
+        !fresh.issue!.fields.labels.includes(HELD_LABEL) ||
+        canonical(fresh.issue!.properties?.["asfound-containment"]) !==
+          canonical(mirror(state, evidenceLink))
+      )
+        throw new Error(
+          "The held state changed during signing. Repair the hold before signing.",
+        );
+      hold.ready = true;
+      await this.db.putContainment(site, state);
+      return view(state, lotId, snapshot, actor);
+    });
+  }
+
+  async draftNotice(
+    site: string,
+    calibrationIssueId: string,
+    lotId: string,
+    expectedHash: string,
+    actor: string,
+    authorize?: Authorize,
+  ): Promise<LotContainmentView> {
+    return this.locked(site, async () => {
+      const { snapshot, report, issue, evidenceLink } = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      await authorize?.(issue!.id, "edit");
+      await authorize?.(issue!.id, "link");
+      const state = (await this.db.getContainment(site, issue!.id)) ?? {
+        version: 1,
+        lotId,
+        lotIssueId: issue!.id,
+      };
+      const label = `asfound-notice-${createHash("sha256")
+        .update(
+          canonical({
+            lotId,
+            calibrationIssueId,
+            hash: expectedHash,
+            revision: snapshot.revision,
+          }),
+        )
+        .digest("hex")
+        .slice(0, 24)}`;
+      if (
+        state.notice?.pending &&
+        !state.notice.issueId &&
+        state.notice.label !== label
+      )
+        throw new Error(
+          "Recover the notice create with an unknown outcome before changing the evidence.",
+        );
+      if (state.notice?.label !== label)
+        state.notice = {
+          calibrationIssueId,
+          hash: expectedHash,
+          revision: snapshot.revision,
+          label,
+          pending: false,
+          ready: false,
+        };
+      const notice = state.notice;
+      const property = {
+        version: 1,
+        draft: true,
+        lotId,
+        lotIssueId: issue!.id,
+        calibrationIssueId,
+        hash: expectedHash,
+        revision: snapshot.revision,
+      };
+      if (!notice.issueId) {
+        const found = await this.jira.findSample(
+          snapshot.settings.projectId,
+          label,
+        );
+        if (found) {
+          notice.issueId = found.id;
+          notice.issueKey = found.key;
+        } else {
+          if (notice.pending)
+            throw new Error(
+              "The previous notice create has an unknown outcome. Wait for Jira search to index it and retry.",
+            );
+          notice.pending = true;
+          await this.db.putContainment(site, state);
+          try {
+            const created = await this.jira.createNotice(
+              snapshot.settings.projectId,
+              snapshot.settings.issueTypeId,
+              lotId,
+              label,
+              draftNoticeText(report, lotId, evidenceLink),
+              property,
+            );
+            notice.issueId = created.id;
+            notice.issueKey = created.key;
+          } catch (error: unknown) {
+            if (
+              error instanceof JiraError &&
+              [400, 401, 403, 422].includes(error.status)
+            ) {
+              notice.pending = false;
+              await this.db.putContainment(site, state);
+            }
+            throw error;
+          }
+        }
+        await this.db.putContainment(site, state);
+      }
+      await authorize?.(notice.issueId!, "edit");
+      await authorize?.(notice.issueId!, "link");
+      const noticeIssue = await this.jira.issue(notice.issueId!);
+      if (
+        noticeIssue.fields.project.id !== snapshot.settings.projectId ||
+        !noticeIssue.fields.labels.includes(label) ||
+        !noticeIssue.fields.labels.includes(SAMPLE_LABEL) ||
+        canonical(noticeIssue.properties?.["asfound-notice"]) !==
+          canonical(property)
+      )
+        throw new Error(
+          "The notice work item no longer identifies this engine draft. Repair it before retrying.",
+        );
+      if (
+        !notice.ready &&
+        canonical(noticeIssue.fields.description) !==
+          canonical(commentBody(draftNoticeText(report, lotId, evidenceLink)))
+      )
+        throw new Error(
+          "The recovered notice text differs from the engine draft. Review and repair it before retrying.",
+        );
+      await this.jira.link(
+        noticeIssue,
+        issue!.id,
+        snapshot.settings.linkTypeId,
+      );
+      const fresh = await this.current(
+        site,
+        calibrationIssueId,
+        lotId,
+        expectedHash,
+      );
+      if (fresh.snapshot.revision !== snapshot.revision)
+        throw new Error(
+          "The evidence changed while drafting. Reload and create a draft from the current evidence.",
+        );
+      notice.ready = true;
+      notice.pending = false;
+      await this.db.putContainment(site, state);
+      return view(state, lotId, snapshot, actor);
+    });
+  }
+
+  async validateRelease(
+    site: string,
+    lotIssueId: string,
+    targetStatus: string,
+  ): Promise<boolean> {
+    return this.locked(site, async () => {
+      const settings = await this.db.getSettings(site);
+      const releaseStatus = settings?.releaseStatus ?? "Released";
+      if (
+        targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
+      )
+        return true;
+      const state = await this.db.getContainment(site, lotIssueId);
+      const issue = await this.jira.issue(lotIssueId);
+      if (!state?.hold)
+        return (
+          !issue.fields.labels.includes(HELD_LABEL) &&
+          !Object.hasOwn(issue.properties ?? {}, "asfound-containment")
+        );
+      const hold = state.hold;
+      if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
+      const mappings = await this.db.listRecords(site);
+      if (
+        !mappings.some(
+          (entry) =>
+            entry.issueId === lotIssueId &&
+            entry.record.kind === "lot" &&
+            entry.record.data.id === state.lotId,
+        )
+      )
+        return false;
+      const { snapshot, evidenceLink } = await this.current(
+        site,
+        hold.calibrationIssueId,
+        state.lotId,
+      );
+      return (
+        snapshot.report?.hash === hold.hash &&
+        snapshot.revision === hold.revision &&
+        issue.fields.labels.includes(HELD_LABEL) &&
+        canonical(issue.properties?.["asfound-containment"]) ===
+          canonical(mirror(state, evidenceLink))
+      );
+    });
+  }
+}

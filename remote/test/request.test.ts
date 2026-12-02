@@ -507,7 +507,7 @@ describe("failure request parsing", () => {
     assert.equal(result.request.asFound, 0.8);
   });
 
-  test("getIssue requests and returns the work item's created date", async () => {
+  test("getIssue requests and returns the work item's created date and software space", async () => {
     const created = "2026-09-01T12:34:56.000Z";
     let requestedUrl = "";
     const result = await getIssue(
@@ -519,6 +519,7 @@ describe("failure request parsing", () => {
               summary: "REF-100G failed calibration",
               description: "as-found +0.80 mg ± 0.10 mg",
               created,
+              project: { id: "10" },
             },
           }),
         );
@@ -529,10 +530,11 @@ describe("failure request parsing", () => {
     );
     assert.equal(
       requestedUrl,
-      "https://jira.example/rest/api/3/issue/CAL-7?fields=summary,description,created,status&properties=asfound",
+      "https://jira.example/rest/api/3/issue/CAL-7?fields=summary,description,created,status,project&properties=asfound",
     );
     assert.equal(result.ok, true);
     assert.equal(result.created, created);
+    assert.equal(result.projectId, "10");
     assert.equal(result.summary, "REF-100G failed calibration");
     assert.equal(result.description, "as-found +0.80 mg ± 0.10 mg");
   });

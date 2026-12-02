@@ -115,6 +115,7 @@ interface Session {
   userAccountId?: string;
   /** Atlassian account that answered yes. */
   confirmedBy?: string;
+  measurementInstrumentId?: string;
   canceled: boolean;
   done: Promise<void>;
   finish: () => void;
@@ -284,6 +285,99 @@ function contextEvidence(text: string): string {
     if (depth !== undefined) sections.push(line);
   }
   return sections.join("\n").trim();
+}
+
+function measurementIntent(text: string): boolean {
+  if (/^\s*(?:daily|interim)\s+check\b/i.test(text)) return false;
+  return /^\s*(?:(?:please|perform|take|run)\s+)?(?:measure(?:ment)?|weigh|record\s+(?:a\s+)?measurement)\b/im.test(
+    text,
+  );
+}
+
+function measurementCheck(
+  notebook: Notebook,
+  instrumentId: string,
+  at: string,
+) {
+  const time = Date.parse(at);
+  const reasons: string[] = [];
+  const missingExpiry: string[] = [];
+  const calibrationEvidence: string[] = [];
+  const visited = new Set<string>();
+  const visit = (id: string): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const status = notebook.statuses?.find(
+      (row) => row.kind === "instrument" && row.id === id,
+    )?.status;
+    if (status && /^(?:failed|suspect|lapsed|expired)$/i.test(status))
+      reasons.push(`${id} has Jira status ${status}.`);
+    const latestTime = Math.max(
+      ...notebook.lab.calibrations
+        .filter((row) => row.instrumentId === id && Date.parse(row.at) <= time)
+        .map((row) => Date.parse(row.at)),
+    );
+    const latest = notebook.lab.calibrations.filter(
+      (row) => row.instrumentId === id && Date.parse(row.at) === latestTime,
+    );
+    if (!latest.length) {
+      reasons.push(`${id} has no calibration recorded at or before this task.`);
+      return;
+    }
+    for (const calibration of latest) {
+      calibrationEvidence.push(
+        `${calibration.id}: ${id}, ${calibration.at}; result ${calibration.result}; ${calibration.standardId ? `standard ${calibration.standardId}; ` : ""}${calibration.link} link; adjusted: ${calibration.adjusted ?? true}${calibration.adjusted === undefined ? " (legacy default)" : ""}; expiry ${calibration.validUntil ?? "not recorded"}.`,
+      );
+      const state = notebook.statuses?.find(
+        (row) => row.kind === "calibration" && row.id === calibration.id,
+      )?.status;
+      if (state && /^(?:failed|suspect|lapsed|expired)$/i.test(state))
+        reasons.push(
+          `${id} calibration ${calibration.id} has Jira status ${state}.`,
+        );
+      if (calibration.result === "fail")
+        reasons.push(
+          `${id} failed calibration ${calibration.id} on ${calibration.at}.`,
+        );
+      if (
+        calibration.validUntil !== undefined &&
+        Date.parse(calibration.validUntil) <= time
+      )
+        reasons.push(
+          `${id} calibration ${calibration.id} lapsed at ${calibration.validUntil}.`,
+        );
+      if (calibration.validUntil === undefined) missingExpiry.push(id);
+      if (calibration.standardId) visit(calibration.standardId);
+    }
+  };
+  visit(instrumentId);
+  for (const calibration of notebook.lab.calibrations) {
+    if (calibration.result !== "fail" || Date.parse(calibration.at) > time)
+      continue;
+    const report = reportForCalibration(
+      notebook.lab,
+      calibration,
+      notebook.settings.policy,
+    );
+    for (const exposure of report.exposures) {
+      if (
+        exposure.instrumentId !== instrumentId ||
+        exposure.path.length < 2 ||
+        (exposure.from && Date.parse(exposure.from) > time) ||
+        (exposure.to && Date.parse(exposure.to) < time)
+      )
+        continue;
+      reasons.push(
+        `${calibration.instrumentId} failed calibration ${calibration.id}; ${instrumentId} remains in its traceability window (${exposure.path.join(" -> ")}).`,
+      );
+      calibrationEvidence.push(exposure.note);
+    }
+  }
+  return {
+    reasons: [...new Set(reasons)],
+    missingExpiry: [...new Set(missingExpiry)],
+    calibrationEvidence: [...new Set(calibrationEvidence)],
+  };
 }
 
 export class AsFoundAgent implements AgentExecutor {
@@ -529,6 +623,35 @@ export class AsFoundAgent implements AgentExecutor {
           TaskState.TASK_STATE_INPUT_REQUIRED,
           existing.question ??
             "Reply yes to run the current Jira calibration or no to stop.",
+        );
+      }
+      return;
+    }
+    if (existing.measurementInstrumentId) {
+      if (no) {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_COMPLETED,
+          "Measurement not taken.",
+        );
+      } else if (/^\s*y(es)?\b/i.test(answer)) {
+        if (
+          await this.loadLab(
+            bus,
+            existing,
+            undefined,
+            existing.notebook!.settings.projectId,
+          )
+        )
+          await this.checkMeasurement(bus, existing);
+      } else {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_INPUT_REQUIRED,
+          existing.question ??
+            "Reply yes to check the current instrument records, or no to stop.",
         );
       }
       return;
@@ -813,7 +936,7 @@ export class AsFoundAgent implements AgentExecutor {
         record.kind === "calibration" &&
         (record.data.result === "fail" ||
           request.statusName?.toLowerCase() === "failed");
-      if (!failed) {
+      if (!failed && !measurementIntent(request.text)) {
         await this.publishStatus(
           bus,
           session,
@@ -822,7 +945,7 @@ export class AsFoundAgent implements AgentExecutor {
         );
         return;
       }
-      if (await this.loadLab(bus, session, session.issueKey)) {
+      if (failed && (await this.loadLab(bus, session, session.issueKey))) {
         if (restoredAt && (!resumeRunning || session.requiredContextHash)) {
           session.phase = "confirm";
           session.question =
@@ -835,6 +958,55 @@ export class AsFoundAgent implements AgentExecutor {
           );
         } else await this.runStructured(bus, session);
       }
+      if (failed) return;
+    }
+    if (
+      session.issueKey &&
+      !request.readError &&
+      measurementIntent(request.text) &&
+      this.options.loadNotebook
+    ) {
+      if (!request.projectId) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_FAILED,
+          "Cannot check a measurement without the task's Jira software space.",
+        );
+        return;
+      }
+      if (!(await this.loadLab(bus, session, undefined, request.projectId)))
+        return;
+      const ids =
+        session.notebook?.lab.instruments
+          .filter((item) => {
+            const escaped = item.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            return new RegExp(
+              `(?:^|[^A-Za-z0-9_-])${escaped}(?=$|[^A-Za-z0-9_-])`,
+              "i",
+            ).test(request.text);
+          })
+          .map((item) => item.id) ?? [];
+      if (ids.length !== 1) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_COMPLETED,
+          "Name exactly one known instrument in the measurement task. No measurement was taken.",
+        );
+        return;
+      }
+      session.measurementInstrumentId = ids[0];
+      if (session.requiredContextHash) {
+        session.question =
+          "The measurement task survived a restart. Re-send the same Space Instructions and Relevant Context, then reply yes to check the current instrument records, or no to stop.";
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_INPUT_REQUIRED,
+          session.question,
+        );
+      } else await this.checkMeasurement(bus, session);
       return;
     }
     if (this.options.loadNotebook) {
@@ -893,6 +1065,7 @@ export class AsFoundAgent implements AgentExecutor {
     bus: ExecutionEventBus,
     session: Session,
     issueKey?: string,
+    projectId?: string,
   ): Promise<boolean> {
     if (!this.options.loadNotebook) return true;
     try {
@@ -918,6 +1091,7 @@ export class AsFoundAgent implements AgentExecutor {
               "The notebook revision has not been authenticated by Forge. Save the lab settings or finish Create sample lab and retry.",
             );
         },
+        projectId,
       );
       if (!notebook) return true;
       if (session.canceled) return false;
@@ -948,6 +1122,138 @@ export class AsFoundAgent implements AgentExecutor {
         `Cannot read the Jira lab notebook: ${error instanceof Error ? error.message : "invalid notebook"}`,
       );
       return false;
+    }
+  }
+
+  private async checkMeasurement(
+    bus: ExecutionEventBus,
+    session: Session,
+  ): Promise<void> {
+    const notebook = session.notebook;
+    const instrumentId = session.measurementInstrumentId;
+    if (!notebook || !instrumentId)
+      throw new Error("Missing measurement task records.");
+    try {
+      const checkedAt = new Date().toISOString();
+      const { reasons, missingExpiry, calibrationEvidence } = measurementCheck(
+        notebook,
+        instrumentId,
+        checkedAt,
+      );
+      if (!reasons.length) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_COMPLETED,
+          [
+            `No refusal condition found in the current records for ${instrumentId}.`,
+            ...(missingExpiry.length
+              ? [
+                  `No expiry recorded for ${missingExpiry.join(", ")}; no calibration interval was assumed.`,
+                ]
+              : []),
+            "No measurement was taken; this task has no instrument reading.",
+          ].join(" "),
+        );
+        return;
+      }
+      session.phase = "running";
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_WORKING,
+        "Checking calibration evidence before declining this measurement.",
+      );
+      const headline = `Measurement declined: ${reasons.join(" ")}`;
+      const marker = `asfound-refusal ${digest(canonical({ instrumentId, reasons, revision: notebook.revision }))} context ${digest(session.contextEvidence)}`;
+      const proof = [
+        `No measurement was taken with ${instrumentId}.`,
+        "computed evidence; disposition by a qualified person",
+        `Jira notebook revision ${notebook.revision}.`,
+        `Instrument records checked at ${checkedAt}.`,
+        ...calibrationEvidence,
+        ...(missingExpiry.length
+          ? [
+              `No expiry recorded for ${missingExpiry.join(", ")}; no calibration interval was assumed.`,
+            ]
+          : []),
+        session.contextEvidence,
+        marker,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      let posting =
+        "No work item comment written (write-back disabled by the site settings or Space Instructions).";
+      if (
+        session.writeBackMode === "system" &&
+        !/(?:do not|don't|never)\s+(?:post|comment|write)|read[- ]only|no\s+(?:comments|write.?back)/i.test(
+          session.contextEvidence,
+        )
+      ) {
+        if (!session.systemToken || !session.apiBaseUrl || !session.issueKey)
+          throw new Error(
+            "A fresh system token is required to post the measurement refusal.",
+          );
+        const key = `${session.namespace}:${session.issueKey}`;
+        const previous = this.writeBacks.get(key) ?? Promise.resolve();
+        let release = () => {};
+        const current = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        this.writeBacks.set(key, current);
+        await previous;
+        try {
+          if (await this.wasCanceled(session)) return;
+          const found = await findEvidenceComment(
+            this.options.fetchImpl,
+            session.apiBaseUrl,
+            session.systemToken,
+            session.issueKey,
+            marker,
+          );
+          if (await this.wasCanceled(session)) return;
+          if (
+            this.options.taskStore instanceof DurableTaskStore &&
+            session.namespace &&
+            this.options.taskStore.getNotebookRevision(
+              session.namespace,
+              notebook.settings.projectId,
+            ) !== notebook.revision
+          )
+            throw new Error(
+              "The site configuration changed before write-back. Retry the task.",
+            );
+          if (found)
+            posting =
+              "Already posted with this refusal evidence; no duplicate comment written.";
+          else {
+            const results = await this.writeBack(session, headline, proof);
+            if (await this.wasCanceled(session)) return;
+            if (!results[0]?.ok)
+              throw new Error(
+                `Jira app comment returned HTTP ${results[0]?.status ?? 0}. Retry with a fresh system token.`,
+              );
+            posting = `Posted on ${session.issueKey} as the app (system token).`;
+          }
+        } finally {
+          release();
+          if (this.writeBacks.get(key) === current) this.writeBacks.delete(key);
+        }
+      }
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_COMPLETED,
+        [headline, proof, posting].join("\n\n"),
+      );
+    } catch (error) {
+      if (await this.wasCanceled(session)) return;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        `Cannot check or post the measurement refusal: ${error instanceof Error ? error.message : "invalid calibration evidence"}`,
+      );
     }
   }
 
@@ -1269,6 +1575,7 @@ export class AsFoundAgent implements AgentExecutor {
     readError?: string;
     record?: unknown;
     statusName?: string;
+    projectId?: string;
   }> {
     if (!session.issueKey) return { text: chat };
     const token = session.systemToken ?? session.userToken;
@@ -1294,10 +1601,11 @@ export class AsFoundAgent implements AgentExecutor {
         text: chat,
         readError: `HTTP ${issue.status}${issue.error ? `: ${issue.error}` : ""}`,
       };
-    if (issue.asfound !== undefined)
-      return { text: "", record: issue.asfound, statusName: issue.statusName };
     return {
       text: [issue.summary ?? "", issue.description ?? ""].join("\n"),
+      ...(issue.asfound !== undefined ? { record: issue.asfound } : {}),
+      statusName: issue.statusName,
+      projectId: issue.projectId,
       created: issue.created
         ? new Date(issue.created).toISOString()
         : undefined,

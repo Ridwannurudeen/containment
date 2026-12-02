@@ -4,7 +4,7 @@ import type { LabRecord } from "../../src/records.ts";
 import type { LabSnapshot, PanelSnapshot } from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
-import { Panel } from "./Panel.tsx";
+import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
 
 export function App({
@@ -14,7 +14,7 @@ export function App({
   mode: "panel" | "lab";
   client: Client;
 }) {
-  const [data, setData] = useState<LabSnapshot | PanelSnapshot>();
+  const [data, setData] = useState<LabSnapshot | PanelData>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -131,6 +131,47 @@ export function App({
     }
   }
 
+  async function contain(action: ContainmentAction, lotId: string) {
+    if (!data || saving.current) return;
+    const report = (data as PanelData).report;
+    if (!report) return;
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await client.request(action, { lotId, hash: report.hash });
+      setStatus(
+        action === "holdLot"
+          ? "Lot held. A second person must sign before release."
+          : action === "signRelease"
+            ? "Second signature recorded. The lot remains held until its release transition."
+            : "Customer notice drafted for human review and sending.",
+      );
+      await load(true);
+      try {
+        await client.notify();
+      } catch {
+        setLiveWarning(
+          "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        );
+      }
+    } catch (problem: unknown) {
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The containment action failed. Refresh and retry.",
+      );
+    } finally {
+      saving.current = false;
+      setBusy(false);
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate(true);
+      }
+    }
+  }
+
   return (
     <main className="notebook" style={theme} aria-busy={busy}>
       <div className="toolbar">
@@ -174,7 +215,9 @@ export function App({
       {data ? (
         mode === "panel" ? (
           <Panel
-            data={data as PanelSnapshot}
+            data={data as PanelData}
+            busy={busy}
+            onContainment={(action, lotId) => void contain(action, lotId)}
             openIssue={(key) =>
               void client
                 .openIssue(key)

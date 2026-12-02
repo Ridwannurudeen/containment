@@ -639,6 +639,14 @@ export class LabService {
 
   async panel(site: string, issueId: string): Promise<PanelSnapshot> {
     const snapshot = await this.snapshot(site);
+    return this.panelSnapshot(snapshot, issueId);
+  }
+
+  async panelUnderLease(site: string, issueId: string): Promise<PanelSnapshot> {
+    return this.panelSnapshot(await this.readSnapshot(site), issueId);
+  }
+
+  private panelSnapshot(snapshot: LabSnapshot, issueId: string): PanelSnapshot {
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error(
         "Finish saving the pending failed calibration on the Lab page before opening its look-back.",

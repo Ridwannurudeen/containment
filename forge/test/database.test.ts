@@ -164,7 +164,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 8);
+    assert.equal(adapter.migrations.size, 9);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -172,19 +172,19 @@ describe("Forge SQL schema and bound queries", () => {
 
   test("does not mark schema ready when the final migration acknowledgement is interrupted", async () => {
     const { adapter, database } = fixture();
-    adapter.failMigration = "asfound_008_schema";
+    adapter.failMigration = "asfound_009_containment";
     await assert.rejects(
       database.ensureSchema(),
       /Migration acknowledgement interrupted/,
     );
-    assert.equal(adapter.migrations.size, 7);
+    assert.equal(adapter.migrations.size, 8);
     assert.deepEqual(
       adapter.db.prepare("SELECT version FROM asfound_schema").all(),
       [],
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 8);
+    assert.equal(adapter.migrations.size, 9);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -336,6 +336,71 @@ describe("Forge SQL schema and bound queries", () => {
 });
 
 describe("durable observations and results", () => {
+  test("upgrades an existing version-one database before accepting containment writes", async () => {
+    const { adapter, database } = fixture();
+    await database.ensureSchema();
+    adapter.db.exec(
+      "DELETE FROM asfound_schema; INSERT INTO asfound_schema (version) VALUES (1); DROP TABLE asfound_containment",
+    );
+    adapter.migrations.delete("asfound_009_containment");
+    const upgraded = new Database(adapter);
+    await upgraded.putContainment("site-a", {
+      version: 1,
+      lotId: "LOT-01",
+      lotIssueId: "100",
+    });
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(
+      (await upgraded.getContainment("site-a", "100"))?.lotId,
+      "LOT-01",
+    );
+    assert.equal(
+      adapter.db
+        .prepare("SELECT version FROM asfound_schema WHERE version = 2")
+        .all().length,
+      1,
+    );
+  });
+
+  test("containment survives an interrupted acknowledgement, is site isolated, and resets with the sample", async () => {
+    const { adapter, database } = fixture();
+    const value = {
+      version: 1 as const,
+      lotId: "LOT-01",
+      lotIssueId: "100",
+      hold: {
+        calibrationIssueId: "200",
+        hash: "a".repeat(64),
+        revision: "b".repeat(64),
+        generation: "fictional-generation",
+        by: "fictional-holder",
+        ready: false,
+      },
+    };
+    adapter.failAfterQuery = "INSERT INTO asfound_containment";
+    await assert.rejects(
+      database.putContainment("site-a", value),
+      /acknowledgement interrupted/,
+    );
+    await database.putContainment("site-a", value);
+    await database.putContainment("site-b", { ...value, lotId: "LOT-02" });
+    assert.deepEqual(
+      await new Database(adapter).getContainment("site-a", "100"),
+      value,
+    );
+    assert.equal(await database.getContainment("site-a", "999"), undefined);
+    assert.equal(
+      (await database.getContainment("site-b", "100"))?.lotId,
+      "LOT-02",
+    );
+    await database.reset("site-a");
+    assert.equal(await database.getContainment("site-a", "100"), undefined);
+    assert.equal(
+      (await database.getContainment("site-b", "100"))?.lotId,
+      "LOT-02",
+    );
+  });
+
   test("bulk observation writes retry without duplicates after an acknowledgement is lost", async () => {
     const { adapter, database } = fixture();
     adapter.failAfterQuery = "INSERT INTO asfound_measurements";

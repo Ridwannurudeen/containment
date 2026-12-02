@@ -20,6 +20,11 @@ export interface Notebook {
   settings: SiteSettings;
   revision: string;
   calibration?: LabRecord & { kind: "calibration" };
+  statuses?: {
+    kind: "instrument" | "calibration";
+    id: string;
+    status: string;
+  }[];
 }
 
 export type NotebookLoader = (
@@ -28,6 +33,7 @@ export type NotebookLoader = (
   token: string,
   issueKey?: string,
   verifyRevision?: (projectId: string, revision: string) => void,
+  projectId?: string,
 ) => Promise<Notebook | undefined>;
 
 function object(input: unknown): Record<string, unknown> {
@@ -42,7 +48,10 @@ export const readNotebook: NotebookLoader = async (
   token,
   issueKey,
   verifyRevision,
+  projectId,
 ) => {
+  if (projectId !== undefined && !/^\d+$/.test(projectId))
+    throw new Error("Invalid measurement task software space.");
   async function json(
     path: string,
     method = "GET",
@@ -78,7 +87,7 @@ export const readNotebook: NotebookLoader = async (
   } else {
     const result = object(
       await json("/rest/api/3/search/jql", "POST", {
-        jql: 'labels = "asfound-sample-v1"',
+        jql: `${projectId ? `project = ${Number(projectId)} AND ` : ""}labels = "asfound-sample-v1"`,
         fields: ["project", "status", "labels", "issuelinks"],
         properties: ["asfound"],
         maxResults: 100,
@@ -94,7 +103,12 @@ export const readNotebook: NotebookLoader = async (
       const property = entry.properties?.asfound;
       if (!property) return false;
       const record = parseRecord(property);
-      return record.kind === "calibration" && record.data.result === "fail";
+      return (
+        record.kind === "calibration" &&
+        (projectId
+          ? entry.fields.project.id === projectId
+          : record.data.result === "fail")
+      );
     });
     if (
       new Set(candidates.map((entry) => entry.fields.project.id)).size !== 1 ||
@@ -285,6 +299,17 @@ export const readNotebook: NotebookLoader = async (
     lab,
     settings,
     revision: index.revision,
+    statuses: items.flatMap(({ record, issue: current }) =>
+      current && (record.kind === "instrument" || record.kind === "calibration")
+        ? [
+            {
+              kind: record.kind,
+              id: record.data.id,
+              status: current.fields.status.name,
+            },
+          ]
+        : [],
+    ),
     ...(issueKey && selected?.kind === "calibration"
       ? { calibration: selected }
       : {}),

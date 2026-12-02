@@ -303,3 +303,41 @@ test("site settings validate choices and require persisted storage mode", () => 
     assert.throws(() => parseSettings({ ...settings, ...change }));
   }
 });
+
+test("calibration expiry is explicit, chronological and retained without inventing an interval", () => {
+  const validUntil = "2027-01-01T00:00:00.000Z";
+  const parsed = parseRecord({
+    ...record,
+    data: { ...calibration, validUntil },
+  });
+  assert.equal(parsed.kind, "calibration");
+  assert.deepEqual(parsed.data, { ...calibration, validUntil });
+  assert.equal(Object.hasOwn(parseRecord(record).data, "validUntil"), false);
+  for (const invalid of [
+    "tomorrow",
+    "2027-02-30T00:00:00Z",
+    calibration.at,
+    "2020-01-01T00:00:00Z",
+  ])
+    assert.throws(() =>
+      parseRecord({ ...record, data: { ...calibration, validUntil: invalid } }),
+    );
+});
+
+test("release status is optional for existing settings and configurable without empty or oversized names", () => {
+  const settings = {
+    projectId: "10000",
+    issueTypeId: "10001",
+    linkTypeId: "10002",
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+  };
+  assert.deepEqual(
+    parseSettings({ ...settings, releaseStatus: "Approved for release" }),
+    { ...settings, releaseStatus: "Approved for release" },
+  );
+  assert.equal(Object.hasOwn(parseSettings(settings), "releaseStatus"), false);
+  for (const releaseStatus of ["", "   ", "x".repeat(256), 1])
+    assert.throws(() => parseSettings({ ...settings, releaseStatus }));
+});

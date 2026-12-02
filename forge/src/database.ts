@@ -4,6 +4,7 @@ import type {
   LookBackReport,
   Measurement,
 } from "../../shared/engine.ts";
+import type { ContainmentRecord } from "./containment.ts";
 import {
   type LabRecord,
   type SiteSettings,
@@ -115,6 +116,15 @@ const MIGRATIONS: readonly SqlMigration[] = [
       version INTEGER PRIMARY KEY
     )`,
   },
+  {
+    name: "asfound_009_containment",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_containment (
+      site_id VARCHAR(128) NOT NULL,
+      lot_issue_id VARCHAR(128) NOT NULL,
+      state_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, lot_issue_id)
+    )`,
+  },
 ];
 
 const forgeSql: SqlAdapter = {
@@ -156,7 +166,7 @@ export class Database {
     try {
       const { rows } = await this.adapter.execute(
         "SELECT version FROM asfound_schema WHERE version = ?",
-        [1],
+        [2],
       );
       if (!Array.isArray(rows))
         throw new Error("SQL schema probe did not return rows");
@@ -164,24 +174,22 @@ export class Database {
     } catch (error) {
       const debug =
         error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
-      if (
-        !(
-          error instanceof ForgeSQLAPIError &&
-          error.code === errorCodes.SQL_EXECUTION_ERROR &&
-          typeof debug === "object" &&
-          debug !== null &&
-          "code" in debug &&
-          debug.code === "ER_NO_SUCH_TABLE" &&
-          "errno" in debug &&
-          debug.errno === 1146
-        )
-      )
+      if (!(
+        error instanceof ForgeSQLAPIError &&
+        error.code === errorCodes.SQL_EXECUTION_ERROR &&
+        typeof debug === "object" &&
+        debug !== null &&
+        "code" in debug &&
+        debug.code === "ER_NO_SUCH_TABLE" &&
+        "errno" in debug &&
+        debug.errno === 1146
+      ))
         throw error;
     }
     await this.adapter.migrate(MIGRATIONS);
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [1],
+      [2],
     );
   }
 
@@ -204,6 +212,34 @@ export class Database {
     return row === undefined
       ? undefined
       : parseSettings(JSON.parse(row.settings_json));
+  }
+
+  async getContainment(
+    site: string,
+    issueId: string,
+  ): Promise<ContainmentRecord | undefined> {
+    const [row] = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
+      [site, issueId],
+    );
+    if (!row) return undefined;
+    const value = JSON.parse(row.state_json) as ContainmentRecord;
+    if (
+      value.version !== 1 ||
+      value.lotIssueId !== issueId ||
+      typeof value.lotId !== "string"
+    )
+      throw new Error("Stored containment identity or version is invalid.");
+    return value;
+  }
+
+  async putContainment(site: string, state: ContainmentRecord): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+      ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
+      [site, state.lotIssueId, JSON.stringify(state)],
+    );
   }
 
   async saveSettings(site: string, settings: SiteSettings): Promise<void> {
@@ -429,6 +465,7 @@ export class Database {
   async reset(site: string): Promise<void> {
     await this.ensureSchema();
     for (const table of [
+      "asfound_containment",
       "asfound_results",
       "asfound_runs",
       "asfound_measurements",
