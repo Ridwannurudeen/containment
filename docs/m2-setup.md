@@ -26,6 +26,14 @@ a concrete repair; incomplete prerequisites never become a pass. Settings edits
 discard stale displayed results and disable testing until saved. Service errors
 use the existing Retry action. Diagnostic messages are text, never HTML.
 
+Review hardening: while settings are unloaded, diagnostics retain a visible
+Retry that reloads settings, even after a diagnostic failure followed by success.
+The recovery message describes the outstanding settings load. Save, sample
+creation/reset, look-back and gate installation discard diagnostics before their
+first request, including interrupted batches. Start here directs a new failure
+to that calibration's Open button in Lab; the sample reference keeps its existing
+button. The existing layout, styles, content sections and motion are retained.
+
 The service health check is separate from task invocation authentication. An
 external scheduler cannot mint a Forge invocation token. A dedicated environment
 secret signs a short-lived health request; the public unsigned request is denied.

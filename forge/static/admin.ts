@@ -128,9 +128,13 @@ function sampleState(): void {
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
 }
 
-async function load(preserve = false): Promise<void> {
+function clearSelfTest(): void {
   selfTestResults.hidden = true;
   selfTestResults.replaceChildren();
+}
+
+async function load(preserve = false): Promise<void> {
+  clearSelfTest();
   const next = await request<Bootstrap>("bootstrap");
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (!preserve) {
@@ -163,6 +167,7 @@ async function load(preserve = false): Promise<void> {
   }
   state = next;
   sampleState();
+  status.textContent = "";
 }
 
 async function action(
@@ -176,6 +181,9 @@ async function action(
   controls();
   try {
     await work();
+    if (!state)
+      errorText.textContent =
+        "Lab settings have not loaded. Choose Retry to load them.";
     retryAction = undefined;
   } catch (error: unknown) {
     errorText.textContent =
@@ -188,6 +196,10 @@ async function action(
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
+    if (!state) {
+      problem.hidden = false;
+      retryAction = () => action(load, "Loading lab settings…");
+    }
     busy = false;
     controls();
   }
@@ -195,8 +207,7 @@ async function action(
 
 form.addEventListener("input", () => {
   dirty = true;
-  selfTestResults.hidden = true;
-  selfTestResults.replaceChildren();
+  clearSelfTest();
   controls();
 });
 project.addEventListener("change", () => {
@@ -210,6 +221,7 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   if (!form.reportValidity()) return;
   void action(async () => {
+    clearSelfTest();
     const result = await request<{ message: string }>("saveSettings", {
       projectId: project.value,
       issueTypeId: issueType.value,
@@ -225,6 +237,7 @@ form.addEventListener("submit", (event) => {
 });
 
 async function progress(name: "createSample" | "resetSample"): Promise<void> {
+  clearSelfTest();
   let result: Progress;
   do {
     result = await request<Progress>(
@@ -251,6 +264,7 @@ reset.addEventListener("click", () => {
 });
 run.addEventListener("click", () => {
   void action(async () => {
+    clearSelfTest();
     const result = await request<{
       counts: {
         "still conforms": number;
@@ -279,14 +293,14 @@ retry.addEventListener("click", () => {
 });
 installGate.addEventListener("click", () => {
   void action(async () => {
+    clearSelfTest();
     const result = await request<{ message: string }>("installReleaseGate");
     status.textContent = result.message;
   }, "Installing release gate…");
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
-    selfTestResults.hidden = true;
-    selfTestResults.replaceChildren();
+    clearSelfTest();
     const result = await request<SelfTest>("selfTest");
     for (const check of result.checks) {
       const item = document.createElement("li");
@@ -312,7 +326,4 @@ void view.theme.enable().catch(() => {
     ? "dark"
     : "light";
 });
-void action(async () => {
-  await load();
-  status.textContent = "";
-}, "Loading lab settings…");
+void action(load, "Loading lab settings…");

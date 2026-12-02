@@ -42,7 +42,8 @@ async function fixture(
   });
   windows.push(dom);
   const calls: string[] = [];
-  const flags = { fail: false, needsFix: false, unsafe: false };
+  const flags = { fail: false, needsFix: false, unsafe: false, loadError };
+  const mutation: { run?: (name: string) => Promise<unknown> } = {};
   const names = [
     "App permissions",
     "Software space",
@@ -56,10 +57,24 @@ async function fixture(
       async invoke(name: string) {
         calls.push(name);
         if (
-          (name === "bootstrap" && loadError && loadError !== "types") ||
-          (name === "projectDetails" && loadError === "types")
+          (name === "bootstrap" &&
+            flags.loadError &&
+            flags.loadError !== "types") ||
+          (name === "projectDetails" && flags.loadError === "types")
         )
-          return { ok: false, error: `${loadError} could not be read.` };
+          return { ok: false, error: `${flags.loadError} could not be read.` };
+        if (mutation.run) {
+          if (
+            [
+              "saveSettings",
+              "createSample",
+              "resetSample",
+              "runLookBack",
+              "installReleaseGate",
+            ].includes(name)
+          )
+            return mutation.run(name);
+        }
         if (name === "selfTest") {
           if (flags.fail)
             return {
@@ -131,7 +146,17 @@ async function fixture(
       { container: document.body },
     );
   await settled();
-  return { dom, document, button, results, status, calls, flags, settled };
+  return {
+    dom,
+    document,
+    button,
+    results,
+    status,
+    calls,
+    flags,
+    mutation,
+    settled,
+  };
 }
 
 test("Start here explains the non-contributor install/create/fail/watch journey and manual gate", async () => {
@@ -141,7 +166,7 @@ test("Start here explains the non-contributor install/create/fail/watch journey 
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Result to Fail/);
-  assert.match(steps[3].textContent!, /Look-back panel/);
+  assert.match(steps[3].textContent!, /Look-back\s+panel/);
   assert.equal(
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
@@ -223,3 +248,154 @@ for (const error of ["SQL", "Jira", "types"] as const)
     assert.equal(f.results.children.length, 5);
     assert.match(f.status.textContent!, /Setup needs attention/);
   });
+
+for (const error of ["SQL", "Jira", "types"] as const)
+  test(`successful diagnostics preserve Retry for failed ${error} settings loading`, async () => {
+    const f = await fixture(true, error);
+    f.button.click();
+    await f.settled();
+    assert.match(f.status.textContent!, /self-test passed/);
+    assert.equal(f.results.children.length, 5);
+    assert.equal(f.document.getElementById("problem")!.hidden, false);
+    assert.match(
+      f.document.getElementById("error")!.textContent!,
+      /Lab settings have not loaded/,
+    );
+    assert.equal(
+      (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+        .disabled,
+      true,
+    );
+
+    f.flags.loadError = undefined;
+    (f.document.getElementById("retry") as HTMLButtonElement).click();
+    await f.settled();
+    assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+    assert.equal(
+      (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+        .disabled,
+      false,
+    );
+    assert.equal(f.document.getElementById("problem")!.hidden, true);
+    assert.equal(f.status.textContent, "");
+    assert.equal(f.results.hidden, true);
+  });
+
+test("failed then successful diagnostics retain the settings reload recovery", async () => {
+  const f = await fixture(true, "SQL");
+  f.flags.fail = true;
+  f.button.click();
+  await f.settled();
+  assert.match(
+    f.document.getElementById("error")!.textContent!,
+    /administrator permission/,
+  );
+  f.flags.fail = false;
+  f.button.click();
+  await f.settled();
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.doesNotMatch(
+    f.document.getElementById("error")!.textContent!,
+    /administrator permission/,
+  );
+  f.flags.loadError = undefined;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+  assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    false,
+  );
+});
+
+test("Start here sends a newly failed calibration to its own Open link in Lab", async () => {
+  const f = await fixture();
+  const watch = f.document
+    .querySelectorAll("#start-here > ol.steps > li")[3]
+    .textContent!.replace(/\s+/g, " ");
+  assert.match(watch, /In Lab, open the calibration you just failed/);
+  assert.doesNotMatch(watch, /Open the failed calibration\s+below/);
+  assert.match(
+    f.document.getElementById("open-failure")!.textContent!,
+    /DEMO-4/,
+  );
+});
+
+for (const [name, id] of [
+  ["saveSettings", "save"],
+  ["createSample", "create"],
+  ["resetSample", "reset"],
+  ["runLookBack", "run"],
+  ["installReleaseGate", "install-gate"],
+] as const)
+  test(`diagnostics clear before ${name} starts and stay cleared if it fails`, async () => {
+    const f = await fixture();
+    f.button.click();
+    await f.settled();
+    assert.equal(f.results.children.length, 5);
+    const observed: { hidden: boolean; count: number }[] = [];
+    f.mutation.run = async (operation) => {
+      assert.equal(operation, name);
+      observed.push({
+        hidden: f.results.hidden,
+        count: f.results.children.length,
+      });
+      throw new f.dom.window.Error("Connection interrupted.");
+    };
+    if (name === "resetSample") {
+      const confirmation = f.document.getElementById(
+        "confirmation",
+      ) as HTMLInputElement;
+      confirmation.value = "RESET";
+      confirmation.dispatchEvent(
+        new f.dom.window.Event("input", { bubbles: true }),
+      );
+    }
+    (f.document.getElementById(id) as HTMLButtonElement).click();
+    await f.settled();
+    assert.deepEqual(observed, [{ hidden: true, count: 0 }]);
+    assert.equal(f.results.hidden, true);
+    assert.equal(f.results.children.length, 0);
+    assert.match(
+      f.document.getElementById("error")!.textContent!,
+      /Connection interrupted/,
+    );
+  });
+
+test("a reset interrupted after deleting a batch cannot retain passed diagnostics", async () => {
+  const f = await fixture();
+  f.button.click();
+  await f.settled();
+  const observed: { hidden: boolean; count: number }[] = [];
+  f.mutation.run = async (name) => {
+    assert.equal(name, "resetSample");
+    observed.push({
+      hidden: f.results.hidden,
+      count: f.results.children.length,
+    });
+    if (observed.length === 1)
+      return {
+        ok: true,
+        value: { done: false, message: "Deleted one sample work item." },
+      };
+    throw new f.dom.window.Error("Connection interrupted after deletion.");
+  };
+  const confirmation = f.document.getElementById(
+    "confirmation",
+  ) as HTMLInputElement;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(
+    new f.dom.window.Event("input", { bubbles: true }),
+  );
+  (f.document.getElementById("reset") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(observed, [
+    { hidden: true, count: 0 },
+    { hidden: true, count: 0 },
+  ]);
+  assert.equal(f.results.hidden, true);
+  assert.equal(f.results.children.length, 0);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+});
