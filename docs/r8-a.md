@@ -1,0 +1,54 @@
+# R8 lane A: independent Forge notebook and fast saves
+
+Scope: agreed plan section 3, R8 A, with section 7 items 3 and 4. Lane A
+owns Forge backend/tests and `forge/static/{admin.*,index.html}`. The release
+status and copy changes belong to R9 and are not part of this step. No remote,
+shared-engine, Custom UI, dependency, scope or manifest changes are planned.
+
+## Verified design
+
+- `forge/src/notebook.ts` selects the lowest numeric Jira issue id among mapped
+  Calibration records. `forge/src/jira.ts` invalidates and publishes only that
+  anchor. Chunks remain hash-bound; incomplete/invalidated indexes stay unreadable.
+- The remote registration contract is
+  `{projectId, revision: string | null, anchorIssueId: string | null}`. The
+  remote lane will persist the anchor and continue refusing unready indexes and
+  unregistered revisions. This lane sends both nullable fields explicitly.
+- `forge/src/database.ts` adds a migration and bumps the schema marker for a
+  durable registration outbox keyed by site and project. A generation identifies
+  the desired revision/anchor; acknowledgement removes only that generation.
+  Reset preserves pending revocations and changing project retains both projects'
+  pending entries.
+- `forge/src/service.ts` records intent before attempting registration, bounds
+  each attempt with `Promise.race` at 3 seconds, handles remote errors/timeouts as
+  pending and clears timers. No detached continuation writes SQL after timeout.
+  Reconciliation and the next authorized Lab load retry persisted intents under
+  the existing sample lease. Genuine Jira/SQL failures continue to fail closed.
+- `forge/src/index.ts` sends the new contract and returns `agentSync: "pending"`
+  when the remote has not acknowledged the desired state. Existing administrator,
+  user/item permission and trusted-site checks remain in force.
+- `persistEdit` reuses loaded state and limits full snapshot passes to three,
+  retaining conflict checks before publication and invalidating on a detected
+  late conflict. A sample save writes at most notebook chunks plus three
+  sequential Jira PUTs: invalidation, edited record and ready index.
+- `Jira.findComment` retains exact-text matching for containment recovery. A
+  separate app-authored `look-back <hash>` marker lookup lets Forge reuse a remote
+  summary; lane D implements the reciprocal check. Human quotations do not count.
+
+## Verification and handoff
+
+Write failing regressions first for refused, 503 and hanging remote registration;
+durable retries including reset/project changes; anchor ordering in both record
+modes; snapshot/PUT limits; concurrent edits; and marker de-duplication. Preserve
+every existing test, updating assertions only where the agreed contract replaces
+the previous remote-dependent or every-calibration publication behavior.
+
+Before each commit run checkpoint 7 local gates in parallel shards: both complete
+test suites, local simulation, TypeScript, actual NodeBundler/Vite/admin build,
+generated-source hashes, three-policy SQL-backed parity, offline manifest/schema
+and client linters, `node scripts/check-notice.mjs`, formatting and diff checks.
+Record results and changed expectations in `docs/r-report.md`.
+
+Cloud forge lint deferred. No deployment, login, cloud lint, live testing,
+tenant/VPS/Marketplace access or push. Runtime timing/healing and the lane D
+anchor reader remain unverified here and require the separate owner gate.
