@@ -59,3 +59,31 @@ Record results and changed expectations in `docs/r-report.md`.
 Cloud forge lint deferred. No deployment, login, cloud lint, live testing,
 tenant/VPS/Marketplace access or push. Runtime timing/healing and the lane D
 anchor reader remain unverified here and require the separate owner gate.
+
+## R8-A review-fix design
+
+Both findings in `../codex-runs/r/R8-A-review.md` are confirmed. The following
+changes supersede the publication ordering described above:
+
+- Restore a verification callback in `Jira.publishNotebook`, invoked after chunk
+  staging and remote registration but before the ready-index PUT. `persistEdit`
+  compares the authoritative revision there and retains its comparison after
+  the ready PUT. A conflict follows the existing revocation/invalidation path.
+  Regressions record every ready-index write during chunk/registration conflicts,
+  including a refused registration, and assert that none occurred before recovery.
+- Those two checks plus the existing pre-write and post-write reads require four
+  complete snapshot passes inside `persistEdit`, five including the editor load.
+  The agreed three-pass cap cannot retain all four barriers with the adapter's
+  unconditional Jira PUTs. This budget amendment is awaiting the owner's answer;
+  publication code and the budget assertion remain unchanged until then. The
+  chunks-plus-three PUT limit remains in force.
+- The registration-order test captures callback arguments, a cloned anchor index,
+  saved policy and staged chunk keys, then asserts them after `configure` returns.
+  No assertion remains in the best-effort registration callback. A temporary
+  mutation of ignored compiled output must demonstrate that registration after
+  readiness or before chunk staging makes this test fail. Restore the compiled
+  file in `finally`; keep every original test.
+
+Only `forge/src/{jira,service}.ts`, `forge/test/service.test.ts`, this design note
+and `docs/r-report.md` are in scope. Run checkpoint 7's complete local gates in
+parallel shards before the final commit. Cloud forge lint deferred.
