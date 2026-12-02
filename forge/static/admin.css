@@ -172,6 +172,25 @@ section {
   align-items: center;
   margin-bottom: 16px;
 }
+.steps {
+  margin: 0 0 16px;
+  padding-inline-start: 24px;
+}
+.steps li + li {
+  margin-top: 12px;
+}
+.steps p {
+  margin: 4px 0 0;
+}
+#start-here {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  margin-bottom: 32px;
+}
+#self-test-results {
+  margin-top: 16px;
+}
 .subtle,
 .evidence {
   color: var(--ds-text-subtle, var(--subtle));

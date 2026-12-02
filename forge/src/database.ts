@@ -1,4 +1,5 @@
 import { errorCodes, ForgeSQLAPIError, migrationRunner, sql } from "@forge/sql";
+import { randomUUID } from "node:crypto";
 import type {
   InterimCheck,
   LookBackReport,
@@ -460,6 +461,24 @@ export class Database {
       "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
       [site, name, owner],
     );
+  }
+
+  async probeStorage(site: string): Promise<void> {
+    const owner = randomUUID();
+    const name = `self-test:${owner}`;
+    await this.ensureSchema();
+    try {
+      if (!(await this.acquireLease(site, name, owner)))
+        throw new Error("SQL diagnostic write could not be read back.");
+    } finally {
+      await this.releaseLease(site, name, owner);
+    }
+    const remaining = await this.rows<{ owner: string }>(
+      "SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
+      [site, name, owner],
+    );
+    if (remaining.length !== 0)
+      throw new Error("SQL diagnostic cleanup could not be verified.");
   }
 
   async reset(site: string): Promise<void> {

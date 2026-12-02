@@ -1,0 +1,649 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { describe, test } from "node:test";
+import {
+  Database,
+  type MappedRecord,
+  type SqlAdapter,
+  type SqlValue,
+} from "../src/database.ts";
+import {
+  Jira,
+  JiraError,
+  SAMPLE_LABEL,
+  type JiraIssue,
+  type JiraTransport,
+} from "../src/jira.ts";
+import type { SiteSettings } from "../src/records.ts";
+import { sampleRecords, SAMPLE_FAILURE_ID } from "../src/service.ts";
+import { SetupSelfTest } from "../src/setup.ts";
+
+const configured: SiteSettings = {
+  projectId: "100",
+  issueTypeId: "101",
+  linkTypeId: "102",
+  policy: "bounded",
+  writeBack: "system",
+  recordsMode: "jira",
+};
+
+function fixture(mode: SiteSettings["recordsMode"] = "jira") {
+  const records: MappedRecord[] = sampleRecords().map((record, index) => ({
+    record,
+    ready: true,
+    ...(mode === "jira" ||
+    record.kind === "lot" ||
+    (record.kind === "calibration" && record.data.result === "fail")
+      ? { issueId: String(200 + index), issueKey: `DEMO-${index + 1}` }
+      : {}),
+  }));
+  const issues = new Map<string, JiraIssue>();
+  for (const entry of records) {
+    if (!entry.issueId) continue;
+    const record = entry.record;
+    const targets =
+      record.kind === "calibration"
+        ? [
+            record.data.instrumentId,
+            ...(record.data.standardId ? [record.data.standardId] : []),
+          ]
+        : record.kind === "lot"
+          ? record.data.instrumentIds
+          : [];
+    issues.set(entry.issueId, {
+      id: entry.issueId,
+      key: entry.issueKey!,
+      fields: {
+        project: { id: "100" },
+        labels: [SAMPLE_LABEL],
+        status: { name: "Open" },
+        issuelinks:
+          mode === "jira"
+            ? targets.map((target) => ({
+                type: { id: "102" },
+                outwardIssue: {
+                  id: records.find(
+                    (item) =>
+                      item.record.kind === "instrument" &&
+                      item.record.data.id === target,
+                  )!.issueId!,
+                },
+              }))
+            : [],
+      },
+      properties: { asfound: record },
+    });
+  }
+  let settings: SiteSettings | undefined = { ...configured, recordsMode: mode };
+  const calls: { action: string; site?: string; target?: string }[] = [];
+  const failure = records.find(
+    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+  )!;
+  const project = {
+    id: "100",
+    key: "DEMO",
+    name: "Invented sample",
+    projectTypeKey: "software",
+    issueTypes: [{ id: "101", name: "Task", subtask: false }],
+  };
+  const failures = new Map<string, Error>();
+  let resetting = false;
+  let busy = false;
+  let renew = true;
+  let acquisitions = 0;
+  let linkTypes = [{ id: "102", name: "Relates" }];
+  function fail(action: string) {
+    const error = failures.get(action);
+    if (error) throw error;
+  }
+  const app = new SetupSelfTest(
+    {
+      async probeStorage(site) {
+        calls.push({ action: "sql", site });
+        fail("sql");
+      },
+      async acquireLease(site, name) {
+        assert.equal(name, "sample");
+        calls.push({ action: "lock", site });
+        fail("lock");
+        acquisitions++;
+        return acquisitions === 1 ? !busy : renew;
+      },
+      async releaseLease(site, name) {
+        assert.equal(name, "sample");
+        calls.push({ action: "unlock", site });
+        fail("unlock");
+      },
+      async getSettings(site) {
+        calls.push({ action: "settings", site });
+        fail("settings");
+        return settings;
+      },
+      async isResetting() {
+        fail("resetting");
+        return resetting;
+      },
+      async listRecords(site) {
+        calls.push({ action: "records", site });
+        fail("records");
+        return records;
+      },
+    },
+    {
+      async requirePermission(projectId, permission) {
+        assert.equal(projectId, "100");
+        calls.push({ action: permission });
+        fail(permission);
+      },
+      async project(id) {
+        assert.equal(id, "100");
+        fail("project");
+        return project;
+      },
+      async linkTypes() {
+        fail("linkTypes");
+        return linkTypes;
+      },
+      async issue(id) {
+        calls.push({ action: "issue", target: id });
+        fail("issue");
+        const issue = issues.get(id);
+        if (!issue) throw new JiraError(404, "Missing");
+        return issue;
+      },
+      async probeProperty(id, nonce) {
+        assert.match(nonce, /^[a-f0-9-]{36}$/);
+        calls.push({ action: "property", target: id });
+        fail("property");
+      },
+    },
+  );
+  return {
+    records,
+    issues,
+    calls,
+    failure,
+    project,
+    failures,
+    run: () => app.run("site-a"),
+    noSettings() {
+      settings = undefined;
+    },
+    resetting() {
+      resetting = true;
+    },
+    busy() {
+      busy = true;
+    },
+    expire() {
+      renew = false;
+    },
+    noLinkType() {
+      linkTypes = [];
+    },
+  };
+}
+
+const find = (
+  result: Awaited<ReturnType<SetupSelfTest["run"]>>,
+  name: string,
+) => {
+  assert.equal(result.checks.length, 5);
+  assert.equal(
+    result.ok,
+    result.checks.every((check) => check.ok),
+  );
+  const check = result.checks.find((entry) => entry.name === name);
+  assert.ok(check);
+  return check;
+};
+
+describe("admin setup diagnostics", () => {
+  test("checks app capabilities, real graph links, safe property target and isolated SQL", async () => {
+    const app = fixture();
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    assert.match(
+      find(result, "App permissions").message,
+      /do not inspect OAuth grants/,
+    );
+    assert.deepEqual(
+      app.calls.filter((call) => call.action === "property"),
+      [{ action: "property", target: app.failure.issueId }],
+    );
+    assert(
+      app.calls
+        .filter((call) => call.site)
+        .every((call) => call.site === "site-a"),
+    );
+    assert.equal(app.calls.at(-1)?.action, "unlock");
+  });
+  test("unconfigured installations get all five checks and settings remediation", async () => {
+    const app = fixture();
+    app.noSettings();
+    const result = await app.run();
+    assert.equal(find(result, "SQL storage").ok, true);
+    for (const check of result.checks.filter(
+      (entry) => entry.name !== "SQL storage",
+    )) {
+      assert.equal(check.ok, false);
+      assert.match(check.message, /Save the software space settings/);
+    }
+    assert(!app.calls.some((call) => call.action === "property"));
+  });
+  for (const [action, message] of [
+    ["sql", /SQL write, read or cleanup failed/],
+    ["settings", /could not read the lab settings/],
+    ["lock", /could not acquire the setup lock/],
+    ["unlock", /lock could not be removed/],
+  ] as const) {
+    test(`SQL ${action} failure has its own diagnostic`, async () => {
+      const app = fixture();
+      app.failures.set(action, new Error("private SQL text"));
+      const result = await app.run();
+      assert.equal(find(result, "SQL storage").ok, false);
+      assert.match(find(result, "SQL storage").message, message);
+      assert.doesNotMatch(JSON.stringify(result), /private SQL text/);
+    });
+  }
+  test("busy sample lease stops all Jira checks and never releases another owner's lock", async () => {
+    const app = fixture();
+    app.busy();
+    const result = await app.run();
+    assert.match(
+      find(result, "Property write").message,
+      /Another lab operation/,
+    );
+    assert.deepEqual(
+      app.calls.map((call) => call.action),
+      ["sql", "lock"],
+    );
+  });
+  test("resetting sample stops diagnostic mutation", async () => {
+    const app = fixture();
+    app.resetting();
+    assert.match(
+      find(await app.run(), "Property write").message,
+      /Finish Reset sample lab/,
+    );
+    assert(!app.calls.some((call) => call.action === "property"));
+    assert.equal(app.calls.at(-1)?.action, "unlock");
+  });
+  for (const [permission, label] of [
+    ["BROWSE_PROJECTS", "Browse spaces"],
+    ["CREATE_ISSUES", "Create work items"],
+    ["EDIT_ISSUES", "Edit work items"],
+    ["LINK_ISSUES", "Link work items"],
+    ["ADD_COMMENTS", "Add comments"],
+    ["TRANSITION_ISSUES", "Transition work items"],
+  ]) {
+    test(`missing ${permission} names the permission to fix`, async () => {
+      const app = fixture();
+      app.failures.set(permission, new Error("Permission required"));
+      const check = find(await app.run(), "App permissions");
+      assert.equal(check.ok, false);
+      assert(check.message.includes(`Grant the app role ${label}`));
+    });
+  }
+  for (const action of ["BROWSE_PROJECTS", "project", "linkTypes", "property"])
+    for (const status of [401, 403]) {
+      test(`${action} ${status} asks for installation upgrade and re-consent`, async () => {
+        const app = fixture();
+        app.failures.set(action, new JiraError(status, "do not display"));
+        const result = await app.run();
+        const name =
+          action === "BROWSE_PROJECTS"
+            ? "App permissions"
+            : action === "project"
+              ? "Software space"
+              : action === "linkTypes"
+                ? "Issue links"
+                : "Property write";
+        const check = find(result, name);
+        assert.equal(check.ok, false);
+        assert.match(check.message, new RegExp(`Jira returned ${status}`));
+        assert.match(check.message, /upgrade.*re-consent/);
+        assert.doesNotMatch(JSON.stringify(result), /do not display/);
+      });
+    }
+  for (const change of ["service", "identity", "type", "subtask"]) {
+    test(`invalid configured space ${change} gives a repair action`, async () => {
+      const app = fixture();
+      if (change === "service") app.project.projectTypeKey = "service_desk";
+      if (change === "identity") app.project.id = "999";
+      if (change === "type") app.project.issueTypes = [];
+      if (change === "subtask") app.project.issueTypes[0].subtask = true;
+      const check = find(await app.run(), "Software space");
+      assert.equal(check.ok, false);
+      assert.match(check.message, /Choose/);
+      assert(!app.calls.some((call) => call.action === "property"));
+    });
+  }
+  test("deleted configured link type names link-type repair", async () => {
+    const app = fixture();
+    app.noLinkType();
+    assert.match(
+      find(await app.run(), "Issue links").message,
+      /existing work-item link type/,
+    );
+  });
+  for (const change of ["missing", "pending", "unexpected"]) {
+    test(`${change} sample mapping blocks graph and property writes`, async () => {
+      const app = fixture();
+      if (change === "missing") app.records.shift();
+      if (change === "pending") app.records[0].ready = false;
+      if (change === "unexpected") app.records[0].record.data.id = "unexpected";
+      const result = await app.run();
+      assert.equal(find(result, "Issue links").ok, false);
+      assert.match(
+        find(result, "Property write").message,
+        /Finish Create sample lab/,
+      );
+      assert(!app.calls.some((call) => call.action === "property"));
+    });
+  }
+  for (const change of [
+    "project",
+    "label",
+    "record",
+    "identity",
+    "id",
+    "mapping",
+  ]) {
+    test(`changed sample failure ${change} cannot be a diagnostic write target`, async () => {
+      const app = fixture();
+      const issue = app.issues.get(app.failure.issueId!)!;
+      if (change === "project") issue.fields.project.id = "999";
+      if (change === "label") issue.fields.labels = [];
+      if (change === "record") issue.properties!.asfound = { version: 99 };
+      if (change === "identity")
+        issue.properties!.asfound = app.records[0].record;
+      if (change === "id") issue.id = "999";
+      if (change === "mapping") delete app.failure.issueId;
+      const result = await app.run();
+      assert.equal(find(result, "Property write").ok, false);
+      assert(!app.calls.some((call) => call.action === "property"));
+    });
+  }
+  for (const change of ["missing", "direction", "type"]) {
+    test(`actual Jira graph with ${change} link fails`, async () => {
+      const app = fixture();
+      const issue = [...app.issues.values()].find(
+        (item) => item.fields.issuelinks.length,
+      )!;
+      if (change === "missing") issue.fields.issuelinks = [];
+      if (change === "direction")
+        issue.fields.issuelinks[0] = {
+          type: { id: "102" },
+          inwardIssue: issue.fields.issuelinks[0].outwardIssue,
+        };
+      if (change === "type") issue.fields.issuelinks[0].type.id = "999";
+      const check = find(await app.run(), "Issue links");
+      assert.equal(check.ok, false);
+      assert.match(check.message, /Repair the configured outward link/);
+    });
+  }
+  test("fallback checks stored graph references without requiring unmirrored instruments", async () => {
+    const app = fixture("forge-storage");
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    assert.match(
+      find(result, "Issue links").message,
+      /stored in SQL rather than mirrored/,
+    );
+    assert.equal(
+      app.calls.filter((call) => call.action === "property").length,
+      1,
+    );
+  });
+  test("fallback rejects a broken stored instrument reference", async () => {
+    const app = fixture("forge-storage");
+    const lot = app.records.find((entry) => entry.record.kind === "lot")!;
+    assert.equal(lot.record.kind, "lot");
+    lot.record.data.instrumentIds = ["missing-instrument"];
+    assert.equal(find(await app.run(), "Issue links").ok, false);
+  });
+  test("fallback requires each mirrored lot item", async () => {
+    const app = fixture("forge-storage");
+    delete app.records.find((entry) => entry.record.kind === "lot")!.issueId;
+    const result = await app.run();
+    assert.equal(find(result, "Issue links").ok, false);
+    assert.match(find(result, "Issue links").message, /no Jira work item/);
+  });
+  test("property target is fetched again after renewing the sample lease", async () => {
+    const app = fixture();
+    await app.run();
+    assert.equal(
+      app.calls.filter(
+        (call) =>
+          call.action === "issue" && call.target === app.failure.issueId,
+      ).length,
+      2,
+    );
+    assert.deepEqual(
+      app.calls.slice(-4).map((call) => call.action),
+      ["lock", "issue", "property", "unlock"],
+    );
+  });
+  test("expired sample lease prevents a property write", async () => {
+    const app = fixture();
+    app.expire();
+    assert.match(
+      find(await app.run(), "Property write").message,
+      /lock expired/,
+    );
+    assert(!app.calls.some((call) => call.action === "property"));
+  });
+  for (const action of [
+    "project",
+    "linkTypes",
+    "records",
+    "issue",
+    "property",
+  ]) {
+    test(`${action} transport failure gives actionable output without raw data`, async () => {
+      const app = fixture();
+      app.failures.set(action, new Error("sensitive response text"));
+      const result = await app.run();
+      assert.equal(result.ok, false);
+      assert.doesNotMatch(JSON.stringify(result), /sensitive response text/);
+      assert.equal(app.calls.at(-1)?.action, "unlock");
+      assert(
+        result.checks.some(
+          (check) =>
+            !check.ok && /Restore|repair|Restore|Grant/.test(check.message),
+        ),
+      );
+    });
+  }
+});
+
+describe("Jira diagnostic property round trip", () => {
+  function transportFixture() {
+    let value: unknown;
+    let index = 0;
+    const calls: { path: string; method: string; body?: unknown }[] = [];
+    const failure = new Map<number, "http" | "mismatch">();
+    const request: JiraTransport = async (path, options) => {
+      const current = index++;
+      const body: unknown = options.body ? JSON.parse(options.body) : undefined;
+      calls.push({ path, method: options.method, ...(body ? { body } : {}) });
+      if (options.method === "PUT") value = body;
+      if (failure.get(current) === "http") throw new JiraError(403, "Denied");
+      return {
+        status: 200,
+        ok: true,
+        text: async () =>
+          options.method === "GET"
+            ? JSON.stringify({
+                properties: {
+                  "asfound-self-test":
+                    failure.get(current) === "mismatch"
+                      ? { invalid: true }
+                      : value,
+                },
+              })
+            : "",
+      };
+    };
+    return {
+      calls,
+      failure,
+      probe: () => new Jira(request).probeProperty("200", "random-challenge"),
+      value: () => value,
+    };
+  }
+  test("uses one diagnostic key, checks challenge and clears to data-free receipt", async () => {
+    const app = transportFixture();
+    await app.probe();
+    assert.deepEqual(
+      app.calls.map((call) => call.method),
+      ["PUT", "GET", "PUT", "GET"],
+    );
+    assert(app.calls.every((call) => call.path.includes("asfound-self-test")));
+    assert(
+      app.calls
+        .filter((call) => call.method === "GET")
+        .every((call) => call.path.includes("?fields=project&properties=")),
+    );
+    assert.deepEqual(app.value(), { version: 1, probe: null });
+  });
+  for (const [phase, fail] of [
+    [0, "http"],
+    [1, "http"],
+    [1, "mismatch"],
+    [2, "http"],
+    [3, "http"],
+    [3, "mismatch"],
+  ] as const) {
+    test(`phase ${phase} ${fail} never returns success and attempts cleanup after write/read failure`, async () => {
+      const app = transportFixture();
+      app.failure.set(phase, fail);
+      await assert.rejects(app.probe());
+      assert(
+        app.calls.some(
+          (call) =>
+            call.method === "PUT" &&
+            JSON.stringify(call.body) ===
+              JSON.stringify({ version: 1, probe: null }),
+        ),
+      );
+      assert(
+        app.calls.every((call) => call.path.includes("asfound-self-test")),
+      );
+    });
+  }
+});
+
+describe("Forge SQL diagnostic round trip", () => {
+  function sqlFixture() {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.function("UNIX_TIMESTAMP", () => 1_800_000_000);
+    const failure: { statement?: string; after?: boolean; leaveRow?: boolean } =
+      {};
+    const calls: { statement: string; parameters: SqlValue[] }[] = [];
+    const adapter: SqlAdapter = {
+      async migrate(migrations) {
+        for (const migration of migrations)
+          sqlite.exec(
+            migration.statement.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE ("),
+          );
+      },
+      async execute(statement, parameters) {
+        calls.push({ statement, parameters });
+        if (
+          statement.includes("FROM asfound_schema") &&
+          !sqlite
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE name = 'asfound_schema'",
+            )
+            .get()
+        )
+          return { rows: [] };
+        const shouldFail =
+          failure.statement && statement.includes(failure.statement);
+        if (shouldFail && !failure.after) {
+          delete failure.statement;
+          throw new Error("SQL denied");
+        }
+        if (failure.leaveRow && statement.startsWith("DELETE"))
+          return { rows: [] };
+        const translated = statement.replace(
+          "INSERT IGNORE INTO",
+          "INSERT OR IGNORE INTO",
+        );
+        const rows = sqlite.prepare(translated).all(...parameters);
+        if (shouldFail) {
+          delete failure.statement;
+          throw new Error("SQL acknowledgement lost");
+        }
+        return { rows };
+      },
+    };
+    return { sqlite, calls, failure, db: new Database(adapter) };
+  }
+  test("writes and reads an isolated expiring row then verifies deletion without touching other data", async () => {
+    const app = sqlFixture();
+    try {
+      await app.db.acquireLease("other-site", "sample", "other-owner");
+      await app.db.probeStorage("site-a");
+      const rows = app.sqlite.prepare("SELECT * FROM asfound_leases").all();
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].site_id, "other-site");
+      const diagnostic = app.calls.filter((call) =>
+        call.parameters.some(
+          (value) =>
+            typeof value === "string" && value.startsWith("self-test:"),
+        ),
+      );
+      assert.equal(diagnostic.length, 5);
+      assert(diagnostic.every((call) => call.parameters.includes("site-a")));
+    } finally {
+      app.sqlite.close();
+    }
+  });
+  for (const statement of [
+    "INSERT IGNORE INTO asfound_leases",
+    "UPDATE asfound_leases",
+    "SELECT owner FROM asfound_leases",
+  ])
+    for (const after of [false, true]) {
+      test(`${statement.split(" ")[0]} ${after ? "acknowledgement" : "request"} failure cleans diagnostic row`, async () => {
+        const app = sqlFixture();
+        try {
+          await app.db.ensureSchema();
+          app.failure.statement = statement;
+          app.failure.after = after;
+          await assert.rejects(app.db.probeStorage("site-a"));
+          assert.deepEqual(
+            app.sqlite.prepare("SELECT * FROM asfound_leases").all(),
+            [],
+          );
+        } finally {
+          app.sqlite.close();
+        }
+      });
+    }
+  test("unacknowledged cleanup fails the probe", async () => {
+    const app = sqlFixture();
+    try {
+      await app.db.ensureSchema();
+      app.failure.statement = "DELETE FROM asfound_leases";
+      await assert.rejects(app.db.probeStorage("site-a"));
+    } finally {
+      app.sqlite.close();
+    }
+  });
+  test("cleanup verification catches a retained diagnostic row", async () => {
+    const app = sqlFixture();
+    try {
+      app.failure.leaveRow = true;
+      await assert.rejects(
+        app.db.probeStorage("site-a"),
+        /cleanup could not be verified/,
+      );
+    } finally {
+      app.sqlite.close();
+    }
+  });
+});

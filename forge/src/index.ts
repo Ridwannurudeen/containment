@@ -11,6 +11,7 @@ import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
+import { SetupSelfTest, type SetupResult } from "./setup.ts";
 import { parseMeasurement, parseRecord, type SiteSettings } from "./records.ts";
 import {
   eventIssueId,
@@ -75,6 +76,7 @@ interface AdminDependencies {
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
   installGate(site: string): Promise<{ message: string }>;
+  selfTest(site: string): Promise<SetupResult>;
 }
 
 function payloadObject(value: unknown): Context {
@@ -177,6 +179,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   });
   define("createSample", (site) => dependencies.service.createSample(site));
   define("installReleaseGate", (site) => dependencies.installGate(site));
+  define("selfTest", (site) => dependencies.selfTest(site));
   define("resetSample", async (site, input) => {
     if (payloadObject(input).confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
@@ -557,6 +560,7 @@ const service = new LabService(db, jira, async (...[, projectId, revision]) => {
   if (!response.ok) throw new Error(message);
 });
 const containment = new ContainmentService(db, jira, service);
+const setup = new SetupSelfTest(db, jira);
 const workflows = new WorkflowSetup((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
@@ -569,6 +573,7 @@ export const handler = createAdminResolver({
   appContext: getAppContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
+  selfTest: (site) => setup.run(site),
   async installGate(site) {
     const owner = randomUUID();
     if (!(await db.acquireLease(site, "sample", owner, 300)))

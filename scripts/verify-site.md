@@ -1,4 +1,4 @@
-# Checkpoints 3–6: site verification
+# Checkpoints 3–7: site verification
 
 Run only after the owner has separately approved deployment and installation upgrade. Run `npm run build` in `forge/` first: manifest handlers use its generated JavaScript. These checks require a real Jira site; local mocks do not prove them. Use a disposable **software** space, an existing non-subtask work-item type with no additional required create fields, and an existing link type. The app creates no statuses or issue types. Checkpoint 6 can add its validator to an existing exclusive workflow only through the explicit administrator action below. The SQL module and the three new granular workflow/project scopes require installation upgrade/admin re-consent.
 
@@ -41,9 +41,44 @@ Review-fix checks: changing BAL-01 or REF-100G from mg to g in Lab must be rejec
 ## Checkpoint 6 containment, workflow and refusal
 
 1. Upgrade/consent to `read:workflow:jira`, `write:workflow:jira` and `read:project:jira`. In Configure, save the existing release destination (default **Released**), then **Install release gate** as a Jira administrator. Verify every transition to that status contains this installation's **As-Found release gate**, with existing screens/rules retained. Re-run to verify no duplicates. Repeat after changing the destination. The app never creates a missing status or claims success for a pending/unverified update. A shared workflow must be refused without mutation; copy/associate a workflow exclusive to this space before retrying. Workflow capabilities, function execution, actual version-conflict handling and granular grants are live checks.
-2. Manual fallback, when required: open the software space's workflow editor and select each transition to the release status; add **As-Found release gate** under validators, then publish/save the workflow. Review shared-workflow impact explicitly before any manual change. Checkpoint 7 will surface this in Start here; that page is not built in this checkpoint.
+2. Manual fallback, when required: open the software space's workflow editor and select each transition to the release status; add **As-Found release gate** under validators, then publish/save the workflow. Review shared-workflow impact explicitly before any manual change. Start here now includes this two-step guidance in Manual workflow setup.
 3. Open the sample failed Calibration. As person A, Hold lot **2292**. Verify SQL containment, `asfound-containment`, `asfound-held`, the evidence link/hash and an app audit mentioning A. Preserve unrelated labels. Use an existing Held/Hold transition if offered; otherwise the property/label still constitute the hold. Release must block with no signer, including after erasing or forging Jira mirror approval. Person A cannot sign their hold. As person B, sign from that Calibration panel; the audit mentions B, the lot remains held, and the guarded Release now passes. Changed measurement/policy/evidence must revoke approval until a new hold/signature. Repair hold on unchanged evidence preserves its original holder/signature. An interrupted signer can retry their own pending signature.
 4. Draft notice for a lot; verify one ordinary work item linked to it, marked draft, with the exact engine values, rules, assumptions, evidence link and hash. Switching exploratory onset does not change the saved policy used by actions. Nothing is sent to a customer. Lost create/link responses must recover one draft; altered text on an unfinished recovered draft must reject on **every** retry. Once ready, later human edits are retained. Exercise Browse/issue security, Edit, Add comments, Create, Link and Transition denials with a non-admin. Reset remains admin-only, clears containment with the sample, and **retains historical notice drafts** for human disposition.
 5. In Lab record a full-ISO **Calibration valid until**, save, and assign an ordinary task such as **Measure BAL-01** in the configured space. An expired certificate or Lapsed/Expired instrument/certificate status must complete with a refusal reason, without taking a reading. Failed/Suspect ancestry must also refuse. Test a new valid calibration clearing the instrument's failure, and a descendant still suspect until recalibrated; do not erase inherited history by recalibrating only the parent. Missing expiry never invents an interval. A healthy request states that no reading was taken; the bridge is checkpoint 8. Failed-Calibration look-back and daily-check routing must remain intact. Respect read-only instructions and site write-back none; when allowed the refusal is app-authored, deduplicated and contains the checking time/link/expiry evidence. Confirm no task text, account id or lab data enters VPS SQLite/logs.
 
 The workflow-update/version check and final Jira property/status reads are not atomic against external administrative edits. Recheck installed rules after concurrent workflow changes. No cloud lint or live execution has been performed here; **forge lint deferred**.
+
+## Checkpoint 7 setup, health and paperwork
+
+1. Use a non-contributor Jira administrator on a fresh disposable software space.
+   Follow **Start here** using only the supplied installation link: install and
+   consent, open Configure, save the existing types, then Create sample lab.
+   No Forge login or contributor membership is needed for this user flow.
+   Check **Self-test** reports all five named checks and actual repair steps.
+   Deny app permissions, use invalid configuration, remove a sample link, and
+   deny property or SQL access in turn. None may produce a pass. Restore each
+   prerequisite and rerun. A non-admin must be refused before diagnostics write.
+   The test writes only its isolated diagnostic property/SQL marker; review its
+   documented cleanup and confirm authoritative lab evidence is unchanged.
+2. Follow the saved failure instruction in Lab and open the resulting Look-back
+   panel. Check the existing sample-failure explanation, refresh fallback and
+   manual release-gate steps. Verify actual host light/dark themes, keyboard
+   access, and phone reflow. Local mocked screenshots do not prove installation,
+   scope grants, tenant writes or trigger latency.
+3. After the separately approved remote update, configure the dedicated health
+   secret securely for both service and external scheduler; never print it.
+   Follow [probe.md](probe.md). A signed `/healthz` must return 204 after SQLite
+   integrity and engine known-answer checks; unsigned health and task requests
+   must return 401. Check an invalid/replayed signature and a health failure.
+   The probe must exit non-zero on either failed expectation. Its code does not
+   schedule itself or configure alerts: the orchestrator supplies the external
+   schedule and failing-exit alert and proves alert delivery.
+4. Verify the deployed service uses `Restart=always` and survives a clean stop
+   and a failure without losing task state. Keep maintenance scoped to this app.
+   Check actual proxy/system-journal retention and TLS/certificate renewal under
+   separate approval; this run has neither accessed nor changed infrastructure.
+5. Finalize [the privacy draft](../docs/privacy-policy-draft.md) with the operator
+   identity, contact, actual storage/backup countries and infrastructure retention,
+   then arrange its public location/link before distribution. Review `NOTICE`
+   alongside `node scripts/check-notice.mjs`; ship the notices with runtime
+   artifacts. No published policy, deployment, schedule or live check is claimed.

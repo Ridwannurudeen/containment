@@ -304,8 +304,8 @@ describe("JSON-RPC endpoint authentication (T3)", () => {
     );
   });
 
-  test("leaves the health check and agent card public", async () => {
-    assert.equal((await fetch(`${harness.url}/healthz`)).status, 204);
+  test("requires a signed health check and leaves the agent card public", async () => {
+    assert.equal((await fetch(`${harness.url}/healthz`)).status, 401);
     const card = await (
       await fetch(`${harness.url}/.well-known/agent-card.json`)
     ).json();

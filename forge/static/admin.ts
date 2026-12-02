@@ -13,6 +13,10 @@ interface Progress {
   done: boolean;
   message: string;
 }
+interface SelfTest {
+  ok: boolean;
+  checks: { name: string; ok: boolean; message: string }[];
+}
 type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 
 function element<T extends HTMLElement>(id: string): T {
@@ -39,6 +43,8 @@ const problem = element("problem");
 const errorText = element("error");
 const retry = element<HTMLButtonElement>("retry");
 const openFailure = element<HTMLButtonElement>("open-failure");
+const selfTest = element<HTMLButtonElement>("self-test");
+const selfTestResults = element<HTMLOListElement>("self-test-results");
 let state: Bootstrap | undefined;
 let busy = false;
 let dirty = false;
@@ -66,6 +72,7 @@ function controls(): void {
   openFailure.disabled = busy;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
+  selfTest.disabled = busy || dirty;
   root.setAttribute("aria-busy", String(busy));
 }
 
@@ -122,6 +129,8 @@ function sampleState(): void {
 }
 
 async function load(preserve = false): Promise<void> {
+  selfTestResults.hidden = true;
+  selfTestResults.replaceChildren();
   const next = await request<Bootstrap>("bootstrap");
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (!preserve) {
@@ -186,6 +195,8 @@ async function action(
 
 form.addEventListener("input", () => {
   dirty = true;
+  selfTestResults.hidden = true;
+  selfTestResults.replaceChildren();
   controls();
 });
 project.addEventListener("change", () => {
@@ -271,6 +282,27 @@ installGate.addEventListener("click", () => {
     const result = await request<{ message: string }>("installReleaseGate");
     status.textContent = result.message;
   }, "Installing release gate…");
+});
+selfTest.addEventListener("click", () => {
+  void action(async () => {
+    selfTestResults.hidden = true;
+    selfTestResults.replaceChildren();
+    const result = await request<SelfTest>("selfTest");
+    for (const check of result.checks) {
+      const item = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = `${check.name}: ${check.ok ? "passed" : "needs attention"}`;
+      const message = document.createElement("p");
+      message.textContent = check.message;
+      item.append(name, message);
+      selfTestResults.append(item);
+    }
+    selfTestResults.hidden = false;
+    selfTestResults.focus();
+    status.textContent = result.ok
+      ? "Setup self-test passed."
+      : "Setup needs attention. Follow the fixes below, then run Self-test again.";
+  }, "Checking lab setup…");
 });
 
 void view.theme.enable().catch(() => {

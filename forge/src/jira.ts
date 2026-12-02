@@ -248,6 +248,44 @@ export class Jira {
     );
   }
 
+  async probeProperty(issueId: string, nonce: string): Promise<void> {
+    const value = { version: 1, probe: nonce };
+    const receipt = { version: 1, probe: null };
+    try {
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/properties/asfound-self-test`,
+        "PUT",
+        value,
+      );
+      const property = await this.json<{
+        properties?: { "asfound-self-test"?: unknown };
+      }>(
+        `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=asfound-self-test`,
+      );
+      if (!isDeepStrictEqual(property.properties?.["asfound-self-test"], value))
+        throw new Error(
+          "The diagnostic property read did not match its write.",
+        );
+    } finally {
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/properties/asfound-self-test`,
+        "PUT",
+        receipt,
+      );
+      const cleared = await this.json<{
+        properties?: { "asfound-self-test"?: unknown };
+      }>(
+        `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=asfound-self-test`,
+      );
+      if (
+        !isDeepStrictEqual(cleared.properties?.["asfound-self-test"], receipt)
+      )
+        throw new Error(
+          "The diagnostic property cleanup could not be verified.",
+        );
+    }
+  }
+
   async setContainment(issueId: string, value: unknown): Promise<void> {
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/properties/asfound-containment`,

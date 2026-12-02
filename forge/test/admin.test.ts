@@ -104,6 +104,13 @@ function fixture() {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
     },
+    async selfTest(site) {
+      calls.push({ name: "self-test", site });
+      return {
+        ok: true,
+        checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+      };
+    },
   });
   return {
     calls,
@@ -136,6 +143,7 @@ describe("admin invocation boundary", () => {
       "resetSample",
       "runLookBack",
       "installReleaseGate",
+      "selfTest",
     ]) {
       app.revoke();
       const response = await app.invoke(name, {
@@ -150,7 +158,27 @@ describe("admin invocation boundary", () => {
       });
       assert.equal(app.calls.length, 0);
     }
-    assert.equal(app.checks(), 7);
+    assert.equal(app.checks(), 8);
+  });
+  test("self-test ignores payload site and issue and uses the fresh trusted installation", async () => {
+    const app = fixture();
+    assert.deepEqual(
+      await app.invoke("selfTest", { site: "attacker-site", issueId: "999" }),
+      {
+        ok: true,
+        value: {
+          ok: true,
+          checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+        },
+      },
+    );
+    assert.deepEqual(app.calls, [{ name: "self-test", site: "site-a" }]);
+    app.revoke();
+    assert.deepEqual(await app.invoke("selfTest"), {
+      ok: false,
+      error: "Jira administrator permission is required.",
+    });
+    assert.equal(app.calls.length, 1);
   });
   test("does not cache permission from a successful page load", async () => {
     const app = fixture();

@@ -158,6 +158,14 @@ export class LabStore {
     this.db.exec(SCHEMA);
   }
 
+  checkHealth(): void {
+    const rows = this.stateDb.prepare("PRAGMA quick_check(1)").all();
+    if (rows.length !== 1 || rows[0].quick_check !== "ok")
+      throw new Error("state database integrity check failed");
+    for (const table of ["tasks", "continuations", "lookback_hashes"])
+      this.stateDb.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get();
+  }
+
   setLab(cloudId: string, lab: Lab): void {
     this.clearLab(cloudId);
     this.seed(cloudId, lab);

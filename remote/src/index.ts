@@ -3,13 +3,16 @@ import { FORGE_JWKS_URL, loadConfig } from "./config.js";
 import { jsonLinesLogger, logRuntimeDiagnostics } from "./log.js";
 import { createApp } from "./server.js";
 import { LabStore } from "./store.js";
+import { healthSecretFrom } from "./health.js";
 
 const config = loadConfig(process.env);
+const healthSecret = healthSecretFrom(process.env);
 const log = jsonLinesLogger(config.logFile);
 logRuntimeDiagnostics(log);
 const { app } = createApp({
   appAri: config.appAri,
   appAris: config.appAris,
+  healthSecret,
   keys: jose.createRemoteJWKSet(new URL(FORGE_JWKS_URL)),
   log,
   store: new LabStore(config.dbFile, { seedSample: false }),

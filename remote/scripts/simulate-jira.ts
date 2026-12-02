@@ -8,6 +8,7 @@
  */
 import { jsonLinesLogger } from "../src/log.js";
 import { RPC_PATH } from "../src/server.js";
+import { healthAuthorization, healthSecretFrom } from "../src/health.js";
 import {
   assignmentRequest,
   chatReply,
@@ -44,7 +45,13 @@ async function probeTarget(target: string): Promise<void> {
       },
       body: JSON.stringify(assignmentRequest("SendMessage")),
     });
-  const health = await fetch(`${target.replace(/\/$/, "")}/healthz`);
+  const health = await fetch(`${target.replace(/\/$/, "")}/healthz`, {
+    headers: {
+      authorization: healthAuthorization(healthSecretFrom(process.env)),
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
   check(health.status === 204, `GET /healthz -> ${health.status}`);
   const none = await post();
   check(none.status === 401, `no Authorization -> ${none.status}`);

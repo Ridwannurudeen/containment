@@ -17,6 +17,42 @@
       <p id="status" role="status" aria-live="polite" aria-atomic="true">
         Loading lab settings…
       </p>
+      <section id="start-here" aria-labelledby="start-title">
+        <h2 id="start-title">Start here</h2>
+        <ol class="steps">
+          <li>
+            <strong>Install.</strong> Ask a Jira administrator to use the
+            supplied installation link and approve the app permissions. Open
+            Manage apps, then this app's Configure page. No developer account or
+            contributor access is needed.
+          </li>
+          <li>
+            <strong>Create the sample lab.</strong> Choose a software space and
+            existing work-item and link types below. Save settings, then choose
+            Create sample lab. Run Self-test when setup finishes.
+          </li>
+          <li>
+            <strong>Fail a calibration.</strong> The sample already includes a
+            failed reference. To record a new failure, open Lab in the saved
+            space, select a calibration, set Result to Fail and save. You can
+            also move its work item to an existing Failed status.
+          </li>
+          <li>
+            <strong>Watch the look-back.</strong> Open the failed calibration
+            below, then its Look-back panel. Switch onset models and select a
+            measurement to inspect the arithmetic. Edit a value in Lab and save
+            to update the panel; use Refresh if live updates are unavailable.
+          </li>
+        </ol>
+        <button id="self-test" type="button" disabled>Self-test</button>
+        <ol
+          id="self-test-results"
+          class="steps"
+          aria-label="Setup checks"
+          tabindex="-1"
+          hidden
+        ></ol>
+      </section>
       <form id="settings-form">
         <fieldset id="settings-fields" disabled>
           <div class="field">
@@ -114,11 +150,16 @@
         </button>
         <details>
           <summary>Manual workflow setup</summary>
-          <p>
-            Open the space workflow editor and select each transition to the
-            release status. Add this app's release gate validator, then
-            publish the workflow.
-          </p>
+          <ol class="steps">
+            <li>
+              Open the space workflow editor and select each transition to the
+              saved release status.
+            </li>
+            <li>
+              Add As-Found release gate under validators, then publish or save
+              the workflow. Review shared-workflow impact before changing it.
+            </li>
+          </ol>
         </details>
       </section>
       <p class="evidence">

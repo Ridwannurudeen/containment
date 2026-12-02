@@ -32,6 +32,7 @@ import {
   taskNamespace,
 } from "./task-store.js";
 import { readNotebook, type NotebookLoader } from "./notebook.js";
+import { createHealthVerifier, engineSelfTest } from "./health.js";
 
 export const RPC_PATH = "/a2a/json-rpc";
 
@@ -45,6 +46,7 @@ export interface AppOptions {
   writeBackMode?: WriteBackMode;
   loadNotebook?: NotebookLoader;
   fetchImpl?: typeof fetch;
+  healthSecret?: string;
 }
 
 interface RpcBody {
@@ -298,8 +300,22 @@ export function createApp(options: AppOptions): {
 
   const app = express();
   app.disable("x-powered-by");
-  app.get("/healthz", (_req, res) => {
-    res.status(204).end();
+  const verifyHealth = createHealthVerifier(options.healthSecret);
+  app.get("/healthz", (req, res) => {
+    res.setHeader("cache-control", "no-store");
+    if (
+      !verifyHealth(req.header("authorization"), req.method, req.originalUrl)
+    ) {
+      res.status(401).json({ error: "invalid health signature" });
+      return;
+    }
+    try {
+      options.store.checkHealth();
+      engineSelfTest();
+      res.status(204).end();
+    } catch {
+      res.status(503).json({ error: "service unavailable" });
+    }
   });
   app.use(
     "/.well-known/agent-card.json",
