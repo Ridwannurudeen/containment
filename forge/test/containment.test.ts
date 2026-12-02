@@ -710,3 +710,194 @@ test("an already-ready notice preserves later human edits", async () => {
   assert.equal(retried.noticeIssueId, initial.noticeIssueId);
   assert.equal(f.creates, 1);
 });
+
+for (const phase of ["create", "link"] as const) {
+  test(`an interrupted notice ${phase} recovers its original evidence after Lab edits`, async () => {
+    const f = fixture();
+    f.faults[phase] = true;
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        f.report.hash,
+        HOLDER,
+      ),
+      /interrupted/,
+    );
+    const original = [...f.issues.values()].find(
+      (issue) => issue.properties?.["asfound-notice"],
+    )!;
+    const description = structuredClone(original.fields.description);
+    const property = structuredClone(original.properties!["asfound-notice"]);
+    f.panel.revision = "b".repeat(64);
+    f.panel.lab.measurements[0].value += 1;
+    const calibration = f.panel.lab.calibrations.find(
+      (entry) => entry.id === SAMPLE_FAILURE_ID,
+    )!;
+    const changed = reportForCalibration(f.panel.lab, calibration, "step");
+    assert.notEqual(changed.hash, f.report.hash);
+    f.panel.report = changed;
+    if (phase === "create") {
+      f.faults.hidden = true;
+      await assert.rejects(
+        f.service.draftNotice(
+          SITE,
+          f.failure.issueId,
+          f.lot.id,
+          changed.hash,
+          HOLDER,
+        ),
+        /unknown outcome/,
+      );
+      assert.equal(f.creates, 1);
+      f.faults.hidden = false;
+    }
+    const recovered = await f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      changed.hash,
+      HOLDER,
+    );
+    assert.equal(recovered.noticeIssueId, original.id);
+    assert.equal(f.creates, 1);
+    assert.deepEqual(original.fields.description, description);
+    assert.deepEqual(original.properties!["asfound-notice"], property);
+    const saved = f.states.get(f.lot.issueId!)!.notice!;
+    assert.equal(saved.hash, f.report.hash);
+    assert.equal(saved.revision, "a".repeat(64));
+    assert.equal(saved.ready, true);
+    assert.equal(saved.pending, false);
+    assert.equal(
+      f.calls.filter((call) => call.path === "/rest/api/3/issueLink").length,
+      1,
+    );
+    const current = await f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      changed.hash,
+      HOLDER,
+    );
+    assert.notEqual(current.noticeIssueId, original.id);
+    assert.equal(f.creates, 2);
+    assert.equal(f.states.get(f.lot.issueId!)!.notice!.hash, changed.hash);
+    assert.deepEqual(original.fields.description, description);
+  });
+
+  test(`an interrupted notice ${phase} still rejects altered original text after a revision change`, async () => {
+    const f = fixture();
+    f.faults[phase] = true;
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        f.report.hash,
+        HOLDER,
+      ),
+      /interrupted/,
+    );
+    f.panel.revision = "b".repeat(64);
+    const original = [...f.issues.values()].find(
+      (issue) => issue.properties?.["asfound-notice"],
+    )!;
+    original.fields.description = { type: "doc", version: 1, content: [] };
+    for (let attempt = 0; attempt < 2; attempt++)
+      await assert.rejects(
+        f.service.draftNotice(
+          SITE,
+          f.failure.issueId,
+          f.lot.id,
+          f.report.hash,
+          HOLDER,
+        ),
+        /differs from the engine/,
+      );
+    assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, false);
+    assert.equal(f.creates, 1);
+  });
+
+  test(`an interrupted notice ${phase} recovers when edited measurement dates remove its lot from the report`, async () => {
+    const f = fixture();
+    f.faults[phase] = true;
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        f.report.hash,
+        HOLDER,
+      ),
+      /interrupted/,
+    );
+    const original = [...f.issues.values()].find(
+      (issue) => issue.properties?.["asfound-notice"],
+    )!;
+    const description = structuredClone(original.fields.description);
+    for (const row of f.panel.lab.measurements)
+      if (row.lot === f.lot.id) row.at = "2026-01-20T09:00:00.000Z";
+    const calibration = f.panel.lab.calibrations.find(
+      (entry) => entry.id === SAMPLE_FAILURE_ID,
+    )!;
+    const changed = reportForCalibration(f.panel.lab, calibration, "step");
+    assert(!changed.lots.some((lot) => lot.lot === f.lot.id));
+    f.panel.report = changed;
+    f.panel.revision = "b".repeat(64);
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        f.report.hash,
+        HOLDER,
+      ),
+      /evidence changed/,
+    );
+    await assert.rejects(
+      f.service.hold(SITE, f.failure.issueId, f.lot.id, changed.hash, HOLDER),
+      /mapped lot/,
+    );
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        changed.hash,
+        HOLDER,
+        async (id, action) => {
+          if (id === original.id && action === "link")
+            throw new Error("Notice link denied");
+        },
+      ),
+      /Notice link denied/,
+    );
+    assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, false);
+    const recovered = await f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      changed.hash,
+      HOLDER,
+    );
+    assert.equal(recovered.noticeIssueId, original.id);
+    assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, true);
+    assert.deepEqual(original.fields.description, description);
+    await assert.rejects(
+      f.service.draftNotice(
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        changed.hash,
+        HOLDER,
+      ),
+      /not in the current engine evidence/,
+    );
+    assert.equal(f.creates, 1);
+    assert.equal(
+      f.calls.filter((call) => call.path === "/rest/api/3/issueLink").length,
+      1,
+    );
+  });
+}

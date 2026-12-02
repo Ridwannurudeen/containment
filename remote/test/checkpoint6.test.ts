@@ -277,6 +277,44 @@ test("restoring a parent does not clear an inherited failure until the child is 
   }
 });
 
+for (const restoreChild of [false, true])
+  test(`a historical Jira Failed calibration ${restoreChild ? "clears after child recalibration" : "refuses an unrecalibrated child"} when its property says pass`, async () => {
+    const source = measurementFixture();
+    assert.ok(source.fixture.failure.record.kind === "calibration");
+    source.fixture.failure.record.data.result = "pass";
+    source.fixture.issues.get(
+      source.fixture.failure.issueId,
+    )!.fields.status.name = "Failed";
+    addCalibration(source.fixture, {
+      ...currentCalibration(source.fixture, "CAL-REF100G-2026"),
+      id: "CAL-REF-RESTORED",
+      at: "2026-11-20T00:00:00.000Z",
+    });
+    if (restoreChild)
+      addCalibration(source.fixture, {
+        ...currentCalibration(source.fixture, "CAL-BAL01-JUN"),
+        id: "CAL-BAL-RESTORED",
+        at: "2026-11-21T00:00:00.000Z",
+      });
+    const { response } = await assigned(source);
+    assert.equal(
+      response.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      taskText(response),
+    );
+    if (restoreChild) {
+      assert.match(taskText(response), /No refusal condition/);
+      assert.equal(source.fixture.comments.length, 0);
+    } else {
+      assert.match(
+        taskText(response),
+        /Measurement declined:.*REF-100G failed calibration CAL-REF100G-FAILED; BAL-01 remains in its traceability window \(REF-100G -> BAL-01\)/s,
+      );
+      assert.match(taskText(response), /Posted on LAB-900 as the app/);
+      assert.equal(source.fixture.comments.length, 1);
+    }
+  });
+
 test("the current certificate status can lapse without an invented expiry date", async () => {
   const source = measurementFixture("Measure with REF-B");
   const calibration = source.fixture.records.find(

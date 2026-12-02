@@ -352,7 +352,13 @@ function measurementCheck(
   };
   visit(instrumentId);
   for (const calibration of notebook.lab.calibrations) {
-    if (calibration.result !== "fail" || Date.parse(calibration.at) > time)
+    const status = notebook.statuses?.find(
+      (row) => row.kind === "calibration" && row.id === calibration.id,
+    )?.status;
+    if (
+      (calibration.result !== "fail" && status?.toLowerCase() !== "failed") ||
+      Date.parse(calibration.at) > time
+    )
       continue;
     const report = reportForCalibration(
       notebook.lab,

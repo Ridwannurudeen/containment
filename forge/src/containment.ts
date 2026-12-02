@@ -31,6 +31,7 @@ export interface ContainmentRecord {
     hash: string;
     revision: string;
     label: string;
+    text: string;
     pending: boolean;
     ready: boolean;
     issueId?: string;
@@ -160,6 +161,7 @@ export class ContainmentService {
     calibrationIssueId: string,
     lotId?: string,
     expectedHash?: string,
+    allowUnaffectedLot = false,
   ) {
     const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
     if (!snapshot.report)
@@ -178,7 +180,8 @@ export class ContainmentService {
     if (
       lotId !== undefined &&
       (!mapped?.issueId ||
-        !snapshot.report.lots.some((lot) => lot.lot === lotId))
+        (!allowUnaffectedLot &&
+          !snapshot.report.lots.some((lot) => lot.lot === lotId)))
     )
       throw new Error("Choose a mapped lot from the current engine evidence.");
     const calibration = snapshot.records.find(
@@ -424,6 +427,7 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        true,
       );
       await authorize?.(issue!.id, "edit");
       await authorize?.(issue!.id, "link");
@@ -444,19 +448,17 @@ export class ContainmentService {
         .digest("hex")
         .slice(0, 24)}`;
       if (
-        state.notice?.pending &&
-        !state.notice.issueId &&
-        state.notice.label !== label
+        !state.notice ||
+        (state.notice.label !== label &&
+          (state.notice.ready ||
+            (!state.notice.pending && !state.notice.issueId)))
       )
-        throw new Error(
-          "Recover the notice create with an unknown outcome before changing the evidence.",
-        );
-      if (state.notice?.label !== label)
         state.notice = {
           calibrationIssueId,
           hash: expectedHash,
           revision: snapshot.revision,
           label,
+          text: draftNoticeText(report, lotId, evidenceLink),
           pending: false,
           ready: false,
         };
@@ -466,14 +468,14 @@ export class ContainmentService {
         draft: true,
         lotId,
         lotIssueId: issue!.id,
-        calibrationIssueId,
-        hash: expectedHash,
-        revision: snapshot.revision,
+        calibrationIssueId: notice.calibrationIssueId,
+        hash: notice.hash,
+        revision: notice.revision,
       };
       if (!notice.issueId) {
         const found = await this.jira.findSample(
           snapshot.settings.projectId,
-          label,
+          notice.label,
         );
         if (found) {
           notice.issueId = found.id;
@@ -490,8 +492,8 @@ export class ContainmentService {
               snapshot.settings.projectId,
               snapshot.settings.issueTypeId,
               lotId,
-              label,
-              draftNoticeText(report, lotId, evidenceLink),
+              notice.label,
+              notice.text,
               property,
             );
             notice.issueId = created.id;
@@ -514,7 +516,7 @@ export class ContainmentService {
       const noticeIssue = await this.jira.issue(notice.issueId!);
       if (
         noticeIssue.fields.project.id !== snapshot.settings.projectId ||
-        !noticeIssue.fields.labels.includes(label) ||
+        !noticeIssue.fields.labels.includes(notice.label) ||
         !noticeIssue.fields.labels.includes(SAMPLE_LABEL) ||
         canonical(noticeIssue.properties?.["asfound-notice"]) !==
           canonical(property)
@@ -525,7 +527,7 @@ export class ContainmentService {
       if (
         !notice.ready &&
         canonical(noticeIssue.fields.description) !==
-          canonical(commentBody(draftNoticeText(report, lotId, evidenceLink)))
+          canonical(commentBody(notice.text))
       )
         throw new Error(
           "The recovered notice text differs from the engine draft. Review and repair it before retrying.",
@@ -540,6 +542,7 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        true,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
