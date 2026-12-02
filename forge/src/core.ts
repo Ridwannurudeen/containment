@@ -25,5 +25,6 @@ export function reportForCalibration(
       dateSource: "Jira calibration property",
     },
     policy,
+    calibration,
   );
 }

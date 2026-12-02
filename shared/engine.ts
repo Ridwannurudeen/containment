@@ -520,14 +520,18 @@ function nextReset(
 }
 
 /** Walks the traceability tree down from the failed item. */
-function scopesFrom(lab: Lab, failure: Failure): Scope[] {
+function scopesFrom(
+  lab: Lab,
+  failure: Failure,
+  observationId: string,
+): Scope[] {
   const start = lastResetBefore(lab, failure.instrumentId, failure.at);
   const end =
     calibrationsOf(lab, failure.instrumentId).find(
       (c) => isReset(c) && ms(c.at) >= ms(failure.at),
     ) ?? null;
   const earlier = knotsIn(lab, failure.instrumentId, { start, end }).filter(
-    (c) => c.id !== NEW_FAILURE,
+    (c) => c.id !== observationId,
   );
   const root: Scope = {
     instrumentId: failure.instrumentId,
@@ -678,12 +682,17 @@ export function canonical(value: unknown): string {
 }
 
 /** How the failed item's as-found is applied to readings, in one sentence. */
-export function loadLine(lab: Lab, failure: Failure): string {
+export function loadLine(
+  lab: Lab,
+  failure: Failure,
+  calibration?: Calibration,
+): string {
   const item = instrumentFor(lab, failure.instrumentId);
   const reset = lastResetBefore(lab, item.id, failure.at);
   const load = loadOf(lab, item, reset, failure.point);
-  const loadSource =
-    failure.point !== undefined
+  const loadSource = calibration?.standardId
+    ? `calibration ${calibration.id}, ${comparisonFor(lab, calibration, instrumentFor(lab, calibration.standardId), item).source}`
+    : failure.point !== undefined
       ? "as written"
       : reset?.point !== undefined
         ? "the calibration point"
@@ -702,11 +711,16 @@ export function loadLine(lab: Lab, failure: Failure): string {
       : `${item.id}'s as-found is applied as a constant offset at every reading.`;
 }
 
-function assumptionsFor(lab: Lab, failure: Failure, policy: Model): string[] {
+function assumptionsFor(
+  lab: Lab,
+  failure: Failure,
+  policy: Model,
+  calibration?: Calibration,
+): string[] {
   return [
     "Sign convention: for a standard the as-found is d = actual − assigned (heavy is +), so items adjusted against it read low by d; for an instrument it is E = indication − true value.",
     `The failure is dated ${failure.at} (${failure.dateSource}). The suspect window runs from the item's last calibration and stays open until it is recalibrated.`,
-    loadLine(lab, failure),
+    loadLine(lab, failure, calibration),
     "The as-found was measured against a good reference.",
     "Every pass as-found remains a measured knot with its U. Adjusted links use the recorded as-left residual; if absent, the observed as-found is assumed to persist, not proven to bound the post-adjustment residual. No earlier calibration means an assumed zero baseline with no known uncertainty budget.",
     "step: each recorded as-found existed from just after the previous known state.",
@@ -847,8 +861,26 @@ export function lookBack(
   lab: Lab,
   failure: Failure,
   policy: Model = "step",
+  /** Original observation, removed from lab before this call. */
+  calibration?: Calibration,
 ): LookBackReport {
-  validateCalibrations(lab);
+  validateCalibrations(
+    calibration
+      ? { ...lab, calibrations: [...lab.calibrations, calibration] }
+      : lab,
+  );
+  const item = instrumentFor(lab, failure.instrumentId);
+  if (calibration?.standardId) {
+    const parent = instrumentFor(lab, calibration.standardId);
+    const { point } = comparisonFor(lab, calibration, parent, item);
+    const load =
+      point === undefined ? undefined : convert(point, parent.unit, item.unit);
+    if (point !== undefined && load === undefined)
+      throw new CalibrationError(
+        `calibration ${calibration.id} links ${parent.unit} to ${item.unit}, which do not convert`,
+      );
+    failure = { ...failure, point: load };
+  }
   if (
     !Number.isFinite(ms(failure.at)) ||
     !Number.isFinite(failure.asFound) ||
@@ -862,12 +894,12 @@ export function lookBack(
     throw new CalibrationError(
       "failure: invalid as-found, uncertainty, coverage factor or time",
     );
-  const item = instrumentFor(lab, failure.instrumentId);
-  const withFailure: Lab = {
-    ...lab,
-    calibrations: [
-      ...lab.calibrations,
-      {
+  const observation: Calibration = calibration
+    ? {
+        ...calibration,
+        id: isReset(calibration) ? calibration.id : NEW_FAILURE,
+      }
+    : {
         id: NEW_FAILURE,
         instrumentId: item.id,
         at: failure.at,
@@ -878,12 +910,14 @@ export function lookBack(
         asFoundU: failure.asFoundU,
         k: failure.k,
         adjusted: false,
-      },
-    ],
+      };
+  const withFailure: Lab = {
+    ...lab,
+    calibrations: [...lab.calibrations, observation],
   };
   const hits = new Map<string, { m: Measurement; paths: string[][] }>();
   const exposures: ExposureSummary[] = [];
-  for (const scope of scopesFrom(withFailure, failure)) {
+  for (const scope of scopesFrom(withFailure, failure, observation.id)) {
     const found = lab.measurements.filter(
       (m) => m.instrumentId === scope.instrumentId && inside(scope, m.at),
     );
@@ -932,7 +966,7 @@ export function lookBack(
   const body = {
     failure,
     policy,
-    assumptions: assumptionsFor(withFailure, failure, policy),
+    assumptions: assumptionsFor(withFailure, failure, policy, calibration),
     exposures,
     results,
     counts,
