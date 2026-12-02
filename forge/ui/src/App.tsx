@@ -23,6 +23,7 @@ export function App({
   const [editorVersion, setEditorVersion] = useState(0);
   const dirtyRef = useRef(false);
   const saving = useRef(false);
+  const pendingInvalidation = useRef(false);
   const requestId = useRef(0);
   const active = useRef(true);
 
@@ -31,7 +32,7 @@ export function App({
     setDirty(value);
   }
 
-  async function load() {
+  async function load(preserveStatus = false) {
     const sequence = ++requestId.current;
     setBusy(true);
     setError("");
@@ -43,7 +44,7 @@ export function App({
       setData(next);
       markDirty(false);
       setEditorVersion((value) => value + 1);
-      setStatus("");
+      if (!preserveStatus) setStatus("");
     } catch (problem: unknown) {
       if (active.current && sequence === requestId.current)
         setError(
@@ -54,6 +55,19 @@ export function App({
     } finally {
       if (active.current && sequence === requestId.current) setBusy(false);
     }
+  }
+
+  function invalidate(preserveStatus = false) {
+    if (!active.current) return;
+    if (saving.current) {
+      pendingInvalidation.current = true;
+      return;
+    }
+    if (dirtyRef.current)
+      setStatus(
+        "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
+      );
+    else void load(preserveStatus);
   }
 
   useEffect(() => {
@@ -67,14 +81,7 @@ export function App({
         );
     };
     void client
-      .watch(() => {
-        if (!active.current || saving.current) return;
-        if (dirtyRef.current)
-          setStatus(
-            "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
-          );
-        else void load();
-      }, unavailable)
+      .watch(() => invalidate(), unavailable)
       .then(async (unsubscribe) => {
         if (active.current) stop = unsubscribe;
         else await unsubscribe();
@@ -117,6 +124,10 @@ export function App({
     } finally {
       saving.current = false;
       setBusy(false);
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate(true);
+      }
     }
   }
 

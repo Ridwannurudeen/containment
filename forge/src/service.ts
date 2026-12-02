@@ -10,6 +10,7 @@ import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database, MappedRecord } from "./database.ts";
 import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
+import { notebookExport } from "./notebook.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -760,6 +761,16 @@ export class LabService {
     rows?: Measurement[],
     authorizeMirror?: (issueId: string) => Promise<void>,
   ): Promise<LabSnapshot> {
+    const measurements = new Map(
+      (await this.db.listMeasurements(site)).map((row) => [row.id, row]),
+    );
+    for (const row of rows ?? []) measurements.set(row.id, row);
+    notebookExport({
+      settings: snapshot.settings,
+      records: snapshot.records,
+      measurements: [...measurements.values()],
+      checks: snapshot.lab.checks ?? [],
+    });
     await this.registerNotebook?.(site, snapshot.settings.projectId, null);
     await this.jira.invalidateNotebook(calibrationIssues(snapshot.records));
     const current = await this.readSnapshot(site);
@@ -867,6 +878,30 @@ export class LabService {
       if (canonical(targets(mapped.record)) !== canonical(targets(record)))
         throw new Error(
           "Calibration instrument and standard links cannot change in this editor.",
+        );
+      if (
+        record.kind === "instrument" &&
+        mapped.record.kind === "instrument" &&
+        record.data.unit !== mapped.record.data.unit &&
+        (snapshot.lab.calibrations.some(
+          (entry) =>
+            entry.instrumentId === record.data.id ||
+            entry.standardId === record.data.id,
+        ) ||
+          snapshot.lab.measurements.some(
+            (entry) => entry.instrumentId === record.data.id,
+          ) ||
+          snapshot.lab.checks?.some(
+            (entry) => entry.instrumentId === record.data.id,
+          ) ||
+          snapshot.records.some(
+            (entry) =>
+              entry.record.kind === "lot" &&
+              entry.record.data.instrumentIds.includes(record.data.id),
+          ))
+      )
+        throw new Error(
+          `Cannot change unit for ${record.data.id}: historical evidence uses ${mapped.record.data.unit}.`,
         );
       mapped.record = record;
       if (record.kind === "instrument")

@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { canonical } from "../../shared/engine.ts";
-import type {
-  NotebookChunk,
-  NotebookIndex,
-  NotebookSnapshot,
+import {
+  notebookExport,
+  type NotebookIndex,
+  type NotebookSnapshot,
 } from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
@@ -252,33 +250,7 @@ export class Jira {
     register?: (revision: string) => Promise<void>,
     verify?: () => Promise<void>,
   ): Promise<void> {
-    const content = canonical(snapshot);
-    const revision = createHash("sha256").update(content).digest("hex");
-    const limit = 24 * 1024;
-    const chunks: NotebookChunk[] = [];
-    let chunk: NotebookChunk = { version: 1, revision, index: 0, data: "" };
-    let size = Buffer.byteLength(JSON.stringify(chunk), "utf8");
-    for (const point of content) {
-      const length = Buffer.byteLength(JSON.stringify(point), "utf8") - 2;
-      if (size + length > limit) {
-        chunks.push(chunk);
-        chunk = { version: 1, revision, index: chunks.length, data: "" };
-        size = Buffer.byteLength(JSON.stringify(chunk), "utf8");
-      }
-      chunk.data += point;
-      size += length;
-    }
-    chunks.push(chunk);
-    const index: NotebookIndex = {
-      version: 1,
-      ready: true,
-      revision,
-      chunks: chunks.map(
-        (part) => `asfound-notebook-${revision}-${part.index}`,
-      ),
-    };
-    if (Buffer.byteLength(JSON.stringify(index), "utf8") > limit)
-      throw new Error("Notebook index exceeds Jira's entity-property limit.");
+    const { index, chunks } = notebookExport(snapshot);
     await verify?.();
     for (const issueId of issueIds) {
       for (const part of chunks)
@@ -289,7 +261,7 @@ export class Jira {
         );
     }
     await verify?.();
-    await register?.(revision);
+    await register?.(index.revision);
     await verify?.();
     for (const issueId of issueIds)
       await this.json(

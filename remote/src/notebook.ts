@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Jira, type JiraIssue } from "../../forge/src/jira.ts";
+import { MAX_NOTEBOOK_CHUNKS } from "../../forge/src/notebook.ts";
 import {
   parseCheck,
   parseMeasurement,
@@ -118,7 +119,7 @@ export const readNotebook: NotebookLoader = async (
     !/^[a-f0-9]{64}$/.test(index.revision) ||
     !Array.isArray(index.chunks) ||
     index.chunks.length === 0 ||
-    index.chunks.length > 100
+    index.chunks.length > MAX_NOTEBOOK_CHUNKS
   )
     throw new Error(
       "The Forge notebook export is unavailable. Finish Create sample lab or retry after setup/reset completes.",

@@ -10,7 +10,9 @@ import type {
 import { canonical } from "../../shared/engine.ts";
 import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
+import { readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
+import { notebookExport } from "../src/notebook.ts";
 import type { MappedRecord } from "../src/database.ts";
 import {
   Jira,
@@ -761,10 +763,27 @@ test("only a fully created sample publishes hash-bound SQL evidence on every map
     const { payload } = exportedNotebook(fake, entry.issueId!);
     assert.deepEqual(payload.settings, SETTINGS);
     assert.deepEqual(
-      payload.records,
-      JSON.parse(JSON.stringify(await db.listRecords(SITE))),
+      new Map(
+        payload.records.map((entry) => [
+          `${entry.record.kind}:${entry.record.data.id}`,
+          entry,
+        ]),
+      ),
+      new Map(
+        (
+          JSON.parse(
+            JSON.stringify(await db.listRecords(SITE)),
+          ) as MappedRecord[]
+        ).map((entry) => [
+          `${entry.record.kind}:${entry.record.data.id}`,
+          entry,
+        ]),
+      ),
     );
-    assert.deepEqual(payload.measurements, sampleLab().measurements);
+    assert.deepEqual(
+      payload.measurements,
+      sampleLab().measurements.sort((a, b) => a.id.localeCompare(b.id)),
+    );
     assert.deepEqual(payload.checks, sampleLab().checks);
   }
 });
@@ -776,8 +795,17 @@ test("fallback transport exports full unmirrored instruments and calibration rec
   assert.equal(payload.records.length, 16);
   assert.equal(payload.records.filter((entry) => entry.issueId).length, 5);
   assert.deepEqual(
-    payload.records,
-    JSON.parse(JSON.stringify(await db.listRecords(SITE))),
+    new Map(
+      payload.records.map((entry) => [
+        `${entry.record.kind}:${entry.record.data.id}`,
+        entry,
+      ]),
+    ),
+    new Map(
+      (
+        JSON.parse(JSON.stringify(await db.listRecords(SITE))) as MappedRecord[]
+      ).map((entry) => [`${entry.record.kind}:${entry.record.data.id}`, entry]),
+    ),
   );
 });
 
@@ -893,7 +921,10 @@ test("notebook chunks fit the serialized UTF8 property limit with multibyte and 
   );
   const { index, payload } = exportedNotebook(fake, issueId);
   assert(index.chunks.length > 3);
-  assert.deepEqual(payload.measurements, await db.listMeasurements(SITE));
+  assert.deepEqual(
+    payload.measurements,
+    (await db.listMeasurements(SITE)).sort((a, b) => a.id.localeCompare(b.id)),
+  );
   const writes = fake.requests.filter(
     (request) =>
       request.method === "PUT" &&
@@ -1801,4 +1832,248 @@ test("publication reloads external authoritative edits made after the requested 
     )!.record,
     property,
   );
+});
+
+for (const mode of ["jira", "forge-storage"] as const) {
+  test(`${mode} rejects historical instrument and standard unit changes before any write`, async () => {
+    const { db, fake, issueId } = await fixture(mode);
+    const registrations: (string | null)[] = [];
+    const service = new LabService(
+      db,
+      new Jira(fake.transport),
+      async (_site, _project, revision) => {
+        registrations.push(revision);
+      },
+    );
+    const before = await service.snapshot(SITE);
+    const originalExport = exportedNotebook(fake, issueId);
+    for (const id of ["BAL-01", "REF-100G"]) {
+      const record = structuredClone(
+        before.records.find(
+          (entry) =>
+            entry.record.kind === "instrument" && entry.record.data.id === id,
+        )!.record,
+      );
+      if (record.kind !== "instrument")
+        throw new Error("fixture instrument missing");
+      assert.equal(record.data.unit, "mg");
+      record.data.unit = "g";
+      const requests = fake.requests.length;
+      await assert.rejects(
+        service.saveRecord(SITE, before.revision, record),
+        /unit.*historical evidence/i,
+      );
+      assert.equal(
+        fake.requests
+          .slice(requests)
+          .filter((request) => request.method !== "GET").length,
+        0,
+      );
+      assert.deepEqual(registrations, []);
+      assert.deepEqual(await service.snapshot(SITE), before);
+      assert.deepEqual(exportedNotebook(fake, issueId), originalExport);
+    }
+  });
+}
+
+test("an accumulated measurement import exceeding the remote export limit leaves the notebook unchanged", async () => {
+  const { db, fake, issueId } = await fixture("forge-storage");
+  const seed = await db.listMeasurements(SITE);
+  db.measurements.set(SITE, [
+    ...seed,
+    ...Array.from({ length: 8400 }, (_, i) => ({
+      ...seed[0],
+      id: `CSV-${String(i).padStart(6, "0")}`,
+    })),
+  ]);
+  const registrations: (string | null)[] = [];
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _project, revision) => {
+      registrations.push(revision);
+    },
+  );
+  await service.configure(
+    SITE,
+    { ...SETTINGS, recordsMode: "forge-storage" },
+    "forge-storage",
+  );
+  const before = await service.snapshot(SITE);
+  const originalExport = exportedNotebook(fake, issueId);
+  assert.equal(originalExport.index.chunks.length, 100);
+  registrations.length = 0;
+  const requests = fake.requests.length;
+  const rows = Array.from({ length: 500 }, (_, i) => ({
+    ...seed[0],
+    id: `CSV-ADDED-${String(i).padStart(6, "0")}`,
+  }));
+  await assert.rejects(
+    service.saveMeasurements(SITE, before.revision, rows),
+    /notebook.*100.*chunks/i,
+  );
+  assert.deepEqual(await service.snapshot(SITE), before);
+  assert.deepEqual(exportedNotebook(fake, issueId), originalExport);
+  assert.deepEqual(registrations, []);
+  assert.equal(
+    fake.requests.slice(requests).filter((request) => request.method !== "GET")
+      .length,
+    0,
+  );
+  const updated = { ...seed[0], value: seed[0].value + 1 };
+  const after = await service.saveMeasurements(SITE, before.revision, [
+    updated,
+  ]);
+  assert.equal(exportedNotebook(fake, issueId).index.chunks.length, 100);
+  const loaded = await readNotebook(
+    async (input, init) => {
+      const url = new URL(String(input));
+      const match = /^\/rest\/api\/3\/issue\/(\d+)\/properties\/(.+)$/.exec(
+        url.pathname,
+      );
+      if (match)
+        return Response.json({
+          value: fake.notebookProperties.get(
+            `${match[1]}:${decodeURIComponent(match[2])}`,
+          ),
+        });
+      const response = await fake.transport(`${url.pathname}${url.search}`, {
+        method: init?.method ?? "GET",
+        headers: {},
+      });
+      return new Response(await response.text(), { status: response.status });
+    },
+    "https://fictional.invalid",
+    "fictional-system-token",
+    issueId,
+  );
+  assert.equal(loaded?.lab.measurements.length, after.lab.measurements.length);
+  assert.equal(
+    loaded?.lab.measurements.find((row) => row.id === updated.id)?.value,
+    updated.value,
+  );
+  assert.equal(
+    loaded?.revision,
+    exportedNotebook(fake, issueId).index.revision,
+  );
+});
+
+test("the notebook publisher never registers or writes an export above the remote chunk limit", async () => {
+  const { service, fake, issueId } = await fixture("forge-storage");
+  const before = await service.snapshot(SITE);
+  const requests = fake.requests.length;
+  const registrations: string[] = [];
+  await assert.rejects(
+    new Jira(fake.transport).publishNotebook(
+      [issueId],
+      {
+        settings: before.settings,
+        records: before.records,
+        measurements: Array.from({ length: 9000 }, (_, i) => ({
+          ...before.lab.measurements[0],
+          id: `CSV-${i}`,
+        })),
+        checks: before.lab.checks ?? [],
+      },
+      async (revision) => {
+        registrations.push(revision);
+      },
+    ),
+    /notebook.*100.*chunks/i,
+  );
+  assert.deepEqual(registrations, []);
+  assert.equal(fake.requests.length, requests);
+});
+
+test("unit edits remain available for an instrument with no dependent evidence", async () => {
+  const { db, service } = await fixture("forge-storage");
+  const record: LabRecord = {
+    version: 1,
+    kind: "instrument",
+    sample: true,
+    data: { id: "UNUSED-01", kind: "instrument", unit: "mg", resolution: 0.1 },
+  };
+  await db.putRecord(SITE, record, undefined, undefined, true);
+  const before = await service.snapshot(SITE);
+  const after = await service.saveRecord(SITE, before.revision, {
+    ...record,
+    data: { ...record.data, unit: "g" },
+  });
+  assert.equal(
+    after.lab.instruments.find((entry) => entry.id === record.data.id)?.unit,
+    "g",
+  );
+});
+
+test("export preflight counts stored customer metadata before an import mutates SQL", async () => {
+  const { db, fake, service, issueId } = await fixture("forge-storage");
+  const seed = await db.listMeasurements(SITE);
+  db.measurements.set(SITE, [
+    ...seed,
+    ...Array.from({ length: 5100 }, (_, i) => ({
+      ...seed[0],
+      customer: "a".repeat(200),
+      id: `CSV-${String(i).padStart(6, "0")}`,
+    })),
+  ]);
+  await service.configure(
+    SITE,
+    { ...SETTINGS, recordsMode: "forge-storage" },
+    "forge-storage",
+  );
+  const before = await service.snapshot(SITE);
+  const stored = await db.listMeasurements(SITE);
+  const originalExport = exportedNotebook(fake, issueId);
+  assert(originalExport.index.chunks.length <= 100);
+  const requests = fake.requests.length;
+  await assert.rejects(
+    service.saveMeasurements(
+      SITE,
+      before.revision,
+      Array.from({ length: 500 }, (_, i) => ({
+        ...seed[0],
+        id: `CSV-ADDED-${i}`,
+      })),
+    ),
+    /notebook.*100.*chunks/i,
+  );
+  assert.equal((await db.listMeasurements(SITE)).length, stored.length);
+  assert.deepEqual(await db.listMeasurements(SITE), stored);
+  assert.deepEqual(exportedNotebook(fake, issueId), originalExport);
+  assert.equal(
+    fake.requests.slice(requests).filter((request) => request.method !== "GET")
+      .length,
+    0,
+  );
+});
+
+test("notebook export capacity and revision do not depend on database row order", () => {
+  const lab = sampleLab();
+  const records = sampleRecords().map((record, i) => ({
+    record,
+    ready: true,
+    issueId: String(20000 + i),
+    issueKey: `LAB-${i}`,
+  }));
+  const rows = Array.from({ length: 3196 }, (_, i) => ({
+    ...lab.measurements[0],
+    id: `CSV-${String(i).padStart(6, "0")}`,
+    customer: i % 2 ? '"'.repeat(199) : "x".repeat(199),
+  }));
+  rows[1].customer = '"'.repeat(58);
+  const results = [rows, [...rows].reverse()].map((measurements) => {
+    try {
+      return notebookExport({
+        settings: { ...SETTINGS, recordsMode: "forge-storage" },
+        records,
+        measurements,
+        checks: lab.checks ?? [],
+      }).index.revision;
+    } catch (error: unknown) {
+      assert(error instanceof Error);
+      assert.match(error.message, /notebook.*100.*chunks/i);
+      return error.message;
+    }
+  });
+  assert.equal(results[0], results[1]);
 });

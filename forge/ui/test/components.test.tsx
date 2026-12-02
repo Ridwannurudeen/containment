@@ -385,6 +385,96 @@ test("dirty fields survive a realtime update and a stale save is rejected withou
   );
 });
 
+for (const interval of ["save response", "publication"]) {
+  test(`updates received while awaiting ${interval} are refreshed after saving`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    let finish: (() => void) | undefined;
+    app.client.request = async <T,>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ) => {
+      const response = await request<T>(name, payload);
+      if (name === "saveMeasurements" && interval === "save response")
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      return response;
+    };
+    app.client.notify = async () => {
+      if (interval === "publication")
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+    };
+    const view = render(<App mode="lab" client={app.client} />);
+    fireEvent.change(await view.findByLabelText("Recorded value"), {
+      target: { value: "99971" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => assert(finish));
+    await act(async () => {
+      const current = app.snapshot();
+      await request("saveMeasurements", {
+        revision: current.revision,
+        rows: [{ ...current.lab.measurements[0], value: 99972 }],
+      });
+      app.externalChange();
+      app.externalChange();
+    });
+    assert.equal(
+      app.calls.filter((call) => call.name === "labSnapshot").length,
+      1,
+    );
+    assert.equal(
+      (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+      "99971",
+    );
+    await act(async () => finish!());
+    await waitFor(() =>
+      assert.equal(
+        (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+        "99972",
+      ),
+    );
+    assert.equal(
+      app.calls.filter((call) => call.name === "labSnapshot").length,
+      2,
+    );
+    assert.equal(view.getByRole("main").getAttribute("aria-busy"), "false");
+  });
+}
+
+test("an update during a failed save warns without replacing the unsaved draft", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  let fail: (() => void) | undefined;
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    name === "saveMeasurements"
+      ? new Promise<T>((_resolve, reject) => {
+          fail = () =>
+            reject(new Error("The lab changed. Reload before saving."));
+        })
+      : request<T>(name, payload);
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.change(await view.findByLabelText("Recorded value"), {
+    target: { value: "99971" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await act(async () => app.externalChange());
+  await act(async () => fail!());
+  assert.match((await view.findByRole("alert")).textContent!, /lab changed/);
+  assert.match(view.getByRole("status").textContent!, /edits are preserved/);
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99971",
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "labSnapshot").length,
+    1,
+  );
+});
+
 test("failed publication leaves the current editor value available for retry", async () => {
   const app = fixture();
   app.flags.failSave = true;
