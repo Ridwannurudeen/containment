@@ -3,8 +3,8 @@ import type {
   LookBackReport,
   MeasurementResult,
   Model,
-} from "./engine.js";
-import { flagged, NO_CUSTOMER } from "./engine.js";
+} from "../../shared/engine.ts";
+import { flagged, NO_CUSTOMER } from "../../shared/engine.ts";
 
 const MODELS: Model[] = ["step", "linear", "bounded"];
 

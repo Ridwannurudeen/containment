@@ -3,6 +3,32 @@ app:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52
 modules:
+  jira:adminPage:
+    - key: asfound-lab-settings
+      title: As-Found
+      resource: lab-admin
+      resolver:
+        function: lab-resolver
+      useAsConfig: true
+  function:
+    - key: lab-resolver
+      handler: generated/forge/src/index.handler
+    - key: lab-issue-updated
+      handler: generated/forge/src/index.issueUpdated
+    - key: lab-reconcile
+      handler: generated/forge/src/index.reconcile
+  trigger:
+    - key: asfound-calibration-updated
+      function: lab-issue-updated
+      events:
+        - avi:jira:updated:issue
+  scheduledTrigger:
+    - key: asfound-calibration-reconcile
+      function: lab-reconcile
+      interval: fiveMinute
+  sql:
+    - key: lab-notebook
+      engine: mysql
   rovo:agentConnector:
     - key: asfound-balance
       name: As-Found
@@ -27,6 +53,9 @@ modules:
           enabled: true
         appSystemToken:
           enabled: true
+resources:
+  - key: lab-admin
+    path: static/build
 remotes:
   - key: asfound-remote
     # BASE_URL: the public HTTPS host of the remote A2A service.

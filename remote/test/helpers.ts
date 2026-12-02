@@ -4,7 +4,7 @@ import * as jose from "jose";
 import { AGENT_NAME } from "../src/brand.js";
 import type { PolicyModel, WriteBackMode } from "../src/config.js";
 import type { Logger, LogRecord } from "../src/log.js";
-import { SAMPLE_FAILURE } from "../src/sample-lab.js";
+import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import { createApp, RPC_PATH } from "../src/server.js";
 import { LabStore } from "../src/store.js";
 

@@ -3,3 +3,5 @@ dist/
 logs/
 *.jsonl
 .env
+forge/static/build/
+forge/src/generated/

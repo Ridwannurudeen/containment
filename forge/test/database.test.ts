@@ -1,0 +1,690 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, test } from "node:test";
+import { ForgeSQLAPIError } from "@forge/sql";
+import { lookBack } from "../../shared/engine.ts";
+import { sampleLab, SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import { LabStore } from "../../remote/src/store.ts";
+import {
+  Database,
+  type SqlAdapter,
+  type SqlMigration,
+  type SqlValue,
+} from "../src/database.ts";
+import {
+  parseEvidence,
+  type LabRecord,
+  type SiteSettings,
+} from "../src/records.ts";
+import {
+  Jira,
+  SAMPLE_LABEL,
+  type JiraIssue,
+  type JiraTransport,
+} from "../src/jira.ts";
+import {
+  LabService,
+  SAMPLE_FAILURE_ID,
+  sampleRecords,
+} from "../src/service.ts";
+
+class MemorySql implements SqlAdapter {
+  readonly db = new DatabaseSync(":memory:");
+  readonly calls: { statement: string; parameters: SqlValue[] }[] = [];
+  readonly migrations = new Set<string>();
+  migrationCalls = 0;
+  now = 1_800_000_000;
+  failMigration?: string;
+  failBeforeQuery?: string;
+  failAfterQuery?: string;
+  probeError?: Error;
+
+  constructor() {
+    this.db.function("UNIX_TIMESTAMP", () => this.now);
+  }
+
+  async migrate(migrations: readonly SqlMigration[]): Promise<void> {
+    this.migrationCalls++;
+    for (const migration of migrations) {
+      if (this.migrations.has(migration.name)) continue;
+      assert.doesNotMatch(
+        migration.statement,
+        /FOREIGN KEY|\bBEGIN\b|\bCOMMIT\b/,
+      );
+      this.db.exec(
+        migration.statement.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE ("),
+      );
+      if (this.failMigration === migration.name) {
+        this.failMigration = undefined;
+        throw new Error("Migration acknowledgement interrupted");
+      }
+      this.migrations.add(migration.name);
+    }
+  }
+
+  async execute(
+    statement: string,
+    parameters: SqlValue[],
+  ): Promise<{ rows: unknown }> {
+    this.calls.push({ statement, parameters: [...parameters] });
+    if (statement.includes("FROM asfound_schema")) {
+      if (this.probeError) throw this.probeError;
+      if (
+        !this.db
+          .prepare("SELECT name FROM sqlite_master WHERE name = ?")
+          .get("asfound_schema")
+      ) {
+        throw new ForgeSQLAPIError(
+          { status: 400, statusText: "Bad Request" },
+          {
+            code: "SQL_EXECUTION_ERROR",
+            message: "Table does not exist",
+            context: {
+              debug: {
+                code: "ER_NO_SUCH_TABLE",
+                errno: 1146,
+                sqlState: "42S02",
+              },
+            },
+          },
+        );
+      }
+    }
+    if (this.failBeforeQuery && statement.includes(this.failBeforeQuery)) {
+      this.failBeforeQuery = undefined;
+      throw new Error("SQL request interrupted");
+    }
+    const translated = statement
+      .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
+      .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
+      .replace(/VALUES\((\w+)\)/g, "excluded.$1");
+    const rows = this.db.prepare(translated).all(...parameters);
+    if (this.failAfterQuery && statement.includes(this.failAfterQuery)) {
+      this.failAfterQuery = undefined;
+      throw new Error("SQL acknowledgement interrupted");
+    }
+    return { rows };
+  }
+}
+
+const stores: MemorySql[] = [];
+
+function fixture() {
+  const adapter = new MemorySql();
+  stores.push(adapter);
+  return { adapter, database: new Database(adapter) };
+}
+
+afterEach(() => {
+  for (const adapter of stores.splice(0)) adapter.db.close();
+});
+
+const lab = sampleLab();
+const settings: SiteSettings = {
+  projectId: "10000",
+  issueTypeId: "10001",
+  linkTypeId: "10002",
+  policy: "step",
+  writeBack: "system",
+  recordsMode: "jira",
+};
+const record: LabRecord = {
+  version: 1,
+  kind: "instrument",
+  sample: true,
+  data: lab.instruments[0],
+};
+const report = lookBack(lab, SAMPLE_FAILURE, "step");
+const measurements = lab.measurements.map((row) => ({
+  lotIssueId: `LOT-${row.lot}`,
+  row,
+}));
+
+describe("Forge SQL schema and bound queries", () => {
+  test("cold database instances reuse the completed schema without running DDL again", async () => {
+    const { adapter, database } = fixture();
+    await database.ensureSchema();
+    const cold = new Database(adapter);
+    await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
+    assert.equal(adapter.migrationCalls, 1);
+    assert.deepEqual(await cold.listRecords("site-a"), []);
+  });
+
+  test("coalesces concurrent migrations, caches success, and retries an interrupted migration", async () => {
+    const { adapter, database } = fixture();
+    adapter.failMigration = "asfound_003_measurements";
+    await assert.rejects(
+      database.ensureSchema(),
+      /Migration acknowledgement interrupted/,
+    );
+    assert.equal(adapter.migrations.size, 2);
+    await Promise.all([
+      database.ensureSchema(),
+      database.ensureSchema(),
+      database.ensureSchema(),
+    ]);
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(adapter.migrations.size, 8);
+    await database.ensureSchema();
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal((await database.listRecords("site-a")).length, 0);
+  });
+
+  test("does not mark schema ready when the final migration acknowledgement is interrupted", async () => {
+    const { adapter, database } = fixture();
+    adapter.failMigration = "asfound_008_schema";
+    await assert.rejects(
+      database.ensureSchema(),
+      /Migration acknowledgement interrupted/,
+    );
+    assert.equal(adapter.migrations.size, 7);
+    assert.deepEqual(
+      adapter.db.prepare("SELECT version FROM asfound_schema").all(),
+      [],
+    );
+    await new Database(adapter).ensureSchema();
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(adapter.migrations.size, 8);
+    assert.equal(
+      adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
+      1,
+    );
+  });
+
+  test("schema probes propagate transport, permission, syntax and unstructured failures without attempting DDL", async () => {
+    for (const error of [
+      new Error("Transport unavailable"),
+      new Error("Table does not exist"),
+      new ForgeSQLAPIError(
+        { status: 403, statusText: "Forbidden" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Permission denied",
+          context: {
+            debug: { code: "ER_TABLEACCESS_DENIED_ERROR", errno: 1142 },
+          },
+        },
+      ),
+      new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Parse failed",
+          context: { debug: { code: "ER_PARSE_ERROR", errno: 1064 } },
+        },
+      ),
+      new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Missing structured details",
+          context: { debug: "ER_NO_SUCH_TABLE" },
+        },
+      ),
+      new ForgeSQLAPIError(
+        { status: 500, statusText: "Internal Server Error" },
+        {
+          code: "UNKNOWN_ERROR",
+          message: "Unavailable",
+          context: { debug: { code: "ER_NO_SUCH_TABLE", errno: 1146 } },
+        },
+      ),
+    ]) {
+      const { adapter, database } = fixture();
+      adapter.probeError = error;
+      await assert.rejects(
+        database.ensureSchema(),
+        (thrown) => thrown === error,
+      );
+      assert.equal(adapter.migrationCalls, 0);
+      adapter.probeError = undefined;
+      await database.ensureSchema();
+      assert.equal(adapter.migrationCalls, 1);
+    }
+  });
+
+  test("keeps settings, identical domain ids and issue mappings isolated by site", async () => {
+    const { database } = fixture();
+    assert.equal(await database.getSettings("site-a"), undefined);
+    await database.saveSettings("site-a", settings);
+    await database.saveSettings("site-b", {
+      ...settings,
+      policy: "bounded",
+      recordsMode: "forge-storage",
+    });
+    await database.putRecord("site-a", record, "100", "LAB-1");
+    await database.putRecord("site-b", record, "100", "OTHER-1", true);
+    assert.deepEqual(await database.getSettings("site-a"), settings);
+    assert.equal(
+      (await database.getSettings("site-b"))?.recordsMode,
+      "forge-storage",
+    );
+    assert.deepEqual(await database.listRecords("site-a"), [
+      { record, issueId: "100", issueKey: "LAB-1", ready: false },
+    ]);
+    assert.deepEqual(await database.listRecords("site-b"), [
+      { record, issueId: "100", issueKey: "OTHER-1", ready: true },
+    ]);
+    await database.deleteRecord("site-a", record.kind, record.data.id);
+    assert.deepEqual(await database.listRecords("site-a"), []);
+    assert.equal((await database.listRecords("site-b")).length, 1);
+  });
+
+  test("persists a create intent, then its Jira id, then its completed links", async () => {
+    const { database } = fixture();
+    await database.putRecord("site-a", record);
+    assert.deepEqual(await database.listRecords("site-a"), [
+      { record, ready: false },
+    ]);
+    await database.putRecord("site-a", record, "100", "LAB-1");
+    assert.equal((await database.listRecords("site-a"))[0].ready, false);
+    await database.putRecord("site-a", record, "100", "LAB-1", true);
+    assert.deepEqual(await database.listRecords("site-a"), [
+      { record, issueId: "100", issueKey: "LAB-1", ready: true },
+    ]);
+    await database.putRecord("site-b", record, undefined, undefined, true);
+    assert.deepEqual(await database.listRecords("site-b"), [
+      { record, ready: true },
+    ]);
+  });
+
+  test("rejects mapping a different sample identity to an already mapped Jira issue", async () => {
+    const { database } = fixture();
+    const different: LabRecord = {
+      ...record,
+      data: { ...record.data, id: "ANOTHER-STANDARD" },
+    };
+    await database.putRecord("site-a", record, "100", "LAB-1", true);
+    await assert.rejects(
+      database.putRecord("site-a", different, "100", "LAB-1", true),
+    );
+    assert.deepEqual(await database.listRecords("site-a"), [
+      { record, issueId: "100", issueKey: "LAB-1", ready: true },
+    ]);
+  });
+
+  test("binds hostile strings as data and includes site in every data query", async () => {
+    const { adapter, database } = fixture();
+    const site = "site-a' OR 1=1 --";
+    await database.saveSettings(site, settings);
+    await database.putRecord(site, record, "100", "LAB-1", true);
+    await database.putMeasurements(site, measurements.slice(0, 1));
+    await database.putChecks(site, lab.checks!);
+    await database.saveRun(site, "100", report);
+    await database.putResults(site, "100", report);
+    await database.acquireLease(site, "sample", "owner");
+    await database.releaseLease(site, "sample", "owner");
+    assert.deepEqual(await database.getSettings("site-b"), undefined);
+    assert.deepEqual(await database.listRecords("site-b"), []);
+    assert.equal((await database.listMeasurements(site)).length, 1);
+    assert.equal((await database.listChecks(site)).length, 1);
+    assert.equal(
+      (await database.getRun(site, "100", report.hash))?.report.hash,
+      report.hash,
+    );
+    await database.reset(site);
+    for (const call of adapter.calls) {
+      assert.doesNotMatch(call.statement, /site-a'|OR 1=1/);
+      if (call.statement.includes("asfound_schema")) continue;
+      assert.match(call.statement, /site_id/);
+      assert.ok(
+        call.parameters.includes(site) || call.parameters.includes("site-b"),
+      );
+      assert.doesNotMatch(call.statement, /\bBEGIN\b|\bCOMMIT\b/);
+    }
+  });
+});
+
+describe("durable observations and results", () => {
+  test("bulk observation writes retry without duplicates after an acknowledgement is lost", async () => {
+    const { adapter, database } = fixture();
+    adapter.failAfterQuery = "INSERT INTO asfound_measurements";
+    await assert.rejects(
+      database.putMeasurements("site-a", measurements),
+      /acknowledgement interrupted/,
+    );
+    await database.putMeasurements("site-a", measurements);
+    const rows = await database.listMeasurements("site-a");
+    assert.equal(rows.length, lab.measurements.length);
+    assert.deepEqual(
+      new Map(rows.map((row) => [row.id, row])),
+      new Map(lab.measurements.map((row) => [row.id, row])),
+    );
+    const row = {
+      ...measurements[0].row,
+      value: measurements[0].row.value + 5,
+    };
+    await database.putMeasurements("site-a", [
+      { lotIssueId: measurements[0].lotIssueId, row },
+    ]);
+    assert.equal(
+      (await database.listMeasurements("site-a")).find(
+        (item) => item.id === row.id,
+      )?.value,
+      row.value,
+    );
+    await database.putChecks("site-a", lab.checks!);
+    await database.putChecks("site-a", lab.checks!);
+    assert.deepEqual(await database.listChecks("site-a"), lab.checks);
+    assert.deepEqual(await database.listMeasurements("site-b"), []);
+    assert.deepEqual(await database.listChecks("site-b"), []);
+    assert.equal(
+      adapter.calls.filter((call) =>
+        call.statement.includes("INSERT INTO asfound_measurements"),
+      ).length,
+      3,
+    );
+    assert.equal(
+      adapter.calls.find((call) =>
+        call.statement.includes("INSERT INTO asfound_measurements"),
+      )?.parameters.length,
+      lab.measurements.length * 4,
+    );
+  });
+
+  test("rejects malformed rows before executing a partially valid bulk write", async () => {
+    const { adapter, database } = fixture();
+    const invalid = {
+      ...measurements[1],
+      row: { ...measurements[1].row, U: -1 },
+    };
+    await assert.rejects(
+      database.putMeasurements("site-a", [measurements[0], invalid]),
+      /U/,
+    );
+    await assert.rejects(
+      database.putChecks("site-a", [{ ...lab.checks![0], k: 0 }]),
+      /k/,
+    );
+    assert.equal(adapter.calls.length, 0);
+    assert.equal(adapter.migrationCalls, 0);
+    await database.putMeasurements("site-a", []);
+    await database.putChecks("site-a", []);
+    await database.putResults("site-a", "100", { ...report, results: [] });
+    assert.equal(adapter.calls.length, 0);
+  });
+
+  test("replays a run and preserves its acknowledged comment across retries", async () => {
+    const { adapter, database } = fixture();
+    assert.equal(
+      await database.getRun("site-a", "100", report.hash),
+      undefined,
+    );
+    await database.saveRun("site-a", "100", report);
+    await database.putResults("site-a", "100", report);
+    assert.deepEqual(await database.getRun("site-a", "100", report.hash), {
+      report,
+    });
+    await database.saveRun("site-a", "100", report, "comment-1");
+    await database.saveRun("site-a", "100", report);
+    await database.putResults("site-a", "100", report);
+    assert.deepEqual(await database.getRun("site-a", "100", report.hash), {
+      report,
+      commentId: "comment-1",
+    });
+    assert.equal(
+      await database.getRun("site-b", "100", report.hash),
+      undefined,
+    );
+    assert.equal(
+      await database.getRun("site-a", "101", report.hash),
+      undefined,
+    );
+    assert.equal(
+      await database.getRun("site-a", "100", "0".repeat(64)),
+      undefined,
+    );
+    const stored = adapter.db
+      .prepare(
+        "SELECT result_json FROM asfound_results WHERE site_id = ? AND issue_id = ? AND run_hash = ? ORDER BY row_id",
+      )
+      .all("site-a", "100", report.hash);
+    assert.equal(stored.length, report.results.length);
+    assert.deepEqual(
+      new Map(
+        stored.map((row) => {
+          const value = JSON.parse(
+            String(row.result_json),
+          ) as (typeof report.results)[number];
+          return [value.measurementId, value];
+        }),
+      ),
+      new Map(report.results.map((row) => [row.measurementId, row])),
+    );
+    const resultCalls = adapter.calls.filter((call) =>
+      call.statement.includes("INSERT INTO asfound_results"),
+    );
+    assert.equal(resultCalls.length, 2);
+    assert.equal(resultCalls[0].parameters.length, report.results.length * 5);
+  });
+
+  test("validates stored versioned records on reads", async () => {
+    const { adapter, database } = fixture();
+    await database.putRecord("site-a", record);
+    adapter.db
+      .prepare("UPDATE asfound_records SET record_json = ? WHERE site_id = ?")
+      .run(JSON.stringify({ ...record, version: 99 }), "site-a");
+    await assert.rejects(database.listRecords("site-a"), /version/);
+  });
+});
+
+describe("leases and reset recovery", () => {
+  test("allows exactly one concurrent lease owner and isolates owners and sites", async () => {
+    const { database } = fixture();
+    const acquired = await Promise.all([
+      database.acquireLease("site-a", "sample", "owner-a"),
+      database.acquireLease("site-a", "sample", "owner-b"),
+    ]);
+    assert.deepEqual(acquired, [true, false]);
+    assert.equal(
+      await database.acquireLease("site-b", "sample", "owner-b"),
+      true,
+    );
+    await database.releaseLease("site-a", "sample", "owner-b");
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-b"),
+      false,
+    );
+    await database.releaseLease("site-a", "sample", "owner-a");
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-b"),
+      true,
+    );
+  });
+
+  test("takes over only after server-clock expiry, and an expired owner cannot release its replacement", async () => {
+    const { adapter, database } = fixture();
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-a"),
+      true,
+    );
+    adapter.now += 299;
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-b"),
+      false,
+    );
+    adapter.now++;
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-b"),
+      true,
+    );
+    await database.releaseLease("site-a", "sample", "owner-a");
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "owner-c"),
+      false,
+    );
+    for (const ttl of [0, -1, 0.5, Infinity]) {
+      await assert.rejects(
+        database.acquireLease("site-a", "invalid", "owner", ttl),
+        /lifetime/,
+      );
+    }
+  });
+
+  test("reset retries after interruption and preserves configuration, another site's lab and its active lock", async () => {
+    const { adapter, database } = fixture();
+    for (const site of ["site-a", "site-b"]) {
+      await database.saveSettings(site, settings);
+      await database.putRecord(site, record, "100", "LAB-1", true);
+      await database.putMeasurements(site, measurements);
+      await database.putChecks(site, lab.checks!);
+      await database.saveRun(site, "100", report, "comment-1");
+      await database.putResults(site, "100", report);
+    }
+    await database.acquireLease("site-a", "sample", "reset-owner");
+    await database.setResetting("site-a", true);
+    assert.equal(await new Database(adapter).isResetting("site-a"), true);
+    assert.equal(await database.isResetting("site-b"), false);
+    adapter.failBeforeQuery = "DELETE FROM asfound_checks";
+    await assert.rejects(database.reset("site-a"), /request interrupted/);
+    assert.equal(await database.isResetting("site-a"), true);
+    await database.reset("site-a");
+    assert.equal(await database.isResetting("site-a"), false);
+    assert.deepEqual(await database.getSettings("site-a"), settings);
+    assert.deepEqual(await database.listRecords("site-a"), []);
+    assert.deepEqual(await database.listMeasurements("site-a"), []);
+    assert.deepEqual(await database.listChecks("site-a"), []);
+    assert.equal(
+      await database.getRun("site-a", "100", report.hash),
+      undefined,
+    );
+    assert.equal(
+      await database.acquireLease("site-a", "sample", "other-owner"),
+      false,
+    );
+    assert.equal((await database.listRecords("site-b")).length, 1);
+    assert.equal(
+      (await database.listMeasurements("site-b")).length,
+      lab.measurements.length,
+    );
+    assert.equal(
+      (await database.listChecks("site-b")).length,
+      lab.checks!.length,
+    );
+    assert.equal(
+      (await database.getRun("site-b", "100", report.hash))?.commentId,
+      "comment-1",
+    );
+    const rows = adapter.db
+      .prepare("SELECT site_id FROM asfound_results")
+      .all();
+    assert.equal(rows.length, report.results.length);
+    assert.ok(rows.every((row) => row.site_id === "site-b"));
+  });
+});
+
+for (const policy of ["step", "linear", "bounded"] as const) {
+  test(`real SQL notebook and LabService match remote ${policy} evidence regardless of record ordering`, async () => {
+    const { adapter, database } = fixture();
+    const site = "parity-site";
+    const records = sampleRecords();
+    const issues = new Map<string, JiraIssue>();
+    const issueIds = new Map(
+      records.map((record, index) => [
+        `${record.kind}:${record.data.id}`,
+        String(20_000 + index),
+      ]),
+    );
+    await database.saveSettings(site, { ...settings, policy });
+    for (const record of records) {
+      const id = issueIds.get(`${record.kind}:${record.data.id}`)!;
+      const targets =
+        record.kind === "calibration"
+          ? [
+              record.data.instrumentId,
+              ...(record.data.standardId ? [record.data.standardId] : []),
+            ]
+          : record.kind === "lot"
+            ? record.data.instrumentIds
+            : [];
+      issues.set(id, {
+        id,
+        key: `LAB-${id}`,
+        fields: {
+          project: { id: settings.projectId },
+          status: { name: "To Do" },
+          labels: [SAMPLE_LABEL],
+          issuelinks: targets.map((target) => ({
+            type: { id: settings.linkTypeId },
+            outwardIssue: { id: issueIds.get(`instrument:${target}`)! },
+          })),
+        },
+        properties: { asfound: record },
+      });
+      await database.putRecord(site, record, id, `LAB-${id}`, true);
+    }
+    await database.putMeasurements(
+      site,
+      lab.measurements.map((row) => ({
+        lotIssueId: issueIds.get(`lot:${row.lot}`)!,
+        row,
+      })),
+    );
+    await database.putChecks(site, lab.checks!);
+    const comments: { id: string; body: unknown }[] = [];
+    const transport: JiraTransport = async (path, options) => {
+      const url = new URL(path, "https://fictional.invalid");
+      const match = /^\/rest\/api\/3\/issue\/(\d+)(.*)$/.exec(url.pathname);
+      assert.ok(match, `Unexpected mock path ${path}`);
+      const issue = issues.get(match[1]);
+      assert.ok(issue);
+      const body: unknown = options.body ? JSON.parse(options.body) : undefined;
+      let value: unknown;
+      if (
+        match[2] === "/properties/asfound-lookback" &&
+        options.method === "PUT"
+      )
+        issue.properties = {
+          ...issue.properties,
+          "asfound-lookback": parseEvidence(body),
+        };
+      else if (match[2] === "/comment" && options.method === "GET")
+        value = { comments, total: comments.length };
+      else if (match[2] === "/comment" && options.method === "POST") {
+        const comment = { id: `comment-${comments.length + 1}`, body };
+        comments.push(comment);
+        value = comment;
+      } else {
+        assert.equal(match[2], "");
+        assert.equal(options.method, "GET");
+        value = issue;
+      }
+      return {
+        status: 200,
+        ok: true,
+        text: async () => (value === undefined ? "" : JSON.stringify(value)),
+      };
+    };
+    const service = new LabService(database, new Jira(transport));
+    const issueId = issueIds.get(`calibration:${SAMPLE_FAILURE_ID}`)!;
+    const remote = new LabStore(":memory:");
+    try {
+      const expected = remote.recordFailure(
+        site,
+        "LAB-1",
+        { ...SAMPLE_FAILURE, dateSource: "Jira calibration property" },
+        policy,
+      ).report;
+      const actual = await service.run(site, issueId);
+      assert.ok(actual);
+      assert.equal(actual.hash, expected.hash);
+      assert.deepEqual(actual.results, expected.results);
+      assert.equal((await service.run(site, issueId))?.hash, expected.hash);
+      assert.equal(comments.length, 1);
+      assert.equal(
+        (await database.getRun(site, issueId, expected.hash))?.commentId,
+        "comment-1",
+      );
+      assert.equal(
+        adapter.db
+          .prepare(
+            "SELECT row_id FROM asfound_results WHERE site_id = ? AND issue_id = ? AND run_hash = ?",
+          )
+          .all(site, issueId, expected.hash).length,
+        expected.results.length,
+      );
+    } finally {
+      remote.close();
+    }
+  });
+}

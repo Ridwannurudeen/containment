@@ -1,0 +1,480 @@
+{
+  "provenance": {
+    "source": "https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json",
+    "retrievedAt": "2026-12-02T09:10:42.056Z",
+    "sourceSha256": "6959d1b5b20c5388a006d56fd33dff35634c82c652d53416b87cc61f135ce00a",
+    "fields": [
+      "operationId",
+      "security",
+      "x-atlassian-oauth2-scopes"
+    ],
+    "purpose": "Official permission metadata subset for all current Jira transport operations. Unused product paths are empty during offline lint."
+  },
+  "paths": {
+    "/rest/api/3/mypermissions": {
+      "get": {
+        "operationId": "getMyPermissions",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:permission:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/project/search": {
+      "get": {
+        "operationId": "searchProjects",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-type:jira",
+              "read:project:jira",
+              "read:project.property:jira",
+              "read:user:jira",
+              "read:application-role:jira",
+              "read:avatar:jira",
+              "read:group:jira",
+              "read:issue-type-hierarchy:jira",
+              "read:project-category:jira",
+              "read:project-version:jira",
+              "read:project.component:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/project/{projectIdOrKey}": {
+      "get": {
+        "operationId": "getProject",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-type:jira",
+              "read:project:jira",
+              "read:project.property:jira",
+              "read:user:jira",
+              "read:application-role:jira",
+              "read:avatar:jira",
+              "read:group:jira",
+              "read:issue-type-hierarchy:jira",
+              "read:project-category:jira",
+              "read:project-version:jira",
+              "read:project.component:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/createmeta/{projectIdOrKey}/issuetypes": {
+      "get": {
+        "operationId": "getCreateIssueMetaIssueTypes",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-meta:jira",
+              "read:avatar:jira",
+              "read:field-configuration:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issueLinkType": {
+      "get": {
+        "operationId": "getIssueLinkTypes",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-link-type:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}": {
+      "get": {
+        "operationId": "getIssue",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-meta:jira",
+              "read:issue-security-level:jira",
+              "read:issue.vote:jira",
+              "read:issue.changelog:jira",
+              "read:avatar:jira",
+              "read:issue:jira",
+              "read:status:jira",
+              "read:user:jira",
+              "read:field-configuration:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteIssue",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "delete:issue:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/search/jql": {
+      "post": {
+        "operationId": "searchAndReconsileIssuesUsingJqlPost",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:issue-details:jira",
+              "read:field.default-value:jira",
+              "read:field.option:jira",
+              "read:field:jira",
+              "read:group:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue": {
+      "post": {
+        "operationId": "createIssue",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:issue:jira",
+              "write:comment:jira",
+              "write:comment.property:jira",
+              "write:attachment:jira",
+              "read:issue:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issueLink": {
+      "post": {
+        "operationId": "linkIssues",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:comment:jira",
+              "write:issue:jira",
+              "write:issue-link:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/properties/{propertyKey}": {
+      "put": {
+        "operationId": "setIssueProperty",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:issue.property:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/comment": {
+      "get": {
+        "operationId": "getComments",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:comment:jira",
+              "read:comment.property:jira",
+              "read:group:jira",
+              "read:project:jira",
+              "read:project-role:jira",
+              "read:user:jira",
+              "read:avatar:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "addComment",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:comment:jira",
+              "read:comment.property:jira",
+              "read:group:jira",
+              "read:project:jira",
+              "read:project-role:jira",
+              "read:user:jira",
+              "write:comment:jira",
+              "read:avatar:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    }
+  }
+}

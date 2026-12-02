@@ -1,0 +1,313 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { lookBack } from "../../shared/engine.ts";
+import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
+import { createAdminResolver, trustedSite } from "../src/index.ts";
+import type { MappedRecord } from "../src/database.ts";
+import { parseSettings, type SiteSettings } from "../src/records.ts";
+import { sampleRecords, SAMPLE_FAILURE_ID } from "../src/service.ts";
+
+const settings: SiteSettings = {
+  projectId: "100",
+  issueTypeId: "101",
+  linkTypeId: "102",
+  policy: "bounded",
+  writeBack: "system",
+  recordsMode: "jira",
+};
+
+function fixture() {
+  let allowed = true;
+  let checks = 0;
+  const calls: { name: string; site: string; input?: unknown }[] = [];
+  const failure = sampleRecords().find(
+    (entry) => entry.data.id === SAMPLE_FAILURE_ID,
+  )!;
+  let records: MappedRecord[] = [
+    { record: failure, issueId: "200", issueKey: "DEMO-1", ready: true },
+  ];
+  let measurements = sampleLab().measurements;
+  const report = lookBack(sampleLab(), SAMPLE_FAILURE, "bounded");
+  const resolver = createAdminResolver({
+    db: {
+      async getSettings(site) {
+        calls.push({ name: "settings", site });
+        return undefined;
+      },
+      async listRecords(site) {
+        calls.push({ name: "records", site });
+        return records;
+      },
+      async listMeasurements(site) {
+        calls.push({ name: "measurements", site });
+        return measurements;
+      },
+      async listChecks(site) {
+        calls.push({ name: "checks", site });
+        return sampleLab().checks ?? [];
+      },
+    },
+    jira: {
+      async projects() {
+        return [
+          {
+            id: "100",
+            key: "DEMO",
+            name: "Fictional demo space",
+            projectTypeKey: "software",
+          },
+        ];
+      },
+      async project() {
+        return {
+          id: "100",
+          key: "DEMO",
+          name: "Fictional demo space",
+          projectTypeKey: "software",
+          issueTypes: [
+            { id: "101", name: "Task", subtask: false },
+            { id: "103", name: "Subtask", subtask: true },
+          ],
+        };
+      },
+      async linkTypes() {
+        return [{ id: "102", name: "Relates" }];
+      },
+    },
+    user: {
+      async requireAdmin() {
+        checks += 1;
+        if (!allowed)
+          throw new Error("Jira administrator permission is required.");
+      },
+    },
+    service: {
+      async configure(site, input) {
+        calls.push({ name: "configure", site, input: parseSettings(input) });
+      },
+      async createSample(site) {
+        calls.push({ name: "create", site });
+        return { done: true, message: "Ready" };
+      },
+      async resetSample(site) {
+        calls.push({ name: "reset", site });
+        return { done: true, message: "Reset" };
+      },
+      async run(site, issueId) {
+        calls.push({ name: "run", site, input: issueId });
+        return report;
+      },
+    },
+    appContext: () => ({}),
+    recordsMode: "forge-storage",
+  });
+  return {
+    calls,
+    invoke: (functionKey: string, payload: unknown = {}, cloudId = "site-a") =>
+      resolver({ call: { functionKey, payload }, context: { cloudId } }),
+    revoke: () => {
+      allowed = false;
+    },
+    checks: () => checks,
+    empty: () => {
+      records = [];
+    },
+    complete: () => {
+      records = sampleRecords().map((record) => ({ record, ready: true }));
+    },
+    withoutMeasurements: () => {
+      measurements = [];
+    },
+  };
+}
+
+describe("admin invocation boundary", () => {
+  test("checks invoking-user administrator permission afresh before every action or SQL read", async () => {
+    const app = fixture();
+    for (const name of [
+      "bootstrap",
+      "projectDetails",
+      "saveSettings",
+      "createSample",
+      "resetSample",
+      "runLookBack",
+    ]) {
+      app.revoke();
+      const response = await app.invoke(name, {
+        ...settings,
+        projectId: "100",
+        role: "admin",
+        confirmation: "RESET",
+      });
+      assert.deepEqual(response, {
+        ok: false,
+        error: "Jira administrator permission is required.",
+      });
+      assert.equal(app.calls.length, 0);
+    }
+    assert.equal(app.checks(), 6);
+  });
+  test("does not cache permission from a successful page load", async () => {
+    const app = fixture();
+    assert.equal(((await app.invoke("bootstrap")) as { ok: boolean }).ok, true);
+    const previous = app.calls.length;
+    app.revoke();
+    assert.deepEqual(await app.invoke("createSample"), {
+      ok: false,
+      error: "Jira administrator permission is required.",
+    });
+    assert.equal(app.calls.length, previous);
+    assert.equal(app.checks(), 2);
+  });
+  test("bootstrap handles an unconfigured site and returns only mapped sample identity", async () => {
+    const app = fixture();
+    const response = (await app.invoke("bootstrap", {
+      cloudId: "attacker-site",
+      site: "attacker-site",
+    })) as { ok: true; value: { settings: unknown; failure: unknown } };
+    assert.equal(response.value.settings, null);
+    assert.deepEqual(response.value.failure, { id: "200", key: "DEMO-1" });
+    assert(app.calls.every((call) => call.site === "site-a"));
+  });
+  test("does not claim a partially seeded sample is ready", async () => {
+    const app = fixture();
+    const response = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: { sample: { ready: boolean } };
+    };
+    assert.equal(response.value.sample.ready, false);
+    app.complete();
+    const complete = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: { sample: { ready: boolean } };
+    };
+    assert.equal(complete.value.sample.ready, true);
+    app.withoutMeasurements();
+    const interrupted = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: { sample: { ready: boolean } };
+    };
+    assert.equal(interrupted.value.sample.ready, false);
+  });
+  test("server chooses deployment record mode and rejects injected settings fields", async () => {
+    const app = fixture();
+    assert.deepEqual(await app.invoke("saveSettings", settings), {
+      ok: true,
+      value: { message: "Settings saved." },
+    });
+    assert.deepEqual(app.calls[0], {
+      name: "configure",
+      site: "site-a",
+      input: { ...settings, recordsMode: "forge-storage" },
+    });
+    assert.deepEqual(
+      await app.invoke("saveSettings", { ...settings, site: "site-b" }),
+      { ok: false, error: "Unknown field site" },
+    );
+  });
+  test("reset requires explicit typed confirmation on each batch", async () => {
+    const app = fixture();
+    for (const input of [
+      {},
+      { confirmation: true },
+      { confirmation: "reset" },
+      { confirmation: " RESET " },
+    ]) {
+      assert.deepEqual(await app.invoke("resetSample", input), {
+        ok: false,
+        error: "Type RESET to confirm sample deletion.",
+      });
+    }
+    assert.equal(app.calls.length, 0);
+    assert.deepEqual(
+      await app.invoke("resetSample", { confirmation: "RESET" }),
+      { ok: true, value: { done: true, message: "Reset" } },
+    );
+    assert.deepEqual(app.calls, [{ name: "reset", site: "site-a" }]);
+  });
+  test("run ignores a browser supplied issue id and uses the trusted sample mapping", async () => {
+    const app = fixture();
+    const response = (await app.invoke("runLookBack", {
+      issueId: "999",
+      site: "site-b",
+    })) as { ok: boolean };
+    assert.equal(response.ok, true);
+    assert.deepEqual(app.calls.at(-1), {
+      name: "run",
+      site: "site-a",
+      input: "200",
+    });
+    app.empty();
+    assert.deepEqual(await app.invoke("runLookBack"), {
+      ok: false,
+      error: "Create the sample lab before running its look-back.",
+    });
+  });
+  test("space type options omit subtasks", async () => {
+    const app = fixture();
+    assert.deepEqual(await app.invoke("projectDetails", { projectId: "100" }), {
+      ok: true,
+      value: { issueTypes: [{ id: "101", name: "Task", subtask: false }] },
+    });
+    assert.deepEqual(
+      await app.invoke("projectDetails", { projectId: "../private" }),
+      { ok: false, error: "Choose a software space." },
+    );
+  });
+  test("keeps independent installation sites in every database call", async () => {
+    const app = fixture();
+    await app.invoke("bootstrap", {}, "site-a");
+    await app.invoke("bootstrap", {}, "site-b");
+    assert.deepEqual(
+      app.calls.map((call) => call.site),
+      [
+        "site-a",
+        "site-a",
+        "site-a",
+        "site-a",
+        "site-b",
+        "site-b",
+        "site-b",
+        "site-b",
+      ],
+    );
+  });
+});
+
+describe("trusted runtime site", () => {
+  test("uses the installation context without accepting a payload site", () => {
+    const runtime = {
+      installation: {
+        ari: {} as NonNullable<
+          Parameters<typeof trustedSite>[1]["installation"]
+        >["ari"],
+        contexts: [
+          { cloudId: "site-a", toString: () => "ari:cloud:jira::site/site-a" },
+        ],
+      },
+    };
+    assert.equal(trustedSite({}, runtime), "site-a");
+    assert.equal(trustedSite({ cloudId: "site-a" }, runtime), "site-a");
+    assert.equal(
+      trustedSite({ installContext: "ari:cloud:jira::site/site-a" }, {}),
+      "site-a",
+    );
+    assert.throws(
+      () =>
+        trustedSite(
+          { cloudId: "site-a", installContext: "ari:cloud:jira::site/site-b" },
+          runtime,
+        ),
+      /context could not be verified/,
+    );
+    assert.throws(
+      () => trustedSite({ cloudId: "site-b" }, runtime),
+      /context could not be verified/,
+    );
+    assert.throws(() => trustedSite({}, {}), /context could not be verified/);
+    assert.throws(
+      () => trustedSite({ cloudId: "../../site" }, {}),
+      /context could not be verified/,
+    );
+  });
+});

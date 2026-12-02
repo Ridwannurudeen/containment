@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { convert } from "./units.js";
+import { convert } from "./units.ts";
 
 /**
  * Sign convention. Every error is handled internally as a reporting error

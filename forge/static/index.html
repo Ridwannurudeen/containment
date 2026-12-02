@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lab settings</title>
+    <link rel="stylesheet" href="./admin.css" />
+    <script defer src="./admin.js"></script>
+  </head>
+  <body>
+    <main id="admin" aria-busy="true">
+      <h1>Lab settings</h1>
+      <div id="problem" hidden>
+        <p id="error" role="alert"></p>
+        <button id="retry" type="button">Retry</button>
+      </div>
+      <p id="status" role="status" aria-live="polite" aria-atomic="true">
+        Loading lab settings…
+      </p>
+      <form id="settings-form">
+        <fieldset id="settings-fields" disabled>
+          <div class="field">
+            <label for="project">Software space</label>
+            <select id="project" name="projectId" required>
+              <option value="">Choose a software space</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="issue-type">Work-item type</label>
+            <select id="issue-type" name="issueTypeId" required disabled>
+              <option value="">Choose a space first</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="link-type">Work-item link type</label>
+            <select id="link-type" name="linkTypeId" required>
+              <option value="">Choose an existing link type</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="policy">Policy onset model</label>
+            <select id="policy" name="policy">
+              <option value="step">Step</option>
+              <option value="linear">Linear</option>
+              <option value="bounded">Bounded</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="write-back">Summary comment</label>
+            <select id="write-back" name="writeBack">
+              <option value="system">Post as the app</option>
+              <option value="none">Do not post a comment</option>
+            </select>
+          </div>
+          <p id="storage-note" class="subtle" hidden>
+            Forge SQL fallback is enabled. Only failed calibrations and lots are
+            mirrored into Jira.
+          </p>
+          <button id="save" class="primary" type="submit">Save settings</button>
+        </fieldset>
+      </form>
+      <section aria-labelledby="sample-title">
+        <h2 id="sample-title">Sample lab</h2>
+        <p id="sample-state">
+          Save settings, then create the fictional sample lab.
+        </p>
+        <div class="actions">
+          <button id="create" type="button" disabled>Create sample lab</button>
+          <button id="run" type="button" disabled>Run sample look-back</button>
+          <button id="open-failure" class="link" type="button" hidden>
+            Open failed calibration
+          </button>
+        </div>
+        <p id="look-back" hidden></p>
+        <details id="reset-panel">
+          <summary>Reset sample lab</summary>
+          <p>
+            Deletes this sample's work items and measurements. Lab settings are
+            retained.
+          </p>
+          <div class="field">
+            <label for="confirmation">Type RESET to confirm</label>
+            <input
+              id="confirmation"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <button id="reset" class="danger" type="button" disabled>
+            Reset sample lab
+          </button>
+        </details>
+      </section>
+      <p class="evidence">
+        Computed evidence; disposition by a qualified person.
+      </p>
+    </main>
+  </body>
+</html>

@@ -1,5 +1,5 @@
-import type { Instrument } from "./engine.js";
-import { convert } from "./units.js";
+import type { Instrument } from "../../shared/engine.ts";
+import { convert } from "../../shared/units.ts";
 
 export interface FailureRequest {
   instrumentId: string;

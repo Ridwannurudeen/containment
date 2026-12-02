@@ -1,0 +1,230 @@
+:root {
+  color-scheme: light;
+  --page: #ffffff;
+  --text: #172b4d;
+  --subtle: #44546f;
+  --border: #758195;
+  --surface: #f7f8f9;
+  --hover: #dcdfe4;
+  --blue: #0052cc;
+  --blue-hover: #0747a6;
+  --inverse: #ffffff;
+  --danger: #ae2e24;
+  --focus: #0c66e4;
+  --error-surface: #fff0ee;
+}
+
+html[data-color-mode="dark"] {
+  color-scheme: dark;
+  --page: #1d2125;
+  --text: #dee4ea;
+  --subtle: #b6c2cf;
+  --border: #8590a2;
+  --surface: #22272b;
+  --hover: #454f59;
+  --blue: #85b8ff;
+  --blue-hover: #b3d4ff;
+  --inverse: #092957;
+  --danger: #ff9c8f;
+  --focus: #85b8ff;
+  --error-surface: #42221f;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-color-mode]) {
+    color-scheme: dark;
+    --page: #1d2125;
+    --text: #dee4ea;
+    --subtle: #b6c2cf;
+    --border: #8590a2;
+    --surface: #22272b;
+    --hover: #454f59;
+    --blue: #85b8ff;
+    --blue-hover: #b3d4ff;
+    --inverse: #092957;
+    --danger: #ff9c8f;
+    --focus: #85b8ff;
+    --error-surface: #42221f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--ds-surface, var(--page));
+  color: var(--ds-text, var(--text));
+  font: var(
+    --ds-font-body,
+    normal 400 14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif
+  );
+}
+main {
+  max-width: 680px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+h1 {
+  margin: 0 0 20px;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 600;
+}
+h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+p {
+  margin: 0 0 16px;
+  max-width: 75ch;
+}
+fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+label {
+  font-weight: 600;
+}
+select,
+input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-input, var(--border));
+  border-radius: 3px;
+  background: var(--ds-background-input, var(--page));
+  color: var(--ds-text, var(--text));
+  font: inherit;
+  caret-color: var(--ds-text, var(--text));
+}
+button {
+  max-width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--ds-background-neutral, var(--surface));
+  color: var(--ds-text, var(--text));
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  text-wrap: pretty;
+}
+button:hover {
+  background: var(--ds-background-neutral-hovered, var(--hover));
+}
+button:active {
+  background: var(--ds-background-neutral-pressed, var(--hover));
+}
+button.primary {
+  background: var(--ds-background-brand-bold, var(--blue));
+  color: var(--ds-text-inverse, var(--inverse));
+}
+button.primary:hover {
+  background: var(--ds-background-brand-bold-hovered, var(--blue-hover));
+}
+button.danger {
+  color: var(--ds-text-danger, var(--danger));
+}
+button.link {
+  padding-inline: 0;
+  background: transparent;
+  color: var(--ds-link, var(--blue));
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button:disabled,
+select:disabled,
+input:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--ds-border-focused, var(--focus));
+  outline-offset: 3px;
+}
+section {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--ds-border, var(--border));
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.subtle,
+.evidence {
+  color: var(--ds-text-subtle, var(--subtle));
+}
+.evidence {
+  margin: 24px 0 0;
+}
+#problem {
+  margin-bottom: 20px;
+  padding: 12px;
+  background: var(--ds-background-danger, var(--error-surface));
+}
+#error {
+  color: var(--ds-text-danger, var(--danger));
+  margin-bottom: 8px;
+}
+#status:empty {
+  display: none;
+}
+details {
+  margin-top: 24px;
+}
+summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  color: var(--ds-text-subtle, var(--subtle));
+}
+details[open] summary {
+  margin-bottom: 12px;
+}
+::selection {
+  color: var(--ds-text-inverse, var(--inverse));
+  background: var(--ds-background-brand-bold, var(--blue));
+}
+[hidden] {
+  display: none !important;
+}
+@media (max-width: 480px) {
+  main {
+    padding: 16px;
+  }
+  button,
+  select,
+  input,
+  summary {
+    min-height: 44px;
+  }
+  summary {
+    display: list-item;
+    padding-block: 10px;
+  }
+  .actions {
+    align-items: stretch;
+  }
+}

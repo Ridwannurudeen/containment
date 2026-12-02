@@ -1,0 +1,444 @@
+import { errorCodes, ForgeSQLAPIError, migrationRunner, sql } from "@forge/sql";
+import type {
+  InterimCheck,
+  LookBackReport,
+  Measurement,
+} from "../../shared/engine.ts";
+import {
+  type LabRecord,
+  type SiteSettings,
+  parseCheck,
+  parseMeasurement,
+  parseRecord,
+  parseSettings,
+} from "./records.ts";
+
+export type SqlValue = string | number | null;
+
+export interface SqlMigration {
+  name: string;
+  statement: string;
+}
+
+export interface SqlAdapter {
+  migrate(migrations: readonly SqlMigration[]): Promise<void>;
+  execute(
+    statement: string,
+    parameters: SqlValue[],
+  ): Promise<{ rows: unknown }>;
+}
+
+export interface MappedRecord {
+  record: LabRecord;
+  issueId?: string;
+  issueKey?: string;
+  ready: boolean;
+}
+
+const MIGRATIONS: readonly SqlMigration[] = [
+  {
+    name: "asfound_001_settings",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_settings (
+      site_id VARCHAR(128) PRIMARY KEY,
+      settings_json LONGTEXT NOT NULL,
+      resetting BOOLEAN NOT NULL DEFAULT FALSE
+    )`,
+  },
+  {
+    name: "asfound_002_records",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_records (
+      site_id VARCHAR(128) NOT NULL,
+      record_kind VARCHAR(16) NOT NULL,
+      record_id VARCHAR(128) NOT NULL,
+      record_json LONGTEXT NOT NULL,
+      issue_id VARCHAR(128),
+      issue_key VARCHAR(128),
+      ready BOOLEAN NOT NULL DEFAULT FALSE,
+      PRIMARY KEY (site_id, record_kind, record_id),
+      UNIQUE KEY asfound_records_issue (site_id, issue_id)
+    )`,
+  },
+  {
+    name: "asfound_003_measurements",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_measurements (
+      site_id VARCHAR(128) NOT NULL,
+      lot_issue_id VARCHAR(128) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      row_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, lot_issue_id, row_id)
+    )`,
+  },
+  {
+    name: "asfound_004_checks",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_checks (
+      site_id VARCHAR(128) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      row_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, row_id)
+    )`,
+  },
+  {
+    name: "asfound_005_runs",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_runs (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      report_json LONGTEXT NOT NULL,
+      comment_id VARCHAR(128),
+      PRIMARY KEY (site_id, issue_id, run_hash)
+    )`,
+  },
+  {
+    name: "asfound_006_results",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_results (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      result_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, row_id)
+    )`,
+  },
+  {
+    name: "asfound_007_leases",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_leases (
+      site_id VARCHAR(128) NOT NULL,
+      lease_name VARCHAR(128) NOT NULL,
+      owner VARCHAR(128) NOT NULL,
+      expires_at BIGINT NOT NULL,
+      PRIMARY KEY (site_id, lease_name)
+    )`,
+  },
+  {
+    name: "asfound_008_schema",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_schema (
+      version INTEGER PRIMARY KEY
+    )`,
+  },
+];
+
+const forgeSql: SqlAdapter = {
+  async migrate(migrations) {
+    for (const migration of migrations)
+      migrationRunner.enqueue(migration.name, migration.statement);
+    await migrationRunner.run();
+  },
+  async execute(statement, parameters) {
+    const result = await sql
+      .prepare<unknown>(statement)
+      .bindParams(...parameters)
+      .execute();
+    return { rows: result.rows };
+  },
+};
+
+interface RecordRow {
+  record_json: string;
+  issue_id: string | null;
+  issue_key: string | null;
+  ready: number | boolean;
+}
+
+export class Database {
+  private schema?: Promise<void>;
+
+  constructor(private readonly adapter: SqlAdapter = forgeSql) {}
+
+  async ensureSchema(): Promise<void> {
+    this.schema ??= this.initializeSchema().catch((error: unknown) => {
+      this.schema = undefined;
+      throw error;
+    });
+    await this.schema;
+  }
+
+  private async initializeSchema(): Promise<void> {
+    try {
+      const { rows } = await this.adapter.execute(
+        "SELECT version FROM asfound_schema WHERE version = ?",
+        [1],
+      );
+      if (!Array.isArray(rows))
+        throw new Error("SQL schema probe did not return rows");
+      if (rows.length === 1) return;
+    } catch (error) {
+      const debug =
+        error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
+      if (
+        !(
+          error instanceof ForgeSQLAPIError &&
+          error.code === errorCodes.SQL_EXECUTION_ERROR &&
+          typeof debug === "object" &&
+          debug !== null &&
+          "code" in debug &&
+          debug.code === "ER_NO_SUCH_TABLE" &&
+          "errno" in debug &&
+          debug.errno === 1146
+        )
+      )
+        throw error;
+    }
+    await this.adapter.migrate(MIGRATIONS);
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
+      [1],
+    );
+  }
+
+  private async rows<T>(
+    statement: string,
+    parameters: SqlValue[],
+  ): Promise<T[]> {
+    await this.ensureSchema();
+    const result = await this.adapter.execute(statement, parameters);
+    if (!Array.isArray(result.rows))
+      throw new Error("SQL query did not return rows");
+    return result.rows as T[];
+  }
+
+  async getSettings(site: string): Promise<SiteSettings | undefined> {
+    const [row] = await this.rows<{ settings_json: string }>(
+      "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row === undefined
+      ? undefined
+      : parseSettings(JSON.parse(row.settings_json));
+  }
+
+  async saveSettings(site: string, settings: SiteSettings): Promise<void> {
+    const value = parseSettings(settings);
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json)`,
+      [site, JSON.stringify(value)],
+    );
+  }
+
+  async isResetting(site: string): Promise<boolean> {
+    const [row] = await this.rows<{ resetting: number | boolean }>(
+      "SELECT resetting FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row?.resetting === 1 || row?.resetting === true;
+  }
+
+  async setResetting(site: string, resetting: boolean): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET resetting = ? WHERE site_id = ?",
+      [resetting ? 1 : 0, site],
+    );
+  }
+
+  async listRecords(site: string): Promise<MappedRecord[]> {
+    const rows = await this.rows<RecordRow>(
+      "SELECT record_json, issue_id, issue_key, ready FROM asfound_records WHERE site_id = ? ORDER BY record_kind, record_id",
+      [site],
+    );
+    return rows.map((row) => ({
+      record: parseRecord(JSON.parse(row.record_json)),
+      ...(row.issue_id === null ? {} : { issueId: row.issue_id }),
+      ...(row.issue_key === null ? {} : { issueKey: row.issue_key }),
+      ready: row.ready === 1 || row.ready === true,
+    }));
+  }
+
+  async putRecord(
+    site: string,
+    record: LabRecord,
+    issueId?: string,
+    issueKey?: string,
+    ready = false,
+  ): Promise<void> {
+    const value = parseRecord(record);
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_records (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE record_json = CASE
+         WHEN record_kind = VALUES(record_kind) AND record_id = VALUES(record_id)
+         THEN VALUES(record_json) ELSE NULL END, issue_id = VALUES(issue_id),
+         issue_key = VALUES(issue_key), ready = VALUES(ready)`,
+      [
+        site,
+        value.kind,
+        value.data.id,
+        JSON.stringify(value),
+        issueId ?? null,
+        issueKey ?? null,
+        ready ? 1 : 0,
+      ],
+    );
+  }
+
+  async deleteRecord(
+    site: string,
+    kind: LabRecord["kind"],
+    id: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_records WHERE site_id = ? AND record_kind = ? AND record_id = ?",
+      [site, kind, id],
+    );
+  }
+
+  async listMeasurements(site: string): Promise<Measurement[]> {
+    const rows = await this.rows<{ row_json: string }>(
+      "SELECT row_json FROM asfound_measurements WHERE site_id = ? ORDER BY lot_issue_id, row_id",
+      [site],
+    );
+    return rows.map((row) => parseMeasurement(JSON.parse(row.row_json)));
+  }
+
+  async putMeasurements(
+    site: string,
+    rows: { lotIssueId: string; row: Measurement }[],
+  ): Promise<void> {
+    const values = rows.map(({ lotIssueId, row }) => ({
+      lotIssueId,
+      row: parseMeasurement(row),
+    }));
+    if (values.length === 0) return;
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
+       VALUES ${values.map(() => "(?, ?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
+      values.flatMap(({ lotIssueId, row }) => [
+        site,
+        lotIssueId,
+        row.id,
+        JSON.stringify(row),
+      ]),
+    );
+  }
+
+  async listChecks(site: string): Promise<InterimCheck[]> {
+    const rows = await this.rows<{ row_json: string }>(
+      "SELECT row_json FROM asfound_checks WHERE site_id = ? ORDER BY row_id",
+      [site],
+    );
+    return rows.map((row) => parseCheck(JSON.parse(row.row_json)));
+  }
+
+  async putChecks(site: string, checks: InterimCheck[]): Promise<void> {
+    const values = checks.map(parseCheck);
+    if (values.length === 0) return;
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_checks (site_id, row_id, row_json)
+       VALUES ${values.map(() => "(?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
+      values.flatMap((row) => [site, row.id, JSON.stringify(row)]),
+    );
+  }
+
+  async getRun(
+    site: string,
+    issueId: string,
+    hash: string,
+  ): Promise<{ report: LookBackReport; commentId?: string } | undefined> {
+    const [row] = await this.rows<{
+      report_json: string;
+      comment_id: string | null;
+    }>(
+      "SELECT report_json, comment_id FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash = ?",
+      [site, issueId, hash],
+    );
+    if (row === undefined) return undefined;
+    const report = JSON.parse(row.report_json) as LookBackReport;
+    if (report.hash !== hash)
+      throw new Error("Stored look-back hash does not match the run");
+    return {
+      report,
+      ...(row.comment_id === null ? {} : { commentId: row.comment_id }),
+    };
+  }
+
+  async saveRun(
+    site: string,
+    issueId: string,
+    report: LookBackReport,
+    commentId?: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, comment_id) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE report_json = VALUES(report_json), comment_id = COALESCE(VALUES(comment_id), comment_id)`,
+      [site, issueId, report.hash, JSON.stringify(report), commentId ?? null],
+    );
+  }
+
+  async putResults(
+    site: string,
+    issueId: string,
+    report: LookBackReport,
+  ): Promise<void> {
+    if (report.results.length === 0) return;
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
+       VALUES ${report.results.map(() => "(?, ?, ?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`,
+      report.results.flatMap((row) => [
+        site,
+        issueId,
+        report.hash,
+        row.measurementId,
+        JSON.stringify(row),
+      ]),
+    );
+  }
+
+  async acquireLease(
+    site: string,
+    name: string,
+    owner: string,
+    ttlSeconds = 300,
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0)
+      throw new Error("Lease lifetime must be a positive number of seconds");
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() + ?)",
+      [site, name, owner, ttlSeconds],
+    );
+    await this.adapter.execute(
+      `UPDATE asfound_leases SET owner = ?, expires_at = UNIX_TIMESTAMP() + ?
+       WHERE site_id = ? AND lease_name = ? AND (expires_at <= UNIX_TIMESTAMP() OR owner = ?)`,
+      [owner, ttlSeconds, site, name, owner],
+    );
+    const rows = await this.rows<{ owner: string }>(
+      "SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at > UNIX_TIMESTAMP()",
+      [site, name, owner],
+    );
+    return rows.length === 1;
+  }
+
+  async releaseLease(site: string, name: string, owner: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
+      [site, name, owner],
+    );
+  }
+
+  async reset(site: string): Promise<void> {
+    await this.ensureSchema();
+    for (const table of [
+      "asfound_results",
+      "asfound_runs",
+      "asfound_measurements",
+      "asfound_checks",
+      "asfound_records",
+    ]) {
+      await this.adapter.execute(`DELETE FROM ${table} WHERE site_id = ?`, [
+        site,
+      ]);
+    }
+    await this.setResetting(site, false);
+  }
+}

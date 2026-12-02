@@ -1,4 +1,4 @@
-import type { Calibration, Failure, Lab, Measurement } from "./engine.js";
+import type { Calibration, Failure, Lab, Measurement } from "./engine.ts";
 
 /**
  * Fictional lab: all masses are mg. The dates, readings, process U and customer

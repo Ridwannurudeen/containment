@@ -2,6 +2,28 @@
   "name": "asfound",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Forge app registering the calibration look-back remote agent connector",
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test": "tsc && node --test \"dist/forge/test/*.test.js\"",
+    "check:manifest": "node scripts/check-manifest.mjs"
+  },
+  "dependencies": {
+    "@forge/api": "8.5.1",
+    "@forge/bridge": "7.4.0",
+    "@forge/resolver": "2.0.2",
+    "@forge/sql": "4.0.11"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
+    "prosemirror-view": "1.42.3"
+  }
 }

@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test, type TestContext } from "node:test";
-import { canonical, lookBack } from "../src/engine.js";
-import { SAMPLE_FAILURE, sampleLab } from "../src/sample-lab.js";
+import { canonical, lookBack } from "../../shared/engine.ts";
+import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../src/store.js";
 
 const FAILURE = {

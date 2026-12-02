@@ -12,8 +12,8 @@ import {
   lookBack,
   type Measurement,
   type Model,
-} from "./engine.js";
-import { sampleLab } from "./sample-lab.js";
+} from "../../shared/engine.ts";
+import { sampleLab } from "../../shared/sample-lab.ts";
 
 /** A failure recorded under another work item or chat. */
 export interface OpenFailure {

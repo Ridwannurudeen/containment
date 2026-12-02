@@ -7,8 +7,8 @@ import {
   type Measurement,
   type MeasurementResult,
   NO_CUSTOMER,
-} from "../src/engine.js";
-import { sampleLab, SAMPLE_FAILURE } from "../src/sample-lab.js";
+} from "../../shared/engine.ts";
+import { sampleLab, SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import { evidence } from "../src/report.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";

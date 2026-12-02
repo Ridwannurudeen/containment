@@ -14,6 +14,7 @@ import {
   type TaskStore,
 } from "@a2a-js/sdk/server";
 import { AGENT_NAME } from "./brand.js";
+import { type LabRecord, parseRecord } from "../../forge/src/records.ts";
 import type { WriteBackMode } from "./config.js";
 import {
   type Calibration,
@@ -26,7 +27,7 @@ import {
   loadLine,
   type Model,
   validateCalibrations,
-} from "./engine.js";
+} from "../../shared/engine.ts";
 import { ForgeUser } from "./fit.js";
 import {
   type CommentResult,
@@ -492,6 +493,33 @@ export class AsFoundAgent implements AgentExecutor {
     }
 
     const request = await this.requestText(session, chat);
+    if (request.record !== undefined) {
+      let record: LabRecord;
+      try {
+        record = parseRecord(request.record);
+      } catch (error) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_FAILED,
+          `Cannot use the asfound lab record: ${error instanceof Error ? error.message : String(error)}. Correct its property and try again.`,
+        );
+        return;
+      }
+      const failed =
+        record.kind === "calibration" &&
+        (record.data.result === "fail" ||
+          request.statusName?.toLowerCase() === "failed");
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_COMPLETED,
+        failed
+          ? `Read structured calibration ${record.data.id} on ${session.issueKey}. The Forge issue-update trigger and scheduled reconciliation process configured Jira lab records. This acknowledgement does not confirm that the look-back has completed. Check the work item's app comment for computed evidence.`
+          : "This structured lab record is not a failed calibration, so no look-back was requested.",
+      );
+      return;
+    }
     await this.prepareFailure(bus, session, request);
   }
 
@@ -638,7 +666,13 @@ export class AsFoundAgent implements AgentExecutor {
   private async requestText(
     session: Session,
     chat: string,
-  ): Promise<{ text: string; created?: string; readError?: string }> {
+  ): Promise<{
+    text: string;
+    created?: string;
+    readError?: string;
+    record?: unknown;
+    statusName?: string;
+  }> {
     if (!session.issueKey) return { text: chat };
     const token = session.systemToken ?? session.userToken;
     if (!session.apiBaseUrl || !token)
@@ -663,6 +697,8 @@ export class AsFoundAgent implements AgentExecutor {
         text: chat,
         readError: `HTTP ${issue.status}${issue.error ? `: ${issue.error}` : ""}`,
       };
+    if (issue.asfound !== undefined)
+      return { text: "", record: issue.asfound, statusName: issue.statusName };
     return {
       text: [issue.summary ?? "", issue.description ?? ""].join("\n"),
       created: issue.created

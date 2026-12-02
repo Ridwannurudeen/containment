@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { adfText, getIssue } from "../src/jira.js";
 import { parseFailure } from "../src/request.js";
-import { sampleLab } from "../src/sample-lab.js";
+import { sampleLab } from "../../shared/sample-lab.ts";
 
 const { instruments } = sampleLab();
 
@@ -100,12 +100,18 @@ describe("failure request parsing", () => {
 
   test("reports a failure clause without an instrument as unreadable", () => {
     const line = "failed calibration, as-found +0.80 mg ± 0.10 mg";
-    assert.deepEqual(parseFailure(line, instruments), { kind: "unreadable", line });
+    assert.deepEqual(parseFailure(line, instruments), {
+      kind: "unreadable",
+      line,
+    });
   });
 
   test("reports a percentage uncertainty as unreadable", () => {
     const line = "REF-100G failed calibration, as-found +0.80 mg ± 10 %";
-    assert.deepEqual(parseFailure(line, instruments), { kind: "unreadable", line });
+    assert.deepEqual(parseFailure(line, instruments), {
+      kind: "unreadable",
+      line,
+    });
   });
 
   for (const notation of [
@@ -356,7 +362,10 @@ describe("failure request parsing", () => {
 
   test("ignores on followed by a number in an unrelated summary", () => {
     const quoted = "REF-100G failed calibration, as-found +0.80 mg ± 0.10 mg";
-    const result = parseFailure(`NCR raised on 2 balances\n${quoted}`, instruments);
+    const result = parseFailure(
+      `NCR raised on 2 balances\n${quoted}`,
+      instruments,
+    );
     assert.deepEqual(result, {
       kind: "failure",
       request: {
@@ -409,19 +418,28 @@ describe("failure request parsing", () => {
 
   test("reports an invalid written date as unreadable", () => {
     const line = "REF-100G failed on 2026-02-30, as-found +0.80 mg ± 0.10 mg";
-    assert.deepEqual(parseFailure(line, instruments), { kind: "unreadable", line });
+    assert.deepEqual(parseFailure(line, instruments), {
+      kind: "unreadable",
+      line,
+    });
   });
 
   test("reports a non-ISO written date as unreadable", () => {
     const line =
       "REF-100G failed calibration on 01/09/2026, as-found +0.80 mg ± 0.10 mg";
-    assert.deepEqual(parseFailure(line, instruments), { kind: "unreadable", line });
+    assert.deepEqual(parseFailure(line, instruments), {
+      kind: "unreadable",
+      line,
+    });
   });
 
   test("reports a dotted non-ISO written date as unreadable", () => {
     const line =
       "REF-100G failed calibration on 1.9.2026, as-found +0.80 mg ± 0.10 mg";
-    assert.deepEqual(parseFailure(line, instruments), { kind: "unreadable", line });
+    assert.deepEqual(parseFailure(line, instruments), {
+      kind: "unreadable",
+      line,
+    });
   });
 
   test("reports incomplete failure wording as unreadable", () => {
@@ -511,7 +529,7 @@ describe("failure request parsing", () => {
     );
     assert.equal(
       requestedUrl,
-      "https://jira.example/rest/api/3/issue/CAL-7?fields=summary,description,created",
+      "https://jira.example/rest/api/3/issue/CAL-7?fields=summary,description,created,status&properties=asfound",
     );
     assert.equal(result.ok, true);
     assert.equal(result.created, created);

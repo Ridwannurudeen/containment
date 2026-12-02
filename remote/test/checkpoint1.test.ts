@@ -5,9 +5,9 @@ import {
   type Lab,
   lookBack,
   validateCalibrations,
-} from "../src/engine.js";
+} from "../../shared/engine.ts";
 import { evidence } from "../src/report.js";
-import { sampleLab } from "../src/sample-lab.js";
+import { sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../src/store.js";
 import { parseFailure } from "../src/request.js";
 import {

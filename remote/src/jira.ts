@@ -80,6 +80,8 @@ export interface IssueText {
   summary?: string;
   description?: string;
   created?: string;
+  statusName?: string;
+  asfound?: unknown;
   error?: string;
 }
 
@@ -94,11 +96,19 @@ interface IssueResponse {
     summary?: string;
     description?: AdfNode | string | null;
     created?: string;
+    status?: { name?: string };
   };
+  properties?: { asfound?: unknown };
   errorMessages?: string[];
 }
 
-const BLOCKS = new Set(["paragraph", "heading", "listItem", "codeBlock", "blockquote"]);
+const BLOCKS = new Set([
+  "paragraph",
+  "heading",
+  "listItem",
+  "codeBlock",
+  "blockquote",
+]);
 
 /** Flattens an Atlassian Document Format tree to plain text, one line per block. */
 export function adfText(node: AdfNode | string | null | undefined): string {
@@ -116,7 +126,7 @@ export async function getIssue(
   token: string,
   issueKey: string,
 ): Promise<IssueText> {
-  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,created`;
+  const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,created,status&properties=asfound`;
   try {
     const response = await fetchImpl(url, {
       headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
@@ -134,6 +144,11 @@ export async function getIssue(
       summary: parsed.fields?.summary,
       description: adfText(parsed.fields?.description).trim(),
       created: parsed.fields?.created,
+      statusName:
+        typeof parsed.fields?.status?.name === "string"
+          ? parsed.fields.status.name
+          : undefined,
+      asfound: parsed.properties?.asfound,
       error: response.ok
         ? undefined
         : (parsed.errorMessages ?? []).join("; ") || text.slice(0, 300),
