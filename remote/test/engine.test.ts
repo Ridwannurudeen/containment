@@ -9,6 +9,7 @@ import {
   NO_CUSTOMER,
 } from "../src/engine.js";
 import { sampleLab, SAMPLE_FAILURE } from "../src/sample-lab.js";
+import { evidence } from "../src/report.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const T_MID = "2026-01-11T00:00:00.000Z";
@@ -821,6 +822,182 @@ describe("look-back: windows, merging and recorded failures", () => {
 });
 
 describe("checkpoint 2 metrology regressions", () => {
+  test("deep relative links retain fractional errors with inherited or unrecorded comparison loads", () => {
+    for (const kind of ["standard", "instrument"] as const) {
+      const lab: Lab = {
+        instruments: [
+          {
+            id: "R",
+            kind,
+            nominal: kind === "standard" ? 100000 : undefined,
+            unit: "mg",
+          },
+          ...["B", "C", "D"].map((id) => ({
+            id,
+            kind: "instrument" as const,
+            unit: "mg",
+          })),
+        ],
+        calibrations: [
+          cal("r", "R", day(1), undefined),
+          cal("b", "B", day(2), "R"),
+          cal("c", "C", day(3), "B"),
+          cal("d", "D", day(4), "C"),
+        ],
+        measurements: [
+          measurement("deep", "D", day(5), 100000, {
+            lower: 99999.5,
+            upper: 100000.5,
+            U: 0,
+            decisionRule: { kind: "simple" },
+          }),
+        ],
+      };
+      const report = lookBack(lab, {
+        instrumentId: "R",
+        at: day(10),
+        asFound: kind === "standard" ? 1 : -1,
+        asFoundU: 0.1,
+        point: kind === "instrument" ? 100000 : undefined,
+        dateSource: "test",
+      });
+      const row = byId(report.results, "deep");
+      // -1/100000 remains a fractional reporting error at every relative link.
+      near(row.models.step.bias[0], -1);
+      near(row.models.step.corrected[0], 100001);
+      near(row.models.step.U[0], 0.1);
+      assert.equal(row.overall, "now fails");
+      assert.match(
+        evidence(report, "mg"),
+        kind === "standard"
+          ? /d:.*comparison load 100000 mg \(defaulted from C calibration load\)/
+          : /d:.*comparison load not recorded/,
+      );
+    }
+  });
+
+  test("a link-type change combines nonzero parent and child errors at the comparison load", () => {
+    for (const link of ["relative", "offset"] as const)
+      for (const result of ["pass", "fail"] as const)
+        for (const unit of ["mg", "g"]) {
+          const factor = unit === "mg" ? 1 : 1000;
+          const lab: Lab = {
+            instruments: [
+              { id: "R", kind: "standard", nominal: 100000 / factor, unit },
+              { id: "B", kind: "instrument", unit: "mg" },
+            ],
+            calibrations: [
+              cal("r", "R", day(1), undefined),
+              cal("before", "B", day(2), "R", { link }),
+              cal("after", "B", day(10), "R", {
+                link: link === "relative" ? "offset" : "relative",
+                point: 50000 / factor,
+                result,
+                asFound: 0.5,
+                asFoundU: 0.1,
+              }),
+            ],
+            measurements: [
+              measurement("mixed", "B", day(6), 100000, {
+                lower: 99999.5,
+                upper: 100000.5,
+                U: 0,
+                decisionRule: { kind: "simple" },
+              }),
+              measurement("after-adjustment", "B", day(11), 100000, { U: 0 }),
+            ],
+          };
+          const report = lookBack(lab, {
+            instrumentId: "R",
+            at: day(20),
+            asFound: 1 / factor,
+            asFoundU: 0.2 / factor,
+            dateSource: "test",
+          });
+          const row = byId(report.results, "mixed");
+          // At 50g: +.5mg against R with reporting error -1mg gives -.5mg.
+          // The previous span model doubles that at 100g; the offset model retains it.
+          const scale = link === "relative" ? 2 : 1;
+          near(row.models.step.bias[0], -0.5 * scale);
+          near(row.models.step.bias[1], -0.5 * scale);
+          near(row.models.step.U[0], Math.hypot(0.1, 0.2) * scale);
+          const after = byId(report.results, "after-adjustment");
+          const afterScale = link === "relative" ? 1 : 2;
+          // The recorded zero as-left uses the new model after adjustment.
+          near(after.models.step.bias[0], -afterScale);
+          near(after.models.step.U[0], 0.2 * afterScale);
+          if (link === "relative") {
+            near(row.models.step.corrected[0], 100001);
+            assert.equal(row.models.step.verdict, "fails");
+            assert.equal(row.overall, "now fails");
+          } else {
+            near(row.models.step.corrected[0], 100000.5);
+            assert.equal(row.models.step.verdict, "conforms");
+          }
+        }
+  });
+
+  test("evidence records an explicit numerical comparison load that changes the correction", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    lab.calibrations[2].point = 50000;
+    const halfLoad = lookBack(lab, REF_FAILURE);
+    assert.match(
+      evidence(halfLoad, "mg"),
+      /c3:.*relative link; comparison load 50000 mg \(explicit\)/,
+    );
+    lab.calibrations[2].point = 100000;
+    const fullLoad = lookBack(lab, REF_FAILURE);
+    near(
+      byId(halfLoad.results, "m-fail").models.step.bias[0],
+      2 * byId(fullLoad.results, "m-fail").models.step.bias[0],
+    );
+  });
+
+  test("evidence names the source and parent unit of each defaulted comparison load", () => {
+    const lab = workedLab();
+    lab.instruments[0].unit = "g";
+    lab.instruments[0].nominal = 100;
+    lab.calibrations[3].point = undefined;
+    let text = evidence(
+      lookBack(lab, { ...REF_FAILURE, asFound: 0.0008, asFoundU: 0.0001 }),
+      "g",
+    );
+    assert.match(
+      text,
+      /c3:.*comparison load 100 g \(defaulted from REF-100G nominal\)/,
+    );
+    assert.match(
+      text,
+      /c4:.*comparison load 100000 mg \(defaulted from BAL-01 calibration load\)/,
+    );
+    lab.instruments[3].nominal = 1000;
+    text = evidence(
+      lookBack(lab, { ...REF_FAILURE, asFound: 0.0008, asFoundU: 0.0001 }),
+      "g",
+    );
+    assert.match(
+      text,
+      /c4:.*comparison load 1000 mg \(defaulted from PIP-01 nominal\)/,
+    );
+  });
+
+  test("the failed instrument's load explanation uses the same resolved default source", () => {
+    const lab = workedLab();
+    lab.calibrations[3].point = undefined;
+    lab.instruments[3].nominal = 1000;
+    const failure = { ...REF_FAILURE, instrumentId: "PIP-01" };
+    assert.match(
+      evidence(lookBack(lab, failure), "mg"),
+      /PIP-01's as-found.*load of 1000 mg \(defaulted from PIP-01 nominal\)/,
+    );
+    delete lab.instruments[3].nominal;
+    assert.match(
+      evidence(lookBack(lab, failure), "mg"),
+      /PIP-01's as-found.*load of 100000 mg \(defaulted from BAL-01 calibration load\)/,
+    );
+  });
+
   test("a non-finite or non-positive comparison load cannot erase an error or its uncertainty", () => {
     for (const point of [0, -1, Infinity, NaN]) {
       assert.throws(

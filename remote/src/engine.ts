@@ -275,11 +275,33 @@ function loadOf(
   if (written !== undefined) return written;
   if (!reset.standardId) return reset.point;
   const parent = instrumentFor(lab, reset.standardId);
-  const point =
-    reset.point ?? (parent.kind === "standard" ? parent.nominal : undefined);
+  const { point } = comparisonFor(lab, reset, parent, item);
   return point === undefined
     ? undefined
     : convert(point, parent.unit, item.unit);
+}
+
+function comparisonFor(
+  lab: Lab,
+  cal: Calibration,
+  parent: Instrument,
+  child: Instrument,
+): { point: number | undefined; source: string } {
+  if (cal.point !== undefined) return { point: cal.point, source: "explicit" };
+  if (parent.kind === "standard")
+    return {
+      point: parent.nominal,
+      source: `defaulted from ${parent.id} nominal`,
+    };
+  if (child.nominal !== undefined)
+    return {
+      point: convert(child.nominal, child.unit, parent.unit),
+      source: `defaulted from ${child.id} nominal`,
+    };
+  return {
+    point: loadOf(lab, parent, lastResetBefore(lab, parent.id, cal.at)),
+    source: `defaulted from ${parent.id} calibration load`,
+  };
 }
 
 /**
@@ -300,8 +322,7 @@ function knotEnds(
     ? instrumentFor(lab, knot.standardId)
     : undefined;
   const comparisonPoint = reference
-    ? (knot.point ??
-      (reference.kind === "standard" ? reference.nominal : undefined))
+    ? comparisonFor(lab, knot, reference, item).point
     : knot.point;
   const load = loadOf(
     lab,
@@ -314,19 +335,21 @@ function knotEnds(
   const own: End = load
     ? { a: 0, s: r / load, ua: 0, us: knot.asFoundU / (knot.k ?? 2) / load }
     : { a: r, s: 0, ua: knot.asFoundU / (knot.k ?? 2), us: 0 };
-  if (!knot.standardId) return [own];
+  if (!reference) return [own];
   if (expanding.has(knot.id))
     throw new CalibrationError(
       `circular traceability through calibration ${knot.id}`,
     );
-  const parent = instrumentFor(lab, knot.standardId);
+  // Both components describe the prior state at the same comparison load.
   return transfer(
     lab,
-    stateAt(lab, parent.id, knot.at, model, new Set(expanding).add(knot.id)),
-    knot,
-    parent,
+    stateAt(lab, reference.id, knot.at, model, new Set(expanding).add(knot.id)),
+    {
+      ...knot,
+      link: item.kind === "instrument" ? (reset?.link ?? "offset") : "offset",
+    },
+    reference,
     item,
-    lastResetBefore(lab, parent.id, knot.at),
   ).map((p) => ({
     a: own.a + p.a,
     s: own.s + p.s,
@@ -342,16 +365,9 @@ function transfer(
   cal: Calibration,
   parent: Instrument,
   child: Instrument,
-  parentReset: Calibration | null,
 ): End[] {
   if (cal.adjusted === false) ends = ends.map((e) => ({ ...e, a: 0, s: 0 }));
-  const point =
-    cal.point ??
-    (parent.kind === "standard"
-      ? parent.nominal
-      : child.nominal !== undefined
-        ? convert(child.nominal, child.unit, parent.unit)
-        : loadOf(lab, parent, parentReset));
+  const { point } = comparisonFor(lab, cal, parent, child);
   const needed = ends.some((e) =>
     cal.link === "relative" ? e.a !== 0 || e.ua !== 0 : e.s !== 0 || e.us !== 0,
   );
@@ -671,7 +687,14 @@ export function loadLine(lab: Lab, failure: Failure): string {
       ? "as written"
       : reset?.point !== undefined
         ? "the calibration point"
-        : "the reference's nominal";
+        : reset?.standardId
+          ? comparisonFor(
+              lab,
+              reset,
+              instrumentFor(lab, reset.standardId),
+              item,
+            ).source
+          : "the calibration point";
   return item.kind === "standard"
     ? `${item.id} is a standard: its deviation is carried to each item calibrated against it at that calibration's point.`
     : load
@@ -698,10 +721,19 @@ function assumptionsFor(lab: Lab, failure: Failure, policy: Model): string[] {
     ...lab.calibrations
       .filter(isReset)
       .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id))
-      .map(
-        (c) =>
-          `${c.id}: as-found ${c.asFound} ± ${c.asFoundU} ${instrumentFor(lab, c.instrumentId).unit}, k=${c.k ?? 2}; adjusted: ${c.adjusted ?? true}${c.adjusted === undefined ? " (legacy default)" : ""}; ${c.adjusted === false ? "verify only" : c.asLeft !== undefined ? `as-left ${c.asLeft} ± ${c.asLeftU}` : "no recorded as-left, observed as-found assumed"}; ${c.link} link.`,
-      ),
+      .map((c) => {
+        const item = instrumentFor(lab, c.instrumentId);
+        let scale = "";
+        if (c.standardId) {
+          const parent = instrumentFor(lab, c.standardId);
+          const { point, source } = comparisonFor(lab, c, parent, item);
+          scale =
+            point !== undefined
+              ? `; comparison load ${point} ${parent.unit} (${source})`
+              : "; comparison load not recorded";
+        }
+        return `${c.id}: as-found ${c.asFound} ± ${c.asFoundU} ${item.unit}, k=${c.k ?? 2}; adjusted: ${c.adjusted ?? true}${c.adjusted === undefined ? " (legacy default)" : ""}; ${c.adjusted === false ? "verify only" : c.asLeft !== undefined ? `as-left ${c.asLeft} ± ${c.asLeftU}` : "no recorded as-left, observed as-found assumed"}; ${c.link} link${scale}.`;
+      }),
   ];
 }
 
