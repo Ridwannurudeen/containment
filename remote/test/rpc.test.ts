@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { NOTHING_TO_DO } from "../src/agent.js";
+import { AGENT_NAME } from "../src/brand.js";
 import {
   assignmentRequest,
   chatReply,
@@ -71,9 +72,10 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
       finalText,
       /<details>\n<summary>Evidence<\/summary>[\s\S]*report hash \(sha256 of lab and result\): [0-9a-f]{64}[\s\S]*<\/details>/,
     );
-    assert.match(
-      finalText,
-      /Posted on CAL-7 as As-Found \(app\) \(system token\)/,
+    assert.ok(
+      finalText.includes(
+        `Posted on CAL-7 as ${AGENT_NAME} (app) (system token)`,
+      ),
     );
 
     assert.equal(harness.jira.comments.length, 1);
@@ -86,7 +88,9 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
       "/rest/api/3/issue/CAL-7/comment",
     );
     const comment = JSON.stringify(harness.jira.comments[0].body);
-    assert.match(comment, /As-Found: REF-100G look-back: 52 still conform/);
+    assert.ok(
+      comment.includes(`${AGENT_NAME}: REF-100G look-back: 52 still conform`),
+    );
     assert.match(comment, /BAL01-B-02 on BAL-01/);
 
     const polled = await call({

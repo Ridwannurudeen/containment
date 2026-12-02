@@ -1,11 +1,12 @@
 import * as jose from "jose";
 import { FORGE_JWKS_URL, loadConfig } from "./config.js";
-import { jsonLinesLogger } from "./log.js";
+import { jsonLinesLogger, logRuntimeDiagnostics } from "./log.js";
 import { createApp } from "./server.js";
 import { LabStore } from "./store.js";
 
 const config = loadConfig(process.env);
 const log = jsonLinesLogger(config.logFile);
+logRuntimeDiagnostics(log);
 const { app } = createApp({
   appAri: config.appAri,
   keys: jose.createRemoteJWKSet(new URL(FORGE_JWKS_URL)),

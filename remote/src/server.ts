@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentCard } from "@a2a-js/sdk";
 import {
   DefaultRequestHandler,
@@ -5,7 +6,11 @@ import {
   InMemoryTaskStore,
 } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler } from "@a2a-js/sdk/server/express";
-import express, { type Express, type Request } from "express";
+import express, {
+  type ErrorRequestHandler,
+  type Express,
+  type Request,
+} from "express";
 import type * as jose from "jose";
 import { AsFoundAgent } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
@@ -38,7 +43,12 @@ interface RpcBody {
     message?: {
       contextId?: string;
       taskId?: string;
-      parts?: Array<{ text?: string; data?: Record<string, unknown> }>;
+      parts?: Array<{
+        data?: {
+          invocationType?: string;
+          issue?: { fields?: { key?: string } };
+        };
+      }>;
     };
   };
 }
@@ -78,55 +88,68 @@ export const agentCard: AgentCard = {
   signatures: [],
 };
 
-function invocationRecord(
-  req: Request,
-  user: ForgeUser,
-  body: RpcBody,
-  mappedTaskId: string | undefined,
-) {
+const RPC_METHODS = new Set([
+  "SendMessage",
+  "SendStreamingMessage",
+  "GetTask",
+  "ListTasks",
+  "CancelTask",
+  "SubscribeToTask",
+  "GetExtendedAgentCard",
+  "CreateTaskPushNotificationConfig",
+  "GetTaskPushNotificationConfig",
+  "ListTaskPushNotificationConfigs",
+  "DeleteTaskPushNotificationConfig",
+]);
+const INVOCATION_TYPES = new Set([
+  "CHAT",
+  "ISSUE_ASSIGNMENT",
+  "ISSUE_COMMENT_MENTION",
+  "ISSUE_WORKFLOW_ASSIGNMENT",
+  "ISSUE_MANUAL_TRIGGER",
+  "AUTOMATION",
+]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function requestId(id: unknown): string | number | undefined {
+  if (typeof id === "number" && Number.isSafeInteger(id)) return id;
+  if (typeof id !== "string") return undefined;
+  // JSON-RPC allows arbitrary text as an id; keep those requests correlatable.
+  return UUID.test(id)
+    ? id
+    : `sha256:${createHash("sha256").update(id).digest("hex")}`;
+}
+
+function traceId(req: Request): string | undefined {
+  const id = req.header("x-b3-traceid");
+  return id && /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i.test(id) ? id : undefined;
+}
+
+function invocationRecord(req: Request, user: ForgeUser, body: RpcBody) {
   const message = body.params?.message;
-  const data = message?.parts?.find((part) => part.data)?.data as
-    | {
-        invocationType?: string;
-        userAccountId?: string;
-        agentAccountId?: string;
-        issue?: { id?: string; fields?: { key?: string } };
-        comment?: { id?: string };
-      }
-    | undefined;
-  const text = message?.parts?.find(
-    (part) => typeof part.text === "string",
-  )?.text;
+  const data = Array.isArray(message?.parts)
+    ? message.parts.find((part) => part?.data)?.data
+    : undefined;
+  const type = data?.invocationType ?? (message ? "CHAT" : undefined);
+  const key = data?.issue?.fields?.key;
+  const taskId = message?.taskId ?? body.params?.id;
   return {
     event: "invocation",
-    method: body.method,
-    rpcId: body.id,
-    a2aVersionHeader: req.header("a2a-version") ?? null,
-    invocationType: data?.invocationType ?? (message ? "CHAT" : undefined),
-    userAccountId: data?.userAccountId,
-    agentAccountId: data?.agentAccountId,
-    issueKey: data?.issue?.fields?.key,
-    issueId: data?.issue?.id,
-    commentId: data?.comment?.id,
-    contextId: message?.contextId,
-    messageTaskId: message?.taskId,
-    mappedTaskId,
-    paramsTaskId: body.params?.id,
-    textPreview: text?.slice(0, 160),
-    fitSub: user.fit.sub,
-    fitPrincipal: user.fit.principal,
+    method:
+      body.method && RPC_METHODS.has(body.method) ? body.method : undefined,
+    rpcId: requestId(body.id),
+    invocationType: type && INVOCATION_TYPES.has(type) ? type : undefined,
+    issueKey:
+      typeof key === "string" && /^[A-Z][A-Z0-9_]*-[1-9]\d*$/.test(key)
+        ? key
+        : undefined,
+    taskId:
+      typeof taskId === "string" && UUID.test(taskId) ? taskId : undefined,
     fitIssuedAt: user.fit.iat,
     fitExpires: user.fit.exp,
-    envType: user.fit.app?.environment?.type,
-    appVersion: user.fit.app?.appVersion,
-    moduleKey: user.fit.app?.module?.key,
-    cloudId: user.fit.context?.cloudId,
-    siteUrl: user.fit.context?.siteUrl,
-    installationId: user.fit.app?.installationId,
-    apiBaseUrl: user.fit.app?.apiBaseUrl,
     hasUserToken: Boolean(user.userToken),
     hasSystemToken: Boolean(user.systemToken),
-    traceId: req.header("x-b3-traceid"),
+    traceId: traceId(req),
   };
 }
 
@@ -176,11 +199,8 @@ export function createApp(options: AppOptions): {
         if (!(error instanceof FitError)) throw error;
         log({
           event: "auth.rejected",
-          reason: error.message,
           hasAuthorization: Boolean(req.header("authorization")),
-          remoteAddress:
-            req.header("x-forwarded-for") ?? req.socket.remoteAddress,
-          traceId: req.header("x-b3-traceid"),
+          traceId: traceId(req),
         });
         res.status(401).json({ error: "invalid Forge Invocation Token" });
       }
@@ -189,19 +209,16 @@ export function createApp(options: AppOptions): {
     (req, _res, next) => {
       const body = (req.body ?? {}) as RpcBody;
       const message = body.params?.message;
-      let mappedTaskId: string | undefined;
       if (
         (body.method === "SendMessage" ||
           body.method === "SendStreamingMessage") &&
         message?.contextId &&
         !message.taskId
       ) {
-        mappedTaskId = agent.activeTaskForContext(message.contextId);
+        const mappedTaskId = agent.activeTaskForContext(message.contextId);
         if (mappedTaskId) message.taskId = mappedTaskId;
       }
-      log(
-        invocationRecord(req, users.get(req) as ForgeUser, body, mappedTaskId),
-      );
+      log(invocationRecord(req, users.get(req) as ForgeUser, body));
       next();
     },
     jsonRpcHandler({
@@ -220,5 +237,30 @@ export function createApp(options: AppOptions): {
       },
     }),
   );
+  // Express's own handler answers with the stack trace outside production.
+  const onError: ErrorRequestHandler = (error, _req, res, next) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+    const status =
+      error instanceof Error &&
+      "status" in error &&
+      typeof error.status === "number" &&
+      error.status >= 400 &&
+      error.status < 500
+        ? error.status
+        : 500;
+    log({
+      event: "http.error",
+      errorClass:
+        error instanceof Error ? error.constructor.name : typeof error,
+      status,
+    });
+    res
+      .status(status)
+      .json({ error: status === 500 ? "internal error" : "bad request" });
+  };
+  app.use(onError);
   return { app, agent };
 }

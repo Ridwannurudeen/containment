@@ -17,6 +17,7 @@ import { AGENT_NAME } from "./brand.js";
 import type { WriteBackMode } from "./config.js";
 import {
   type Calibration,
+  CalibrationError,
   canonical,
   type Failure,
   type Instrument,
@@ -24,6 +25,7 @@ import {
   type LookBackReport,
   loadLine,
   type Model,
+  validateCalibrations,
 } from "./engine.js";
 import { ForgeUser } from "./fit.js";
 import {
@@ -35,7 +37,10 @@ import {
 import type { Logger } from "./log.js";
 import { evidence, shippedLine, summaryLine } from "./report.js";
 import { type ParseResult, parseFailure } from "./request.js";
-import type { LabStore, OpenFailure } from "./store.js";
+import type { LabStore, OpenFailure, RecordedLookBack } from "./store.js";
+
+const NOT_RUN =
+  "Look-back not run. Correct the work item and move it again to retry.";
 
 export const NOTHING_TO_DO = `Nothing for ${AGENT_NAME} here: no failed calibration found in this work item. Write it as "REF-100G failed calibration, as-found +0.80 mg ± 0.10 mg".`;
 
@@ -57,7 +62,12 @@ export interface AgentOptions {
   fetchImpl: typeof fetch;
 }
 
-type Phase = "confirm" | "confirm-reset" | "running";
+type Phase =
+  | "select-instrument"
+  | "select-clause"
+  | "confirm"
+  | "confirm-reset"
+  | "running";
 
 interface Session {
   phase: Phase;
@@ -66,6 +76,7 @@ interface Session {
   invocationType?: string;
   issueKey?: string;
   cloudId: string;
+  requestedAt: string;
   apiBaseUrl?: string;
   userToken?: string;
   systemToken?: string;
@@ -74,6 +85,13 @@ interface Session {
   openFailures: OpenFailure[];
   unit?: string;
   question?: string;
+  selection?: {
+    text: string;
+    created?: string;
+    ids: string[];
+    /** The chosen id's clauses with different values, as written. */
+    clauses?: string[];
+  };
   /** Builds the confirm question from the lab as it stands now. */
   ask?: () => string;
   /** Atlassian account that triggered the task. */
@@ -147,7 +165,7 @@ export function confirmQuestion(
     )
     .join(", ");
   return [
-    `${failure.instrumentId} failed calibration on ${failure.at.slice(0, 10)} (${failure.dateSource}): as-found ${signed(failure.asFound)} ${item.unit} ± ${plain(failure.asFoundU)} ${item.unit}, so ${meaning(failure, item)}.`,
+    `${failure.instrumentId} failed calibration on ${failure.at.slice(0, 10)} (${failure.dateSource}): as-found ${signed(failure.asFound)} ${item.unit} ± ${plain(failure.asFoundU)} ${item.unit}${failure.point !== undefined ? ` at load ${plain(failure.point)} ${item.unit}` : ""}, so ${meaning(failure, item)}.`,
     ...notes,
     `You wrote: "${quoted}".`,
     open.length
@@ -266,6 +284,52 @@ export class AsFoundAgent implements AgentExecutor {
       TaskState.TASK_STATE_WORKING,
       `Received "${answer}".`,
     );
+    const no = /^\W*no?\b/i.test(answer);
+    if (existing.phase === "select-instrument") {
+      const selection = existing.selection as NonNullable<Session["selection"]>;
+      const chosen = answer.trim().toUpperCase();
+      if (!selection.ids.includes(chosen)) {
+        await this.publishStatus(
+          bus,
+          existing,
+          no
+            ? TaskState.TASK_STATE_COMPLETED
+            : TaskState.TASK_STATE_INPUT_REQUIRED,
+          no ? NOT_RUN : (existing.question as string),
+        );
+        return;
+      }
+      existing.phase = "confirm";
+      delete existing.selection;
+      await this.prepareFailure(bus, existing, selection, chosen);
+      return;
+    }
+    if (existing.phase === "select-clause") {
+      const selection = existing.selection as NonNullable<Session["selection"]>;
+      const clauses = selection.clauses as string[];
+      const number = /^\s*(\d+)\s*\.?\s*$/.exec(answer)?.[1];
+      const clause = number ? clauses[Number(number) - 1] : undefined;
+      if (!clause) {
+        await this.publishStatus(
+          bus,
+          existing,
+          no
+            ? TaskState.TASK_STATE_COMPLETED
+            : TaskState.TASK_STATE_INPUT_REQUIRED,
+          no ? NOT_RUN : (existing.question as string),
+        );
+        return;
+      }
+      existing.phase = "confirm";
+      delete existing.selection;
+      await this.prepareFailure(
+        bus,
+        existing,
+        { text: clause, created: selection.created },
+        selection.ids[0],
+      );
+      return;
+    }
     if (existing.phase === "confirm-reset") {
       const yes = /^\s*y(es)?\b/i.test(answer);
       if (yes) this.options.store.resetLab(existing.cloudId);
@@ -303,7 +367,12 @@ export class AsFoundAgent implements AgentExecutor {
       );
       if (seen(openNow) !== seen(existing.openFailures)) {
         existing.openFailures = openNow;
-        existing.question = (existing.ask as () => string)();
+        try {
+          existing.question = (existing.ask as () => string)();
+        } catch (error) {
+          await this.failOnRecord(bus, existing, error);
+          return;
+        }
         await this.publishStatus(
           bus,
           existing,
@@ -320,12 +389,12 @@ export class AsFoundAgent implements AgentExecutor {
       await this.runLookBack(bus, existing, choice === "replace");
       return;
     }
-    if (/^\W*no?\b/i.test(answer)) {
+    if (no) {
       await this.publishStatus(
         bus,
         existing,
         TaskState.TASK_STATE_COMPLETED,
-        "Look-back not run. Correct the work item and move it again to retry.",
+        NOT_RUN,
       );
       return;
     }
@@ -380,6 +449,7 @@ export class AsFoundAgent implements AgentExecutor {
       openFailures: [],
       userAccountId: data?.userAccountId,
       cloudId: user?.fit.context?.cloudId ?? "",
+      requestedAt: new Date().toISOString(),
       apiBaseUrl: user?.fit.app?.apiBaseUrl,
       userToken: user?.userToken,
       systemToken: user?.systemToken,
@@ -422,10 +492,47 @@ export class AsFoundAgent implements AgentExecutor {
     }
 
     const request = await this.requestText(session, chat);
+    await this.prepareFailure(bus, session, request);
+  }
+
+  private async prepareFailure(
+    bus: ExecutionEventBus,
+    session: Session,
+    request: { text: string; created?: string; readError?: string },
+    selectedId?: string,
+  ): Promise<void> {
     const key = session.issueKey ?? `chat-${session.task.id}`;
     const lab = this.options.store.labWithout(session.cloudId, key);
-    const parsed = parseFailure(request.text, lab.instruments);
-    if (parsed.kind !== "failure") {
+    const parsed = parseFailure(request.text, lab.instruments, selectedId);
+    if (!request.readError && parsed.kind === "ambiguous-instrument") {
+      session.phase = "select-instrument";
+      session.selection = { ...request, ids: parsed.ids };
+      session.question = `Which instrument failed? Reply with one id: ${parsed.ids.join(", ")}, or "no" to stop. The as-found values will be kept for your confirmation.`;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        session.question,
+      );
+      return;
+    }
+    if (!request.readError && parsed.kind === "ambiguous-values") {
+      session.phase = "select-clause";
+      session.selection = {
+        ...request,
+        ids: [parsed.instrumentId],
+        clauses: parsed.clauses,
+      };
+      session.question = `${parsed.instrumentId} appears in more than one failure with different values: ${parsed.clauses.map((clause, i) => `${i + 1}. "${clause}"`).join("; ")}. Reply with the number of the one to use, or "no" to stop.`;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        session.question,
+      );
+      return;
+    }
+    if (request.readError || parsed.kind !== "failure") {
       await this.publishStatus(
         bus,
         session,
@@ -436,8 +543,14 @@ export class AsFoundAgent implements AgentExecutor {
       );
       return;
     }
+    try {
+      validateCalibrations(lab);
+    } catch (error) {
+      await this.failOnRecord(bus, session, error);
+      return;
+    }
     const { date } = parsed.request;
-    const at = date ?? request.created ?? new Date().toISOString();
+    const at = date ?? request.created ?? session.requestedAt;
     const dateSource = date
       ? "as written"
       : request.created
@@ -507,7 +620,12 @@ export class AsFoundAgent implements AgentExecutor {
         session.openFailures,
       );
     };
-    session.question = session.ask();
+    try {
+      session.question = session.ask();
+    } catch (error) {
+      await this.failOnRecord(bus, session, error);
+      return;
+    }
     await this.publishStatus(
       bus,
       session,
@@ -537,10 +655,8 @@ export class AsFoundAgent implements AgentExecutor {
     this.options.log({
       event: "issue.read",
       taskId: session.task.id,
-      issueKey: session.issueKey,
       status: issue.status,
       ok: issue.ok,
-      error: issue.error,
     });
     if (!issue.ok)
       return {
@@ -563,14 +679,27 @@ export class AsFoundAgent implements AgentExecutor {
     const failure = session.failure as Failure;
     const unit = session.unit as string;
     const key = session.issueKey ?? `chat-${session.task.id}`;
-    const { report, replayed, repeat, superseded, replaced, stale } =
-      this.options.store.recordFailure(
+    let recorded: RecordedLookBack;
+    let rests: OpenFailure[];
+    try {
+      recorded = this.options.store.recordFailure(
         session.cloudId,
         key,
         failure,
         this.options.policy,
         { replace, confirmedBy: session.confirmedBy },
       );
+      rests = this.options.store.knownStates(
+        session.cloudId,
+        key,
+        failure,
+        this.options.policy,
+      );
+    } catch (error) {
+      await this.failOnRecord(bus, session, error);
+      return;
+    }
+    const { report, replayed, repeat, superseded, replaced, stale } = recorded;
     for (const exposure of report.exposures) {
       if (session.canceled) return;
       const count = exposure.measurements;
@@ -586,12 +715,6 @@ export class AsFoundAgent implements AgentExecutor {
     const summary = summaryLine(report);
     const shipped = shippedLine(report);
     const proof = evidence(report, unit);
-    const rests = this.options.store.knownStates(
-      session.cloudId,
-      key,
-      failure,
-      this.options.policy,
-    );
     const notes = [
       ...(rests.length
         ? [
@@ -619,11 +742,11 @@ export class AsFoundAgent implements AgentExecutor {
     const writeBack =
       replayed || repeat
         ? []
-      : await this.writeBack(
-          session,
-          [`${AGENT_NAME}: ${summary} ${shipped}`, ...notes].join(" "),
-          proof,
-        );
+        : await this.writeBack(
+            session,
+            [`${AGENT_NAME}: ${summary} ${shipped}`, ...notes].join(" "),
+            proof,
+          );
     if (session.canceled) return;
     const writeBackLines = writeBack.length
       ? writeBack.map((r) =>
@@ -699,12 +822,27 @@ export class AsFoundAgent implements AgentExecutor {
       log({
         event: "writeback",
         taskId: session.task.id,
-        contextId: session.task.contextId,
-        issueKey: session.issueKey,
-        ...result,
+        tokenKind: result.tokenKind,
+        status: result.status,
+        ok: result.ok,
       });
     }
     return results;
+  }
+
+  /** A lab record the engine cannot follow ends the task, so a corrected retry starts a new one. */
+  private async failOnRecord(
+    bus: ExecutionEventBus,
+    session: Session,
+    error: unknown,
+  ): Promise<void> {
+    if (!(error instanceof CalibrationError)) throw error;
+    await this.publishStatus(
+      bus,
+      session,
+      TaskState.TASK_STATE_FAILED,
+      `Cannot run the look-back: ${error.message}. Correct the calibration record and try again.`,
+    );
   }
 
   private agentMessage(session: Session, text: string): Message {
@@ -729,8 +867,6 @@ export class AsFoundAgent implements AgentExecutor {
     this.options.log({
       event: "task.state",
       taskId: session.task.id,
-      contextId: session.task.contextId,
-      issueKey: session.issueKey,
       state: TaskState[state],
     });
     if (TERMINAL.includes(state)) {

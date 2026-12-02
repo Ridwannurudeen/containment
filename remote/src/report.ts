@@ -18,7 +18,9 @@ function range([lo, hi]: [number, number], digits: number): string {
 export function summaryLine(report: LookBackReport): string {
   const { counts } = report;
   const extra = [
-    counts["not made worse"] ? `, ${counts["not made worse"]} not made worse` : "",
+    counts["not made worse"]
+      ? `, ${counts["not made worse"]} not made worse`
+      : "",
     counts["out of tolerance at release"]
       ? `, ${counts["out of tolerance at release"]} out of tolerance at release`
       : "",
@@ -65,6 +67,7 @@ export function evidence(report: LookBackReport, unit: string): string {
       ? `, at load ${failure.point.toFixed(4)} ${unit}`
       : "";
   const lines = [
+    "computed evidence; disposition by a qualified person",
     `failure: ${failure.instrumentId} as-found ${signed(failure.asFound, 4)} ${unit} ± ${failure.asFoundU.toFixed(4)} ${unit} (k = 2), recorded ${failure.at} (${failure.dateSource})${load}`,
     `policy model for "now fails": ${report.policy}`,
     `report hash (sha256 of lab and result): ${report.hash}`,

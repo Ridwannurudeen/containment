@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as jose from "jose";
+import { AGENT_NAME } from "../src/brand.js";
 import type { PolicyModel, WriteBackMode } from "../src/config.js";
 import type { Logger, LogRecord } from "../src/log.js";
 import { createApp, RPC_PATH } from "../src/server.js";
@@ -179,7 +180,7 @@ export async function startFakeJira(): Promise<FakeJira> {
       });
       const token = req.headers.authorization ?? "";
       const displayName = token.includes("system")
-        ? "As-Found (app)"
+        ? `${AGENT_NAME} (app)`
         : "Judge Account";
       res.writeHead(201, { "content-type": "application/json" });
       res.end(

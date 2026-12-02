@@ -269,7 +269,9 @@ function knotEnds(
     : { a: r, k: 0, ua: knot.asFoundU, uk: 0 };
   if (!knot.standardId) return [own];
   if (expanding.has(knot.id))
-    throw new Error(`circular traceability through calibration ${knot.id}`);
+    throw new CalibrationError(
+      `circular traceability through calibration ${knot.id}`,
+    );
   const parent = instrumentFor(lab, knot.standardId);
   return transfer(
     lab,
@@ -366,7 +368,9 @@ function intervalState(
   const base = (m: Model): End[] => {
     if (!start?.standardId) return [ZERO];
     if (expanding.has(start.id))
-      throw new Error(`circular traceability through calibration ${start.id}`);
+      throw new CalibrationError(
+        `circular traceability through calibration ${start.id}`,
+      );
     const parent = instrumentFor(lab, start.standardId);
     return transfer(
       lab,
@@ -616,11 +620,68 @@ function assumptionsFor(lab: Lab, failure: Failure, policy: Model): string[] {
   ];
 }
 
+export class CalibrationError extends Error {}
+
+export function validateCalibrations(lab: Lab): void {
+  for (const calibration of lab.calibrations) {
+    if (!lab.instruments.some((i) => i.id === calibration.instrumentId))
+      throw new CalibrationError(
+        `calibration ${calibration.id}: unknown instrument ${calibration.instrumentId}`,
+      );
+    const day = calibration.at.slice(0, 10);
+    const dayTime = ms(`${day}T00:00:00.000Z`);
+    if (
+      !Number.isFinite(ms(calibration.at)) ||
+      !Number.isFinite(dayTime) ||
+      new Date(dayTime).toISOString().slice(0, 10) !== day
+    )
+      throw new CalibrationError(
+        `calibration ${calibration.id}: invalid calibration time`,
+      );
+    if (calibration.standardId !== undefined) {
+      if (!lab.instruments.some((i) => i.id === calibration.standardId))
+        throw new CalibrationError(
+          `calibration ${calibration.id}: unknown standard ${calibration.standardId}`,
+        );
+    }
+  }
+  const visiting = new Set<Calibration>();
+  const done = new Set<Calibration>();
+  const visit = (calibration: Calibration): void => {
+    if (done.has(calibration)) return;
+    if (calibration.standardId === undefined) return;
+    if (
+      visiting.has(calibration) ||
+      calibration.standardId === calibration.instrumentId
+    )
+      throw new CalibrationError(
+        `circular traceability through calibration ${calibration.id}`,
+      );
+    visiting.add(calibration);
+    // The calibrations stateAt expands for the parent at this instant: the
+    // start of each interval holding it and every as-found recorded in it.
+    for (const interval of intervalsOf(lab, calibration.standardId)) {
+      const { start, end } = interval;
+      if (start && ms(calibration.at) < ms(start.at)) continue;
+      if (end && ms(calibration.at) > ms(end.at)) continue;
+      for (const parent of [
+        ...(start ? [start] : []),
+        ...knotsIn(lab, calibration.standardId, interval),
+      ])
+        visit(parent);
+    }
+    visiting.delete(calibration);
+    done.add(calibration);
+  };
+  for (const calibration of lab.calibrations) visit(calibration);
+}
+
 export function lookBack(
   lab: Lab,
   failure: Failure,
   policy: Model = "step",
 ): LookBackReport {
+  validateCalibrations(lab);
   const item = instrumentFor(lab, failure.instrumentId);
   const withFailure: Lab = {
     ...lab,
