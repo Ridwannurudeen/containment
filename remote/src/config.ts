@@ -8,12 +8,11 @@ export type PolicyModel = "step" | "linear";
 
 export interface Config {
   appAri: string;
+  appAris: string[];
   port: number;
   host: string;
   logFile: string;
   dbFile: string;
-  writeBackMode: WriteBackMode;
-  policy: PolicyModel;
 }
 
 const APP_UUID =
@@ -22,9 +21,7 @@ const APP_UUID =
 export function appAriFrom(appId: string): string {
   const uuid = appId.replace(/^ari:cloud:ecosystem::app\//, "");
   if (!APP_UUID.test(uuid)) {
-    throw new Error(
-      `FORGE_APP_ID must be the app UUID or its ARI, got "${appId}"`,
-    );
+    throw new Error(`App id must be the app UUID or its ARI, got "${appId}"`);
   }
   return `ari:cloud:ecosystem::app/${uuid}`;
 }
@@ -43,28 +40,19 @@ function positiveNumber(
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
-  if (!env.FORGE_APP_ID) {
+  const allowedAppIds = env.ALLOWED_APP_IDS ?? env.FORGE_APP_ID;
+  if (!allowedAppIds) {
     throw new Error(
-      "FORGE_APP_ID is required (the app id that `forge register` writes into forge/manifest.yml)",
+      "ALLOWED_APP_IDS or FORGE_APP_ID is required (app UUIDs or ARIs from forge/manifest.yml)",
     );
   }
-  const writeBackMode = (env.WRITE_BACK_MODE ?? "user") as WriteBackMode;
-  if (!["user", "system", "both", "none"].includes(writeBackMode)) {
-    throw new Error(
-      `WRITE_BACK_MODE must be user, system, both or none, got "${writeBackMode}"`,
-    );
-  }
-  const policy = (env.POLICY_MODEL ?? "step") as PolicyModel;
-  if (!["step", "linear"].includes(policy)) {
-    throw new Error(`POLICY_MODEL must be step or linear, got "${policy}"`);
-  }
+  const appAris = allowedAppIds.split(",").map((id) => appAriFrom(id.trim()));
   return {
-    appAri: appAriFrom(env.FORGE_APP_ID),
+    appAri: appAris[0],
+    appAris,
     port: positiveNumber("PORT", env.PORT, 8791),
     host: env.HOST ?? "127.0.0.1",
     logFile: env.LOG_FILE ?? "logs/invocations.jsonl",
     dbFile: env.DB_FILE ?? "data/asfound.db",
-    writeBackMode,
-    policy,
   };
 }

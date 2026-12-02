@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import { LabStore } from "../src/store.js";
+import { readNotebook } from "../src/notebook.js";
+import { notebookFixture } from "./notebook-fixture.js";
 import {
   assignmentRequest,
   eventState,
   eventText,
   type JsonRpcEnvelope,
   parseSse,
+  pinNotebook,
   startHarness,
 } from "./helpers.js";
 
@@ -32,7 +35,7 @@ for (const [method, result, statusName] of [
   ["SendMessage", "fail", "To Do"],
   ["SendStreamingMessage", "pass", "Failed"],
 ] as const) {
-  test(`structured calibration ${result}/${statusName} receives a Forge acknowledgement without touching the legacy lab (${method})`, async (t) => {
+  test(`structured calibration ${result}/${statusName} computes Jira evidence without touching legacy lab queries (${method})`, async (t) => {
     for (const method of [
       "labFor",
       "labWithout",
@@ -47,37 +50,20 @@ for (const [method, result, statusName] of [
         throw new Error("Structured assignment accessed the legacy lab");
       });
     }
-    let jiraBaseUrl: string | undefined;
-    const realFetch = globalThis.fetch;
-    const reads: { url: URL; authorization: string | null }[] = [];
-    t.mock.method(globalThis, "fetch", (async (input, init) => {
-      if (
-        jiraBaseUrl &&
-        typeof input === "string" &&
-        input.startsWith(`${jiraBaseUrl}/rest/api/3/issue/`)
-      ) {
-        reads.push({
-          url: new URL(input),
-          authorization: new Headers(init?.headers).get("authorization"),
-        });
-        return Response.json({
-          fields: {
-            summary: "Failed calibration: CAL-REF100G-FAILED",
-            description: null,
-            status: { name: statusName },
-          },
-          properties: {
-            asfound: { ...calibration, data: { ...calibration.data, result } },
-          },
-        });
-      }
-      return realFetch(input, init);
-    }) satisfies typeof fetch);
-    const harness = await startHarness();
-    jiraBaseUrl = harness.jira.baseUrl;
+    const fixture = notebookFixture();
+    const issue = fixture.issues.get(fixture.failure.issueId)!;
+    if (issue.properties.asfound.kind === "calibration")
+      issue.properties.asfound.data.result = result;
+    issue.fields.status.name = statusName;
+    fixture.publish();
+    const harness = await startHarness({
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
     try {
+      assert.equal((await pinNotebook(harness, fixture.revision)).status, 204);
       const response = await harness.rpc(
-        assignmentRequest(method, "ISSUE_ASSIGNMENT", "LAB-12"),
+        assignmentRequest(method, "ISSUE_ASSIGNMENT", fixture.failure.issueKey),
       );
       const envelope =
         method === "SendMessage"
@@ -90,21 +76,18 @@ for (const [method, result, statusName] of [
         envelope?.result?.task.status.message.parts[0].text ??
         eventText(events.at(-1)!) ??
         "";
-      assert.equal(state, "TASK_STATE_COMPLETED");
-      assert.match(text, /structured calibration.*CAL-REF100G-FAILED/i);
-      assert.match(text, /Forge.*issue.update.*reconciliation/i);
-      assert.match(text, /does not confirm.*look-back.*completed/i);
-      assert.doesNotMatch(
+      assert.equal(state, "TASK_STATE_COMPLETED", text);
+      assert.match(text, /REF-100G look-back:/);
+      assert.match(
         text,
-        /still conform|now fail|indeterminate|Run the look-back.*yes\/no/,
+        /computed evidence; disposition by a qualified person/,
       );
-      assert.equal(reads.length, 1);
-      assert.equal(reads[0].url.searchParams.get("properties"), "asfound");
       assert.ok(
-        reads[0].url.searchParams.get("fields")?.split(",").includes("status"),
+        fixture.requests.every(
+          (read) => read.token === "Bearer system-token-for-test",
+        ),
       );
-      assert.equal(reads[0].authorization, "Bearer system-token-for-test");
-      assert.equal(harness.jira.comments.length, 0);
+      assert.equal(fixture.comments.length, 1);
     } finally {
       await harness.close();
     }

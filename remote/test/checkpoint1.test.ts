@@ -247,13 +247,13 @@ test("an undated ambiguous request keeps its original time across a midnight sel
 test("the written test load is carried into both the question and posted evidence", async () => {
   const harness = await startHarness();
   try {
-    harness.jira.issues["CAL-LOAD"] = {
+    harness.jira.issues["CAL-101"] = {
       summary:
         "REF-100G failed calibration on 2026-11-02, as-found +0.80 mg ± 0.10 mg at 100 g",
     };
     const first = (await (
       await harness.rpc(
-        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-LOAD"),
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-101"),
       )
     ).json()) as JsonRpcEnvelope;
     assert.equal(first.result?.task.status.state, "TASK_STATE_INPUT_REQUIRED");
@@ -475,18 +475,18 @@ test("an invalid lab fails with the record details and a corrected retry starts 
       ordinary.result?.task.status.message.parts[0].text,
       /no failed calibration/,
     );
-    harness.jira.issues["CAL-UNREAD"] = {
+    harness.jira.issues["CAL-102"] = {
       summary: "Not readable",
       status: 403,
     };
     const unread = (await (
       await harness.rpc(
-        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-UNREAD"),
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-102"),
       )
     ).json()) as JsonRpcEnvelope;
     assert.match(
       unread.result?.task.status.message.parts[0].text,
-      /Could not read CAL-UNREAD/,
+      /Could not read CAL-102/,
     );
     const first = (await (
       await harness.rpc(assignmentRequest("SendMessage"))
@@ -519,13 +519,13 @@ test("an invalid lab fails with the record details and a corrected retry starts 
 test("two ids pause for one selection, keep the values and date, and never accept yes as a choice", async () => {
   const harness = await startHarness();
   try {
-    harness.jira.issues["CAL-TWO"] = {
+    harness.jira.issues["CAL-103"] = {
       summary:
         "During the BAL-01 daily check, REF-100G failed calibration on 2026-11-02, as-found +0.80 mg ± 0.10 mg at 100 g",
     };
     const first = (await (
       await harness.rpc(
-        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-TWO"),
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-103"),
       )
     ).json()) as JsonRpcEnvelope;
     const task = first.result?.task;

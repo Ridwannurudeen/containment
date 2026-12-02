@@ -1,6 +1,7 @@
 import api, {
   assumeTrustedRoute,
   getAppContext,
+  invokeRemote,
   type AppContext,
 } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
@@ -202,7 +203,19 @@ const jira = new Jira((path, options) =>
 const user = new Jira((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
-const service = new LabService(db, jira);
+const service = new LabService(db, jira, async (...[, projectId, revision]) => {
+  const message =
+    "The notebook transport could not be verified. Retry the action.";
+  const response = await invokeRemote("asfound-remote", {
+    path: "/notebook-trust",
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId, revision }),
+  }).catch(() => {
+    throw new Error(message);
+  });
+  if (!response.ok) throw new Error(message);
+});
 
 export const handler = createAdminResolver({
   db,

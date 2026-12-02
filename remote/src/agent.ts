@@ -9,11 +9,16 @@ import {
   AgentEvent,
   type AgentExecutor,
   type ExecutionEventBus,
-  type RequestContext,
+  RequestContext,
+  DefaultExecutionEventBus,
   type ServerCallContext,
   type TaskStore,
 } from "@a2a-js/sdk/server";
 import { AGENT_NAME } from "./brand.js";
+import { createHash } from "node:crypto";
+import { reportForCalibration } from "../../forge/src/core.ts";
+import { DurableTaskStore, taskNamespace } from "./task-store.js";
+import type { Notebook, NotebookLoader } from "./notebook.js";
 import { type LabRecord, parseRecord } from "../../forge/src/records.ts";
 import type { WriteBackMode } from "./config.js";
 import {
@@ -31,6 +36,7 @@ import {
 import { ForgeUser } from "./fit.js";
 import {
   type CommentResult,
+  findEvidenceComment,
   getIssue,
   postComment,
   type TokenKind,
@@ -38,7 +44,7 @@ import {
 import type { Logger } from "./log.js";
 import { evidence, shippedLine, summaryLine } from "./report.js";
 import { type ParseResult, parseFailure } from "./request.js";
-import type { LabStore, OpenFailure, RecordedLookBack } from "./store.js";
+import { LabStore, type OpenFailure, type RecordedLookBack } from "./store.js";
 
 const NOT_RUN =
   "Look-back not run. Correct the work item and move it again to retry.";
@@ -61,6 +67,7 @@ export interface AgentOptions {
   log: Logger;
   writeBackMode: WriteBackMode;
   fetchImpl: typeof fetch;
+  loadNotebook?: NotebookLoader;
 }
 
 type Phase =
@@ -68,9 +75,18 @@ type Phase =
   | "select-clause"
   | "confirm"
   | "confirm-reset"
+  | "reenter-chat"
   | "running";
 
 interface Session {
+  store: LabStore;
+  notebook?: Notebook;
+  policy: Model;
+  writeBackMode: WriteBackMode;
+  contextEvidence: string;
+  namespace?: string;
+  requiredContextHash?: string;
+  pendingRequest?: { text: string; created?: string; readError?: string };
   phase: Phase;
   task: Task;
   ctx: ServerCallContext;
@@ -246,24 +262,170 @@ const TERMINAL = [
   TaskState.TASK_STATE_REJECTED,
 ];
 
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+
+function contextEvidence(text: string): string {
+  const sections =
+    text.match(
+      /(?:^|\n)#{0,6}\s*(?:Space Instructions|Relevant Context for This Task)\s*:?[^]*?(?=\n#{1,6}\s|$)/gi,
+    ) ?? [];
+  return sections.join("\n").trim();
+}
+
 export class AsFoundAgent implements AgentExecutor {
   private readonly sessions = new Map<string, Session>();
   /** contextId -> taskId of the one non-terminal task in that context. */
   private readonly activeByContext = new Map<string, string>();
+  private readonly writeBacks = new Map<string, Promise<void>>();
+  private readonly executions = new Map<string, Promise<void>>();
+  private closing = false;
 
   constructor(private readonly options: AgentOptions) {}
 
-  activeTaskForContext(contextId: string): string | undefined {
-    return this.activeByContext.get(contextId);
+  async close(): Promise<void> {
+    this.closing = true;
+    for (const session of this.sessions.values()) {
+      session.canceled = true;
+      session.finish();
+    }
+    await Promise.all(this.executions.values());
+    for (const session of this.sessions.values())
+      if (session.store !== this.options.store) session.store.close();
+    this.sessions.clear();
+    this.activeByContext.clear();
+  }
+
+  activeTaskForContext(
+    contextId: string,
+    context?: ServerCallContext,
+  ): string | undefined {
+    const namespace =
+      context && this.options.taskStore instanceof DurableTaskStore
+        ? taskNamespace(context)
+        : "";
+    return (
+      this.activeByContext.get(`${namespace}:${contextId}`) ??
+      (namespace && this.options.taskStore instanceof DurableTaskStore
+        ? this.options.taskStore.findActive(namespace, contextId)?.taskId
+        : undefined)
+    );
+  }
+
+  async recoverTask(taskId: string, context: ServerCallContext): Promise<void> {
+    const store = this.options.taskStore;
+    if (!(store instanceof DurableTaskStore) || this.sessions.has(taskId))
+      return;
+    await this.withTask(taskId, context, async () => {
+      if (this.sessions.has(taskId)) return;
+      const namespace = taskNamespace(context);
+      const descriptor = store.loadContinuation(namespace, taskId);
+      const task = await store.load(taskId, context);
+      if (
+        !descriptor ||
+        !task ||
+        (task.status && TERMINAL.includes(task.status.state))
+      )
+        return;
+      const user = context.user instanceof ForgeUser ? context.user : undefined;
+      if (!user?.systemToken) return;
+      const message: Message = {
+        messageId: crypto.randomUUID(),
+        contextId: task.contextId,
+        taskId,
+        role: Role.ROLE_USER,
+        parts: [],
+        metadata: {},
+        extensions: [],
+        referenceTaskIds: [],
+      };
+      const rc = new RequestContext(
+        {
+          message,
+          metadata: {},
+          tenant: context.tenant ?? "",
+          configuration: undefined,
+        },
+        taskId,
+        task.contextId,
+        context,
+        task,
+      );
+      await this.start(
+        rc,
+        new DefaultExecutionEventBus(),
+        user,
+        descriptor.issueKey,
+        descriptor.requestedAt,
+        descriptor.contextHash,
+        descriptor.phase === "running",
+      );
+    });
+  }
+
+  private async withTask(
+    taskId: string,
+    context: ServerCallContext,
+    operation: () => Promise<void>,
+  ): Promise<void> {
+    const key = `${this.options.taskStore instanceof DurableTaskStore ? taskNamespace(context) : ""}:${taskId}`;
+    const previous = this.executions.get(key);
+    let release = () => {};
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.executions.set(key, current);
+    if (previous) await previous;
+    try {
+      if (!this.closing) await operation();
+    } finally {
+      release();
+      if (this.executions.get(key) === current) this.executions.delete(key);
+    }
   }
 
   execute = async (
     rc: RequestContext,
     bus: ExecutionEventBus,
   ): Promise<void> => {
+    await this.withTask(rc.taskId, rc.context, async () => {
+      const saved = await this.options.taskStore.load(rc.taskId, rc.context);
+      if (saved?.status && TERMINAL.includes(saved.status.state)) {
+        bus.publish(AgentEvent.task(saved));
+        return;
+      }
+      await this.executeTurn(rc, bus);
+    });
+  };
+
+  private async executeTurn(
+    rc: RequestContext,
+    bus: ExecutionEventBus,
+  ): Promise<void> {
     const user =
       rc.context.user instanceof ForgeUser ? rc.context.user : undefined;
-    const existing = this.sessions.get(rc.taskId);
+    let existing = this.sessions.get(rc.taskId);
+    if (existing?.namespace && existing.namespace !== taskNamespace(rc.context))
+      throw new Error("Task installation does not match");
+    if (!existing && this.options.taskStore instanceof DurableTaskStore) {
+      const descriptor = this.options.taskStore.loadContinuation(
+        taskNamespace(rc.context),
+        rc.taskId,
+      );
+      if (descriptor) {
+        await this.start(
+          rc,
+          descriptor.phase === "running" ? bus : new DefaultExecutionEventBus(),
+          user,
+          descriptor.issueKey,
+          descriptor.requestedAt,
+          descriptor.contextHash,
+          descriptor.phase === "running",
+        );
+        if (this.sessions.has(rc.taskId)) await this.executeTurn(rc, bus);
+        return;
+      }
+    }
     if (!existing) {
       await this.start(rc, bus, user);
       return;
@@ -286,6 +448,82 @@ export class AsFoundAgent implements AgentExecutor {
       `Received "${answer}".`,
     );
     const no = /^\W*no?\b/i.test(answer);
+    if (existing.requiredContextHash && !no) {
+      const restored = contextEvidence(answer);
+      if (digest(restored) !== existing.requiredContextHash) {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_INPUT_REQUIRED,
+          "This task had Space Instructions or Relevant Context before the restart. Re-send the same context before continuing; it was not stored here.",
+        );
+        return;
+      }
+      existing.contextEvidence = restored;
+      delete existing.requiredContextHash;
+      await this.publishStatus(
+        bus,
+        existing,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        existing.phase === "reenter-chat"
+          ? "Context restored. Re-enter the failure request to continue."
+          : "Context restored. Reply yes to continue or no to stop.",
+      );
+      return;
+    }
+    if (existing.notebook?.calibration) {
+      if (no) {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_COMPLETED,
+          NOT_RUN,
+        );
+        return;
+      }
+      if (/^\s*y(es)?\b/i.test(answer)) {
+        const previous = canonical(existing.notebook);
+        if (!(await this.loadLab(bus, existing, existing.issueKey))) return;
+        if (canonical(existing.notebook) !== previous) {
+          await this.publishStatus(
+            bus,
+            existing,
+            TaskState.TASK_STATE_INPUT_REQUIRED,
+            "The Jira notebook changed while this question was open. Review the current calibration and reply yes again.",
+          );
+          return;
+        }
+        existing.confirmedBy =
+          invocationData(rc.userMessage)?.userAccountId ?? user?.fit.principal;
+        await this.runStructured(bus, existing, true);
+      } else {
+        const context = contextEvidence(answer);
+        if (context) existing.contextEvidence = context;
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_INPUT_REQUIRED,
+          existing.question ??
+            "Reply yes to run the current Jira calibration or no to stop.",
+        );
+      }
+      return;
+    }
+    if (existing.phase === "reenter-chat") {
+      if (/^\s*y(es)?\b/i.test(answer)) {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_INPUT_REQUIRED,
+          "Re-enter the original failure request; chat text is never stored here.",
+        );
+        return;
+      }
+      existing.phase = "confirm";
+      if (!(await this.loadLab(bus, existing))) return;
+      await this.prepareFailure(bus, existing, { text: answer });
+      return;
+    }
     if (existing.phase === "select-instrument") {
       const selection = existing.selection as NonNullable<Session["selection"]>;
       const chosen = answer.trim().toUpperCase();
@@ -333,7 +571,7 @@ export class AsFoundAgent implements AgentExecutor {
     }
     if (existing.phase === "confirm-reset") {
       const yes = /^\s*y(es)?\b/i.test(answer);
-      if (yes) this.options.store.resetLab(existing.cloudId);
+      if (yes) existing.store.resetLab(existing.cloudId);
       await this.publishStatus(
         bus,
         existing,
@@ -358,10 +596,22 @@ export class AsFoundAgent implements AgentExecutor {
         ? "add"
         : undefined;
     if (choice) {
+      if (existing.notebook) {
+        const previous = canonical(existing.notebook);
+        if (!(await this.loadLab(bus, existing))) return;
+        if (canonical(existing.notebook) !== previous) {
+          await this.prepareFailure(
+            bus,
+            existing,
+            existing.pendingRequest as NonNullable<Session["pendingRequest"]>,
+          );
+          return;
+        }
+      }
       const key = existing.issueKey ?? `chat-${existing.task.id}`;
       const seen = (open: OpenFailure[]) =>
         canonical(open.map((o) => [o.key, o.failure]));
-      const openNow = this.options.store.openFailures(
+      const openNow = existing.store.openFailures(
         existing.cloudId,
         key,
         existing.failure as Failure,
@@ -407,7 +657,7 @@ export class AsFoundAgent implements AgentExecutor {
         ? `I need "replace", "add" or "no" here, because another failure of the same item is on record. ${existing.question}`
         : (existing.question as string),
     );
-  };
+  }
 
   cancelTask = async (
     taskId: string,
@@ -428,6 +678,10 @@ export class AsFoundAgent implements AgentExecutor {
     rc: RequestContext,
     bus: ExecutionEventBus,
     user: ForgeUser | undefined,
+    restoredIssue?: string,
+    restoredAt?: string,
+    restoredContextHash?: string,
+    resumeRunning = false,
   ): Promise<void> {
     const data = invocationData(rc.userMessage);
     let finish = () => {};
@@ -436,6 +690,18 @@ export class AsFoundAgent implements AgentExecutor {
     });
     const session: Session = {
       phase: "confirm",
+      store: this.options.store,
+      policy: this.options.policy,
+      writeBackMode: this.options.writeBackMode,
+      contextEvidence: contextEvidence(messageText(rc.userMessage)),
+      requiredContextHash:
+        restoredContextHash && restoredContextHash !== digest("")
+          ? restoredContextHash
+          : undefined,
+      namespace:
+        this.options.taskStore instanceof DurableTaskStore
+          ? taskNamespace(rc.context)
+          : undefined,
       task: {
         id: rc.taskId,
         contextId: rc.contextId,
@@ -446,11 +712,11 @@ export class AsFoundAgent implements AgentExecutor {
       },
       ctx: rc.context,
       invocationType: data?.invocationType,
-      issueKey: data?.issue?.fields?.key,
+      issueKey: restoredIssue ?? data?.issue?.fields?.key,
       openFailures: [],
       userAccountId: data?.userAccountId,
       cloudId: user?.fit.context?.cloudId ?? "",
-      requestedAt: new Date().toISOString(),
+      requestedAt: restoredAt ?? new Date().toISOString(),
       apiBaseUrl: user?.fit.app?.apiBaseUrl,
       userToken: user?.userToken,
       systemToken: user?.systemToken,
@@ -459,7 +725,10 @@ export class AsFoundAgent implements AgentExecutor {
       finish,
     };
     this.sessions.set(rc.taskId, session);
-    this.activeByContext.set(rc.contextId, rc.taskId);
+    this.activeByContext.set(
+      `${session.namespace ?? ""}:${rc.contextId}`,
+      rc.taskId,
+    );
     const target = session.issueKey
       ? `work item ${session.issueKey}`
       : "this chat";
@@ -481,8 +750,18 @@ export class AsFoundAgent implements AgentExecutor {
 
     const chat = messageText(rc.userMessage);
     if (!session.issueKey && /^\s*reset lab\s*[.!]?\s*$/i.test(chat)) {
+      if (!(await this.loadLab(bus, session))) return;
+      if (session.notebook) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_COMPLETED,
+          "Reset sample lab is available only in the Jira administrator configuration page.",
+        );
+        return;
+      }
       session.phase = "confirm-reset";
-      const count = this.options.store.lookBackCount(session.cloudId);
+      const count = session.store.lookBackCount(session.cloudId);
       await this.publishStatus(
         bus,
         session,
@@ -510,17 +789,306 @@ export class AsFoundAgent implements AgentExecutor {
         record.kind === "calibration" &&
         (record.data.result === "fail" ||
           request.statusName?.toLowerCase() === "failed");
+      if (!failed) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_COMPLETED,
+          "This structured lab record is not a failed calibration, so no look-back was requested.",
+        );
+        return;
+      }
+      if (await this.loadLab(bus, session, session.issueKey)) {
+        if (restoredAt && (!resumeRunning || session.requiredContextHash)) {
+          session.phase = "confirm";
+          session.question =
+            "The task survived a restart and the current Jira notebook has been reloaded. Re-send any Space Instructions and Relevant Context links, then reply yes to run, or no to stop.";
+          await this.publishStatus(
+            bus,
+            session,
+            TaskState.TASK_STATE_INPUT_REQUIRED,
+            session.question,
+          );
+        } else await this.runStructured(bus, session);
+      }
+      return;
+    }
+    if (this.options.loadNotebook) {
+      // A sentence is a chat fallback; assigned work uses the Calibration property.
+      if (!(await this.loadLab(bus, session))) return;
+      if (session.issueKey && session.notebook) {
+        await this.publishStatus(
+          bus,
+          session,
+          TaskState.TASK_STATE_COMPLETED,
+          "Assign a Calibration work item whose asfound property records a failure.",
+        );
+        return;
+      }
+    }
+    if (restoredAt && !session.issueKey) {
+      session.phase = "reenter-chat";
       await this.publishStatus(
         bus,
         session,
-        TaskState.TASK_STATE_COMPLETED,
-        failed
-          ? `Read structured calibration ${record.data.id} on ${session.issueKey}. The Forge issue-update trigger and scheduled reconciliation process configured Jira lab records. This acknowledgement does not confirm that the look-back has completed. Check the work item's app comment for computed evidence.`
-          : "This structured lab record is not a failed calibration, so no look-back was requested.",
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        "This chat task survived a restart. Re-enter the failure request; chat text is never stored on this service.",
       );
       return;
     }
     await this.prepareFailure(bus, session, request);
+  }
+
+  private persistContinuation(session: Session): void {
+    if (
+      !(this.options.taskStore instanceof DurableTaskStore) ||
+      !session.namespace
+    )
+      return;
+    if (TERMINAL.includes(session.task.status?.state as TaskState)) {
+      return;
+    }
+    this.options.taskStore.saveContinuation(
+      session.namespace,
+      session.task.id,
+      {
+        issueKey: session.issueKey,
+        phase: session.phase,
+        requestedAt: session.requestedAt,
+        cloudId: session.cloudId,
+        contextId: session.task.contextId,
+        questionHash: digest(session.question ?? ""),
+        contextHash:
+          session.requiredContextHash ?? digest(session.contextEvidence),
+        invocationType: session.issueKey ? "assignment" : "chat",
+      },
+    );
+  }
+
+  private async loadLab(
+    bus: ExecutionEventBus,
+    session: Session,
+    issueKey?: string,
+  ): Promise<boolean> {
+    if (!this.options.loadNotebook) return true;
+    try {
+      if (!session.systemToken || !session.apiBaseUrl)
+        throw new Error(
+          "A fresh app system token is required to read the Jira notebook.",
+        );
+      const notebook = await this.options.loadNotebook(
+        this.options.fetchImpl,
+        session.apiBaseUrl,
+        session.systemToken,
+        issueKey,
+        (projectId, revision) => {
+          if (
+            this.options.taskStore instanceof DurableTaskStore &&
+            session.namespace &&
+            this.options.taskStore.getNotebookRevision(
+              session.namespace,
+              projectId,
+            ) !== revision
+          )
+            throw new Error(
+              "The notebook revision has not been authenticated by Forge. Save the lab settings or finish Create sample lab and retry.",
+            );
+        },
+      );
+      if (!notebook) return true;
+      if (session.canceled) return false;
+      if (
+        this.options.taskStore instanceof DurableTaskStore &&
+        session.namespace &&
+        this.options.taskStore.getNotebookRevision(
+          session.namespace,
+          notebook.settings.projectId,
+        ) !== notebook.revision
+      )
+        throw new Error(
+          "The notebook revision has not been authenticated by Forge. Save the lab settings or finish Create sample lab and retry.",
+        );
+      session.notebook = notebook;
+      session.policy = notebook.settings.policy;
+      session.writeBackMode = notebook.settings.writeBack;
+      if (session.store !== this.options.store) session.store.close();
+      session.store = new LabStore(":memory:", { seedSample: false });
+      session.store.setLab(session.cloudId, notebook.lab);
+      return true;
+    } catch (error) {
+      if (session.canceled) return false;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        `Cannot read the Jira lab notebook: ${error instanceof Error ? error.message : "invalid notebook"}`,
+      );
+      return false;
+    }
+  }
+
+  private async wasCanceled(session: Session): Promise<boolean> {
+    if (session.canceled) return true;
+    const stored = await this.options.taskStore.load(
+      session.task.id,
+      session.ctx,
+    );
+    if (stored?.status?.state !== TaskState.TASK_STATE_CANCELED) return false;
+    session.canceled = true;
+    session.task.status = stored.status;
+    if (session.store !== this.options.store) session.store.close();
+    this.sessions.delete(session.task.id);
+    if (
+      this.activeByContext.get(
+        `${session.namespace ?? ""}:${session.task.contextId}`,
+      ) === session.task.id
+    )
+      this.activeByContext.delete(
+        `${session.namespace ?? ""}:${session.task.contextId}`,
+      );
+    session.finish();
+    return true;
+  }
+
+  private async runStructured(
+    bus: ExecutionEventBus,
+    session: Session,
+    approved = false,
+  ): Promise<void> {
+    const notebook = session.notebook;
+    if (!notebook?.calibration) {
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        "The failed Calibration is missing from the Jira notebook.",
+      );
+      return;
+    }
+    if (/Space Instructions/i.test(session.contextEvidence) && !approved) {
+      session.phase = "confirm";
+      session.question = `${session.contextEvidence}\nConfirm these Space Instructions have been satisfied before the look-back runs (yes/no). The engine uses the recorded decision rules and does not infer a procedure from prose.`;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        session.question,
+      );
+      return;
+    }
+    session.phase = "running";
+    await this.publishStatus(
+      bus,
+      session,
+      TaskState.TASK_STATE_WORKING,
+      "Reading the linked Jira notebook and computing the look-back.",
+    );
+    try {
+      if (await this.wasCanceled(session)) return;
+      const report = reportForCalibration(
+        notebook.lab,
+        notebook.calibration.data,
+        notebook.settings.policy,
+      );
+      const item = notebook.lab.instruments.find(
+        (entry) => entry.id === report.failure.instrumentId,
+      );
+      if (!item) throw new Error("The calibration instrument is missing.");
+      const marker = `asfound-agent ${report.hash} context ${digest(session.contextEvidence)}`;
+      const proof = [
+        evidence(report, item.unit),
+        session.contextEvidence,
+        marker,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const readOnly =
+        /(?:do not|don't|never)\s+(?:post|comment|write)|read[- ]only|no\s+(?:comments|write.?back)/i.test(
+          session.contextEvidence,
+        );
+      const headline = `${AGENT_NAME}: ${summaryLine(report)} ${shippedLine(report)}`;
+      let posting =
+        "No work item comment written (write-back disabled by the site settings or Space Instructions).";
+      if (
+        !readOnly &&
+        session.writeBackMode === "system" &&
+        session.issueKey &&
+        session.apiBaseUrl &&
+        session.systemToken
+      ) {
+        const key = `${session.namespace}:${session.issueKey}`;
+        const previous = this.writeBacks.get(key) ?? Promise.resolve();
+        let release = () => {};
+        const current = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        this.writeBacks.set(key, current);
+        await previous;
+        try {
+          if (await this.wasCanceled(session)) return;
+          const found = await findEvidenceComment(
+            this.options.fetchImpl,
+            session.apiBaseUrl,
+            session.systemToken,
+            session.issueKey,
+            marker,
+          );
+          if (await this.wasCanceled(session)) return;
+          if (
+            this.options.taskStore instanceof DurableTaskStore &&
+            session.namespace &&
+            this.options.taskStore.getNotebookRevision(
+              session.namespace,
+              notebook.settings.projectId,
+            ) !== notebook.revision
+          )
+            throw new Error(
+              "The site configuration changed before write-back. Retry the task.",
+            );
+          if (found)
+            posting =
+              "Already posted with this evidence hash; no duplicate comment written.";
+          else {
+            const results = await this.writeBack(session, headline, proof);
+            if (await this.wasCanceled(session)) return;
+            if (!results[0]?.ok)
+              throw new Error(
+                `Jira app comment returned HTTP ${results[0]?.status ?? 0}. Retry with a fresh system token.`,
+              );
+            posting = `Posted on ${session.issueKey} as the app (system token).`;
+          }
+        } finally {
+          release();
+          if (this.writeBacks.get(key) === current) this.writeBacks.delete(key);
+        }
+      }
+      if (await this.wasCanceled(session)) return;
+      if (
+        this.options.taskStore instanceof DurableTaskStore &&
+        session.namespace
+      )
+        this.options.taskStore.saveHash(
+          session.namespace,
+          session.issueKey ?? session.task.id,
+          report.hash,
+        );
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_COMPLETED,
+        [summaryLine(report), shippedLine(report), "", proof, "", posting].join(
+          "\n",
+        ),
+      );
+    } catch (error) {
+      if (await this.wasCanceled(session)) return;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        `Cannot run the look-back: ${error instanceof Error ? error.message : "invalid calibration evidence"}`,
+      );
+    }
   }
 
   private async prepareFailure(
@@ -530,7 +1098,8 @@ export class AsFoundAgent implements AgentExecutor {
     selectedId?: string,
   ): Promise<void> {
     const key = session.issueKey ?? `chat-${session.task.id}`;
-    const lab = this.options.store.labWithout(session.cloudId, key);
+    session.pendingRequest = request;
+    const lab = session.store.labWithout(session.cloudId, key);
     const parsed = parseFailure(request.text, lab.instruments, selectedId);
     if (!request.readError && parsed.kind === "ambiguous-instrument") {
       session.phase = "select-instrument";
@@ -587,8 +1156,7 @@ export class AsFoundAgent implements AgentExecutor {
     const refusal =
       Date.parse(at) > Date.now() + 14 * 3_600_000
         ? `The as-found date ${at.slice(0, 10)} is in the future. Correct it and try again.`
-        : this.options.policy === "linear" &&
-            dateSource === "time of the request"
+        : session.policy === "linear" && dateSource === "time of the request"
           ? `The linear policy needs the date the as-found was taken. Add it as "on YYYY-MM-DD", e.g. "REF-100G failed calibration on 2026-11-02, as-found +0.80 mg ± 0.10 mg".`
           : undefined;
     if (refusal) {
@@ -613,39 +1181,44 @@ export class AsFoundAgent implements AgentExecutor {
     ) as Instrument;
     session.unit = item.unit;
     const failure = session.failure;
-    session.openFailures = this.options.store.openFailures(
+    session.openFailures = session.store.openFailures(
       session.cloudId,
       key,
       failure,
     );
     session.ask = () => {
       const replacing = session.openFailures.map((o) => o.key);
-      const others = this.options.store.knownStates(
+      const others = session.store.knownStates(
         session.cloudId,
         key,
         failure,
-        this.options.policy,
+        session.policy,
         replacing,
       );
-      return confirmQuestion(
-        failure,
-        item,
-        this.options.policy,
-        parsed.request.quoted,
-        [
-          ...contextNotes(
-            this.options.store.labWithout(session.cloudId, key, replacing),
-            failure,
-            key,
-            this.options.store.recorded(session.cloudId, key),
-          ),
-          ...(others.length
-            ? [
-                `Failures recorded for other items are used as known states and change this result: ${others.map(recordedAs).join("; ")}.`,
-              ]
-            : []),
-        ],
-        session.openFailures,
+      return (
+        confirmQuestion(
+          failure,
+          item,
+          session.policy,
+          parsed.request.quoted,
+          [
+            ...contextNotes(
+              session.store.labWithout(session.cloudId, key, replacing),
+              failure,
+              key,
+              session.store.recorded(session.cloudId, key),
+            ),
+            ...(others.length
+              ? [
+                  `Failures recorded for other items are used as known states and change this result: ${others.map(recordedAs).join("; ")}.`,
+                ]
+              : []),
+          ],
+          session.openFailures,
+        ) +
+        (session.contextEvidence
+          ? `\n${session.contextEvidence}\nConfirm the Space Instructions have been satisfied; the recorded decision rules remain authoritative.`
+          : "")
       );
     };
     try {
@@ -712,24 +1285,25 @@ export class AsFoundAgent implements AgentExecutor {
     session: Session,
     replace: boolean,
   ): Promise<void> {
+    if (session.canceled) return;
     const failure = session.failure as Failure;
     const unit = session.unit as string;
     const key = session.issueKey ?? `chat-${session.task.id}`;
     let recorded: RecordedLookBack;
     let rests: OpenFailure[];
     try {
-      recorded = this.options.store.recordFailure(
+      recorded = session.store.recordFailure(
         session.cloudId,
         key,
         failure,
-        this.options.policy,
-        { replace, confirmedBy: session.confirmedBy },
+        session.policy,
+        { replace },
       );
-      rests = this.options.store.knownStates(
+      rests = session.store.knownStates(
         session.cloudId,
         key,
         failure,
-        this.options.policy,
+        session.policy,
       );
     } catch (error) {
       await this.failOnRecord(bus, session, error);
@@ -750,7 +1324,9 @@ export class AsFoundAgent implements AgentExecutor {
 
     const summary = summaryLine(report);
     const shipped = shippedLine(report);
-    const proof = evidence(report, unit);
+    const proof = [evidence(report, unit), session.contextEvidence]
+      .filter(Boolean)
+      .join("\n\n");
     const notes = [
       ...(rests.length
         ? [
@@ -825,7 +1401,14 @@ export class AsFoundAgent implements AgentExecutor {
     headline: string,
     proof: string,
   ): Promise<CommentResult[]> {
-    const { writeBackMode, fetchImpl, log } = this.options;
+    const { fetchImpl, log } = this.options;
+    const { writeBackMode } = session;
+    if (
+      /(?:do not|don't|never)\s+(?:post|comment|write)|read[- ]only|no\s+(?:comments|write.?back)/i.test(
+        session.contextEvidence,
+      )
+    )
+      return [];
     if (!session.issueKey || !session.apiBaseUrl || writeBackMode === "none")
       return [];
     const kinds: TokenKind[] =
@@ -851,6 +1434,7 @@ export class AsFoundAgent implements AgentExecutor {
           session.issueKey,
           headline,
           proof,
+          session.confirmedBy,
         ),
       );
     }
@@ -906,11 +1490,16 @@ export class AsFoundAgent implements AgentExecutor {
       state: TaskState[state],
     });
     if (TERMINAL.includes(state)) {
+      if (session.store !== this.options.store) session.store.close();
       this.sessions.delete(session.task.id);
       if (
-        this.activeByContext.get(session.task.contextId) === session.task.id
+        this.activeByContext.get(
+          `${session.namespace ?? ""}:${session.task.contextId}`,
+        ) === session.task.id
       ) {
-        this.activeByContext.delete(session.task.contextId);
+        this.activeByContext.delete(
+          `${session.namespace ?? ""}:${session.task.contextId}`,
+        );
       }
       session.finish();
     }
@@ -923,14 +1512,22 @@ export class AsFoundAgent implements AgentExecutor {
     state?: TaskState,
     text?: string,
   ): Promise<void> {
+    if (
+      state !== TaskState.TASK_STATE_CANCELED &&
+      (await this.wasCanceled(session))
+    ) {
+      bus.publish(AgentEvent.task(structuredClone(session.task)));
+      return;
+    }
     if (state !== undefined && text !== undefined)
       this.setStatus(session, state, text);
-    bus.publish(AgentEvent.task(structuredClone(session.task)));
-    await new Promise((resolve) => setImmediate(resolve));
+    this.persistContinuation(session);
     await this.options.taskStore.save(
       structuredClone(session.task),
       session.ctx,
     );
+    bus.publish(AgentEvent.task(structuredClone(session.task)));
+    await new Promise((resolve) => setImmediate(resolve));
   }
 
   /** Persists every update itself so GetTask stays current even if the SSE consumer has gone. */
@@ -940,7 +1537,19 @@ export class AsFoundAgent implements AgentExecutor {
     state: TaskState,
     text: string,
   ): Promise<void> {
+    if (
+      state !== TaskState.TASK_STATE_CANCELED &&
+      (await this.wasCanceled(session))
+    ) {
+      bus.publish(AgentEvent.task(structuredClone(session.task)));
+      return;
+    }
     this.setStatus(session, state, text);
+    this.persistContinuation(session);
+    await this.options.taskStore.save(
+      structuredClone(session.task),
+      session.ctx,
+    );
     bus.publish(
       AgentEvent.statusUpdate({
         taskId: session.task.id,
@@ -950,9 +1559,5 @@ export class AsFoundAgent implements AgentExecutor {
       }),
     );
     await new Promise((resolve) => setImmediate(resolve));
-    await this.options.taskStore.save(
-      structuredClone(session.task),
-      session.ctx,
-    );
   }
 }

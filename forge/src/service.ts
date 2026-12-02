@@ -3,7 +3,7 @@ import type { Lab, LookBackReport } from "../../shared/engine.ts";
 import { canonical } from "../../shared/engine.ts";
 import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
-import type { Database } from "./database.ts";
+import type { Database, MappedRecord } from "./database.ts";
 import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
 import {
   parseRecord,
@@ -115,10 +115,21 @@ function targets(record: LabRecord): string[] {
   return [];
 }
 
+function calibrationIssues(records: MappedRecord[]): string[] {
+  return records.flatMap((entry) =>
+    entry.record.kind === "calibration" && entry.issueId ? [entry.issueId] : [],
+  );
+}
+
 export class LabService {
   constructor(
     private readonly db: Notebook,
     private readonly jira: Jira,
+    private readonly registerNotebook?: (
+      site: string,
+      projectId: string,
+      revision: string | null,
+    ) => Promise<void>,
   ) {}
 
   async settings(site: string): Promise<SiteSettings> {
@@ -177,7 +188,12 @@ export class LabService {
         throw new Error(
           "Reset the existing sample before changing its space, types or record storage mode.",
         );
+      if (previous && previous.projectId !== settings.projectId)
+        await this.registerNotebook?.(site, previous.projectId, null);
+      await this.registerNotebook?.(site, settings.projectId, null);
+      await this.jira.invalidateNotebook(calibrationIssues(records));
       await this.db.saveSettings(site, settings);
+      await this.publishNotebook(site, settings);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -196,6 +212,8 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
+      await this.registerNotebook?.(site, settings.projectId, null);
+      await this.jira.invalidateNotebook(calibrationIssues(existing));
       const records = sampleRecords();
       const next = records.find(
         (record) =>
@@ -313,6 +331,7 @@ export class LabService {
       const failure = existing.find(
         (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
       );
+      await this.publishNotebook(site, settings);
       return {
         done: true,
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
@@ -328,7 +347,7 @@ export class LabService {
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error("Sample setup or reset is already running.");
     try {
-      await this.settings(site);
+      const settings = await this.settings(site);
       const existing = await this.db.listRecords(site);
       const expected = new Set(sampleRecords().map(identity));
       if (existing.some((entry) => !expected.has(identity(entry.record))))
@@ -339,6 +358,8 @@ export class LabService {
         throw new Error(
           "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
         );
+      await this.registerNotebook?.(site, settings.projectId, null);
+      await this.jira.invalidateNotebook(calibrationIssues(existing));
       await this.db.setResetting(site, true);
       const next = existing.at(-1);
       if (next) {
@@ -355,6 +376,42 @@ export class LabService {
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
+  }
+
+  private async publishNotebook(
+    site: string,
+    settings: SiteSettings,
+  ): Promise<void> {
+    const [records, measurements, checks] = await Promise.all([
+      this.db.listRecords(site),
+      this.db.listMeasurements(site),
+      this.db.listChecks(site),
+    ]);
+    const sample = sampleLab();
+    if (
+      records.some((entry) => !entry.ready) ||
+      sampleRecords().some(
+        (expected) =>
+          !records.some(
+            (entry) => identity(entry.record) === identity(expected),
+          ),
+      ) ||
+      sample.measurements.some(
+        (expected) => !measurements.some((row) => row.id === expected.id),
+      ) ||
+      sample.checks?.some(
+        (expected) => !checks.some((row) => row.id === expected.id),
+      )
+    )
+      return;
+    const register = this.registerNotebook;
+    await this.jira.publishNotebook(
+      calibrationIssues(records),
+      { settings, records, measurements, checks },
+      register
+        ? (revision) => register(site, settings.projectId, revision)
+        : undefined,
+    );
   }
 
   private async lab(site: string, settings: SiteSettings): Promise<Lab> {

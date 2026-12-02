@@ -401,15 +401,15 @@ describe("JSON-RPC: questions about repeated failures", () => {
     reply.result?.task.status.message.parts[0].text;
 
   test("a question left open while the same item fails elsewhere is asked again", async () => {
-    harness.jira.issues["CAL-A"] = { summary: FAILED_REF };
-    harness.jira.issues["CAL-B"] = {
+    harness.jira.issues["CAL-201"] = { summary: FAILED_REF };
+    harness.jira.issues["CAL-202"] = {
       summary: "REF-100G failed calibration, as-found -0.80 mg ± 0.10 mg",
     };
     const a = await call(
-      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-A"),
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-201"),
     );
     const b = await call(
-      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-B"),
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-202"),
     );
     assert.match(text(b), /\(yes\/no\)$/);
     await call(chatReply("SendMessage", a.result?.task.contextId, "yes"));
@@ -419,7 +419,7 @@ describe("JSON-RPC: questions about repeated failures", () => {
     assert.equal(stale.result?.task.status.state, "TASK_STATE_INPUT_REQUIRED");
     assert.match(
       text(stale),
-      /^The lab's records changed while this question was open, so please answer again\. .*already has a failure recorded under CAL-A/,
+      /^The lab's records changed while this question was open, so please answer again\. .*already has a failure recorded under CAL-201/,
     );
     const helped = await call(
       chatReply("SendMessage", b.result?.task.contextId, "yes"),
@@ -450,7 +450,7 @@ describe("JSON-RPC: questions about repeated failures", () => {
     );
     assert.match(
       text(done),
-      /This result also rests on as-founds recorded elsewhere, which govern the readings up to their dates: CAL-B \(REF-100G as-found -0\.8 on 2026-11-18\)\./,
+      /This result also rests on as-founds recorded elsewhere, which govern the readings up to their dates: CAL-202 \(REF-100G as-found -0\.8 on 2026-11-18\)\./,
     );
   });
 
@@ -466,9 +466,9 @@ describe("JSON-RPC: questions about repeated failures", () => {
       ),
     );
     await call(chatReply("SendMessage", bal.result?.task.contextId, "yes"));
-    harness.jira.issues["CAL-C"] = { summary: FAILED_REF };
+    harness.jira.issues["CAL-203"] = { summary: FAILED_REF };
     const ref = await call(
-      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-C"),
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-203"),
     );
     const today = new Date().toISOString().slice(0, 10);
     assert.ok(

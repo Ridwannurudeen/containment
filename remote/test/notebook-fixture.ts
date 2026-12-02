@@ -1,0 +1,155 @@
+import { createHash } from "node:crypto";
+import { canonical } from "../../shared/engine.ts";
+import { sampleLab } from "../../shared/sample-lab.ts";
+import { sampleRecords } from "../../forge/src/service.ts";
+import type { SiteSettings } from "../../forge/src/records.ts";
+
+export function notebookFixture(policy: SiteSettings["policy"] = "step") {
+  const settings: SiteSettings = {
+    projectId: "10",
+    issueTypeId: "11",
+    linkTypeId: "12",
+    policy,
+    writeBack: "system",
+    recordsMode: "jira",
+  };
+  const lab = sampleLab();
+  const records = sampleRecords().map((record, i) => ({
+    record,
+    issueId: String(100 + i),
+    issueKey: `LAB-${100 + i}`,
+    ready: true,
+  }));
+  const failure = records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.result === "fail",
+  )!;
+  const properties = new Map<string, unknown>();
+  const comments: unknown[] = [];
+  const requests: { path: string; token: string | null }[] = [];
+  const issues = new Map(
+    records.map((entry) => {
+      const record = entry.record;
+      const targets =
+        record.kind === "calibration"
+          ? [
+              record.data.instrumentId,
+              ...(record.data.standardId ? [record.data.standardId] : []),
+            ]
+          : record.kind === "lot"
+            ? record.data.instrumentIds
+            : [];
+      return [
+        entry.issueId,
+        {
+          id: entry.issueId,
+          key: entry.issueKey,
+          fields: {
+            summary: "",
+            description: null,
+            project: { id: settings.projectId },
+            status: {
+              name:
+                record.kind === "calibration" && record.data.result === "fail"
+                  ? "Failed"
+                  : "To Do",
+            },
+            labels: ["asfound-sample-v1"],
+            issuelinks: targets.map((target) => ({
+              type: { id: settings.linkTypeId },
+              outwardIssue: {
+                id: records.find(
+                  (parent) =>
+                    parent.record.kind === "instrument" &&
+                    parent.record.data.id === target,
+                )!.issueId,
+              },
+            })),
+          },
+          properties: { asfound: record },
+        },
+      ];
+    }),
+  );
+  function publish() {
+    const serialized = canonical({
+      settings,
+      records,
+      measurements: lab.measurements,
+      checks: lab.checks ?? [],
+    });
+    const revision = createHash("sha256").update(serialized).digest("hex");
+    const key = `asfound-notebook-${revision}-0`;
+    properties.set(key, { version: 1, revision, index: 0, data: serialized });
+    properties.set("asfound-notebook", {
+      version: 1,
+      ready: true,
+      revision,
+      chunks: [key],
+    });
+    return revision;
+  }
+  let revision = publish();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    requests.push({
+      path,
+      token: new Headers(init?.headers).get("authorization"),
+    });
+    if (path === "/rest/api/3/search/jql")
+      return Response.json({ issues: [...issues.values()], isLast: true });
+    const match =
+      /^\/rest\/api\/3\/issue\/([^/]+)(?:\/properties\/([^/]+)|\/(comment))?$/.exec(
+        path,
+      );
+    if (!match) return new Response("", { status: 404 });
+    const issue =
+      issues.get(match[1]) ??
+      [...issues.values()].find((entry) => entry.key === match[1]);
+    if (!issue) return new Response("", { status: 404 });
+    if (match[2])
+      return properties.has(match[2])
+        ? Response.json({ value: properties.get(match[2]) })
+        : new Response("", { status: 404 });
+    if (match[3]) {
+      if (init?.method === "POST") {
+        const body: unknown = JSON.parse(String(init.body));
+        comments.push(body);
+        return Response.json(
+          {
+            id: String(comments.length),
+            author: { displayName: "App", accountType: "app" },
+          },
+          { status: 201 },
+        );
+      }
+      return Response.json({
+        comments: comments.map((value) => ({
+          ...(value as object),
+          author: { accountType: "app" },
+        })),
+        total: comments.length,
+      });
+    }
+    return Response.json(issue);
+  };
+  return {
+    settings,
+    lab,
+    records,
+    failure,
+    issues,
+    properties,
+    comments,
+    requests,
+    fetchImpl,
+    get revision() {
+      return revision;
+    },
+    publish() {
+      revision = publish();
+      return revision;
+    },
+  };
+}

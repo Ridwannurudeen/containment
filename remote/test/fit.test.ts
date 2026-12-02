@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import * as jose from "jose";
 import { AGENT_NAME } from "../src/brand.js";
 import { createFitVerifier, FitError } from "../src/fit.js";
 import { RPC_PATH } from "../src/server.js";
@@ -7,12 +8,18 @@ import {
   APP_ARI,
   assignmentRequest,
   type Harness,
+  KID,
   makeKeys,
   signFit,
   startHarness,
   type TestKeys,
   unsignedToken,
 } from "./helpers.js";
+
+const TWIN_ARI =
+  "ari:cloud:ecosystem::app/66666666-7777-4888-8999-aaaaaaaaaaaa";
+const UNKNOWN_ARI =
+  "ari:cloud:ecosystem::app/99999999-9999-4999-8999-999999999999";
 
 describe("Forge Invocation Token verification", () => {
   let keys: TestKeys;
@@ -63,6 +70,60 @@ describe("Forge Invocation Token verification", () => {
     await assert.rejects(verify(`Bearer ${token}`), FitError);
   });
 
+  test("accepts either allowed app with its matching audience", async () => {
+    const verify = createFitVerifier([APP_ARI, TWIN_ARI], keys.jwks);
+    for (const appId of [APP_ARI, TWIN_ARI]) {
+      const token = await signFit(keys.privateKey, { appId, audience: appId });
+      assert.equal((await verify(`Bearer ${token}`)).app?.id, appId);
+    }
+  });
+
+  test("rejects crossing app.id and audience between two allowed apps", async () => {
+    const verify = createFitVerifier([APP_ARI, TWIN_ARI], keys.jwks);
+    for (const [appId, audience] of [
+      [APP_ARI, TWIN_ARI],
+      [TWIN_ARI, APP_ARI],
+    ]) {
+      const token = await signFit(keys.privateKey, { appId, audience });
+      await assert.rejects(verify(`Bearer ${token}`), FitError);
+    }
+  });
+
+  test("rejects an unknown app even with an allowed audience", async () => {
+    const verify = createFitVerifier([APP_ARI, TWIN_ARI], keys.jwks);
+    const token = await signFit(keys.privateKey, { appId: UNKNOWN_ARI });
+    await assert.rejects(verify(`Bearer ${token}`), FitError);
+  });
+
+  test("matches app.id exactly", async () => {
+    const verify = createFitVerifier([APP_ARI, TWIN_ARI], keys.jwks);
+    const token = await signFit(keys.privateKey, {
+      appId: `${TWIN_ARI}/extra`,
+      audience: TWIN_ARI,
+    });
+    await assert.rejects(verify(`Bearer ${token}`), FitError);
+  });
+
+  test("accepts an audience array only when it contains the allowed app.id", async () => {
+    const verify = createFitVerifier([APP_ARI, TWIN_ARI], keys.jwks);
+    const sign = (audience: string[], appId: string) =>
+      new jose.SignJWT({ app: { id: appId } })
+        .setProtectedHeader({ alg: "RS256", kid: KID })
+        .setIssuer("forge/invocation-token")
+        .setAudience(audience)
+        .setExpirationTime("25s")
+        .sign(keys.privateKey);
+    assert.equal(
+      (await verify(`Bearer ${await sign([APP_ARI, TWIN_ARI], TWIN_ARI)}`)).app
+        ?.id,
+      TWIN_ARI,
+    );
+    await assert.rejects(
+      verify(`Bearer ${await sign([APP_ARI, UNKNOWN_ARI], TWIN_ARI)}`),
+      FitError,
+    );
+  });
+
   test("rejects an unsigned (alg none) token", async () => {
     const verify = createFitVerifier(APP_ARI, keys.jwks);
     await assert.rejects(verify(`Bearer ${unsignedToken()}`), FitError);
@@ -81,6 +142,48 @@ describe("Forge Invocation Token verification", () => {
     const verify = createFitVerifier(APP_ARI, keys.jwks);
     await assert.rejects(verify(undefined), FitError);
     await assert.rejects(verify("Basic abc"), FitError);
+  });
+});
+
+describe("multi-app endpoint authentication", () => {
+  let harness: Harness;
+  before(async () => {
+    harness = await startHarness({ appAris: [APP_ARI, TWIN_ARI] });
+  });
+  after(() => harness.close());
+
+  const post = async (appId: string, audience = appId) =>
+    fetch(`${harness.url}${RPC_PATH}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${await signFit(harness.keys.privateKey, {
+          appId,
+          audience,
+        })}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: crypto.randomUUID(),
+        method: "ListTasks",
+        params: {},
+      }),
+    });
+
+  test("accepts the Marketplace twin on the same endpoint", async () => {
+    const response = await post(TWIN_ARI);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.ok(body.result);
+    assert.equal(body.error, undefined);
+  });
+
+  test("returns 401 for an unknown app", async () => {
+    assert.equal((await post(UNKNOWN_ARI)).status, 401);
+  });
+
+  test("returns 401 when two allowed app claims do not match", async () => {
+    assert.equal((await post(TWIN_ARI, APP_ARI)).status, 401);
   });
 });
 

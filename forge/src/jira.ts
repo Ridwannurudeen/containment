@@ -1,4 +1,11 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { canonical } from "../../shared/engine.ts";
+import type {
+  NotebookChunk,
+  NotebookIndex,
+  NotebookSnapshot,
+} from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
 
@@ -192,6 +199,69 @@ export class Jira {
       "PUT",
       evidence,
     );
+  }
+
+  async invalidateNotebook(issueIds: string[]): Promise<void> {
+    for (const issueId of issueIds) {
+      try {
+        await this.json(
+          `/rest/api/3/issue/${segment(issueId)}/properties/asfound-notebook`,
+          "PUT",
+          { version: 1, ready: false } satisfies NotebookIndex,
+        );
+      } catch (error: unknown) {
+        if (!(error instanceof JiraError && error.status === 404)) throw error;
+      }
+    }
+  }
+
+  async publishNotebook(
+    issueIds: string[],
+    snapshot: NotebookSnapshot,
+    register?: (revision: string) => Promise<void>,
+  ): Promise<void> {
+    const content = canonical(snapshot);
+    const revision = createHash("sha256").update(content).digest("hex");
+    const limit = 24 * 1024;
+    const chunks: NotebookChunk[] = [];
+    let chunk: NotebookChunk = { version: 1, revision, index: 0, data: "" };
+    let size = Buffer.byteLength(JSON.stringify(chunk), "utf8");
+    for (const point of content) {
+      const length = Buffer.byteLength(JSON.stringify(point), "utf8") - 2;
+      if (size + length > limit) {
+        chunks.push(chunk);
+        chunk = { version: 1, revision, index: chunks.length, data: "" };
+        size = Buffer.byteLength(JSON.stringify(chunk), "utf8");
+      }
+      chunk.data += point;
+      size += length;
+    }
+    chunks.push(chunk);
+    const index: NotebookIndex = {
+      version: 1,
+      ready: true,
+      revision,
+      chunks: chunks.map(
+        (part) => `asfound-notebook-${revision}-${part.index}`,
+      ),
+    };
+    if (Buffer.byteLength(JSON.stringify(index), "utf8") > limit)
+      throw new Error("Notebook index exceeds Jira's entity-property limit.");
+    for (const issueId of issueIds) {
+      for (const part of chunks)
+        await this.json(
+          `/rest/api/3/issue/${segment(issueId)}/properties/${segment(index.chunks[part.index])}`,
+          "PUT",
+          part,
+        );
+    }
+    await register?.(revision);
+    for (const issueId of issueIds)
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/properties/asfound-notebook`,
+        "PUT",
+        index,
+      );
   }
 
   async removeSample(issueId: string, expected: LabRecord): Promise<void> {

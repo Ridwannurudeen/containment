@@ -9,11 +9,10 @@ const log = jsonLinesLogger(config.logFile);
 logRuntimeDiagnostics(log);
 const { app } = createApp({
   appAri: config.appAri,
+  appAris: config.appAris,
   keys: jose.createRemoteJWKSet(new URL(FORGE_JWKS_URL)),
   log,
-  store: new LabStore(config.dbFile),
-  policy: config.policy,
-  writeBackMode: config.writeBackMode,
+  store: new LabStore(config.dbFile, { seedSample: false }),
 });
 
 app.listen(config.port, config.host, () => {
@@ -21,9 +20,7 @@ app.listen(config.port, config.host, () => {
     event: "server.listening",
     host: config.host,
     port: config.port,
-    appAri: config.appAri,
+    appAris: config.appAris,
     dbFile: config.dbFile,
-    policy: config.policy,
-    writeBackMode: config.writeBackMode,
   });
 });

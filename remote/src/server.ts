@@ -3,7 +3,6 @@ import type { AgentCard } from "@a2a-js/sdk";
 import {
   DefaultRequestHandler,
   defaultServerCallContextBuilder,
-  InMemoryTaskStore,
 } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler } from "@a2a-js/sdk/server/express";
 import express, {
@@ -22,16 +21,20 @@ import {
 import { createFitVerifier, FitError, ForgeUser } from "./fit.js";
 import type { Logger } from "./log.js";
 import type { LabStore } from "./store.js";
+import { DurableTaskStore, taskNamespace } from "./task-store.js";
+import { readNotebook, type NotebookLoader } from "./notebook.js";
 
 export const RPC_PATH = "/a2a/json-rpc";
 
 export interface AppOptions {
   appAri: string;
+  appAris?: string[];
   keys: jose.JWTVerifyGetKey;
   log: Logger;
   store: LabStore;
-  policy: PolicyModel;
-  writeBackMode: WriteBackMode;
+  policy?: PolicyModel;
+  writeBackMode?: WriteBackMode;
+  loadNotebook?: NotebookLoader;
   fetchImpl?: typeof fetch;
 }
 
@@ -156,16 +159,21 @@ function invocationRecord(req: Request, user: ForgeUser, body: RpcBody) {
 export function createApp(options: AppOptions): {
   app: Express;
   agent: AsFoundAgent;
+  close: () => Promise<void>;
 } {
   const { log } = options;
-  const verify = createFitVerifier(options.appAri, options.keys);
-  const taskStore = new InMemoryTaskStore();
+  const verify = createFitVerifier(
+    options.appAris ?? options.appAri,
+    options.keys,
+  );
+  const taskStore = new DurableTaskStore(options.store.file, taskNamespace);
   const agent = new AsFoundAgent({
     taskStore,
     store: options.store,
-    policy: options.policy,
+    policy: options.policy ?? "step",
     log,
-    writeBackMode: options.writeBackMode,
+    writeBackMode: options.writeBackMode ?? "none",
+    loadNotebook: options.loadNotebook ?? readNotebook,
     fetchImpl: options.fetchImpl ?? fetch,
   });
   const requestHandler = new DefaultRequestHandler(agentCard, taskStore, agent);
@@ -179,6 +187,54 @@ export function createApp(options: AppOptions): {
   app.use(
     "/.well-known/agent-card.json",
     agentCardHandler({ agentCardProvider: requestHandler }),
+  );
+
+  app.post(
+    "/notebook-trust",
+    async (req, res, next) => {
+      try {
+        const fit = await verify(req.header("authorization"));
+        if (
+          !fit.app?.module?.key ||
+          !["lab-resolver", "lab-issue-updated", "lab-reconcile"].includes(
+            fit.app.module.key,
+          )
+        ) {
+          res.status(403).json({ error: "Forge notebook function required" });
+          return;
+        }
+        users.set(req, new ForgeUser(fit, undefined, undefined));
+        next();
+      } catch (error) {
+        if (!(error instanceof FitError)) throw error;
+        res.status(401).json({ error: "invalid Forge Invocation Token" });
+      }
+    },
+    express.json({ limit: "1kb" }),
+    (req, res) => {
+      const body: unknown = req.body;
+      if (
+        !body ||
+        typeof body !== "object" ||
+        !("projectId" in body) ||
+        typeof body.projectId !== "string" ||
+        !/^\d+$/.test(body.projectId) ||
+        !("revision" in body) ||
+        (body.revision !== null &&
+          (typeof body.revision !== "string" ||
+            !/^[a-f0-9]{64}$/.test(body.revision)))
+      ) {
+        res.status(400).json({ error: "invalid notebook revision" });
+        return;
+      }
+      const user = users.get(req) as ForgeUser;
+      taskStore.setNotebookRevision(
+        taskNamespace({ user, tenant: user.fit.context?.cloudId }),
+        body.projectId,
+        body.revision,
+      );
+      res.status(204).end();
+    },
   );
 
   app.use(
@@ -206,18 +262,40 @@ export function createApp(options: AppOptions): {
       }
     },
     express.json({ limit: "1mb" }),
-    (req, _res, next) => {
+    async (req, res, next) => {
       const body = (req.body ?? {}) as RpcBody;
+      const user = users.get(req) as ForgeUser;
+      const ctx = defaultServerCallContextBuilder({
+        user,
+        tenant: user.fit.context?.cloudId,
+        headers: {},
+        extensions: undefined,
+        requestedVersion: "1.0",
+      });
       const message = body.params?.message;
+      if (
+        [message?.contextId, message?.taskId, body.params?.id].some(
+          (id) =>
+            id !== undefined && (typeof id !== "string" || !UUID.test(id)),
+        )
+      ) {
+        res.status(400).json({ error: "task and context ids must be UUIDs" });
+        return;
+      }
       if (
         (body.method === "SendMessage" ||
           body.method === "SendStreamingMessage") &&
         message?.contextId &&
         !message.taskId
       ) {
-        const mappedTaskId = agent.activeTaskForContext(message.contextId);
+        const mappedTaskId = agent.activeTaskForContext(message.contextId, ctx);
         if (mappedTaskId) message.taskId = mappedTaskId;
       }
+      if (
+        body.params?.id &&
+        (body.method === "GetTask" || body.method === "SubscribeToTask")
+      )
+        await agent.recoverTask(body.params.id, ctx);
       log(invocationRecord(req, users.get(req) as ForgeUser, body));
       next();
     },
@@ -262,5 +340,13 @@ export function createApp(options: AppOptions): {
       .json({ error: status === 500 ? "internal error" : "bad request" });
   };
   app.use(onError);
-  return { app, agent };
+  return {
+    app,
+    agent,
+    close: async () => {
+      await agent.close();
+      taskStore.close();
+      options.store.close();
+    },
+  };
 }

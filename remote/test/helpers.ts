@@ -7,6 +7,7 @@ import type { Logger, LogRecord } from "../src/log.js";
 import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import { createApp, RPC_PATH } from "../src/server.js";
 import { LabStore } from "../src/store.js";
+import type { NotebookLoader } from "../src/notebook.js";
 
 export const APP_ARI =
   "ari:cloud:ecosystem::app/11111111-2222-4333-8444-555555555555";
@@ -31,6 +32,7 @@ export async function makeKeys(): Promise<TestKeys> {
 }
 
 export interface FitOptions {
+  moduleKey?: string;
   audience?: string;
   appId?: string;
   expiresIn?: string | number;
@@ -57,7 +59,10 @@ export async function signFit(
         type: "PRODUCTION",
         id: "ari:cloud:ecosystem::environment/test",
       },
-      module: { type: "core:endpoint", key: "a2a-json-rpc" },
+      module: {
+        type: "core:endpoint",
+        key: options.moduleKey ?? "a2a-json-rpc",
+      },
     },
     context: { cloudId: "c0ffee00-0000-4000-8000-000000000000" },
   })
@@ -239,26 +244,49 @@ export interface Harness {
 }
 
 export interface HarnessOptions {
+  keys?: TestKeys;
+  dbFile?: string;
+  fetchImpl?: typeof fetch;
+  appAris?: string[];
+  loadNotebook?: NotebookLoader;
   policy?: PolicyModel;
   writeBackMode?: WriteBackMode;
   /** Also receives every log record, e.g. a JSON-lines file logger. */
   log?: Logger;
 }
 
+export async function pinNotebook(
+  harness: Harness,
+  revision: string | null,
+  moduleKey = "lab-resolver",
+) {
+  return fetch(`${harness.url}/notebook-trust`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${await signFit(harness.keys.privateKey, { moduleKey })}`,
+    },
+    body: JSON.stringify({ projectId: "10", revision }),
+  });
+}
+
 export async function startHarness(
   options: HarnessOptions = {},
 ): Promise<Harness> {
-  const keys = await makeKeys();
+  const keys = options.keys ?? (await makeKeys());
   const jira = await startFakeJira();
   const logs: LogRecord[] = [];
-  const { app } = createApp({
+  const { app, close: dispose } = createApp({
     appAri: APP_ARI,
+    appAris: options.appAris,
+    loadNotebook: options.loadNotebook ?? (async () => undefined),
+    fetchImpl: options.fetchImpl,
     keys: keys.jwks,
     log: (record) => {
       logs.push(record);
       options.log?.(record);
     },
-    store: new LabStore(":memory:"),
+    store: new LabStore(options.dbFile ?? ":memory:"),
     policy: options.policy ?? "step",
     writeBackMode: options.writeBackMode ?? "system",
   });
@@ -286,6 +314,7 @@ export async function startHarness(
       }),
     close: async () => {
       await close(server);
+      await dispose();
       await jira.close();
     },
   };

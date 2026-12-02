@@ -24,6 +24,7 @@ export async function postComment(
   issueKey: string,
   headline: string,
   evidence: string,
+  confirmedBy?: string,
 ): Promise<CommentResult> {
   const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
   const body = {
@@ -33,6 +34,17 @@ export async function postComment(
       content: [
         { type: "paragraph", content: [{ type: "text", text: headline }] },
         { type: "codeBlock", content: [{ type: "text", text: evidence }] },
+        ...(confirmedBy
+          ? [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Confirmed by " },
+                  { type: "mention", attrs: { id: confirmedBy } },
+                ],
+              },
+            ]
+          : []),
       ],
     },
   };
@@ -159,5 +171,46 @@ export async function getIssue(
       status: 0,
       error: error instanceof Error ? error.message : String(error),
     };
+  }
+}
+
+export async function findEvidenceComment(
+  fetchImpl: typeof fetch,
+  apiBaseUrl: string,
+  token: string,
+  issueKey: string,
+  marker: string,
+): Promise<boolean> {
+  let startAt = 0;
+  for (;;) {
+    const response = await fetchImpl(
+      `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment?startAt=${startAt}&maxResults=100`,
+      {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok)
+      throw new Error(
+        `Jira comment recovery returned HTTP ${response.status}.`,
+      );
+    const page = (await response.json()) as {
+      comments: { author?: { accountType?: string }; body?: AdfNode }[];
+      total: number;
+    };
+    if (!Array.isArray(page.comments) || !Number.isInteger(page.total))
+      throw new Error("Invalid Jira comment page.");
+    if (
+      page.comments.some(
+        (comment) =>
+          comment.author?.accountType === "app" &&
+          adfText(comment.body).split("\n").includes(marker),
+      )
+    )
+      return true;
+    startAt += page.comments.length;
+    if (startAt >= page.total || page.comments.length === 0) return false;
   }
 }

@@ -1,5 +1,3 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type Calibration,
@@ -13,6 +11,7 @@ import {
   type Measurement,
   type Model,
 } from "../../shared/engine.ts";
+import { openStateDatabase } from "./task-store.js";
 import { sampleLab } from "../../shared/sample-lab.ts";
 
 /** A failure recorded under another work item or chat. */
@@ -74,7 +73,7 @@ CREATE TABLE IF NOT EXISTS checks (
 CREATE TABLE IF NOT EXISTS lookbacks (
   cloud_id TEXT NOT NULL, issue_key TEXT NOT NULL, version INTEGER NOT NULL,
   hash TEXT NOT NULL, report TEXT NOT NULL, created_at TEXT NOT NULL,
-  confirmed_by TEXT, superseded_at TEXT,
+  superseded_at TEXT,
   PRIMARY KEY (cloud_id, issue_key, version)
 );
 `;
@@ -146,55 +145,30 @@ const answer = ({ hash: _, ...body }: LookBackReport) => canonical(body);
 export class LabStore {
   private readonly db: DatabaseSync;
 
-  constructor(file: string) {
-    if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
-    this.db = new DatabaseSync(file);
+  private readonly stateDb: DatabaseSync;
+  private readonly snapshots = new Map<string, Lab>();
+
+  constructor(
+    readonly file: string,
+    private readonly options: { seedSample?: boolean } = {},
+  ) {
+    this.stateDb = openStateDatabase(file);
+    this.db = new DatabaseSync(":memory:");
+    this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec(SCHEMA);
-    const additions = {
-      instruments: { resolution: "REAL" },
-      calibrations: {
-        adjusted: "INTEGER NOT NULL DEFAULT 1",
-        k: "REAL NOT NULL DEFAULT 2",
-        as_left: "REAL",
-        as_left_u: "REAL",
-      },
-      measurements: {
-        k: "REAL NOT NULL DEFAULT 2",
-        decision_rule: `TEXT NOT NULL DEFAULT '{"kind":"simple"}'`,
-      },
-    };
-    this.db.exec("BEGIN");
-    try {
-      for (const [table, definitions] of Object.entries(additions)) {
-        const columns = new Set(
-          (
-            this.db.prepare(`PRAGMA table_info(${table})`).all() as {
-              name: string;
-            }[]
-          ).map((column) => column.name),
-        );
-        for (const [column, definition] of Object.entries(definitions)) {
-          if (columns.has(column)) continue;
-          this.db.exec(
-            `ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`,
-          );
-          if (table === "calibrations" && column === "adjusted")
-            this.db.exec(
-              "UPDATE calibrations SET adjusted = 0 WHERE result = 'fail' AND standard_id IS NULL",
-            );
-        }
-      }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+  }
+
+  setLab(cloudId: string, lab: Lab): void {
+    this.clearLab(cloudId);
+    this.seed(cloudId, lab);
   }
 
   /** The site's lab: current calibrations only (superseded failure rows are left out). */
   labFor(cloudId: string): Lab {
     if (!this.db.prepare("SELECT 1 FROM labs WHERE cloud_id = ?").get(cloudId))
-      this.seed(cloudId);
+      if (this.options.seedSample === false)
+        throw new Error("Jira lab is not loaded");
+      else this.seed(cloudId);
     const instruments = (
       this.db
         .prepare(
@@ -274,6 +248,14 @@ export class LabStore {
         point: r.point ?? undefined,
       }),
     );
+    const source = this.snapshots.get(cloudId);
+    if (source) {
+      const original = new Map(source.calibrations.map((row) => [row.id, row]));
+      return structuredClone({
+        ...source,
+        calibrations: calibrations.map((row) => original.get(row.id) ?? row),
+      });
+    }
     return { instruments, calibrations, measurements, checks };
   }
 
@@ -395,7 +377,7 @@ export class LabStore {
     issueKey: string,
     failure: Failure,
     policy: Model,
-    options: { replace?: boolean; confirmedBy?: string } = {},
+    options: { replace?: boolean } = {},
   ): RecordedLookBack {
     const current = this.current(cloudId, issueKey);
     const previous = current
@@ -467,7 +449,7 @@ export class LabStore {
       });
       this.db
         .prepare(
-          "INSERT INTO lookbacks (cloud_id, issue_key, version, hash, report, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO lookbacks (cloud_id, issue_key, version, hash, report, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .run(
           cloudId,
@@ -476,7 +458,6 @@ export class LabStore {
           report.hash,
           JSON.stringify(report),
           now,
-          options.confirmedBy ?? null,
         );
       this.db.exec("COMMIT");
     } catch (error) {
@@ -502,7 +483,8 @@ export class LabStore {
     return row.n;
   }
 
-  resetLab(cloudId: string): void {
+  private clearLab(cloudId: string): void {
+    this.snapshots.delete(cloudId);
     this.db.exec("BEGIN");
     try {
       for (const table of [
@@ -520,10 +502,16 @@ export class LabStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    this.seed(cloudId);
+  }
+
+  resetLab(cloudId: string): void {
+    this.clearLab(cloudId);
+    if (this.options.seedSample !== false) this.seed(cloudId);
   }
 
   close(): void {
+    this.snapshots.clear();
+    this.stateDb.close();
     this.db.close();
   }
 
@@ -575,8 +563,18 @@ export class LabStore {
       .map((row) => row.issue_key);
   }
 
-  private seed(cloudId: string): void {
-    const lab = sampleLab();
+  private seed(cloudId: string, lab: Lab = sampleLab()): void {
+    const snapshot = structuredClone(lab);
+    const byId = (a: { id: string }, b: { id: string }) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    const byTime = (
+      a: { at: string; id: string },
+      b: { at: string; id: string },
+    ) => (a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b));
+    snapshot.instruments.sort(byId);
+    snapshot.calibrations.sort(byTime);
+    snapshot.measurements.sort(byTime);
+    snapshot.checks?.sort(byTime);
     this.db.exec("BEGIN");
     try {
       const instrument = this.db.prepare(
@@ -631,6 +629,7 @@ export class LabStore {
         .prepare("INSERT INTO labs (cloud_id, seeded_at) VALUES (?, ?)")
         .run(cloudId, new Date().toISOString());
       this.db.exec("COMMIT");
+      this.snapshots.set(cloudId, snapshot);
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;

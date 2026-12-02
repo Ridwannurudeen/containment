@@ -38,9 +38,12 @@ export type FitVerifier = (
 ) => Promise<FitClaims>;
 
 export function createFitVerifier(
-  audience: string,
+  audience: string | string[],
   keys: jose.JWTVerifyGetKey,
 ): FitVerifier {
+  const allowedApps = new Set(
+    typeof audience === "string" ? [audience] : audience,
+  );
   return async (authorization) => {
     const match = /^Bearer (.+)$/.exec(authorization ?? "");
     if (!match) throw new FitError("missing or malformed Authorization header");
@@ -48,10 +51,17 @@ export function createFitVerifier(
       const { payload } = await jose.jwtVerify<FitClaims>(match[1], keys, {
         algorithms: ["RS256"],
         issuer: FIT_ISSUER,
-        audience,
+        audience: [...allowedApps],
       });
-      if (payload.app?.id !== audience) {
-        throw new FitError("app.id claim does not match the configured app");
+      const appId = payload.app?.id;
+      if (typeof appId !== "string" || !allowedApps.has(appId)) {
+        throw new FitError("app.id claim does not match an allowed app");
+      }
+      const audiences = Array.isArray(payload.aud)
+        ? payload.aud
+        : [payload.aud];
+      if (!audiences.includes(appId)) {
+        throw new FitError("app.id claim does not match the token audience");
       }
       return payload;
     } catch (error) {

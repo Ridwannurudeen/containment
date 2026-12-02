@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type {
   InterimCheck,
@@ -6,7 +7,8 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import { canonical } from "../../shared/engine.ts";
+import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import type { MappedRecord } from "../src/database.ts";
@@ -158,6 +160,9 @@ class MemoryNotebook {
 
 class FakeJira {
   issues = new Map<string, JiraIssue>();
+  notebookProperties = new Map<string, unknown>();
+  failNotebookChunk = false;
+  failNotebookIndex = false;
   comments = new Map<
     string,
     { id: string; body: unknown; author: { accountType: string } }[]
@@ -253,6 +258,22 @@ class FakeJira {
     if (match) {
       const issue = this.issues.get(match[1]);
       if (!issue) return response(undefined, 404);
+      if (match[2].startsWith("/properties/asfound-notebook")) {
+        const key = `${issue.id}:${decodeURIComponent(match[2].slice(12))}`;
+        if (
+          match[2] !== "/properties/asfound-notebook" &&
+          this.failNotebookChunk
+        )
+          return response(undefined, 503);
+        if (
+          match[2] === "/properties/asfound-notebook" &&
+          body?.ready === true &&
+          this.failNotebookIndex
+        )
+          return response(undefined, 503);
+        this.notebookProperties.set(key, body);
+        return response(undefined, 201);
+      }
       if (match[2] === "/properties/asfound-lookback") {
         issue.properties = {
           ...issue.properties,
@@ -675,4 +696,353 @@ for (const policy of ["step", "linear", "bounded"] as Model[]) {
 test("all seeded records carry the sample label only at the Jira boundary", () => {
   assert.equal(SAMPLE_LABEL, "asfound-sample-v1");
   assert.equal(sampleRecords().length, 16);
+});
+
+function exportedNotebook(fake: FakeJira, issueId: string) {
+  const index = fake.notebookProperties.get(`${issueId}:asfound-notebook`) as {
+    version: number;
+    ready: boolean;
+    revision: string;
+    chunks: string[];
+  };
+  assert.equal(index.version, 1);
+  assert.equal(index.ready, true);
+  const content = index.chunks
+    .map((key, position) => {
+      const chunk = fake.notebookProperties.get(`${issueId}:${key}`) as {
+        version: number;
+        revision: string;
+        index: number;
+        data: string;
+      };
+      assert.deepEqual(
+        [chunk.version, chunk.revision, chunk.index],
+        [1, index.revision, position],
+      );
+      assert.equal(key, `asfound-notebook-${index.revision}-${position}`);
+      assert(Buffer.byteLength(JSON.stringify(chunk), "utf8") <= 24 * 1024);
+      return chunk.data;
+    })
+    .join("");
+  const payload = JSON.parse(content) as {
+    settings: SiteSettings;
+    records: MappedRecord[];
+    measurements: Measurement[];
+    checks: InterimCheck[];
+  };
+  assert.equal(content, canonical(payload));
+  assert.equal(
+    createHash("sha256").update(content).digest("hex"),
+    index.revision,
+  );
+  return { index, payload };
+}
+
+test("only a fully created sample publishes hash-bound SQL evidence on every mapped calibration", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  for (let i = 0; i < sampleRecords().length; i++) {
+    assert.equal((await service.createSample(SITE)).done, false);
+    assert(
+      [...fake.notebookProperties.values()].every(
+        (value) => (value as { ready?: boolean }).ready !== true,
+      ),
+    );
+  }
+  assert.equal((await service.createSample(SITE)).done, true);
+  for (const entry of await db.listRecords(SITE)) {
+    if (entry.record.kind !== "calibration") continue;
+    const { payload } = exportedNotebook(fake, entry.issueId!);
+    assert.deepEqual(payload.settings, SETTINGS);
+    assert.deepEqual(
+      payload.records,
+      JSON.parse(JSON.stringify(await db.listRecords(SITE))),
+    );
+    assert.deepEqual(payload.measurements, sampleLab().measurements);
+    assert.deepEqual(payload.checks, sampleLab().checks);
+  }
+});
+
+test("fallback transport exports full unmirrored instruments and calibration records", async () => {
+  const { fake, db, issueId } = await fixture("forge-storage");
+  const { payload } = exportedNotebook(fake, issueId);
+  assert.equal(payload.settings.recordsMode, "forge-storage");
+  assert.equal(payload.records.length, 16);
+  assert.equal(payload.records.filter((entry) => entry.issueId).length, 5);
+  assert.deepEqual(
+    payload.records,
+    JSON.parse(JSON.stringify(await db.listRecords(SITE))),
+  );
+});
+
+test("settings invalidate before SQL writes and publish the new policy and write-back mode", async () => {
+  const { fake, db, service, issueId } = await fixture();
+  const before = exportedNotebook(fake, issueId).index;
+  const save = db.saveSettings.bind(db);
+  db.saveSettings = async (site, settings) => {
+    assert.deepEqual(
+      fake.notebookProperties.get(`${issueId}:asfound-notebook`),
+      { version: 1, ready: false },
+    );
+    await save(site, settings);
+  };
+  await service.configure(
+    SITE,
+    { ...SETTINGS, policy: "linear", writeBack: "none" },
+    "jira",
+  );
+  const after = exportedNotebook(fake, issueId);
+  assert.notEqual(after.index.revision, before.revision);
+  assert.deepEqual(after.payload.settings, {
+    ...SETTINGS,
+    policy: "linear",
+    writeBack: "none",
+  });
+  for (const key of before.chunks)
+    assert(fake.notebookProperties.has(`${issueId}:${key}`));
+});
+
+test("a failed chunk or index write leaves no readable old revision and retries recover", async () => {
+  for (const failure of ["failNotebookChunk", "failNotebookIndex"] as const) {
+    const { fake, db, service, issueId } = await fixture();
+    fake[failure] = true;
+    await assert.rejects(
+      service.configure(SITE, { ...SETTINGS, policy: "bounded" }, "jira"),
+      /503/,
+    );
+    assert.equal((await db.getSettings(SITE))?.policy, "bounded");
+    const calibrations = (await db.listRecords(SITE)).filter(
+      (entry) => entry.record.kind === "calibration",
+    );
+    for (const entry of calibrations)
+      assert.deepEqual(
+        fake.notebookProperties.get(`${entry.issueId}:asfound-notebook`),
+        { version: 1, ready: false },
+      );
+    fake[failure] = false;
+    await service.configure(SITE, { ...SETTINGS, policy: "bounded" }, "jira");
+    assert.equal(
+      exportedNotebook(fake, issueId).payload.settings.policy,
+      "bounded",
+    );
+  }
+});
+
+test("reset invalidates the notebook before deleting SQL rows and keeps it blocked through completion", async () => {
+  const { fake, db, service, issueId } = await fixture();
+  const setResetting = db.setResetting.bind(db);
+  db.setResetting = async (site, value) => {
+    assert.deepEqual(
+      fake.notebookProperties.get(`${issueId}:asfound-notebook`),
+      { version: 1, ready: false },
+    );
+    await setResetting(site, value);
+  };
+  let done = false;
+  for (let i = 0; i < 20 && !done; i++)
+    done = (await service.resetSample(SITE)).done;
+  assert.equal(done, true);
+  assert.deepEqual(fake.notebookProperties.get(`${issueId}:asfound-notebook`), {
+    version: 1,
+    ready: false,
+  });
+});
+
+test("an incomplete notebook cannot republish on settings save or an interrupted final setup write", async () => {
+  const { fake, db, service, issueId } = await fixture();
+  db.checks.set(SITE, []);
+  await service.configure(SITE, SETTINGS, "jira");
+  assert.deepEqual(fake.notebookProperties.get(`${issueId}:asfound-notebook`), {
+    version: 1,
+    ready: false,
+  });
+  const putChecks = db.putChecks.bind(db);
+  db.putChecks = async () => {
+    throw new Error("SQL check write interrupted");
+  };
+  await assert.rejects(
+    service.createSample(SITE),
+    /SQL check write interrupted/,
+  );
+  assert.deepEqual(fake.notebookProperties.get(`${issueId}:asfound-notebook`), {
+    version: 1,
+    ready: false,
+  });
+  db.putChecks = putChecks;
+  await service.createSample(SITE);
+  exportedNotebook(fake, issueId);
+});
+
+test("notebook chunks fit the serialized UTF8 property limit with multibyte and escaped data", async () => {
+  const { fake, db, service, issueId } = await fixture("forge-storage");
+  const rows = await db.listMeasurements(SITE);
+  db.measurements.set(
+    SITE,
+    rows.map((row) => ({ ...row, customer: '測定🧪"\\\n'.repeat(100) })),
+  );
+  await service.configure(
+    SITE,
+    { ...SETTINGS, recordsMode: "forge-storage" },
+    "forge-storage",
+  );
+  const { index, payload } = exportedNotebook(fake, issueId);
+  assert(index.chunks.length > 3);
+  assert.deepEqual(payload.measurements, await db.listMeasurements(SITE));
+  const writes = fake.requests.filter(
+    (request) =>
+      request.method === "PUT" &&
+      request.path.includes("/properties/asfound-notebook"),
+  );
+  assert(writes.at(-1)?.path.endsWith("/properties/asfound-notebook"));
+});
+
+test("failed invalidation stops settings and reset before SQL mutation", async () => {
+  const { fake, db, issueId } = await fixture();
+  const service = new LabService(
+    db,
+    new Jira(async (path, options) => {
+      if (path.endsWith("/properties/asfound-notebook"))
+        return { status: 403, ok: false, text: async () => "" };
+      return fake.transport(path, options);
+    }),
+  );
+  const before = exportedNotebook(fake, issueId).index;
+  await assert.rejects(
+    service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira"),
+    /403/,
+  );
+  assert.deepEqual(await db.getSettings(SITE), SETTINGS);
+  await assert.rejects(service.resetSample(SITE), /403/);
+  assert.equal(await db.isResetting(SITE), false);
+  assert.equal((await db.listRecords(SITE)).length, 16);
+  assert.deepEqual(exportedNotebook(fake, issueId).index, before);
+});
+
+test("reset recovers when a calibration delete succeeded but its acknowledgement was lost", async () => {
+  const { fake, db, service } = await fixture();
+  while ((await db.listRecords(SITE)).at(-1)?.record.kind !== "calibration")
+    await service.resetSample(SITE);
+  fake.ambiguousDelete = true;
+  await assert.rejects(
+    service.resetSample(SITE),
+    /delete acknowledgement interrupted/,
+  );
+  const count = (await db.listRecords(SITE)).length;
+  await service.resetSample(SITE);
+  assert.equal((await db.listRecords(SITE)).length, count - 1);
+});
+
+test("trusted revision registration brackets SQL mutation and precedes every ready index", async () => {
+  const { fake, db, issueId } = await fixture();
+  const registrations: (string | null)[] = [];
+  const save = db.saveSettings.bind(db);
+  db.saveSettings = async (site, settings) => {
+    assert.deepEqual(registrations, [null]);
+    await save(site, settings);
+  };
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (site, projectId, revision) => {
+      assert.equal(site, SITE);
+      assert.equal(projectId, SETTINGS.projectId);
+      registrations.push(revision);
+      if (revision !== null) {
+        assert.deepEqual(
+          fake.notebookProperties.get(`${issueId}:asfound-notebook`),
+          { version: 1, ready: false },
+        );
+        assert.equal((await db.getSettings(SITE))?.policy, "bounded");
+        const chunks = [...fake.notebookProperties.entries()].filter(
+          ([key, value]) =>
+            key.startsWith(`${issueId}:asfound-notebook-${revision}-`) &&
+            typeof value === "object",
+        );
+        assert(chunks.length > 0);
+      }
+    },
+  );
+  await service.configure(SITE, { ...SETTINGS, policy: "bounded" }, "jira");
+  assert.deepEqual(registrations, [
+    null,
+    exportedNotebook(fake, issueId).index.revision,
+  ]);
+});
+
+test("failed trust invalidation or revision registration leaves the notebook fail closed", async () => {
+  for (const failAt of ["invalidate", "publish"]) {
+    const { fake, db, issueId } = await fixture();
+    const service = new LabService(
+      db,
+      new Jira(fake.transport),
+      async (_site, _projectId, revision) => {
+        if ((revision === null) === (failAt === "invalidate"))
+          throw new Error("Remote registration unavailable");
+      },
+    );
+    await assert.rejects(
+      service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira"),
+      /registration unavailable/,
+    );
+    if (failAt === "invalidate") {
+      assert.deepEqual(await db.getSettings(SITE), SETTINGS);
+      exportedNotebook(fake, issueId);
+    } else {
+      assert.equal((await db.getSettings(SITE))?.policy, "linear");
+      assert.deepEqual(
+        fake.notebookProperties.get(`${issueId}:asfound-notebook`),
+        { version: 1, ready: false },
+      );
+    }
+  }
+});
+
+test("project changes revoke the previous trusted export even when no records remain", async () => {
+  const db = new MemoryNotebook();
+  db.settings.set(SITE, { ...SETTINGS, projectId: "99999" });
+  const fake = new FakeJira();
+  const registrations: [string, string | null][] = [];
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, projectId, revision) => {
+      registrations.push([projectId, revision]);
+    },
+  );
+  await service.configure(SITE, SETTINGS, "jira");
+  assert.deepEqual(registrations, [
+    ["99999", null],
+    [SETTINGS.projectId, null],
+  ]);
+});
+
+test("sample creation and reset revoke trust before SQL observations or reset state change", async () => {
+  const { fake, db, issueId } = await fixture();
+  const registrations: (string | null)[] = [];
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _projectId, revision) => {
+      registrations.push(revision);
+    },
+  );
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    assert.deepEqual(registrations, [null]);
+    await putMeasurements(site, rows);
+  };
+  await service.createSample(SITE);
+  assert.deepEqual(registrations, [
+    null,
+    exportedNotebook(fake, issueId).index.revision,
+  ]);
+  registrations.length = 0;
+  const setResetting = db.setResetting.bind(db);
+  db.setResetting = async (site, resetting) => {
+    assert.deepEqual(registrations, [null]);
+    await setResetting(site, resetting);
+  };
+  await service.resetSample(SITE);
+  assert.deepEqual(registrations, [null]);
 });
