@@ -313,9 +313,12 @@ export function createApp(options: AppOptions): {
         const fit = await verify(req.header("authorization"));
         if (
           !fit.app?.module?.key ||
-          !["lab-resolver", "lab-issue-updated", "lab-reconcile"].includes(
-            fit.app.module.key,
-          )
+          ![
+            "lab-resolver",
+            "lab-ui-resolver",
+            "lab-issue-updated",
+            "lab-reconcile",
+          ].includes(fit.app.module.key)
         ) {
           res.status(403).json({ error: "Forge notebook function required" });
           return;

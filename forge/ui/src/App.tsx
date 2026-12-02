@@ -1,0 +1,214 @@
+import { useEffect, useRef, useState } from "react";
+import type { Measurement } from "../../../shared/engine.ts";
+import type { LabRecord } from "../../src/records.ts";
+import type { LabSnapshot, PanelSnapshot } from "../../src/service.ts";
+import type { Client } from "./client.ts";
+import { Lab } from "./Lab.tsx";
+import { Panel } from "./Panel.tsx";
+import { theme } from "./theme.ts";
+
+export function App({
+  mode,
+  client,
+}: {
+  mode: "panel" | "lab";
+  client: Client;
+}) {
+  const [data, setData] = useState<LabSnapshot | PanelSnapshot>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [liveWarning, setLiveWarning] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [editorVersion, setEditorVersion] = useState(0);
+  const dirtyRef = useRef(false);
+  const saving = useRef(false);
+  const requestId = useRef(0);
+  const active = useRef(true);
+
+  function markDirty(value: boolean) {
+    dirtyRef.current = value;
+    setDirty(value);
+  }
+
+  async function load() {
+    const sequence = ++requestId.current;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await client.request<LabSnapshot | PanelSnapshot>(
+        mode === "panel" ? "panelSnapshot" : "labSnapshot",
+      );
+      if (!active.current || sequence !== requestId.current) return;
+      setData(next);
+      markDirty(false);
+      setEditorVersion((value) => value + 1);
+      setStatus("");
+    } catch (problem: unknown) {
+      if (active.current && sequence === requestId.current)
+        setError(
+          problem instanceof Error
+            ? problem.message
+            : "The lab could not be loaded. Retry the request.",
+        );
+    } finally {
+      if (active.current && sequence === requestId.current) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    active.current = true;
+    void load();
+    let stop: (() => Promise<void>) | undefined;
+    const unavailable = () => {
+      if (active.current)
+        setLiveWarning(
+          "Live updates are unavailable. Use Refresh after a change in another page.",
+        );
+    };
+    void client
+      .watch(() => {
+        if (!active.current || saving.current) return;
+        if (dirtyRef.current)
+          setStatus(
+            "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
+          );
+        else void load();
+      }, unavailable)
+      .then(async (unsubscribe) => {
+        if (active.current) stop = unsubscribe;
+        else await unsubscribe();
+      })
+      .catch(unavailable);
+    return () => {
+      active.current = false;
+      requestId.current++;
+      if (stop) void stop().catch(unavailable);
+    };
+  }, [client, mode]);
+
+  async function save(
+    name: "saveRecord" | "saveMeasurements",
+    payload: Record<string, unknown>,
+  ) {
+    if (!data) return;
+    saving.current = true;
+    setBusy(true);
+    setStatus("");
+    try {
+      const next = await client.request<LabSnapshot>(name, {
+        revision: data.revision,
+        ...payload,
+      });
+      requestId.current++;
+      setData(next);
+      markDirty(false);
+      setEditorVersion((value) => value + 1);
+      setStatus(
+        "Saved. Open the failed calibration to inspect the updated look-back.",
+      );
+      try {
+        await client.notify();
+      } catch {
+        setLiveWarning(
+          "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        );
+      }
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="notebook" style={theme} aria-busy={busy}>
+      <div className="toolbar">
+        <span>{mode === "panel" ? "Computed evidence" : "Lab notebook"}</span>
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => void load()}>
+            {dirty ? "Discard edits and refresh" : "Refresh"}
+          </button>
+          {mode === "panel" && (
+            <button
+              type="button"
+              onClick={() =>
+                void client
+                  .openLab()
+                  .catch((problem: unknown) =>
+                    setError(
+                      problem instanceof Error
+                        ? problem.message
+                        : "The Lab page could not be opened.",
+                    ),
+                  )
+              }
+            >
+              Edit lab
+            </button>
+          )}
+        </div>
+      </div>
+      {error && (
+        <div className="problem" role="alert">
+          <p>{error}</p>
+          <button type="button" disabled={busy} onClick={() => void load()}>
+            Retry
+          </button>
+        </div>
+      )}
+      <p className="status" role="status" aria-live="polite">
+        {busy ? (data ? "Updating lab…" : "Loading lab…") : status}
+      </p>
+      {liveWarning && <p className="muted live-warning">{liveWarning}</p>}
+      {data ? (
+        mode === "panel" ? (
+          <Panel
+            data={data as PanelSnapshot}
+            openIssue={(key) =>
+              void client
+                .openIssue(key)
+                .catch((problem: unknown) =>
+                  setError(
+                    problem instanceof Error
+                      ? problem.message
+                      : "The work item could not be opened.",
+                  ),
+                )
+            }
+          />
+        ) : (
+          <Lab
+            epoch={editorVersion}
+            data={data}
+            busy={busy}
+            onDirty={markDirty}
+            saveRecord={(record: LabRecord) => save("saveRecord", { record })}
+            saveMeasurements={(rows: Measurement[]) =>
+              save("saveMeasurements", { rows })
+            }
+            openIssue={(key) =>
+              void client
+                .openIssue(key)
+                .catch((problem: unknown) =>
+                  setError(
+                    problem instanceof Error
+                      ? problem.message
+                      : "The work item could not be opened.",
+                  ),
+                )
+            }
+          />
+        )
+      ) : (
+        !error && (
+          <div className="loading-layout" aria-hidden="true">
+            <div />
+            <div />
+            <div />
+          </div>
+        )
+      )}
+      <footer>Computed evidence; disposition by a qualified person.</footer>
+    </main>
+  );
+}

@@ -4,6 +4,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "jsx": "react-jsx",
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "skipLibCheck": true,
@@ -11,5 +12,6 @@
     "rootDir": "..",
     "outDir": "dist"
   },
-  "include": ["src", "test", "static", "../shared"]
+  "include": ["src", "test", "static", "ui/src", "ui/test", "../shared"],
+  "exclude": ["src/generated"]
 }

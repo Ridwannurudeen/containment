@@ -4,4 +4,5 @@ logs/
 *.jsonl
 .env
 forge/static/build/
+forge/static/lookback/
 forge/src/generated/

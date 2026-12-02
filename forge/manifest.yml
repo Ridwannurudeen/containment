@@ -3,6 +3,25 @@ app:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52
 modules:
+  jira:issuePanel:
+    - key: asfound-lookback
+      title: Look-back
+      icon: resource:lab-lookback;lookback.svg
+      resource: lab-lookback
+      resolver:
+        function: lab-ui-resolver
+      displayConditions:
+        entityPropertyEqualTo:
+          entity: issue
+          propertyKey: asfound
+          objectName: kind
+          value: calibration
+  jira:projectPage:
+    - key: asfound-lab
+      title: Lab
+      resource: lab-lookback
+      resolver:
+        function: lab-ui-resolver
   jira:adminPage:
     - key: asfound-lab-settings
       title: As-Found
@@ -11,6 +30,8 @@ modules:
         function: lab-resolver
       useAsConfig: true
   function:
+    - key: lab-ui-resolver
+      handler: generated/forge/src/index.labHandler
     - key: lab-resolver
       handler: generated/forge/src/index.handler
     - key: lab-issue-updated
@@ -32,14 +53,15 @@ modules:
   rovo:agentConnector:
     - key: asfound-balance
       name: As-Found
-      description: When a reference standard or instrument fails calibration, re-judges
+      description:
+        When a reference standard or instrument fails calibration, re-judges
         every measurement it touched down the traceability chain and reports which
         lots and customers need review.
       productContexts:
         - jira
       protocols:
         agent2Agent:
-          version: '1.0'
+          version: "1.0"
           jsonRpcTransport:
             endpoint: a2a-json-rpc
             streaming: true
@@ -54,6 +76,8 @@ modules:
         appSystemToken:
           enabled: true
 resources:
+  - key: lab-lookback
+    path: static/lookback
   - key: lab-admin
     path: static/build
 remotes:
@@ -68,6 +92,9 @@ remotes:
       appSystemToken:
         enabled: true
 permissions:
+  content:
+    styles:
+      - unsafe-inline
   scopes:
     - read:jira-work
     - write:jira-work

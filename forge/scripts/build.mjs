@@ -6,6 +6,7 @@ import Module, { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { build as buildUi } from "vite";
 
 const directory = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 process.chdir(directory);
@@ -36,6 +37,7 @@ for (const name of ["engine", "units", "sample-lab"]) {
   );
 }
 await mkdir("static/build", { recursive: true });
+await buildUi({ configFile: "ui/vite.config.ts" });
 await build({
   entryPoints: ["static/admin.ts"],
   outfile: "static/build/admin.js",

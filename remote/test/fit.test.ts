@@ -10,6 +10,7 @@ import {
   type Harness,
   KID,
   makeKeys,
+  pinNotebook,
   signFit,
   startHarness,
   type TestKeys,
@@ -142,6 +143,75 @@ describe("Forge Invocation Token verification", () => {
     const verify = createFitVerifier(APP_ARI, keys.jwks);
     await assert.rejects(verify(undefined), FitError);
     await assert.rejects(verify("Basic abc"), FitError);
+  });
+});
+
+describe("notebook trust endpoint authentication", () => {
+  let harness: Harness;
+  before(async () => {
+    harness = await startHarness();
+  });
+  after(() => harness.close());
+
+  test("accepts signed Lab UI resolver updates and the existing notebook functions", async () => {
+    for (const moduleKey of [
+      "lab-ui-resolver",
+      "lab-resolver",
+      "lab-issue-updated",
+      "lab-reconcile",
+    ]) {
+      assert.equal(
+        (await pinNotebook(harness, "a".repeat(64), moduleKey)).status,
+        204,
+        moduleKey,
+      );
+      assert.equal(
+        (await pinNotebook(harness, null, moduleKey)).status,
+        204,
+        `${moduleKey} can revoke notebook trust`,
+      );
+    }
+  });
+
+  test("rejects signed unknown modules and the ordinary A2A connector on notebook trust", async () => {
+    for (const moduleKey of [
+      "unknown-module",
+      "lab-ui-resolver-extra",
+      "a2a-json-rpc",
+    ]) {
+      const response = await pinNotebook(harness, "a".repeat(64), moduleKey);
+      assert.equal(response.status, 403, moduleKey);
+      assert.deepEqual(await response.json(), {
+        error: "Forge notebook function required",
+      });
+    }
+  });
+
+  test("rejects missing and unsigned FITs on notebook trust", async () => {
+    for (const authorization of [undefined, `Bearer ${unsignedToken()}`]) {
+      const response = await fetch(`${harness.url}/notebook-trust`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(authorization ? { authorization } : {}),
+        },
+        body: JSON.stringify({ projectId: "10", revision: null }),
+      });
+      assert.equal(response.status, 401);
+    }
+  });
+
+  test("continues to accept the ordinary signed A2A connector on JSON-RPC", async () => {
+    const response = await harness.rpc({
+      jsonrpc: "2.0",
+      id: crypto.randomUUID(),
+      method: "ListTasks",
+      params: {},
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.ok(body.result);
+    assert.equal(body.error, undefined);
   });
 });
 

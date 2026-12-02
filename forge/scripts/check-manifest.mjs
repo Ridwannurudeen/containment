@@ -136,6 +136,11 @@ const files = (await readdir("src"))
   .filter((name) => name.endsWith(".ts"))
   .map((name) => `src/${name}`);
 files.push("static/admin.ts");
+files.push(
+  ...(await readdir("ui/src", { recursive: true }))
+    .filter((name) => /\.tsx?$/.test(name))
+    .map((name) => path.join("ui/src", name)),
+);
 files.push("src/generated/forge/src/index.js");
 const inputs = await Promise.all(
   files.map(async (filepath) => {

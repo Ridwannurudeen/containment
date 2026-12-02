@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Lab, LookBackReport } from "../../shared/engine.ts";
-import { canonical } from "../../shared/engine.ts";
+import type {
+  Lab,
+  LookBackReport,
+  Measurement,
+  Model,
+} from "../../shared/engine.ts";
+import { canonical, validateCalibrations } from "../../shared/engine.ts";
 import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database, MappedRecord } from "./database.ts";
 import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
 import {
   parseRecord,
+  parseMeasurement,
   parseSettings,
   type LabRecord,
   type SiteSettings,
@@ -17,25 +23,35 @@ const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 const identityLabel = (record: LabRecord) =>
   `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
 
+export interface LabSnapshot {
+  revision: string;
+  settings: SiteSettings;
+  records: MappedRecord[];
+  lab: Lab;
+  failures: { id: string; issueId: string; issueKey?: string }[];
+}
+
+export interface PanelSnapshot extends LabSnapshot {
+  report: LookBackReport | null;
+  reports: Record<Model, LookBackReport> | null;
+  lots: { id: string; issueId?: string; issueKey?: string }[];
+}
+
 export function sampleRecords(): LabRecord[] {
   const lab = sampleLab();
   const records: LabRecord[] = [
-    ...lab.instruments.map(
-      (data): LabRecord => ({
-        version: 1,
-        kind: "instrument",
-        sample: true,
-        data,
-      }),
-    ),
-    ...lab.calibrations.map(
-      (data): LabRecord => ({
-        version: 1,
-        kind: "calibration",
-        sample: true,
-        data,
-      }),
-    ),
+    ...lab.instruments.map((data): LabRecord => ({
+      version: 1,
+      kind: "instrument",
+      sample: true,
+      data,
+    })),
+    ...lab.calibrations.map((data): LabRecord => ({
+      version: 1,
+      kind: "calibration",
+      sample: true,
+      data,
+    })),
     {
       version: 1,
       kind: "calibration",
@@ -118,6 +134,16 @@ function targets(record: LabRecord): string[] {
 function calibrationIssues(records: MappedRecord[]): string[] {
   return records.flatMap((entry) =>
     entry.record.kind === "calibration" && entry.issueId ? [entry.issueId] : [],
+  );
+}
+
+function pendingMirror(entry: MappedRecord, settings: SiteSettings): boolean {
+  return (
+    settings.recordsMode === "forge-storage" &&
+    !entry.ready &&
+    !entry.issueId &&
+    entry.record.kind === "calibration" &&
+    entry.record.data.result === "fail"
   );
 }
 
@@ -232,6 +258,16 @@ export class LabService {
           (next.kind === "calibration" && next.data.result === "fail");
         let issueId = previous?.issueId;
         let issueKey = previous?.issueKey;
+        if (previous && pendingMirror(previous, settings)) {
+          const recovered = await this.failureMirror(
+            site,
+            settings,
+            previous,
+            previous.record,
+          );
+          issueId = recovered.issueId;
+          issueKey = recovered.issueKey;
+        }
         if (mirror && !issueId) {
           const found = await this.jira.findSample(
             settings.projectId,
@@ -381,6 +417,7 @@ export class LabService {
   private async publishNotebook(
     site: string,
     settings: SiteSettings,
+    expectedRevision?: string,
   ): Promise<void> {
     const [records, measurements, checks] = await Promise.all([
       this.db.listRecords(site),
@@ -411,19 +448,48 @@ export class LabService {
       register
         ? (revision) => register(site, settings.projectId, revision)
         : undefined,
+      expectedRevision === undefined
+        ? undefined
+        : async () => {
+            const current = await this.readSnapshot(site);
+            if (current.revision !== expectedRevision)
+              throw new Error(
+                "The lab changed. Reload before saving your edit.",
+              );
+            this.validateEdit(current);
+          },
     );
   }
 
-  private async lab(site: string, settings: SiteSettings): Promise<Lab> {
+  private async notebook(
+    site: string,
+    settings: SiteSettings,
+    allowPendingMirrors = false,
+  ) {
     const mappings = await this.db.listRecords(site);
-    if (!mappings.length || mappings.some((entry) => !entry.ready))
+    if (
+      !mappings.length ||
+      mappings.some(
+        (entry) =>
+          !entry.ready &&
+          !(allowPendingMirrors && pendingMirror(entry, settings)),
+      )
+    )
       throw new Error(
         "Finish creating the sample lab before running a look-back.",
       );
     const items = await Promise.all(
       mappings.map(async (entry) => {
-        if (settings.recordsMode === "forge-storage")
-          return { record: entry.record, issue: undefined };
+        if (settings.recordsMode === "forge-storage") {
+          const issue = entry.issueId
+            ? await this.jira.issue(entry.issueId)
+            : undefined;
+          if (issue && issue.fields.project.id !== settings.projectId)
+            throw new Error(
+              "A lab record has moved. Repair its mapping before running.",
+            );
+          return { record: entry.record, issue };
+        }
         if (!entry.issueId)
           throw new Error("A lab record has no Jira work item.");
         const issue = await this.jira.issue(entry.issueId);
@@ -523,7 +589,373 @@ export class LabService {
     lab.calibrations.sort(byTime);
     lab.measurements.sort(byTime);
     lab.checks?.sort(byTime);
-    return lab;
+    return {
+      lab,
+      records: mappings.map((entry, index) => ({
+        ...entry,
+        record: items[index].record,
+      })),
+      failures: items.flatMap(({ record, issue }) =>
+        record.kind === "calibration" &&
+        issue &&
+        (record.data.result === "fail" ||
+          issue.fields.status.name.toLowerCase() === "failed")
+          ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
+          : [],
+      ),
+    };
+  }
+
+  private async readSnapshot(site: string): Promise<LabSnapshot> {
+    if (await this.db.isResetting(site))
+      throw new Error("Finish the sample reset before opening the lab.");
+    const settings = await this.settings(site);
+    const notebook = await this.notebook(site, settings, true);
+    validateCalibrations(notebook.lab);
+    notebook.records.sort((a, b) =>
+      identity(a.record).localeCompare(identity(b.record)),
+    );
+    notebook.failures.sort((a, b) => a.id.localeCompare(b.id));
+    const value = { settings, ...notebook };
+    return {
+      ...value,
+      revision: createHash("sha256").update(canonical(value)).digest("hex"),
+    };
+  }
+
+  async snapshot(site: string): Promise<LabSnapshot> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error(
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    try {
+      return await this.readSnapshot(site);
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
+  async panel(site: string, issueId: string): Promise<PanelSnapshot> {
+    const snapshot = await this.snapshot(site);
+    if (snapshot.records.some((entry) => !entry.ready))
+      throw new Error(
+        "Finish saving the pending failed calibration on the Lab page before opening its look-back.",
+      );
+    const failure = snapshot.failures.find(
+      (entry) => entry.issueId === issueId,
+    );
+    const calibration = failure
+      ? snapshot.lab.calibrations.find((entry) => entry.id === failure.id)
+      : undefined;
+    const reports = calibration
+      ? (Object.fromEntries(
+          (["step", "linear", "bounded"] as Model[]).map((policy) => [
+            policy,
+            reportForCalibration(snapshot.lab, calibration, policy),
+          ]),
+        ) as Record<Model, LookBackReport>)
+      : null;
+    return {
+      ...snapshot,
+      report: reports?.[snapshot.settings.policy] ?? null,
+      reports,
+      lots: snapshot.records.flatMap((entry) =>
+        entry.record.kind === "lot"
+          ? [
+              {
+                id: entry.record.data.id,
+                issueId: entry.issueId,
+                issueKey: entry.issueKey,
+              },
+            ]
+          : [],
+      ),
+    };
+  }
+
+  private validateEdit(snapshot: LabSnapshot): void {
+    validateCalibrations(snapshot.lab);
+    for (const calibration of snapshot.lab.calibrations)
+      reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy);
+  }
+
+  private async failureMirror(
+    site: string,
+    settings: SiteSettings,
+    previous: MappedRecord,
+    record: LabRecord,
+    authorize?: (issueId: string) => Promise<void>,
+  ): Promise<MappedRecord> {
+    const found = await this.jira.findSample(
+      settings.projectId,
+      identityLabel(record),
+    );
+    let issueId = found?.id;
+    let issueKey = found?.key;
+    if (!found) {
+      if (pendingMirror(previous, settings))
+        throw new Error(
+          "A previous work-item create has an unknown outcome. Wait for Jira search to index it and save this pending calibration again.",
+        );
+      await this.db.putRecord(site, record, undefined, undefined, false);
+      try {
+        const created = await this.jira.create(
+          settings.projectId,
+          settings.issueTypeId,
+          record,
+          identityLabel(record),
+        );
+        issueId = created.id;
+        issueKey = created.key;
+      } catch (error: unknown) {
+        if (
+          error instanceof JiraError &&
+          [400, 401, 403, 422].includes(error.status)
+        )
+          await this.db.putRecord(
+            site,
+            previous.record,
+            previous.issueId,
+            previous.issueKey,
+            previous.ready,
+          );
+        throw error;
+      }
+    }
+    await authorize?.(issueId!);
+    const issue = await this.jira.issue(issueId!);
+    const property = parseRecord(issue.properties?.asfound);
+    if (
+      identity(property) !== identity(record) ||
+      issue.fields.project.id !== settings.projectId ||
+      !issue.fields.labels.includes(SAMPLE_LABEL)
+    )
+      throw new Error(
+        "The new failure item does not identify this lab record. Repair it before retrying the save.",
+      );
+    if (canonical(property) !== canonical(record))
+      await this.jira.setRecord(issue.id, record);
+    await this.jira.invalidateNotebook([issue.id]);
+    const mapped = {
+      record,
+      issueId: issue.id,
+      issueKey: issueKey!,
+      ready: true,
+    };
+    await this.db.putRecord(
+      site,
+      record,
+      mapped.issueId,
+      mapped.issueKey,
+      true,
+    );
+    return mapped;
+  }
+
+  private async persistEdit(
+    site: string,
+    snapshot: LabSnapshot,
+    record?: LabRecord,
+    rows?: Measurement[],
+    authorizeMirror?: (issueId: string) => Promise<void>,
+  ): Promise<LabSnapshot> {
+    await this.registerNotebook?.(site, snapshot.settings.projectId, null);
+    await this.jira.invalidateNotebook(calibrationIssues(snapshot.records));
+    const current = await this.readSnapshot(site);
+    if (current.revision !== snapshot.revision)
+      throw new Error("The lab changed. Reload before saving your edit.");
+    if (record) {
+      const mapped = snapshot.records.find(
+        (entry) => identity(entry.record) === identity(record),
+      )!;
+      if (
+        !mapped.issueId &&
+        snapshot.settings.recordsMode === "forge-storage" &&
+        record.kind === "calibration" &&
+        record.data.result === "fail"
+      )
+        await this.failureMirror(
+          site,
+          snapshot.settings,
+          current.records.find(
+            (entry) => identity(entry.record) === identity(record),
+          )!,
+          record,
+          authorizeMirror,
+        );
+      else if (mapped.issueId)
+        await this.jira.setRecord(mapped.issueId, record);
+      if (
+        snapshot.settings.recordsMode === "forge-storage" &&
+        (mapped.issueId ||
+          record.kind !== "calibration" ||
+          record.data.result !== "fail")
+      )
+        await this.db.putRecord(
+          site,
+          record,
+          mapped.issueId,
+          mapped.issueKey,
+          mapped.ready,
+        );
+    }
+    if (rows)
+      await this.db.putMeasurements(
+        site,
+        rows.map((row) => {
+          const lot = snapshot.records.find(
+            (entry) =>
+              entry.record.kind === "lot" && entry.record.data.id === row.lot,
+          )!;
+          return { lotIssueId: lot.issueId!, row };
+        }),
+      );
+    const fresh = await this.readSnapshot(site);
+    this.validateEdit(fresh);
+    for (const entry of fresh.records)
+      await this.db.putRecord(
+        site,
+        entry.record,
+        entry.issueId,
+        entry.issueKey,
+        entry.ready,
+      );
+    try {
+      await this.publishNotebook(site, fresh.settings, fresh.revision);
+    } catch (error: unknown) {
+      try {
+        await this.registerNotebook?.(site, fresh.settings.projectId, null);
+      } finally {
+        await this.jira.invalidateNotebook(calibrationIssues(fresh.records));
+      }
+      throw error;
+    }
+    return this.readSnapshot(site);
+  }
+
+  async saveRecord(
+    site: string,
+    revision: string,
+    input: unknown,
+    authorizeMirror?: (issueId: string) => Promise<void>,
+  ): Promise<LabSnapshot> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error(
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    try {
+      const snapshot = await this.readSnapshot(site);
+      const record = parseRecord(input);
+      if (record.kind === "lot")
+        throw new Error("Edit an instrument or calibration on the Lab page.");
+      const mapped = snapshot.records.find(
+        (entry) => identity(entry.record) === identity(record),
+      );
+      if (!mapped)
+        throw new Error(
+          "Choose an existing lab record; its identity cannot change.",
+        );
+      if (pendingMirror(mapped, snapshot.settings)) {
+        if (canonical(record) !== canonical(mapped.record))
+          throw new Error(
+            "Finish saving the exact pending calibration before changing its data.",
+          );
+      } else if (revision !== snapshot.revision)
+        throw new Error("The lab changed. Reload before saving your edit.");
+      if (canonical(targets(mapped.record)) !== canonical(targets(record)))
+        throw new Error(
+          "Calibration instrument and standard links cannot change in this editor.",
+        );
+      mapped.record = record;
+      if (record.kind === "instrument")
+        snapshot.lab.instruments = snapshot.lab.instruments.map((entry) =>
+          entry.id === record.data.id ? record.data : entry,
+        );
+      else
+        snapshot.lab.calibrations = snapshot.lab.calibrations.map((entry) =>
+          entry.id === record.data.id ? record.data : entry,
+        );
+      this.validateEdit(snapshot);
+      return await this.persistEdit(
+        site,
+        snapshot,
+        record,
+        undefined,
+        authorizeMirror,
+      );
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
+  async saveMeasurements(
+    site: string,
+    revision: string,
+    input: unknown,
+  ): Promise<LabSnapshot> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error(
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    try {
+      const snapshot = await this.readSnapshot(site);
+      if (revision !== snapshot.revision)
+        throw new Error("The lab changed. Reload before saving your edit.");
+      if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
+        throw new Error(
+          "Import at least one measurement and at most 1000 rows per batch.",
+        );
+      const rows = input.map(parseMeasurement);
+      if (new Set(rows.map((row) => row.id)).size !== rows.length)
+        throw new Error("Duplicate measurement ids in the import batch.");
+      for (const row of rows) {
+        const previous = snapshot.lab.measurements.find(
+          (entry) => entry.id === row.id,
+        );
+        if (
+          previous &&
+          (previous.lot !== row.lot ||
+            previous.instrumentId !== row.instrumentId)
+        )
+          throw new Error(
+            `Measurement ${row.id} cannot move to another lot or instrument.`,
+          );
+        const lot = snapshot.records.find(
+          (entry) =>
+            entry.record.kind === "lot" && entry.record.data.id === row.lot,
+        );
+        if (!lot?.issueId || lot.record.kind !== "lot")
+          throw new Error(`Measurement ${row.id} needs a mapped lot.`);
+        const specification = lot.record.data.specifications.find(
+          (entry) => entry.instrumentId === row.instrumentId,
+        );
+        if (
+          !specification ||
+          specification.lower !== row.lower ||
+          specification.upper !== row.upper ||
+          specification.U !== row.U ||
+          specification.k !== (row.k ?? 2) ||
+          canonical(specification.decisionRule) !== canonical(row.decisionRule)
+        )
+          throw new Error(
+            `Measurement ${row.id} must retain the lot's recorded release limits, uncertainty and decision rule.`,
+          );
+        row.customer = lot.record.data.customer;
+        row.shipped = lot.record.data.shipped;
+      }
+      const proposed = new Map(
+        snapshot.lab.measurements.map((row) => [row.id, row]),
+      );
+      for (const row of rows) proposed.set(row.id, row);
+      snapshot.lab.measurements = [...proposed.values()];
+      this.validateEdit(snapshot);
+      return await this.persistEdit(site, snapshot, undefined, rows);
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
   }
 
   async run(
@@ -560,7 +992,7 @@ export class LabService {
         issue.fields.status.name.toLowerCase() !== "failed"
       )
         return undefined;
-      const lab = await this.lab(site, settings);
+      const { lab } = await this.notebook(site, settings);
       const calibration = lab.calibrations.find(
         (entry) => entry.id === property.data.id,
       );

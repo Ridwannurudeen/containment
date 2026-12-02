@@ -1,0 +1,507 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sampleLab } from "../../shared/sample-lab.ts";
+import { createLabResolver } from "../src/index.ts";
+import { Jira, type JiraIssue } from "../src/jira.ts";
+import type { MappedRecord } from "../src/database.ts";
+import type { SiteSettings } from "../src/records.ts";
+import {
+  sampleRecords,
+  SAMPLE_FAILURE_ID,
+  type LabSnapshot,
+} from "../src/service.ts";
+
+const SETTINGS: SiteSettings = {
+  projectId: "10000",
+  issueTypeId: "10001",
+  linkTypeId: "10002",
+  policy: "step",
+  writeBack: "system",
+  recordsMode: "jira",
+};
+
+function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
+  const settings = { ...SETTINGS, recordsMode };
+  const calls: {
+    name: string;
+    site?: string;
+    issueId?: string;
+    value?: unknown;
+  }[] = [];
+  const records: MappedRecord[] = sampleRecords().map((record, index) => ({
+    record,
+    ready: true,
+    issueId: String(20000 + index),
+    issueKey: `LAB-${index + 1}`,
+  }));
+  const failure = records.find(
+    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+  )!;
+  const snapshot: LabSnapshot = {
+    revision: "a".repeat(64),
+    settings,
+    records,
+    lab: sampleLab(),
+    failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId! }],
+  };
+  let canBrowse = true;
+  let canEdit = true;
+  let canCreate = true;
+  let hiddenIssue: string | undefined;
+  let movedIssue: string | undefined;
+  let itemEdit = true;
+  let onRead: (() => void) | undefined;
+  let onSave:
+    | ((authorize?: (issueId: string) => Promise<void>) => Promise<void>)
+    | undefined;
+  const resolver = createLabResolver({
+    db: {
+      async getSettings(site) {
+        calls.push({ name: "settings", site });
+        return settings;
+      },
+      async listRecords(site) {
+        calls.push({ name: "records", site });
+        return records;
+      },
+    },
+    user: {
+      async requirePermission(_project, permission, issueId) {
+        calls.push({ name: permission, issueId });
+        if (permission === "BROWSE_PROJECTS" && !canBrowse)
+          throw new Error("Browse denied");
+        if (
+          permission === "EDIT_ISSUES" &&
+          (!canEdit || (issueId && !itemEdit))
+        )
+          throw new Error("Edit denied");
+        if (permission === "CREATE_ISSUES" && !canCreate)
+          throw new Error("Create denied");
+      },
+      async issue(issueId) {
+        calls.push({ name: "user-issue", issueId });
+        if (issueId === hiddenIssue)
+          throw new Error("Item hidden by issue security");
+        return {
+          id: issueId,
+          fields: {
+            project: {
+              id: issueId === movedIssue ? "99999" : SETTINGS.projectId,
+            },
+          },
+        } as JiraIssue;
+      },
+    },
+    service: {
+      async snapshot(site) {
+        calls.push({ name: "snapshot", site });
+        onRead?.();
+        return snapshot;
+      },
+      async panel(site, issueId) {
+        calls.push({ name: "panel", site, issueId });
+        return { ...snapshot, report: null, reports: null, lots: [] };
+      },
+      async saveRecord(site, revision, value, authorize) {
+        await onSave?.(authorize);
+        calls.push({ name: "save-record", site, value: { revision, value } });
+        return snapshot;
+      },
+      async saveMeasurements(site, revision, value) {
+        calls.push({
+          name: "save-measurements",
+          site,
+          value: { revision, value },
+        });
+        return snapshot;
+      },
+    },
+    appContext: () => ({}),
+  });
+  return {
+    calls,
+    records,
+    snapshot,
+    failure,
+    browse: (allowed: boolean) => {
+      canBrowse = allowed;
+    },
+    edit: (allowed: boolean) => {
+      canEdit = allowed;
+    },
+    create: (allowed: boolean) => {
+      canCreate = allowed;
+    },
+    itemEdit: (allowed: boolean) => {
+      itemEdit = allowed;
+    },
+    hide: (issueId: string) => {
+      hiddenIssue = issueId;
+    },
+    move: (issueId: string) => {
+      movedIssue = issueId;
+    },
+    onRead: (operation: () => void) => {
+      onRead = operation;
+    },
+    onSave: (
+      operation: (
+        authorize?: (issueId: string) => Promise<void>,
+      ) => Promise<void>,
+    ) => {
+      onSave = operation;
+    },
+    invoke: (
+      functionKey: string,
+      payload: unknown = {},
+      extension: Record<string, unknown> = {
+        project: { id: SETTINGS.projectId },
+        issue: { id: failure.issueId },
+      },
+    ) =>
+      resolver({
+        call: { functionKey, payload },
+        context: { cloudId: "site-a", extension },
+      }),
+  };
+}
+
+test("lab resolver uses runtime site/project/issue context and reads every mapped item as the user", async () => {
+  const app = fixture();
+  const response = (await app.invoke("panelSnapshot", {
+    site: "site-b",
+    projectId: "99999",
+    issueId: "99999",
+  })) as { ok: boolean };
+  assert.equal(response.ok, true);
+  assert.deepEqual(app.calls.at(-1), {
+    name: "panel",
+    site: "site-a",
+    issueId: app.failure.issueId,
+  });
+  assert.equal(
+    app.calls.filter((call) => call.name === "user-issue").length,
+    app.records.length,
+  );
+  assert(
+    app.calls
+      .filter((call) => call.site)
+      .every((call) => call.site === "site-a"),
+  );
+});
+
+test("wrong or missing trusted project/issue context is rejected before computation", async () => {
+  const app = fixture();
+  for (const extension of [
+    {},
+    { project: { id: "99999" } },
+    { project: { id: SETTINGS.projectId } },
+  ]) {
+    const result = (await app.invoke(
+      "panelSnapshot",
+      { projectId: SETTINGS.projectId, issueId: app.failure.issueId },
+      extension,
+    )) as { ok: boolean };
+    assert.equal(result.ok, false);
+  }
+  assert.equal(app.calls.filter((call) => call.name === "panel").length, 0);
+});
+
+test("panel accepts an issue-only resolver context and derives the project from the user's Jira read", async () => {
+  const app = fixture();
+  const result = (await app.invoke(
+    "panelSnapshot",
+    { projectId: "99999", issueId: "99999" },
+    { issue: { id: app.failure.issueId } },
+  )) as { ok: boolean };
+  assert.equal(result.ok, true);
+  assert.deepEqual(app.calls.at(-1), {
+    name: "panel",
+    site: "site-a",
+    issueId: app.failure.issueId,
+  });
+  assert.equal(
+    app.calls.filter((call) => call.name === "user-issue").length,
+    app.records.length,
+  );
+});
+
+test("issue-only panel context still denies a hidden or moved current item and mismatched project context", async () => {
+  for (const reason of ["hidden", "moved", "mismatch"] as const) {
+    const app = fixture();
+    if (reason === "hidden") app.hide(app.failure.issueId!);
+    if (reason === "moved") app.move(app.failure.issueId!);
+    const extension = {
+      issue: { id: app.failure.issueId },
+      ...(reason === "mismatch" ? { project: { id: "99999" } } : {}),
+    };
+    assert.equal(
+      ((await app.invoke("panelSnapshot", {}, extension)) as { ok: boolean })
+        .ok,
+      false,
+    );
+    assert.equal(app.calls.filter((call) => call.name === "panel").length, 0);
+  }
+  const app = fixture();
+  assert.equal(
+    (
+      (await app.invoke(
+        "labSnapshot",
+        { projectId: SETTINGS.projectId },
+        { issue: { id: app.failure.issueId } },
+      )) as { ok: boolean }
+    ).ok,
+    false,
+  );
+  assert.equal(app.calls.filter((call) => call.name === "snapshot").length, 0);
+});
+
+test("project browse and item security are checked afresh before any notebook is returned", async () => {
+  const app = fixture();
+  assert.equal(((await app.invoke("labSnapshot")) as { ok: boolean }).ok, true);
+  app.browse(false);
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "Browse denied",
+  });
+  app.browse(true);
+  app.hide(app.records[0].issueId!);
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "Item hidden by issue security",
+  });
+  assert.equal(app.calls.filter((call) => call.name === "snapshot").length, 1);
+});
+
+test("an issue moved out of the selected project blocks the entire notebook", async () => {
+  const app = fixture();
+  app.move(app.records[0].issueId!);
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "A lab item is outside the configured software space.",
+  });
+  assert.equal(app.calls.filter((call) => call.name === "snapshot").length, 0);
+});
+
+test("records added after the initial access checks are authorised before returning the snapshot", async () => {
+  const app = fixture();
+  const added = { ...app.records[0], issueId: "99998" };
+  app.hide(added.issueId);
+  app.onRead(() => {
+    app.snapshot.records = [...app.records, added];
+  });
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "Item hidden by issue security",
+  });
+  assert(
+    app.calls.some(
+      (call) => call.name === "user-issue" && call.issueId === added.issueId,
+    ),
+  );
+});
+
+test("settings changed during a read cannot return another project's lab", async () => {
+  const app = fixture();
+  app.onRead(() => {
+    app.snapshot.settings = { ...SETTINGS, projectId: "99999" };
+  });
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "The configured software space changed. Reload the page.",
+  });
+});
+
+test("record saves recheck project and target-item edit permission and require a revision", async () => {
+  const app = fixture();
+  const record = app.failure.record;
+  const input = { revision: app.snapshot.revision, record };
+  assert.equal(
+    ((await app.invoke("saveRecord", input)) as { ok: boolean }).ok,
+    true,
+  );
+  assert(
+    app.calls.some(
+      (call) =>
+        call.name === "EDIT_ISSUES" && call.issueId === app.failure.issueId,
+    ),
+  );
+  app.edit(false);
+  assert.deepEqual(await app.invoke("saveRecord", input), {
+    ok: false,
+    error: "Edit denied",
+  });
+  app.edit(true);
+  app.itemEdit(false);
+  assert.deepEqual(await app.invoke("saveRecord", input), {
+    ok: false,
+    error: "Edit denied",
+  });
+  app.itemEdit(true);
+  assert.equal(
+    ((await app.invoke("saveRecord", { record })) as { ok: boolean }).ok,
+    false,
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "save-record").length,
+    1,
+  );
+});
+
+test("CSV batches require edit permission on every mapped lot and cannot invoke admin reset", async () => {
+  const app = fixture();
+  const rows = sampleLab().measurements;
+  assert.equal(
+    (
+      (await app.invoke("saveMeasurements", {
+        revision: app.snapshot.revision,
+        rows,
+      })) as { ok: boolean }
+    ).ok,
+    true,
+  );
+  const lots = app.records.filter((entry) => entry.record.kind === "lot");
+  assert.deepEqual(
+    app.calls
+      .filter((call) => call.name === "EDIT_ISSUES" && call.issueId)
+      .map((call) => call.issueId)
+      .sort(),
+    lots.map((entry) => entry.issueId).sort(),
+  );
+  app.itemEdit(false);
+  assert.deepEqual(
+    await app.invoke("saveMeasurements", {
+      revision: app.snapshot.revision,
+      rows,
+    }),
+    { ok: false, error: "Edit denied" },
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "save-measurements").length,
+    1,
+  );
+  await assert.rejects(app.invoke("resetSample", { confirmation: "RESET" }));
+});
+
+test("new fallback failure mirrors require the invoking user's create permission", async () => {
+  const app = fixture("forge-storage");
+  const entry = app.records.find(
+    (item) =>
+      item.record.kind === "calibration" && item.record.data.result === "pass",
+  )!;
+  entry.issueId = undefined;
+  const record = structuredClone(entry.record);
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  app.create(false);
+  assert.deepEqual(
+    await app.invoke("saveRecord", { revision: app.snapshot.revision, record }),
+    { ok: false, error: "Create denied" },
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "save-record").length,
+    0,
+  );
+  app.create(true);
+  assert.equal(
+    (
+      (await app.invoke("saveRecord", {
+        revision: app.snapshot.revision,
+        record,
+      })) as { ok: boolean }
+    ).ok,
+    true,
+  );
+});
+
+test("newly mapped items are checked for issue security before a save response is returned", async () => {
+  const app = fixture();
+  app.hide("99998");
+  app.onSave(async () => {
+    app.snapshot.records = [
+      ...app.records,
+      { ...app.records[0], issueId: "99998" },
+    ];
+  });
+  assert.deepEqual(
+    await app.invoke("saveRecord", {
+      revision: app.snapshot.revision,
+      record: app.failure.record,
+    }),
+    { ok: false, error: "Item hidden by issue security" },
+  );
+});
+
+test("mirror recovery checks target visibility and edit permission before its writer runs", async () => {
+  for (const hidden of [true, false]) {
+    const app = fixture("forge-storage");
+    const entry = app.records.find(
+      (item) =>
+        item.record.kind === "calibration" &&
+        item.record.data.result === "pass",
+    )!;
+    entry.issueId = undefined;
+    const record = structuredClone(entry.record);
+    if (record.kind !== "calibration")
+      throw new Error("fixture calibration missing");
+    record.data.result = "fail";
+    if (hidden) app.hide("99998");
+    else app.itemEdit(false);
+    app.onSave(async (authorize) => {
+      assert(authorize);
+      await authorize("99998");
+    });
+    assert.deepEqual(
+      await app.invoke("saveRecord", {
+        revision: app.snapshot.revision,
+        record,
+      }),
+      {
+        ok: false,
+        error: hidden ? "Item hidden by issue security" : "Edit denied",
+      },
+    );
+    assert.equal(
+      app.calls.filter((call) => call.name === "save-record").length,
+      0,
+    );
+  }
+});
+
+test("Jira permission checks scope the current user to project and optional item", async () => {
+  const paths: string[] = [];
+  let allowed = true;
+  const jira = new Jira(async (path) => {
+    paths.push(path);
+    const permission = new URL(
+      path,
+      "https://fictional.invalid",
+    ).searchParams.get("permissions")!;
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          permissions: { [permission]: { havePermission: allowed } },
+        }),
+    };
+  });
+  await jira.requirePermission("10000", "BROWSE_PROJECTS");
+  await jira.requirePermission("10000", "EDIT_ISSUES", "20000");
+  assert.equal(
+    new URL(paths[0], "https://fictional.invalid").searchParams.get(
+      "projectId",
+    ),
+    "10000",
+  );
+  assert.equal(
+    new URL(paths[1], "https://fictional.invalid").searchParams.get("issueId"),
+    "20000",
+  );
+  allowed = false;
+  await assert.rejects(
+    jira.requirePermission("10000", "EDIT_ISSUES", "20000"),
+    /Edit work items/,
+  );
+});

@@ -7,19 +7,30 @@
   "license": "UNLICENSED",
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
-    "test": "tsc && node --test \"dist/forge/test/*.test.js\"",
+    "test": "tsc && node --test \"dist/forge/test/*.test.js\" \"dist/forge/ui/test/*.test.js\"",
+    "test:ui": "tsc && node --test \"dist/forge/ui/test/*.test.js\"",
     "check:manifest": "node scripts/check-manifest.mjs"
   },
   "dependencies": {
+    "@atlaskit/tokens": "20.15.0",
     "@forge/api": "8.5.1",
     "@forge/bridge": "7.4.0",
     "@forge/resolver": "2.0.2",
-    "@forge/sql": "4.0.11"
+    "@forge/sql": "4.0.11",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
   },
   "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@types/jsdom": "28.0.3",
     "@types/node": "24.19.2",
+    "@types/react": "18.3.27",
+    "@types/react-dom": "18.3.7",
     "esbuild": "0.28.2",
-    "typescript": "5.9.3"
+    "jsdom": "31.0.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
   },
   "overrides": {
     "glob": "14.0.6",

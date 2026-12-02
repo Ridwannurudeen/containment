@@ -1,0 +1,592 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import type { Measurement } from "../../../shared/engine.ts";
+import {
+  parseMeasurement,
+  parseRecord,
+  type LabRecord,
+} from "../../src/records.ts";
+import type { LabSnapshot } from "../../src/service.ts";
+import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
+import { number } from "./Panel.tsx";
+
+type Kind = "instrument" | "calibration" | "measurement";
+interface Props {
+  data: LabSnapshot;
+  busy: boolean;
+  epoch: number;
+  onDirty(value: boolean): void;
+  saveRecord(record: LabRecord): Promise<void>;
+  saveMeasurements(rows: Measurement[]): Promise<void>;
+  openIssue(key: string): void;
+}
+
+function numeric(
+  form: FormData,
+  name: string,
+  optional = false,
+): number | undefined {
+  const raw = String(form.get(name) ?? "").trim();
+  if (!raw) {
+    if (optional) return undefined;
+    throw new Error(`Enter ${name}.`);
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`Enter a finite ${name}.`);
+  return value;
+}
+
+function NumericField({
+  name,
+  label,
+  value,
+  optional = false,
+  min,
+}: {
+  name: string;
+  label: string;
+  value?: number;
+  optional?: boolean;
+  min?: number;
+}) {
+  return (
+    <label>
+      {label}
+      <input
+        type="number"
+        step="any"
+        name={name}
+        defaultValue={value ?? ""}
+        required={!optional}
+        min={min}
+      />
+    </label>
+  );
+}
+
+export function Lab({
+  data,
+  busy,
+  epoch,
+  onDirty,
+  saveRecord,
+  saveMeasurements,
+  openIssue,
+}: Props) {
+  const [kind, setKind] = useState<Kind>("measurement");
+  const [selectedId, setSelectedId] = useState("");
+  const [error, setError] = useState("");
+  const [csv, setCsv] = useState("");
+  const [preview, setPreview] = useState<Measurement[]>();
+  const [recordDirty, setRecordDirty] = useState(false);
+  const [csvDirty, setCsvDirty] = useState(false);
+  const [formVersion, setFormVersion] = useState(0);
+  const [readingFile, setReadingFile] = useState(false);
+  const fileRequest = useRef(0);
+  useLayoutEffect(() => {
+    fileRequest.current++;
+    setCsv("");
+    setPreview(undefined);
+    setError("");
+    setRecordDirty(false);
+    setCsvDirty(false);
+    setReadingFile(false);
+    return () => {
+      fileRequest.current++;
+    };
+  }, [epoch]);
+  const rows =
+    kind === "measurement"
+      ? data.lab.measurements
+      : data.records
+          .filter((entry) => entry.record.kind === kind)
+          .map((entry) => entry.record.data);
+  const selected = rows.find((row) => row.id === selectedId) ?? rows[0];
+  const mapped = data.records.find(
+    (entry) =>
+      entry.record.kind === kind && entry.record.data.id === selected?.id,
+  );
+  const record = mapped?.record;
+  const measurement =
+    kind === "measurement"
+      ? data.lab.measurements.find((row) => row.id === selected?.id)
+      : undefined;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setError("");
+    try {
+      if (measurement) {
+        const row = parseMeasurement({
+          ...measurement,
+          at: form.get("at"),
+          value: numeric(form, "value"),
+        });
+        await saveMeasurements([row]);
+      } else if (record?.kind === "instrument") {
+        const nominal = numeric(
+          form,
+          "nominal",
+          record.data.kind !== "standard",
+        );
+        const resolution = numeric(form, "resolution", true);
+        await saveRecord(
+          parseRecord({
+            ...record,
+            data: {
+              ...record.data,
+              unit: form.get("unit"),
+              nominal,
+              resolution,
+            },
+          }),
+        );
+      } else if (record?.kind === "calibration") {
+        const point = numeric(form, "point", true);
+        const asLeft = numeric(form, "asLeft", true);
+        const asLeftU = numeric(form, "asLeftU", true);
+        await saveRecord(
+          parseRecord({
+            ...record,
+            data: {
+              ...record.data,
+              at: form.get("at"),
+              result: form.get("result"),
+              link: form.get("link"),
+              adjusted: form.has("adjusted"),
+              asFound: numeric(form, "asFound"),
+              asFoundU: numeric(form, "asFoundU"),
+              k: numeric(form, "k"),
+              point,
+              asLeft,
+              asLeftU,
+            },
+          }),
+        );
+      }
+    } catch (problem: unknown) {
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The change could not be saved. Retry after checking the fields.",
+      );
+    }
+  }
+
+  function choose(nextKind: Kind, id: string) {
+    setKind(nextKind);
+    setSelectedId(id);
+    setError("");
+    onDirty(csvDirty);
+  }
+
+  function previewCsv() {
+    setError("");
+    setPreview(undefined);
+    try {
+      setPreview(
+        parseMeasurementCsv(
+          csv,
+          data.records.map((entry) => entry.record),
+        ),
+      );
+    } catch (problem: unknown) {
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The CSV could not be read.",
+      );
+    }
+  }
+
+  return (
+    <>
+      <header>
+        <h1>Lab</h1>
+        <p className="muted">
+          {data.lab.instruments.length} instruments ·{" "}
+          {data.lab.calibrations.length} calibrations ·{" "}
+          {data.lab.measurements.length} measurements
+        </p>
+      </header>
+      <div className="actions failure-links">
+        {data.failures.map((failure) => (
+          <button
+            type="button"
+            key={failure.id}
+            onClick={() => openIssue(failure.issueKey ?? failure.issueId)}
+          >
+            Open {failure.issueKey ?? failure.id}
+          </button>
+        ))}
+      </div>
+      {data.settings.recordsMode === "forge-storage" && (
+        <p className="muted">
+          Forge SQL fallback. Only failed calibrations and lots are mirrored
+          into Jira.
+        </p>
+      )}
+      {data.records
+        .filter((entry) => !entry.ready)
+        .map((entry) => (
+          <div className="problem" key={entry.record.data.id}>
+            <p>
+              Saving {entry.record.data.id} is unfinished. Save this record
+              again to finish creating its Jira item.
+            </p>
+            <button
+              type="button"
+              disabled={busy || recordDirty || csvDirty}
+              onClick={() => choose("calibration", entry.record.data.id)}
+            >
+              Finish {entry.record.data.id}
+            </button>
+          </div>
+        ))}
+      <section className="editor" aria-labelledby="edit-title">
+        <h2 id="edit-title">Edit a record</h2>
+        <div className="record-kinds" aria-label="Record type">
+          {(["measurement", "calibration", "instrument"] as Kind[]).map(
+            (item) => (
+              <button
+                type="button"
+                key={item}
+                disabled={busy || recordDirty}
+                aria-pressed={kind === item}
+                onClick={() => choose(item, "")}
+              >
+                {item[0].toUpperCase() + item.slice(1) + "s"}
+              </button>
+            ),
+          )}
+        </div>
+        <label className="record-picker">
+          Record
+          <select
+            disabled={busy || recordDirty || rows.length === 0}
+            value={selected?.id ?? ""}
+            onChange={(event) => choose(kind, event.target.value)}
+          >
+            {rows.map((row) => (
+              <option value={row.id} key={row.id}>
+                {row.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        {error && (
+          <p className="problem" role="alert">
+            {error}
+          </p>
+        )}
+        {csvDirty && (
+          <p className="muted">
+            Import or discard the CSV before editing a record.
+          </p>
+        )}
+        {selected ? (
+          <form
+            key={`${kind}:${selected.id}:${epoch}:${formVersion}`}
+            onSubmit={(event) => void submit(event)}
+            onChange={() => {
+              setRecordDirty(true);
+              onDirty(true);
+            }}
+          >
+            <fieldset disabled={busy || csvDirty} className="editor-fields">
+              <legend className="sr-only">Edit {selected.id}</legend>
+              {record?.kind === "instrument" && (
+                <>
+                  <p className="field-note">
+                    {record.data.id} · {record.data.kind}
+                  </p>
+                  <label>
+                    Unit
+                    <input
+                      name="unit"
+                      defaultValue={record.data.unit}
+                      required
+                      maxLength={32}
+                    />
+                  </label>
+                  <NumericField
+                    name="nominal"
+                    label="Nominal value"
+                    value={record.data.nominal}
+                    optional={record.data.kind !== "standard"}
+                  />
+                  <NumericField
+                    name="resolution"
+                    label="Resolution"
+                    value={record.data.resolution}
+                    min={0}
+                    optional
+                  />
+                </>
+              )}
+              {record?.kind === "calibration" && (
+                <>
+                  <p className="field-note">
+                    Instrument {record.data.instrumentId}
+                    {record.data.standardId
+                      ? ` · Standard ${record.data.standardId}`
+                      : " · No reference link"}
+                  </p>
+                  <label>
+                    Timestamp (ISO, with timezone)
+                    <input name="at" defaultValue={record.data.at} required />
+                  </label>
+                  <label>
+                    Result
+                    <select name="result" defaultValue={record.data.result}>
+                      <option value="pass">Pass</option>
+                      <option value="fail">Fail</option>
+                    </select>
+                  </label>
+                  <NumericField
+                    name="asFound"
+                    label="As-found"
+                    value={record.data.asFound}
+                  />
+                  <NumericField
+                    name="asFoundU"
+                    label="As-found U"
+                    value={record.data.asFoundU}
+                    min={0}
+                  />
+                  <NumericField
+                    name="k"
+                    label="Coverage factor k"
+                    value={record.data.k ?? 2}
+                    min={0}
+                  />
+                  <NumericField
+                    name="point"
+                    label="Comparison load (parent unit; item unit for an unlinked failure)"
+                    value={record.data.point}
+                    min={0}
+                    optional
+                  />
+                  <label>
+                    Link scale
+                    <select name="link" defaultValue={record.data.link}>
+                      <option value="relative">Relative (span)</option>
+                      <option value="offset">Offset</option>
+                    </select>
+                  </label>
+                  <label className="check-field">
+                    <input
+                      name="adjusted"
+                      type="checkbox"
+                      defaultChecked={record.data.adjusted}
+                    />
+                    Adjusted to the reference
+                  </label>
+                  <NumericField
+                    name="asLeft"
+                    label="As-left residual"
+                    value={record.data.asLeft}
+                    optional
+                  />
+                  <NumericField
+                    name="asLeftU"
+                    label="As-left U"
+                    value={record.data.asLeftU}
+                    min={0}
+                    optional
+                  />
+                </>
+              )}
+              {measurement && (
+                <>
+                  <p className="field-note">
+                    {measurement.instrumentId} · Lot {measurement.lot}
+                  </p>
+                  <NumericField
+                    name="value"
+                    label="Recorded value"
+                    value={measurement.value}
+                  />
+                  <label>
+                    Timestamp (ISO, with timezone)
+                    <input name="at" defaultValue={measurement.at} required />
+                  </label>
+                  <p className="field-note">
+                    Release evidence: {number(measurement.lower)} to{" "}
+                    {number(measurement.upper)}; U {number(measurement.U)}, k{" "}
+                    {measurement.k ?? 2};{" "}
+                    {measurement.decisionRule.kind === "guarded"
+                      ? `guarded, band ${number(measurement.decisionRule.guardBand)}`
+                      : "simple acceptance"}
+                    . The stored release agreement is retained.
+                  </p>
+                </>
+              )}
+              <div className="actions field-note">
+                <button type="submit" className="primary">
+                  Save changes
+                </button>
+                {recordDirty && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordDirty(false);
+                      setFormVersion((value) => value + 1);
+                      onDirty(csvDirty);
+                    }}
+                  >
+                    Discard record edits
+                  </button>
+                )}
+                {mapped?.issueKey && (
+                  <button
+                    type="button"
+                    onClick={() => openIssue(mapped.issueKey!)}
+                  >
+                    Open {mapped.issueKey}
+                  </button>
+                )}
+              </div>
+            </fieldset>
+          </form>
+        ) : (
+          <p>No {kind} records in this lab.</p>
+        )}
+      </section>
+      <section className="csv-import" aria-labelledby="import-title">
+        <h2 id="import-title">Import measurements</h2>
+        <p>
+          CSV columns: <code>{CSV_HEADER}</code>. New rows inherit the lot’s
+          saved limits, U, k and release rule. Maximum 500 rows, 256 KiB.
+        </p>
+        <fieldset disabled={busy || recordDirty || readingFile}>
+          <label>
+            CSV file
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (!file) return;
+                setError("");
+                setPreview(undefined);
+                if (file.size > 256 * 1024) {
+                  setError("CSV must be no larger than 256 KiB (UTF-8).");
+                  return;
+                }
+                const sequence = ++fileRequest.current;
+                const previousCsvDirty = csvDirty;
+                setReadingFile(true);
+                setCsvDirty(true);
+                onDirty(true);
+                void file
+                  .text()
+                  .then((text) => {
+                    if (sequence !== fileRequest.current) return;
+                    setCsv(text);
+                    setCsvDirty(true);
+                    onDirty(true);
+                  })
+                  .catch(() => {
+                    if (sequence !== fileRequest.current) return;
+                    setCsvDirty(previousCsvDirty);
+                    onDirty(previousCsvDirty || recordDirty);
+                    setError(
+                      "The CSV file could not be read. Choose it again or paste its contents.",
+                    );
+                  })
+                  .finally(() => {
+                    if (sequence === fileRequest.current) setReadingFile(false);
+                  });
+              }}
+            />
+          </label>
+          <label>
+            CSV contents
+            <textarea
+              value={csv}
+              rows={6}
+              onChange={(event) => {
+                setCsv(event.target.value);
+                setCsvDirty(Boolean(event.target.value));
+                setPreview(undefined);
+                setError("");
+                onDirty(Boolean(event.target.value) || recordDirty);
+              }}
+              spellCheck={false}
+            />
+          </label>
+          <div className="actions">
+            <button type="button" onClick={previewCsv} disabled={!csv}>
+              Preview import
+            </button>
+            {csvDirty && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCsv("");
+                  setCsvDirty(false);
+                  setPreview(undefined);
+                  setError("");
+                  onDirty(recordDirty);
+                }}
+              >
+                Discard CSV
+              </button>
+            )}
+          </div>
+        </fieldset>
+        {readingFile && (
+          <p className="muted" aria-live="polite">
+            Reading CSV…
+          </p>
+        )}
+        {preview && (
+          <div className="import-preview">
+            <h3>{preview.length} measurements ready to import</h3>
+            <table className="preview-table">
+              <thead>
+                <tr>
+                  <th scope="col">Measurement</th>
+                  <th scope="col">Instrument</th>
+                  <th scope="col">Timestamp</th>
+                  <th scope="col">Value</th>
+                  <th scope="col">Lot</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.map((row) => (
+                  <tr key={row.id}>
+                    <th scope="row">{row.id}</th>
+                    <td data-label="Instrument">{row.instrumentId}</td>
+                    <td data-label="Timestamp">{row.at}</td>
+                    <td data-label="Value">{number(row.value)}</td>
+                    <td data-label="Lot">{row.lot}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || recordDirty}
+              onClick={() => {
+                setError("");
+                void saveMeasurements(preview).catch((problem: unknown) =>
+                  setError(
+                    problem instanceof Error
+                      ? problem.message
+                      : "The import could not be saved. Retry after checking the rows.",
+                  ),
+                );
+              }}
+            >
+              Import {preview.length} measurements
+            </button>
+          </div>
+        )}
+      </section>
+    </>
+  );
+}

@@ -8,12 +8,13 @@ import { makeResolver, type Request } from "@forge/resolver";
 import { sampleLab } from "../../shared/sample-lab.ts";
 import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
-import type { SiteSettings } from "./records.ts";
+import { parseMeasurement, parseRecord, type SiteSettings } from "./records.ts";
 import {
   eventIssueId,
   LabService,
   sampleRecords,
   SAMPLE_FAILURE_ID,
+  type LabSnapshot,
 } from "./service.ts";
 
 type Context = Record<string, unknown>;
@@ -196,6 +197,230 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   return makeResolver(handlers);
 }
 
+interface LabDependencies {
+  db: Pick<Database, "getSettings" | "listRecords">;
+  user: Pick<Jira, "requirePermission" | "issue">;
+  service: Pick<
+    LabService,
+    "snapshot" | "panel" | "saveRecord" | "saveMeasurements"
+  >;
+  appContext(): InstallationContext;
+}
+
+function contextId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("id" in value)) return undefined;
+  return typeof value.id === "string" && /^\d+$/.test(value.id)
+    ? value.id
+    : undefined;
+}
+
+export function createLabResolver(dependencies: LabDependencies) {
+  const handlers: Record<
+    string,
+    (request: Request<unknown>) => Promise<unknown>
+  > = {};
+  for (const name of [
+    "labSnapshot",
+    "panelSnapshot",
+    "saveRecord",
+    "saveMeasurements",
+  ]) {
+    handlers[name] = async ({ context, payload }) => {
+      try {
+        const site = trustedSite(context, dependencies.appContext());
+        const settings = await dependencies.db.getSettings(site);
+        if (!settings)
+          throw new Error(
+            "Choose a software space and save the lab settings first.",
+          );
+        const extension = payloadObject(context.extension);
+        const panelIssueId =
+          name === "panelSnapshot" ? contextId(extension.issue) : undefined;
+        if (name === "panelSnapshot") {
+          if (!panelIssueId)
+            throw new Error(
+              "The current work item could not be verified. Reload the panel.",
+            );
+          const issue = await dependencies.user.issue(panelIssueId);
+          if (
+            issue.id !== panelIssueId ||
+            issue.fields.project.id !== settings.projectId ||
+            (extension.project !== undefined &&
+              contextId(extension.project) !== issue.fields.project.id)
+          )
+            throw new Error("Open the lab in its configured software space.");
+        } else if (contextId(extension.project) !== settings.projectId)
+          throw new Error("Open the lab in its configured software space.");
+        await dependencies.user.requirePermission(
+          settings.projectId,
+          "BROWSE_PROJECTS",
+        );
+        const records = await dependencies.db.listRecords(site);
+        const issueIds = [
+          ...new Set(
+            records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
+          ),
+        ];
+        if (panelIssueId && !issueIds.includes(panelIssueId))
+          issueIds.push(panelIssueId);
+        await Promise.all(
+          issueIds
+            .filter((issueId) => issueId !== panelIssueId)
+            .map(async (issueId) => {
+              const issue = await dependencies.user.issue(issueId);
+              if (
+                issue.id !== issueId ||
+                issue.fields.project.id !== settings.projectId
+              )
+                throw new Error(
+                  "A lab item is outside the configured software space.",
+                );
+            }),
+        );
+        const verifySnapshot = async (value: LabSnapshot) => {
+          if (value.settings.projectId !== settings.projectId)
+            throw new Error(
+              "The configured software space changed. Reload the page.",
+            );
+          const added = [
+            ...new Set(
+              value.records.flatMap((entry) =>
+                entry.issueId && !issueIds.includes(entry.issueId)
+                  ? [entry.issueId]
+                  : [],
+              ),
+            ),
+          ];
+          await Promise.all(
+            added.map(async (issueId) => {
+              const issue = await dependencies.user.issue(issueId);
+              if (
+                issue.id !== issueId ||
+                issue.fields.project.id !== settings.projectId
+              )
+                throw new Error(
+                  "A lab item is outside the configured software space.",
+                );
+            }),
+          );
+        };
+        if (name === "labSnapshot" || name === "panelSnapshot") {
+          const value =
+            name === "labSnapshot"
+              ? await dependencies.service.snapshot(site)
+              : await dependencies.service.panel(site, panelIssueId!);
+          await verifySnapshot(value);
+          return { ok: true, value };
+        }
+        const input = payloadObject(payload);
+        if (
+          typeof input.revision !== "string" ||
+          !/^[a-f0-9]{64}$/.test(input.revision)
+        )
+          throw new Error("Reload the lab before saving your edit.");
+        await dependencies.user.requirePermission(
+          settings.projectId,
+          "EDIT_ISSUES",
+        );
+        let editedIssues: string[];
+        if (name === "saveRecord") {
+          const record = parseRecord(input.record);
+          if (record.kind === "lot")
+            throw new Error(
+              "Edit an instrument or calibration on the Lab page.",
+            );
+          if (
+            settings.recordsMode === "forge-storage" &&
+            record.kind === "calibration" &&
+            record.data.result === "fail" &&
+            records.some(
+              (entry) =>
+                entry.record.kind === record.kind &&
+                entry.record.data.id === record.data.id &&
+                !entry.issueId,
+            )
+          )
+            await dependencies.user.requirePermission(
+              settings.projectId,
+              "CREATE_ISSUES",
+            );
+          editedIssues = records.flatMap((entry) =>
+            entry.issueId &&
+            entry.record.kind === record.kind &&
+            entry.record.data.id === record.data.id
+              ? [entry.issueId]
+              : [],
+          );
+        } else {
+          if (
+            !Array.isArray(input.rows) ||
+            input.rows.length === 0 ||
+            input.rows.length > 1000
+          )
+            throw new Error(
+              "Import at least one measurement and at most 1000 rows per batch.",
+            );
+          const rows = input.rows.map(parseMeasurement);
+          editedIssues = records.flatMap((entry) =>
+            entry.issueId &&
+            entry.record.kind === "lot" &&
+            rows.some((row) => row.lot === entry.record.data.id)
+              ? [entry.issueId]
+              : [],
+          );
+        }
+        await Promise.all(
+          [...new Set(editedIssues)].map((issueId) =>
+            dependencies.user.requirePermission(
+              settings.projectId,
+              "EDIT_ISSUES",
+              issueId,
+            ),
+          ),
+        );
+        const value =
+          name === "saveRecord"
+            ? await dependencies.service.saveRecord(
+                site,
+                input.revision,
+                input.record,
+                async (issueId) => {
+                  const issue = await dependencies.user.issue(issueId);
+                  if (
+                    issue.id !== issueId ||
+                    issue.fields.project.id !== settings.projectId
+                  )
+                    throw new Error(
+                      "A lab item is outside the configured software space.",
+                    );
+                  await dependencies.user.requirePermission(
+                    settings.projectId,
+                    "EDIT_ISSUES",
+                    issueId,
+                  );
+                },
+              )
+            : await dependencies.service.saveMeasurements(
+                site,
+                input.revision,
+                input.rows,
+              );
+        await verifySnapshot(value);
+        return { ok: true, value };
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : "The operation failed. Retry the action.",
+        };
+      }
+    };
+  }
+  return makeResolver(handlers);
+}
+
 const db = new Database();
 const jira = new Jira((path, options) =>
   api.asApp().requestJira(assumeTrustedRoute(path), options),
@@ -225,6 +450,13 @@ export const handler = createAdminResolver({
   appContext: getAppContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
+});
+
+export const labHandler = createLabResolver({
+  db,
+  user,
+  service,
+  appContext: getAppContext,
 });
 
 export async function issueUpdated(

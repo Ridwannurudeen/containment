@@ -99,10 +99,11 @@ class MemoryNotebook {
     site: string,
     values: { lotIssueId: string; row: Measurement }[],
   ) {
-    this.measurements.set(site, [
-      ...(this.measurements.get(site) ?? []),
-      ...structuredClone(values.map((value) => value.row)),
-    ]);
+    const rows = new Map(
+      (this.measurements.get(site) ?? []).map((row) => [row.id, row]),
+    );
+    for (const { row } of values) rows.set(row.id, structuredClone(row));
+    this.measurements.set(site, [...rows.values()]);
   }
   async listChecks(site: string) {
     return structuredClone(this.checks.get(site) ?? []);
@@ -280,6 +281,10 @@ class FakeJira {
           "asfound-lookback": body as unknown as LookBackSummary,
         };
         this.writes++;
+        return response(undefined, 201);
+      }
+      if (match[2] === "/properties/asfound") {
+        issue.properties = { ...issue.properties, asfound: body };
         return response(undefined, 201);
       }
       if (match[2] === "/comment") {
@@ -1045,4 +1050,755 @@ test("sample creation and reset revoke trust before SQL observations or reset st
   };
   await service.resetSample(SITE);
   assert.deepEqual(registrations, [null]);
+});
+
+test("panel reads current Jira data and all three engine reports without writing evidence", async () => {
+  const { fake, db, service, issueId } = await fixture();
+  const property = fake.issues.get(issueId)!.properties!.asfound as Extract<
+    LabRecord,
+    { kind: "calibration" }
+  >;
+  property.data.asFound = 40;
+  const before = fake.requests.length;
+  const panel = await service.panel(SITE, issueId);
+  assert.equal(panel.report?.failure.asFound, 40);
+  assert.equal(panel.report?.hash, panel.reports?.step.hash);
+  for (const policy of ["step", "linear", "bounded"] as Model[]) {
+    const calibration = panel.lab.calibrations.find(
+      (row) => row.id === SAMPLE_FAILURE_ID,
+    )!;
+    assert.deepEqual(
+      panel.reports?.[policy],
+      reportForCalibration(panel.lab, calibration, policy),
+    );
+  }
+  assert.equal(panel.failures[0].issueId, issueId);
+  assert.equal(panel.lots.length, 4);
+  assert.match(panel.revision, /^[a-f0-9]{64}$/);
+  assert.equal(
+    fake.requests.slice(before).filter((request) => request.method !== "GET")
+      .length,
+    0,
+  );
+  assert.equal(db.runs.size, 0);
+});
+
+test("panel returns no report for an unrelated or passing item but honours workflow Failed", async () => {
+  const { fake, db, service } = await fixture();
+  const records = await db.listRecords(SITE);
+  const passing = records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.result === "pass",
+  )!;
+  assert.equal((await service.panel(SITE, "99999")).report, null);
+  assert.equal((await service.panel(SITE, passing.issueId!)).report, null);
+  fake.issues.get(passing.issueId!)!.fields.status.name = "Failed";
+  assert.equal(
+    (await service.panel(SITE, passing.issueId!)).report?.failure.instrumentId,
+    (passing.record as Extract<LabRecord, { kind: "calibration" }>).data
+      .instrumentId,
+  );
+});
+
+test("record edits publish live Jira and SQL snapshots and reject stale editors before side effects", async () => {
+  const { db, fake, issueId } = await fixture();
+  const registrations: (string | null)[] = [];
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _project, revision) => {
+      registrations.push(revision);
+    },
+  );
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  assert.equal(record.kind, "calibration");
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  const after = await service.saveRecord(SITE, snapshot.revision, record);
+  assert.notEqual(after.revision, snapshot.revision);
+  assert.deepEqual(
+    (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+    record,
+  );
+  const published = exportedNotebook(fake, issueId);
+  assert.deepEqual(
+    published.payload.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+    record,
+  );
+  assert.deepEqual(registrations, [null, published.index.revision]);
+  const requests = fake.requests.length;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /changed.*reload/i,
+  );
+  assert.equal(
+    fake.requests.slice(requests).filter((request) => request.method !== "GET")
+      .length,
+    0,
+  );
+  assert.equal(registrations.length, 2);
+});
+
+test("record edit validates shape, fixed identities and traceability before invalidating trust", async () => {
+  const { db, fake } = await fixture();
+  const registrations: (string | null)[] = [];
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _project, revision) => {
+      registrations.push(revision);
+    },
+  );
+  const snapshot = await service.snapshot(SITE);
+  const record = snapshot.records.find(
+    (entry) =>
+      entry.record.kind === "calibration" && entry.record.data.standardId,
+  )!.record;
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  for (const change of [
+    { id: "unknown" },
+    { standardId: "unknown" },
+    { asFoundU: -1 },
+    { at: "tomorrow" },
+    { point: 0 },
+  ]) {
+    await assert.rejects(
+      service.saveRecord(SITE, snapshot.revision, {
+        ...record,
+        data: { ...record.data, ...change },
+      }),
+    );
+  }
+  const lot = snapshot.records.find(
+    (entry) => entry.record.kind === "lot",
+  )!.record;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, lot),
+    /instrument.*calibration/i,
+  );
+  assert.deepEqual(registrations, []);
+});
+
+test("measurement edits and CSV batches retain release evidence, lot ownership and engine arithmetic", async () => {
+  const { service, fake, issueId } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = before.lab.measurements[0];
+  const changed = { ...row, value: row.value + 10 };
+  const imported = { ...row, id: "CSV-NEW", value: row.value - 1 };
+  const after = await service.saveMeasurements(SITE, before.revision, [
+    changed,
+    imported,
+  ]);
+  assert.equal(
+    after.lab.measurements.length,
+    before.lab.measurements.length + 1,
+  );
+  assert.equal(
+    after.lab.measurements.find((entry) => entry.id === row.id)!.value,
+    changed.value,
+  );
+  assert.equal(
+    exportedNotebook(fake, issueId).payload.measurements.find(
+      (entry) => entry.id === "CSV-NEW",
+    )!.value,
+    imported.value,
+  );
+  const panel = await service.panel(SITE, issueId);
+  const calibration = panel.lab.calibrations.find(
+    (entry) => entry.id === SAMPLE_FAILURE_ID,
+  )!;
+  assert.deepEqual(
+    panel.report,
+    reportForCalibration(panel.lab, calibration, "step"),
+  );
+});
+
+test("one invalid CSV row rejects the entire batch before any persistent mutation", async () => {
+  const { service, fake } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = before.lab.measurements[0];
+  for (const changes of [
+    { U: row.U + 1 },
+    { upper: row.upper + 1 },
+    { instrumentId: "unknown" },
+    { decisionRule: { kind: "simple" } },
+  ]) {
+    const requests = fake.requests.length;
+    await assert.rejects(
+      service.saveMeasurements(SITE, before.revision, [
+        { ...row, value: row.value + 1 },
+        { ...row, ...changes, id: "CSV-INVALID" },
+      ]),
+    );
+    assert.equal(
+      fake.requests
+        .slice(requests)
+        .filter((request) => request.method !== "GET").length,
+      0,
+    );
+    assert.equal((await service.snapshot(SITE)).revision, before.revision);
+  }
+  await assert.rejects(
+    service.saveMeasurements(SITE, before.revision, [row, row]),
+    /Duplicate/,
+  );
+  await assert.rejects(
+    service.saveMeasurements(SITE, before.revision, []),
+    /at least one/i,
+  );
+});
+
+test("fallback edits unmirrored instruments and mirrors failed calibration properties", async () => {
+  const { service, db, fake, issueId } = await fixture("forge-storage");
+  let snapshot = await service.snapshot(SITE);
+  const entry = snapshot.records.find(
+    (item) => item.record.kind === "instrument",
+  )!;
+  assert.equal(entry.issueId, undefined);
+  const record = structuredClone(entry.record);
+  if (record.kind !== "instrument")
+    throw new Error("fixture instrument missing");
+  record.data.resolution = 0.5;
+  snapshot = await service.saveRecord(SITE, snapshot.revision, record);
+  assert.deepEqual(
+    (await db.listRecords(SITE)).find(
+      (item) => item.record.data.id === record.data.id,
+    )!.record,
+    record,
+  );
+  const failed = structuredClone(
+    snapshot.records.find((item) => item.record.data.id === SAMPLE_FAILURE_ID)!
+      .record,
+  );
+  if (failed.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  failed.data.asFound = 40;
+  await service.saveRecord(SITE, snapshot.revision, failed);
+  assert.deepEqual(fake.issues.get(issueId)!.properties!.asfound, failed);
+  assert.deepEqual(
+    exportedNotebook(fake, issueId).payload.records.find(
+      (item) => item.record.data.id === record.data.id,
+    )!.record,
+    record,
+  );
+});
+
+test("an interrupted publication preserves the edit, blocks remote reads and recovers on a fresh save", async () => {
+  const { db, fake, issueId } = await fixture();
+  let rejectPublication = true;
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _project, revision) => {
+      if (revision !== null && rejectPublication)
+        throw new Error("Remote registration unavailable");
+    },
+  );
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /registration unavailable/,
+  );
+  assert.deepEqual(fake.notebookProperties.get(`${issueId}:asfound-notebook`), {
+    version: 1,
+    ready: false,
+  });
+  const fresh = await service.snapshot(SITE);
+  assert.equal(
+    fresh.lab.calibrations.find((row) => row.id === SAMPLE_FAILURE_ID)!.asFound,
+    40,
+  );
+  rejectPublication = false;
+  await service.saveRecord(SITE, fresh.revision, record);
+  exportedNotebook(fake, issueId);
+});
+
+test("editor and panel reads share the setup/reset/look-back lease", async () => {
+  const { db, service, issueId } = await fixture();
+  const snapshot = await service.snapshot(SITE);
+  await db.acquireLease(SITE, "sample", "other-operation", 300);
+  await assert.rejects(service.snapshot(SITE), /running/);
+  await assert.rejects(service.panel(SITE, issueId), /running/);
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, snapshot.records[0].record),
+    /running/,
+  );
+  await assert.rejects(
+    service.saveMeasurements(SITE, snapshot.revision, [
+      snapshot.lab.measurements[0],
+    ]),
+    /running/,
+  );
+});
+
+test("failed trust invalidation prevents the edit and retries retain the original revision", async () => {
+  const { db, fake, issueId } = await fixture();
+  let unavailable = true;
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async (_site, _project, revision) => {
+      if (revision === null && unavailable)
+        throw new Error("Remote registration unavailable");
+    },
+  );
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  const originalIndex = exportedNotebook(fake, issueId).index;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /registration unavailable/,
+  );
+  assert.equal((await service.snapshot(SITE)).revision, snapshot.revision);
+  assert.deepEqual(exportedNotebook(fake, issueId).index, originalIndex);
+  unavailable = false;
+  await service.saveRecord(SITE, snapshot.revision, record);
+  assert.equal(
+    (await service.panel(SITE, issueId)).report?.failure.asFound,
+    40,
+  );
+});
+
+test("a Jira write followed by interrupted SQL synchronisation recovers from the authoritative edit", async () => {
+  const { service, db, fake, issueId } = await fixture();
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  const putRecord = db.putRecord.bind(db);
+  db.putRecord = async () => {
+    throw new Error("SQL synchronisation interrupted");
+  };
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /SQL synchronisation interrupted/,
+  );
+  assert.deepEqual(fake.notebookProperties.get(`${issueId}:asfound-notebook`), {
+    version: 1,
+    ready: false,
+  });
+  const fresh = await service.snapshot(SITE);
+  assert.equal(
+    fresh.lab.calibrations.find((entry) => entry.id === SAMPLE_FAILURE_ID)!
+      .asFound,
+    40,
+  );
+  db.putRecord = putRecord;
+  await service.saveRecord(SITE, fresh.revision, record);
+  assert.deepEqual(
+    exportedNotebook(fake, issueId).payload.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+    record,
+  );
+});
+
+for (const phase of [
+  "revoke",
+  "invalidate",
+  "chunks",
+  "register",
+  "ready",
+] as const) {
+  test(`an external authoritative edit during ${phase} stops a stale save and revokes publication`, async () => {
+    const { db, fake, issueId } = await fixture();
+    let injected = false;
+    const registrations: (string | null)[] = [];
+    const external = () => {
+      injected = true;
+      if (phase === "invalidate") {
+        const instrument = [...fake.issues.values()].find(
+          (issue) =>
+            (issue.properties?.asfound as LabRecord).kind === "instrument",
+        )!;
+        const record = instrument.properties!.asfound as Extract<
+          LabRecord,
+          { kind: "instrument" }
+        >;
+        record.data.resolution = 0.6;
+      } else {
+        const record = fake.issues.get(issueId)!.properties!.asfound as Extract<
+          LabRecord,
+          { kind: "calibration" }
+        >;
+        record.data.asFound = 60;
+      }
+    };
+    const service = new LabService(
+      db,
+      new Jira(async (path, options) => {
+        if (
+          !injected &&
+          ((phase === "invalidate" &&
+            path.endsWith("/properties/asfound-notebook")) ||
+            (phase === "chunks" &&
+              /\/properties\/asfound-notebook-[a-f0-9]/.test(path)) ||
+            (phase === "ready" &&
+              options.body &&
+              (JSON.parse(options.body) as { ready?: boolean }).ready === true))
+        )
+          external();
+        return fake.transport(path, options);
+      }),
+      async (_site, _project, revision) => {
+        registrations.push(revision);
+        if (
+          !injected &&
+          ((phase === "revoke" && revision === null) ||
+            (phase === "register" && revision !== null))
+        )
+          external();
+      },
+    );
+    const before = await service.snapshot(SITE);
+    const record = structuredClone(
+      before.records.find(
+        (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+      )!.record,
+    );
+    if (record.kind !== "calibration")
+      throw new Error("fixture calibration missing");
+    record.data.asFound = 40;
+    await assert.rejects(
+      service.saveRecord(SITE, before.revision, record),
+      /changed.*reload/i,
+    );
+    assert.equal(injected, true);
+    const current = await service.snapshot(SITE);
+    if (phase !== "invalidate")
+      assert.equal(
+        current.lab.calibrations.find(
+          (entry) => entry.id === SAMPLE_FAILURE_ID,
+        )!.asFound,
+        60,
+      );
+    else {
+      assert.equal(
+        current.lab.calibrations.find(
+          (entry) => entry.id === SAMPLE_FAILURE_ID,
+        )!.asFound,
+        SAMPLE_FAILURE.asFound,
+      );
+      assert(current.lab.instruments.some((entry) => entry.resolution === 0.6));
+    }
+    assert.deepEqual(
+      fake.notebookProperties.get(`${issueId}:asfound-notebook`),
+      { version: 1, ready: false },
+    );
+    assert.equal(registrations.at(-1), null);
+    await service.saveRecord(
+      SITE,
+      current.revision,
+      current.records.find(
+        (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+      )!.record,
+    );
+    exportedNotebook(fake, issueId);
+  });
+}
+
+test("failed remote revocation still invalidates every ready index after a late conflict", async () => {
+  const { db, fake, issueId } = await fixture();
+  let injected = false;
+  let registered = false;
+  const service = new LabService(
+    db,
+    new Jira(async (path, options) => {
+      if (
+        !injected &&
+        options.body &&
+        (JSON.parse(options.body) as { ready?: boolean }).ready === true
+      ) {
+        injected = true;
+        (
+          fake.issues.get(issueId)!.properties!.asfound as Extract<
+            LabRecord,
+            { kind: "calibration" }
+          >
+        ).data.asFound = 60;
+      }
+      return fake.transport(path, options);
+    }),
+    async (_site, _project, revision) => {
+      if (revision !== null) registered = true;
+      else if (registered) throw new Error("Remote revocation unavailable");
+    },
+  );
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /revocation unavailable/,
+  );
+  for (const entry of snapshot.records.filter(
+    (item) => item.record.kind === "calibration",
+  ))
+    assert.deepEqual(
+      fake.notebookProperties.get(`${entry.issueId}:asfound-notebook`),
+      { version: 1, ready: false },
+    );
+});
+
+test("a newly failed fallback calibration creates a mapped Jira failure with a live panel", async () => {
+  const { service, fake } = await fixture("forge-storage");
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "pass" &&
+        !entry.issueId,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  const after = await service.saveRecord(SITE, snapshot.revision, record);
+  const mapped = after.records.find(
+    (entry) => entry.record.data.id === record.data.id,
+  )!;
+  assert.equal(mapped.ready, true);
+  assert(mapped.issueId);
+  assert.equal(fake.creates, 6);
+  assert.deepEqual(
+    fake.issues.get(mapped.issueId)!.properties!.asfound,
+    record,
+  );
+  assert(after.failures.some((entry) => entry.issueId === mapped.issueId));
+  assert.equal(
+    (await service.panel(SITE, mapped.issueId)).report?.failure.instrumentId,
+    record.data.instrumentId,
+  );
+});
+
+test("an unknown fallback mirror create survives restart and reload without a duplicate", async () => {
+  const { service, db, fake } = await fixture("forge-storage");
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "pass" &&
+        !entry.issueId,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  fake.ambiguousCreate = true;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /response interrupted/,
+  );
+  const restarted = new LabService(db, new Jira(fake.transport));
+  const pending = await restarted.snapshot(SITE);
+  const intent = pending.records.find(
+    (entry) => entry.record.data.id === record.data.id,
+  )!;
+  assert.equal(intent.ready, false);
+  assert.equal(intent.issueId, undefined);
+  assert.deepEqual(intent.record, record);
+  await assert.rejects(
+    restarted.saveRecord(SITE, pending.revision, {
+      ...record,
+      data: { ...record.data, asFound: record.data.asFound + 1 },
+    }),
+    /exact pending/,
+  );
+  await assert.rejects(
+    restarted.panel(SITE, snapshot.failures[0].issueId),
+    /Finish saving/,
+  );
+  fake.hiddenSearch = true;
+  await assert.rejects(
+    restarted.saveRecord(SITE, snapshot.revision, record),
+    /unknown outcome/,
+  );
+  assert.equal(fake.creates, 6);
+  fake.hiddenSearch = false;
+  const recovered = await restarted.saveRecord(SITE, pending.revision, record);
+  assert.equal(fake.creates, 6);
+  assert(
+    recovered.records.find((entry) => entry.record.data.id === record.data.id)!
+      .issueId,
+  );
+  assert(recovered.records.every((entry) => entry.ready));
+});
+
+test("a definitive fallback mirror rejection restores the previous record and allows retry", async () => {
+  const { service, fake } = await fixture("forge-storage");
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "pass" &&
+        !entry.issueId,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  fake.rejectedCreate = true;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /400/,
+  );
+  assert.equal((await service.snapshot(SITE)).revision, snapshot.revision);
+  fake.rejectedCreate = false;
+  const after = await service.saveRecord(SITE, snapshot.revision, record);
+  assert(after.failures.some((entry) => entry.id === record.data.id));
+});
+
+test("mirror recovery authorises an existing target before changing its property or ready state", async () => {
+  const { service, db, fake } = await fixture("forge-storage");
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "pass" &&
+        !entry.issueId,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  fake.ambiguousCreate = true;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /response interrupted/,
+  );
+  const mirror = [...fake.issues.values()].find(
+    (issue) =>
+      (issue.properties?.asfound as LabRecord).data.id === record.data.id,
+  )!;
+  (
+    mirror.properties!.asfound as Extract<LabRecord, { kind: "calibration" }>
+  ).data.asFound = 123;
+  const pending = await service.snapshot(SITE);
+  let checked: string | undefined;
+  await assert.rejects(
+    service.saveRecord(SITE, pending.revision, record, async (id) => {
+      checked = id;
+      throw new Error("Target edit denied");
+    }),
+    /Target edit denied/,
+  );
+  assert.equal(checked, mirror.id);
+  assert.equal(
+    (mirror.properties!.asfound as Extract<LabRecord, { kind: "calibration" }>)
+      .data.asFound,
+    123,
+  );
+  assert.equal(
+    (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === record.data.id,
+    )!.ready,
+    false,
+  );
+  await service.saveRecord(SITE, pending.revision, record, async (id) => {
+    assert.equal(id, mirror.id);
+  });
+  assert.deepEqual(mirror.properties!.asfound, record);
+  assert.equal(fake.creates, 6);
+});
+
+test("administrator sample recovery finishes a pending edited fallback calibration", async () => {
+  const { service, fake } = await fixture("forge-storage");
+  const snapshot = await service.snapshot(SITE);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "pass" &&
+        !entry.issueId,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.result = "fail";
+  fake.ambiguousCreate = true;
+  await assert.rejects(
+    service.saveRecord(SITE, snapshot.revision, record),
+    /response interrupted/,
+  );
+  await service.createSample(SITE);
+  assert.equal((await service.createSample(SITE)).done, true);
+  const after = await service.snapshot(SITE);
+  assert(after.records.every((entry) => entry.ready));
+  assert(after.failures.some((entry) => entry.id === record.data.id));
+  assert.equal(fake.creates, 6);
+});
+
+test("publication reloads external authoritative edits made after the requested SQL observation write", async () => {
+  const { service, db, fake, issueId } = await fixture();
+  const before = await service.snapshot(SITE);
+  const instrument = [...fake.issues.values()].find(
+    (issue) => (issue.properties?.asfound as LabRecord).kind === "instrument",
+  )!;
+  const property = instrument.properties!.asfound as Extract<
+    LabRecord,
+    { kind: "instrument" }
+  >;
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    property.data.resolution = 0.6;
+  };
+  const row = {
+    ...before.lab.measurements[0],
+    value: before.lab.measurements[0].value + 1,
+  };
+  const after = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert.equal(
+    after.lab.instruments.find((entry) => entry.id === property.data.id)!
+      .resolution,
+    0.6,
+  );
+  assert.deepEqual(
+    exportedNotebook(fake, issueId).payload.records.find(
+      (entry) => entry.record.data.id === property.data.id,
+    )!.record,
+    property,
+  );
 });

@@ -89,6 +89,26 @@ export class Jira {
       throw new Error("Jira administrator permission is required.");
   }
 
+  async requirePermission(
+    projectId: string,
+    permission: "BROWSE_PROJECTS" | "EDIT_ISSUES" | "CREATE_ISSUES",
+    issueId?: string,
+  ): Promise<void> {
+    const query = new URLSearchParams({ permissions: permission, projectId });
+    if (issueId) query.set("issueId", issueId);
+    const value = await this.json<{
+      permissions: Record<string, { havePermission: boolean } | undefined>;
+    }>(`/rest/api/3/mypermissions?${query}`);
+    if (value.permissions[permission]?.havePermission !== true)
+      throw new Error(
+        permission === "EDIT_ISSUES"
+          ? "Edit work items permission is required for this lab."
+          : permission === "CREATE_ISSUES"
+            ? "Create work items permission is required to mirror this failed calibration."
+            : "Browse space permission is required for this lab.",
+      );
+  }
+
   async projects(): Promise<Project[]> {
     const projects: Project[] = [];
     let startAt = 0;
@@ -201,6 +221,17 @@ export class Jira {
     );
   }
 
+  async setRecord(issueId: string, input: LabRecord): Promise<void> {
+    const record = parseRecord(input);
+    if (Buffer.byteLength(JSON.stringify(record), "utf8") > 32768)
+      throw new Error("Lab record exceeds Jira's entity-property limit.");
+    await this.json(
+      `/rest/api/3/issue/${segment(issueId)}/properties/asfound`,
+      "PUT",
+      record,
+    );
+  }
+
   async invalidateNotebook(issueIds: string[]): Promise<void> {
     for (const issueId of issueIds) {
       try {
@@ -219,6 +250,7 @@ export class Jira {
     issueIds: string[],
     snapshot: NotebookSnapshot,
     register?: (revision: string) => Promise<void>,
+    verify?: () => Promise<void>,
   ): Promise<void> {
     const content = canonical(snapshot);
     const revision = createHash("sha256").update(content).digest("hex");
@@ -247,6 +279,7 @@ export class Jira {
     };
     if (Buffer.byteLength(JSON.stringify(index), "utf8") > limit)
       throw new Error("Notebook index exceeds Jira's entity-property limit.");
+    await verify?.();
     for (const issueId of issueIds) {
       for (const part of chunks)
         await this.json(
@@ -255,13 +288,16 @@ export class Jira {
           part,
         );
     }
+    await verify?.();
     await register?.(revision);
+    await verify?.();
     for (const issueId of issueIds)
       await this.json(
         `/rest/api/3/issue/${segment(issueId)}/properties/asfound-notebook`,
         "PUT",
         index,
       );
+    await verify?.();
   }
 
   async removeSample(issueId: string, expected: LabRecord): Promise<void> {

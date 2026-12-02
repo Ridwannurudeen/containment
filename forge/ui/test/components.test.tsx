@@ -1,0 +1,654 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { JSDOM } from "jsdom";
+import type { Measurement, Model } from "../../../shared/engine.ts";
+import { sampleLab } from "../../../shared/sample-lab.ts";
+import { reportForCalibration } from "../../src/core.ts";
+import type { LabRecord } from "../../src/records.ts";
+import {
+  sampleRecords,
+  SAMPLE_FAILURE_ID,
+  type PanelSnapshot,
+} from "../../src/service.ts";
+import { App } from "../src/App.tsx";
+import type { Client } from "../src/client.ts";
+import { Arithmetic, MODELS, number, Panel } from "../src/Panel.tsx";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://fictional.invalid",
+});
+class TestResizeObserver implements ResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe() {
+    this.callback(
+      [{ contentRect: { width: 600 } } as ResizeObserverEntry],
+      this,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  FormData: { value: dom.window.FormData, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, fireEvent, render, waitFor, within, act } =
+  await import("@testing-library/react");
+afterEach(cleanup);
+
+function fixture() {
+  const records = sampleRecords().map((record, index) => ({
+    record,
+    issueId: String(10000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const flags = {
+    failRead: false,
+    failSave: false,
+    failNotify: false,
+    failWatch: false,
+    empty: false,
+  };
+  const calls: { name: string; payload?: Record<string, unknown> }[] = [];
+  const watchers = new Set<() => void>();
+  let version = 1;
+  const measurements = sampleLab().measurements;
+  function snapshot(): PanelSnapshot {
+    const lab = sampleLab();
+    lab.instruments = records.flatMap(({ record }) =>
+      record.kind === "instrument" ? [record.data] : [],
+    );
+    lab.calibrations = records.flatMap(({ record }) =>
+      record.kind === "calibration" ? [record.data] : [],
+    );
+    lab.measurements = measurements;
+    const calibration = lab.calibrations.find(
+      (row) => row.id === SAMPLE_FAILURE_ID,
+    )!;
+    const reports = Object.fromEntries(
+      MODELS.map((model) => [
+        model,
+        reportForCalibration(lab, calibration, model),
+      ]),
+    ) as Record<Model, ReturnType<typeof reportForCalibration>>;
+    return structuredClone({
+      revision: version.toString(16).padStart(64, "0"),
+      settings: {
+        projectId: "10000",
+        issueTypeId: "10001",
+        linkTypeId: "10002",
+        policy: "step",
+        writeBack: "system",
+        recordsMode: "jira",
+      },
+      lab,
+      records,
+      failures: [
+        { id: SAMPLE_FAILURE_ID, issueId: "10011", issueKey: "LAB-12" },
+      ],
+      report: flags.empty ? null : reports.step,
+      reports: flags.empty ? null : reports,
+      lots: records.flatMap(({ record, issueId, issueKey }) =>
+        record.kind === "lot"
+          ? [{ id: record.data.id, issueId, issueKey }]
+          : [],
+      ),
+    });
+  }
+  const client: Client = {
+    async request<T>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ): Promise<T> {
+      calls.push({ name, payload: structuredClone(payload) });
+      if (name.endsWith("Snapshot") && flags.failRead)
+        throw new Error("Jira permission denied. Check access and retry.");
+      if (name.startsWith("save")) {
+        if (flags.failSave)
+          throw new Error(
+            "Notebook publication interrupted. Reload and retry saving.",
+          );
+        if (payload?.revision !== snapshot().revision)
+          throw new Error("The lab changed. Reload before saving.");
+        if (name === "saveRecord") {
+          const record = payload.record as LabRecord;
+          records.find(
+            (entry) =>
+              entry.record.kind === record.kind &&
+              entry.record.data.id === record.data.id,
+          )!.record = structuredClone(record);
+        } else {
+          for (const row of payload.rows as Measurement[]) {
+            const index = measurements.findIndex(
+              (entry) => entry.id === row.id,
+            );
+            if (index < 0) measurements.push(row);
+            else measurements[index] = row;
+          }
+        }
+        version++;
+      }
+      return snapshot() as T;
+    },
+    async watch(onChange) {
+      if (flags.failWatch) throw new Error("Realtime unavailable");
+      watchers.add(onChange);
+      return async () => {
+        watchers.delete(onChange);
+      };
+    },
+    async notify() {
+      if (flags.failNotify) throw new Error("Realtime unavailable");
+      watchers.forEach((notify) => notify());
+    },
+    async openIssue(key) {
+      calls.push({ name: "openIssue", payload: { key } });
+    },
+    async openLab() {
+      calls.push({ name: "openLab" });
+    },
+  };
+  return {
+    client,
+    calls,
+    flags,
+    snapshot,
+    watchers,
+    externalChange: () => {
+      version++;
+      watchers.forEach((notify) => notify());
+    },
+  };
+}
+
+test("switching onset recolours the same measurement dots immediately without a resolver request", () => {
+  const app = fixture();
+  const data = app.snapshot();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const before = data.report!.results.find(
+    (row) => row.overall === "now fails",
+  )!;
+  const dot = view.getByRole("button", {
+    name: new RegExp(`^${before.measurementId},`),
+  });
+  assert.equal(dot.getAttribute("data-verdict"), "now fails");
+  fireEvent.click(view.getByRole("radio", { name: "Linear" }));
+  assert.equal(
+    dot.getAttribute("data-verdict"),
+    data.reports!.linear.results.find(
+      (row) => row.measurementId === before.measurementId,
+    )!.overall,
+  );
+  assert(view.getByRole("radio", { name: "Step (policy)" }));
+  assert(view.getByRole("heading", { name: before.measurementId }));
+  fireEvent.click(view.getByRole("radio", { name: "Bounded" }));
+  assert.equal(dot.getAttribute("data-verdict"), "indeterminate");
+  assert.equal(app.calls.length, 0);
+});
+
+test("measurement drill-down displays the exact engine arithmetic and retained release rule for every model", () => {
+  const data = fixture().snapshot();
+  const row = data.report!.results.find(
+    (entry) => entry.measurementId === "DOSE01-03",
+  )!;
+  const view = render(<Arithmetic row={row} />);
+  assert(view.getByText("50,030 mg"));
+  assert(view.getByText("Guarded, band 15 mg"));
+  for (const model of MODELS) {
+    const tr = view.getByRole("rowheader", { name: model }).closest("tr")!;
+    const cells = within(tr).getAllByRole("cell");
+    const result = row.models[model];
+    const textRange = (values: [number, number]) =>
+      values[0] === values[1]
+        ? number(values[0])
+        : `${number(values[0])} to ${number(values[1])}`;
+    assert.deepEqual(
+      cells.map((cell) => cell.textContent),
+      [
+        textRange([-result.bias[1], -result.bias[0]]),
+        textRange(result.corrected),
+        textRange(result.U),
+        textRange(result.interval),
+        result.verdict,
+      ],
+    );
+  }
+  assert.match(
+    view.getByText(/^Acceptance limits:/).textContent!,
+    /49,965 to 50,035 mg.*49,935 to 50,065 mg/,
+  );
+});
+
+test("tree counts all affected descendants once and every timeline dot can select its result", () => {
+  const data = fixture().snapshot();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const chain = view.getByRole("region", { name: "Traceability chain" });
+  assert.match(chain.textContent!, /REF-100G57 measurements/);
+  assert.match(chain.textContent!, /DOSE-0112 measurements/);
+  assert.equal(
+    view.container.querySelectorAll(".measurement-dot").length,
+    data.report!.results.length,
+  );
+  fireEvent.click(view.getByRole("button", { name: /^DOSE01-03,/ }));
+  assert(view.getByRole("heading", { name: "DOSE01-03" }));
+});
+
+test("empty state contains no fictitious chain, timeline or containment action", () => {
+  const data = fixture().snapshot();
+  const view = render(
+    <Panel
+      data={{ ...data, report: null, reports: null }}
+      openIssue={() => {}}
+    />,
+  );
+  assert(
+    view.getByRole("heading", { name: "No failed calibration on this item" }),
+  );
+  assert.equal(view.container.querySelectorAll(".measurement-dot").length, 0);
+  assert.equal(view.queryByRole("button", { name: "Hold" }), null);
+});
+
+test("Hold and Draft notice remain explicitly disabled before containment exists", () => {
+  const view = render(
+    <Panel data={fixture().snapshot()} openIssue={() => {}} />,
+  );
+  for (const action of ["Hold", "Draft notice"])
+    for (const button of view.getAllByRole("button", { name: action }))
+      assert(button.hasAttribute("disabled"));
+  assert.match(
+    view.getByText(/^Hold and Draft notice are unavailable/).textContent!,
+    /No lot state changes/,
+  );
+});
+
+test("loading state stays neutral until its resolver reply arrives", async () => {
+  const app = fixture();
+  let finish: ((value: PanelSnapshot) => void) | undefined;
+  const client = {
+    ...app.client,
+    request: <T,>() =>
+      new Promise<T>((resolve) => {
+        finish = (value) => resolve(value as T);
+      }),
+  };
+  const view = render(<App mode="panel" client={client} />);
+  assert.match(view.getByRole("status").textContent!, /Loading lab/);
+  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  await act(async () => finish!(app.snapshot()));
+  assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+});
+
+test("resolver error has a working retry and never masquerades as an empty result", async () => {
+  const app = fixture();
+  app.flags.failRead = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  assert.match(
+    (await view.findByRole("alert")).textContent!,
+    /Jira permission denied/,
+  );
+  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  app.flags.failRead = false;
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  assert.equal(view.queryByRole("alert"), null);
+});
+
+test("editing a measurement sends its current revision and retains its release evidence", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  const input = await view.findByLabelText("Recorded value");
+  const original = app.snapshot().lab.measurements[0];
+  fireEvent.change(input, { target: { value: "99970" } });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    assert.match(view.getByRole("status").textContent!, /Saved/),
+  );
+  const save = app.calls.find((call) => call.name === "saveMeasurements")!;
+  assert.equal(save.payload?.revision, "1".padStart(64, "0"));
+  assert.deepEqual(save.payload?.rows, [{ ...original, value: 99970 }]);
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99970",
+  );
+});
+
+test("a calibration edit refreshes another mounted panel through invalidation and the real engine", async () => {
+  const app = fixture();
+  const editor = render(<App mode="lab" client={app.client} />);
+  const panel = render(<App mode="panel" client={app.client} />);
+  const edit = within(editor.container);
+  const inspect = within(panel.container);
+  await edit.findByLabelText("Recorded value");
+  await inspect.findByRole("heading", { name: "Look-back: REF-100G" });
+  const row = app
+    .snapshot()
+    .report!.results.find((entry) => entry.overall === "now fails")!;
+  assert.equal(
+    inspect
+      .getByRole("button", { name: new RegExp(`^${row.measurementId},`) })
+      .getAttribute("data-verdict"),
+    "now fails",
+  );
+  fireEvent.click(edit.getByRole("button", { name: "Calibrations" }));
+  fireEvent.change(edit.getByLabelText("Record"), {
+    target: { value: SAMPLE_FAILURE_ID },
+  });
+  fireEvent.change(edit.getByLabelText("As-found", { exact: true }), {
+    target: { value: "0" },
+  });
+  fireEvent.click(edit.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    assert.equal(
+      inspect
+        .getByRole("button", { name: new RegExp(`^${row.measurementId},`) })
+        .getAttribute("data-verdict"),
+      "still conforms",
+    ),
+  );
+  assert.equal(
+    (edit.getByLabelText("Record") as HTMLSelectElement).value,
+    SAMPLE_FAILURE_ID,
+  );
+});
+
+test("dirty fields survive a realtime update and a stale save is rejected without replacing the input", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.change(await view.findByLabelText("Recorded value"), {
+    target: { value: "99971" },
+  });
+  await act(async () => app.externalChange());
+  assert.match(view.getByRole("status").textContent!, /edits are preserved/);
+  assert.equal(
+    app.calls.filter((call) => call.name === "labSnapshot").length,
+    1,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  assert.match((await view.findByRole("alert")).textContent!, /lab changed/);
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99971",
+  );
+  fireEvent.click(
+    view.getByRole("button", { name: "Discard edits and refresh" }),
+  );
+  await waitFor(() =>
+    assert.equal(
+      (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+      String(app.snapshot().lab.measurements[0].value),
+    ),
+  );
+});
+
+test("failed publication leaves the current editor value available for retry", async () => {
+  const app = fixture();
+  app.flags.failSave = true;
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.change(await view.findByLabelText("Recorded value"), {
+    target: { value: "99972" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  assert.match(
+    (await view.findByRole("alert")).textContent!,
+    /publication interrupted/,
+  );
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99972",
+  );
+  app.flags.failSave = false;
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    assert.match(view.getByRole("status").textContent!, /Saved/),
+  );
+});
+
+test("CSV preview never writes and import uses the original revision and inherited release fields", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByLabelText("CSV contents");
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value:
+        "id,instrumentId,at,value,lot\nIMPORT-1,BAL-01,2026-09-01T10:00:00Z,100001,2289",
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  assert(view.getByRole("heading", { name: "1 measurements ready to import" }));
+  assert.equal(
+    app.calls.filter((call) => call.name.startsWith("save")).length,
+    0,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Import 1 measurements" }));
+  await waitFor(() =>
+    assert.match(view.getByRole("status").textContent!, /Saved/),
+  );
+  const imported = (
+    app.calls.find((call) => call.name === "saveMeasurements")!.payload!
+      .rows as Measurement[]
+  )[0];
+  assert.equal(imported.id, "IMPORT-1");
+  assert.equal(imported.U, 0.2);
+  assert.deepEqual(imported.decisionRule, { kind: "guarded", guardBand: 0.2 });
+  assert.equal(
+    view.queryByRole("heading", { name: "1 measurements ready to import" }),
+    null,
+  );
+});
+
+test("invalid CSV displays its row error and cannot import a partial batch", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  const input = await view.findByLabelText("CSV contents");
+  fireEvent.change(input, {
+    target: {
+      value:
+        "id,instrumentId,at,value,lot\nIMPORT-1,BAL-01,2026-09-01T10:00:00Z,NaN,2289",
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  assert.match(view.getByRole("alert").textContent!, /Row 2/);
+  assert.equal(view.queryByRole("button", { name: /^Import \d/ }), null);
+  assert.equal(
+    app.calls.filter((call) => call.name.startsWith("save")).length,
+    0,
+  );
+});
+
+test("unavailable realtime keeps a successful save and provides the manual refresh path", async () => {
+  const app = fixture();
+  app.flags.failNotify = true;
+  app.flags.failWatch = true;
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.change(await view.findByLabelText("Recorded value"), {
+    target: { value: "99973" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await view.findByText(/Saved\. Live updates are unavailable/);
+  assert.equal(app.snapshot().lab.measurements[0].value, 99973);
+  assert(view.getByRole("button", { name: "Refresh" }));
+});
+
+test("unmount removes the realtime subscription", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  assert.equal(app.watchers.size, 1);
+  view.unmount();
+  assert.equal(app.watchers.size, 0);
+});
+
+test("record edits and CSV drafts cannot silently discard each other", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.change(await view.findByLabelText("Recorded value"), {
+    target: { value: "99975" },
+  });
+  assert(view.getByLabelText("CSV contents").closest("fieldset")!.disabled);
+  assert(
+    view.getByRole("button", { name: "Calibrations" }).hasAttribute("disabled"),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Discard record edits" }));
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    String(app.snapshot().lab.measurements[0].value),
+  );
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: { value: "draft" },
+  });
+  assert(view.getByLabelText("Recorded value").closest("fieldset")!.disabled);
+  fireEvent.click(view.getByRole("button", { name: "Discard CSV" }));
+  assert.equal(
+    view.getByLabelText("Recorded value").closest("fieldset")!.disabled,
+    false,
+  );
+});
+
+test("a pending fallback mirror can be selected and resumed after a fresh Lab load", async () => {
+  const app = fixture();
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    const snapshot = await original<PanelSnapshot>(name, payload);
+    if (name === "labSnapshot") {
+      snapshot.settings.recordsMode = "forge-storage";
+      const entry = snapshot.records.find(
+        (row) => row.record.data.id === "CAL-BAL01-JUN",
+      )!;
+      entry.ready = false;
+      entry.issueId = undefined;
+      entry.issueKey = undefined;
+      if (entry.record.kind === "calibration")
+        entry.record.data.result = "fail";
+    }
+    return snapshot as T;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(
+    await view.findByRole("button", { name: "Finish CAL-BAL01-JUN" }),
+  );
+  assert.equal(
+    (view.getByLabelText("Record") as HTMLSelectElement).value,
+    "CAL-BAL01-JUN",
+  );
+  assert.equal(
+    (view.getByLabelText("Result") as HTMLSelectElement).value,
+    "fail",
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    assert.match(view.getByRole("status").textContent!, /Saved/),
+  );
+});
+
+test("file reading protects the record draft until the CSV contents arrive", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByLabelText("CSV file");
+  let finish: ((text: string) => void) | undefined;
+  const file = new dom.window.File([""], "measurements.csv", {
+    type: "text/csv",
+  });
+  Object.defineProperty(file, "text", {
+    value: () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  fireEvent.change(view.getByLabelText("CSV file"), {
+    target: { files: [file] },
+  });
+  assert(view.getByLabelText("Recorded value").closest("fieldset")!.disabled);
+  assert(view.getByLabelText("CSV contents").closest("fieldset")!.disabled);
+  await act(async () =>
+    finish!(
+      "id,instrumentId,at,value,lot\nIMPORT-2,BAL-01,2026-09-01T10:00:00Z,100001,2289",
+    ),
+  );
+  assert.equal(
+    view.getByLabelText("CSV contents").closest("fieldset")!.disabled,
+    false,
+  );
+  assert(view.getByLabelText("Recorded value").closest("fieldset")!.disabled);
+  fireEvent.click(view.getByRole("button", { name: "Discard CSV" }));
+  assert.equal(
+    view.getByLabelText("Recorded value").closest("fieldset")!.disabled,
+    false,
+  );
+});
+
+test("a discarded file read cannot revive an old CSV after refresh", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByLabelText("CSV file");
+  let finish: ((text: string) => void) | undefined;
+  const file = new dom.window.File([""], "measurements.csv", {
+    type: "text/csv",
+  });
+  Object.defineProperty(file, "text", {
+    value: () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  fireEvent.change(view.getByLabelText("CSV file"), {
+    target: { files: [file] },
+  });
+  fireEvent.click(
+    view.getByRole("button", { name: /Refresh|Discard edits and refresh/ }),
+  );
+  await waitFor(() =>
+    assert.equal(
+      app.calls.filter((call) => call.name === "labSnapshot").length,
+      2,
+    ),
+  );
+  await waitFor(() =>
+    assert.equal(view.getByRole("main").getAttribute("aria-busy"), "false"),
+  );
+  await act(async () => finish!("abandoned file contents"));
+  assert.equal(
+    (view.getByLabelText("CSV contents") as HTMLTextAreaElement).value,
+    "",
+  );
+  assert.equal(
+    view.getByLabelText("Recorded value").closest("fieldset")!.disabled,
+    false,
+  );
+});
+
+test("a file read error releases both editors and offers a readable failure", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByLabelText("CSV file");
+  const file = new dom.window.File([""], "measurements.csv", {
+    type: "text/csv",
+  });
+  Object.defineProperty(file, "text", {
+    value: async () => {
+      throw new Error("Local file unavailable");
+    },
+  });
+  fireEvent.change(view.getByLabelText("CSV file"), {
+    target: { files: [file] },
+  });
+  assert.match(
+    (await view.findByRole("alert")).textContent!,
+    /CSV file could not be read/,
+  );
+  assert.equal(
+    view.getByLabelText("Recorded value").closest("fieldset")!.disabled,
+    false,
+  );
+  assert.equal(
+    view.getByLabelText("CSV contents").closest("fieldset")!.disabled,
+    false,
+  );
+});
