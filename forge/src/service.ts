@@ -8,9 +8,13 @@ import type {
 import { canonical, validateCalibrations } from "../../shared/engine.ts";
 import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
-import type { Database, MappedRecord } from "./database.ts";
+import type {
+  Database,
+  MappedRecord,
+  NotebookRegistration,
+} from "./database.ts";
 import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
-import { notebookExport } from "./notebook.ts";
+import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -41,18 +45,22 @@ export interface PanelSnapshot extends LabSnapshot {
 export function sampleRecords(): LabRecord[] {
   const lab = sampleLab();
   const records: LabRecord[] = [
-    ...lab.instruments.map((data): LabRecord => ({
-      version: 1,
-      kind: "instrument",
-      sample: true,
-      data,
-    })),
-    ...lab.calibrations.map((data): LabRecord => ({
-      version: 1,
-      kind: "calibration",
-      sample: true,
-      data,
-    })),
+    ...lab.instruments.map(
+      (data): LabRecord => ({
+        version: 1,
+        kind: "instrument",
+        sample: true,
+        data,
+      }),
+    ),
+    ...lab.calibrations.map(
+      (data): LabRecord => ({
+        version: 1,
+        kind: "calibration",
+        sample: true,
+        data,
+      }),
+    ),
     {
       version: 1,
       kind: "calibration",
@@ -119,6 +127,9 @@ type Notebook = Pick<
   | "putResults"
   | "acquireLease"
   | "releaseLease"
+  | "queueNotebookSync"
+  | "pendingNotebookSync"
+  | "completeNotebookSync"
   | "reset"
 >;
 
@@ -130,12 +141,6 @@ function targets(record: LabRecord): string[] {
     ];
   if (record.kind === "lot") return record.data.instrumentIds;
   return [];
-}
-
-function calibrationIssues(records: MappedRecord[]): string[] {
-  return records.flatMap((entry) =>
-    entry.record.kind === "calibration" && entry.issueId ? [entry.issueId] : [],
-  );
 }
 
 function pendingMirror(entry: MappedRecord, settings: SiteSettings): boolean {
@@ -152,12 +157,97 @@ export class LabService {
   constructor(
     private readonly db: Notebook,
     private readonly jira: Jira,
-    private readonly registerNotebook?: (
+    private readonly remoteRegister?: (
       site: string,
       projectId: string,
       revision: string | null,
+      anchorIssueId: string | null,
     ) => Promise<void>,
   ) {}
+
+  private async attemptNotebookSync(
+    site: string,
+    registration: NotebookRegistration,
+  ): Promise<void> {
+    const register = this.remoteRegister;
+    if (!register) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const acknowledged = await Promise.race([
+        Promise.resolve()
+          .then(() =>
+            register(
+              site,
+              registration.projectId,
+              registration.revision,
+              registration.anchorIssueId,
+            ),
+          )
+          .then(
+            () => true,
+            () => false,
+          ),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), 3000);
+        }),
+      ]);
+      if (acknowledged)
+        await this.db.completeNotebookSync(
+          site,
+          registration.projectId,
+          registration.generation,
+        );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async registerNotebook(
+    site: string,
+    projectId: string,
+    revision: string | null,
+    anchorIssueId: string | null,
+  ): Promise<void> {
+    if (!this.remoteRegister) return;
+    const registration = await this.db.queueNotebookSync(
+      site,
+      projectId,
+      revision,
+      anchorIssueId,
+    );
+    await this.attemptNotebookSync(site, registration);
+  }
+
+  private async retryNotebookSync(
+    site: string,
+    includeAcknowledged = false,
+  ): Promise<void> {
+    const registrations = await this.db.pendingNotebookSync(
+      site,
+      includeAcknowledged,
+    );
+    const results = await Promise.allSettled(
+      registrations.map(async (registration) => {
+        const desired = includeAcknowledged
+          ? await this.db.queueNotebookSync(
+              site,
+              registration.projectId,
+              registration.revision,
+              registration.anchorIssueId,
+            )
+          : registration;
+        await this.attemptNotebookSync(site, desired);
+      }),
+    );
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length) throw failures[0].reason;
+  }
+
+  async agentSync(site: string): Promise<"pending" | "ready"> {
+    return (await this.db.pendingNotebookSync(site)).length
+      ? "pending"
+      : "ready";
+  }
 
   async settings(site: string): Promise<SiteSettings> {
     const settings = await this.db.getSettings(site);
@@ -216,9 +306,10 @@ export class LabService {
           "Reset the existing sample before changing its space, types or record storage mode.",
         );
       if (previous && previous.projectId !== settings.projectId)
-        await this.registerNotebook?.(site, previous.projectId, null);
-      await this.registerNotebook?.(site, settings.projectId, null);
-      await this.jira.invalidateNotebook(calibrationIssues(records));
+        await this.registerNotebook(site, previous.projectId, null, null);
+      const anchor = notebookAnchor(records);
+      await this.registerNotebook(site, settings.projectId, null, anchor);
+      await this.jira.invalidateNotebook(anchor);
       await this.db.saveSettings(site, settings);
       await this.publishNotebook(site, settings);
     } finally {
@@ -239,8 +330,9 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
-      await this.registerNotebook?.(site, settings.projectId, null);
-      await this.jira.invalidateNotebook(calibrationIssues(existing));
+      const anchor = notebookAnchor(existing);
+      await this.registerNotebook(site, settings.projectId, null, anchor);
+      await this.jira.invalidateNotebook(anchor);
       const records = sampleRecords();
       const next = records.find(
         (record) =>
@@ -395,8 +487,9 @@ export class LabService {
         throw new Error(
           "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
         );
-      await this.registerNotebook?.(site, settings.projectId, null);
-      await this.jira.invalidateNotebook(calibrationIssues(existing));
+      const anchor = notebookAnchor(existing);
+      await this.registerNotebook(site, settings.projectId, null, anchor);
+      await this.jira.invalidateNotebook(anchor);
       await this.db.setResetting(site, true);
       const next = existing.at(-1);
       if (next) {
@@ -418,10 +511,10 @@ export class LabService {
   private async publishNotebook(
     site: string,
     settings: SiteSettings,
-    expectedRevision?: string,
+    snapshot?: LabSnapshot,
   ): Promise<void> {
     const [records, measurements, checks] = await Promise.all([
-      this.db.listRecords(site),
+      snapshot ? Promise.resolve(snapshot.records) : this.db.listRecords(site),
       this.db.listMeasurements(site),
       this.db.listChecks(site),
     ]);
@@ -442,23 +535,12 @@ export class LabService {
       )
     )
       return;
-    const register = this.registerNotebook;
+    const anchor = notebookAnchor(records);
     await this.jira.publishNotebook(
-      calibrationIssues(records),
+      anchor,
       { settings, records, measurements, checks },
-      register
-        ? (revision) => register(site, settings.projectId, revision)
-        : undefined,
-      expectedRevision === undefined
-        ? undefined
-        : async () => {
-            const current = await this.readSnapshot(site);
-            if (current.revision !== expectedRevision)
-              throw new Error(
-                "The lab changed. Reload before saving your edit.",
-              );
-            this.validateEdit(current);
-          },
+      (revision) =>
+        this.registerNotebook(site, settings.projectId, revision, anchor),
     );
   }
 
@@ -631,6 +713,7 @@ export class LabService {
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
+      await this.retryNotebookSync(site);
       return await this.readSnapshot(site);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
@@ -745,7 +828,6 @@ export class LabService {
       );
     if (canonical(property) !== canonical(record))
       await this.jira.setRecord(issue.id, record);
-    await this.jira.invalidateNotebook([issue.id]);
     const mapped = {
       record,
       issueId: issue.id,
@@ -779,8 +861,14 @@ export class LabService {
       measurements: [...measurements.values()],
       checks: snapshot.lab.checks ?? [],
     });
-    await this.registerNotebook?.(site, snapshot.settings.projectId, null);
-    await this.jira.invalidateNotebook(calibrationIssues(snapshot.records));
+    const anchor = notebookAnchor(snapshot.records);
+    await this.registerNotebook(
+      site,
+      snapshot.settings.projectId,
+      null,
+      anchor,
+    );
+    await this.jira.invalidateNotebook(anchor);
     const current = await this.readSnapshot(site);
     if (current.revision !== snapshot.revision)
       throw new Error("The lab changed. Reload before saving your edit.");
@@ -841,16 +929,24 @@ export class LabService {
         entry.ready,
       );
     try {
-      await this.publishNotebook(site, fresh.settings, fresh.revision);
+      await this.publishNotebook(site, fresh.settings, fresh);
+      const confirmed = await this.readSnapshot(site);
+      if (confirmed.revision !== fresh.revision)
+        throw new Error("The lab changed. Reload before saving your edit.");
+      return confirmed;
     } catch (error: unknown) {
       try {
-        await this.registerNotebook?.(site, fresh.settings.projectId, null);
+        await this.registerNotebook(
+          site,
+          fresh.settings.projectId,
+          null,
+          notebookAnchor(fresh.records),
+        );
       } finally {
-        await this.jira.invalidateNotebook(calibrationIssues(fresh.records));
+        await this.jira.invalidateNotebook(notebookAnchor(fresh.records));
       }
       throw error;
     }
-    return this.readSnapshot(site);
   }
 
   async saveRecord(
@@ -1069,7 +1165,7 @@ export class LabService {
         await this.jira.setEvidence(issueId, evidence);
       if (settings.writeBack === "system" && !previous?.commentId) {
         const text = summary(report);
-        const found = await this.jira.findComment(issueId, text);
+        const found = await this.jira.findLookBackComment(issueId, report.hash);
         const commentId = found ?? (await this.jira.comment(issueId, text));
         await this.db.saveRun(site, issueId, report, commentId);
       }
@@ -1080,6 +1176,16 @@ export class LabService {
   }
 
   async reconcile(site: string): Promise<void> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error(
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    try {
+      await this.retryNotebookSync(site, true);
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
     const records = await this.db.listRecords(site);
     for (const entry of records) {
       if (entry.record.kind === "calibration" && entry.issueId)

@@ -45,20 +45,20 @@ Node **24.22.3**, installed TypeScript **5.9.3**. Both projects compiled before
 four concurrent Node test shards, using `--test-shard=1/2` and `2/2` with every
 existing test-file glob, including Custom UI and SQL-backed engine parity.
 
-| Gate | Result |
-|---|---|
-| Remote shards | 208 + 118 = **326 passed** |
-| Forge/UI shards | 176 + 130 = **306 passed** |
-| Failed / cancelled / skipped / todo tests | **0 / 0 / 0 / 0** |
-| Remote `npm run simulate`, forced local mode | **13 checks passed** |
-| Both TypeScript checks | Passed |
-| Forge `npm run build` | Actual NodeBundler **7.3.0**, Vite production and admin builds passed |
-| Shared-source/generated-backend hashes | Passed |
-| SQL-backed Forge/remote parity | Step, linear and bounded passed in the full suite |
-| `npm run check:manifest` | YAML/schema, **16** client-side linters, **35** permission operations, **0** outbound requests |
-| `node scripts/check-notice.mjs` | **67** remote + **142** Forge + **3** browser helpers; **124** retained texts |
-| Prettier **3.8.3** and `git diff --check` | Passed |
-| Independent lane reviews | Passed; notice review also checked two separate recovery probes |
+| Gate                                         | Result                                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Remote shards                                | 208 + 118 = **326 passed**                                                                     |
+| Forge/UI shards                              | 176 + 130 = **306 passed**                                                                     |
+| Failed / cancelled / skipped / todo tests    | **0 / 0 / 0 / 0**                                                                              |
+| Remote `npm run simulate`, forced local mode | **13 checks passed**                                                                           |
+| Both TypeScript checks                       | Passed                                                                                         |
+| Forge `npm run build`                        | Actual NodeBundler **7.3.0**, Vite production and admin builds passed                          |
+| Shared-source/generated-backend hashes       | Passed                                                                                         |
+| SQL-backed Forge/remote parity               | Step, linear and bounded passed in the full suite                                              |
+| `npm run check:manifest`                     | YAML/schema, **16** client-side linters, **35** permission operations, **0** outbound requests |
+| `node scripts/check-notice.mjs`              | **67** remote + **142** Forge + **3** browser helpers; **124** retained texts                  |
+| Prettier **3.8.3** and `git diff --check`    | Passed                                                                                         |
+| Independent lane reviews                     | Passed; notice review also checked two separate recovery probes                                |
 
 Build, simulation, notice and formatting gates also ran concurrently. Simulation
 used fictional local APIs with `SIM_TARGET` removed and an isolated ignored log;
@@ -87,3 +87,109 @@ changed. The owner should include original notice text retained in Forge SQL
 when finalising the privacy draft; the remote persistence whitelist is unchanged.
 
 R0 ends here. R8 and later work has not started.
+
+# R8 lane A: independent Forge notebook and fast saves
+
+Design note `r8-a.md` was committed before code in **824dcfe**. Implementation:
+the commit containing this section, subject **`R8 lane A: independent notebook sync and fast saves; forge lint deferred`**.
+Scope is R8 A with section 7 items 3 and 4. The static-file ownership correction
+is retained; changing the release default to Done belongs to R9.
+
+## Changes and review
+
+- Forge SQL schema **3** adds a site/project registration outbox with nullable
+  revision and anchor, a generation and pending flag. Reset retains revocations;
+  changing projects preserves the previous project's revocation. Acknowledgement
+  clears only the matching generation's pending flag.
+- Each remote registration attempt uses a **3,000 ms** `Promise.race`; rejection,
+  refusal and timeout leave pending intent and preserve successful Forge work.
+  The remote receives `{projectId, revision, anchorIssueId}`, including explicit
+  nulls. Resolvers expose `agentSync: "pending"` after existing authorization.
+  Jira/SQL errors remain real failures. Self-test remains independent of the sync
+  status read so storage diagnostics remain available.
+- The next authorized Lab load retries pending registrations. Reconciliation
+  reasserts the latest desired state, including acknowledged state: review proved
+  an older timed-out revocation could otherwise apply after a newer successful
+  registration and leave the remote permanently unregistered. Desired metadata
+  therefore remains after acknowledgement. Independent projects retry together;
+  all workers settle before propagating SQL errors and releasing the sample lease.
+- Notebook invalidation, chunks and ready index use only the lowest numeric
+  Calibration Jira issue id. Unmirrored calibrations cannot become anchors.
+  Hash-bound exports, chunk limits, partial setup/reset refusal and exact-text
+  containment recovery remain intact.
+- A sample record save uses **chunks + 3 Jira PUTs**: invalidate, edited property,
+  ready index. `persistEdit` uses **3** full snapshot passes, plus the editor's
+  initial pass: compare before writing, reload/validate after writes before
+  publication, compare after publication. All five external-edit race cases
+  still reject and revoke the anchor.
+- Forge reuses an app-authored exact `look-back <hash>` line even when the remote
+  summary's other text differs. Paragraphs, multiline code blocks, split text,
+  hard breaks and comment pagination are covered; human quotes, prefixes,
+  suffixes and other hashes do not suppress a summary. Lane D supplies the
+  reciprocal check.
+
+Files: `forge/src/{database,index,jira,notebook,service}.ts`,
+`forge/test/{admin,database,lab-resolver,service}.test.ts`, the design note and
+this report. No dependencies, scopes, manifest, engine, UI or workflow changes.
+
+## Failing-first evidence and final local gates
+
+Initial runtime regressions passed **0/3** against the original implementation:
+remote 503 aborted configuration, a different remote summary was duplicated and
+the sample published **7** ready Calibration indexes instead of one. Both pending
+resolver regressions failed with `undefined` instead of `pending`. Outbox API and
+retained-acknowledgement regressions failed before implementation. Review added
+and reproduced two further failures before correction: a late revocation
+surviving reconciliation, and a SQL failure releasing the lease while a sibling
+retry was still writing. All are green.
+
+**33 new tests**: 22 service, 9 database and 2 resolver tests. Existing tests were
+retained. Assertions requiring every Calibration to publish now require one
+anchor; assertions requiring remote failures to abort now require saved evidence
+and pending sync. Genuine Jira/SQL rejection, chunk/hash/payload checks, stale
+editor refusal and all race assertions remain. Schema tests advance their
+migration count and marker to version 3.
+
+Node **24.22.3**, TypeScript **5.9.3**. Both projects compiled before four parallel
+Node shards over the complete unchanged test-file globs (`--test-shard=1/2` and
+`2/2`), including Custom UI and three-policy SQL-backed Forge/remote parity.
+
+| Gate                                   | Result                                                                |
+| -------------------------------------- | --------------------------------------------------------------------- |
+| Remote suites                          | **208 + 118 = 326 passed**, unchanged                                 |
+| Forge/UI suites                        | **199 + 140 = 339 passed**, previously 306                            |
+| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                                     |
+| Local simulation                       | **12 PASS checks**, then `all checks passed`                          |
+| Both TypeScript checks                 | Passed                                                                |
+| Forge build                            | NodeBundler **7.3.0**, Vite and admin builds passed                   |
+| Generated backend/shared source hashes | Passed                                                                |
+| Offline manifest/schema/client linters | **16** linters, **36** permission operations, **0** outbound requests |
+| NOTICE                                 | **67 + 142 + 3** entries; **124** retained texts                      |
+| Prettier **3.8.3** and diff checks     | Passed                                                                |
+| Independent final review               | Passed; **152/152** backend/resolver tests independently rerun        |
+
+Simulation ran with `SIM_TARGET` removed and an isolated ignored log that was
+deleted. The earlier 13-count included the completion line; the simulation script
+is unchanged. Build, tests, simulation, notice and format checks ran in parallel where
+independent. Offline manifest validation follows the completed build because it
+checks generated source hashes. Existing untracked verification folders remain
+untouched. Protected documents have no changes.
+
+## Unverified and next step
+
+**forge lint deferred**. No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred.
+
+Raw Jira property writers remain non-atomic: changes during chunk staging or
+registration are detected after the ready write and invalidate the anchor.
+`agentSync` reports pending acknowledgement, not continuous remote health; a late
+remote side effect is repaired by the next reconciliation. Actual save latency,
+registration healing within five minutes and installation behavior require the
+owner's G1 gate.
+
+R8 lane D remains next: persist/use the selected anchor, preserve refusal of
+unready indexes and unregistered revisions, and add reciprocal summary marker
+recovery. The existing remote authenticity tests pass; the new anchor reader is
+not implemented by lane A. No R9/R11 module probe or later step was built.
+Reviewer focus: timeout/late-side-effect repair, SQL generation and lease
+ordering, single-anchor readiness, authorization and exact marker matching.

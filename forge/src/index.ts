@@ -71,7 +71,7 @@ interface AdminDependencies {
   user: Pick<Jira, "requireAdmin">;
   service: Pick<
     LabService,
-    "configure" | "createSample" | "resetSample" | "run"
+    "configure" | "createSample" | "resetSample" | "run" | "agentSync"
   >;
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
@@ -83,6 +83,20 @@ function payloadObject(value: unknown): Context {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid request.");
   return value as Context;
+}
+
+async function withAgentSync(
+  value: unknown,
+  site: string,
+  service: Pick<LabService, "agentSync">,
+) {
+  return {
+    ok: true,
+    value,
+    ...((await service.agentSync(site)) === "pending"
+      ? { agentSync: "pending" }
+      : {}),
+  };
 }
 
 export function createAdminResolver(dependencies: AdminDependencies) {
@@ -98,7 +112,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       try {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
-        return { ok: true, value: await operation(site, payload) };
+        const value = await operation(site, payload);
+        return ["selfTest", "projectDetails", "installReleaseGate"].includes(
+          name,
+        )
+          ? { ok: true, value }
+          : await withAgentSync(value, site, dependencies.service);
       } catch (error: unknown) {
         return {
           ok: false,
@@ -210,7 +229,7 @@ interface LabDependencies {
   user: Pick<Jira, "requirePermission" | "issue">;
   service: Pick<
     LabService,
-    "snapshot" | "panel" | "saveRecord" | "saveMeasurements"
+    "snapshot" | "panel" | "saveRecord" | "saveMeasurements" | "agentSync"
   >;
   appContext(): InstallationContext;
   containment: Pick<
@@ -401,7 +420,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           );
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
-          return { ok: true, value };
+          return await withAgentSync(value, site, dependencies.service);
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =
@@ -426,9 +445,13 @@ export function createLabResolver(dependencies: LabDependencies) {
                   "A notice is outside the configured software space.",
                 );
             }
-            return { ok: true, value: { ...value, containment } };
+            return await withAgentSync(
+              { ...value, containment },
+              site,
+              dependencies.service,
+            );
           }
-          return { ok: true, value };
+          return await withAgentSync(value, site, dependencies.service);
         }
         const input = payloadObject(payload);
         if (
@@ -524,7 +547,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.rows,
               );
         await verifySnapshot(value);
-        return { ok: true, value };
+        return await withAgentSync(value, site, dependencies.service);
       } catch (error: unknown) {
         return {
           ok: false,
@@ -546,19 +569,23 @@ const jira = new Jira((path, options) =>
 const user = new Jira((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
-const service = new LabService(db, jira, async (...[, projectId, revision]) => {
-  const message =
-    "The notebook transport could not be verified. Retry the action.";
-  const response = await invokeRemote("asfound-remote", {
-    path: "/notebook-trust",
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ projectId, revision }),
-  }).catch(() => {
-    throw new Error(message);
-  });
-  if (!response.ok) throw new Error(message);
-});
+const service = new LabService(
+  db,
+  jira,
+  async (...[, projectId, revision, anchorIssueId]) => {
+    const message =
+      "The notebook transport could not be verified. Retry the action.";
+    const response = await invokeRemote("asfound-remote", {
+      path: "/notebook-trust",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, revision, anchorIssueId }),
+    }).catch(() => {
+      throw new Error(message);
+    });
+    if (!response.ok) throw new Error(message);
+  },
+);
 const containment = new ContainmentService(db, jira, service);
 const setup = new SetupSelfTest(db, jira);
 const workflows = new WorkflowSetup((path, options) =>

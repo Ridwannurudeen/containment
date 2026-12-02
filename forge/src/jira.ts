@@ -345,11 +345,11 @@ export class Jira {
     });
   }
 
-  async invalidateNotebook(issueIds: string[]): Promise<void> {
-    for (const issueId of issueIds) {
+  async invalidateNotebook(anchorIssueId: string | null): Promise<void> {
+    if (anchorIssueId) {
       try {
         await this.json(
-          `/rest/api/3/issue/${segment(issueId)}/properties/asfound-notebook`,
+          `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
           "PUT",
           { version: 1, ready: false } satisfies NotebookIndex,
         );
@@ -360,31 +360,24 @@ export class Jira {
   }
 
   async publishNotebook(
-    issueIds: string[],
+    anchorIssueId: string | null,
     snapshot: NotebookSnapshot,
     register?: (revision: string) => Promise<void>,
-    verify?: () => Promise<void>,
   ): Promise<void> {
     const { index, chunks } = notebookExport(snapshot);
-    await verify?.();
-    for (const issueId of issueIds) {
-      for (const part of chunks)
-        await this.json(
-          `/rest/api/3/issue/${segment(issueId)}/properties/${segment(index.chunks[part.index])}`,
-          "PUT",
-          part,
-        );
-    }
-    await verify?.();
-    await register?.(index.revision);
-    await verify?.();
-    for (const issueId of issueIds)
+    if (!anchorIssueId) return;
+    for (const part of chunks)
       await this.json(
-        `/rest/api/3/issue/${segment(issueId)}/properties/asfound-notebook`,
+        `/rest/api/3/issue/${segment(anchorIssueId)}/properties/${segment(index.chunks[part.index])}`,
         "PUT",
-        index,
+        part,
       );
-    await verify?.();
+    await register?.(index.revision);
+    await this.json(
+      `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
+      "PUT",
+      index,
+    );
   }
 
   async removeSample(issueId: string, expected: LabRecord): Promise<void> {
@@ -428,6 +421,53 @@ export class Jira {
         (c) =>
           c.author?.accountType === "app" &&
           isDeepStrictEqual(c.body, commentBody(text, actor)),
+      );
+      if (found) return found.id;
+      startAt += page.comments.length;
+      if (startAt >= page.total || page.comments.length === 0) return undefined;
+    }
+  }
+
+  async findLookBackComment(
+    issueId: string,
+    hash: string,
+  ): Promise<string | undefined> {
+    const marker = `look-back ${hash}`;
+    let startAt = 0;
+    for (;;) {
+      const page = await this.json<{
+        comments: {
+          id: string;
+          body: {
+            content?: {
+              type?: string;
+              content?: { type?: string; text?: string }[];
+            }[];
+          };
+          author?: { accountType: string };
+        }[];
+        total: number;
+      }>(
+        `/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`,
+      );
+      const found = page.comments.find(
+        (comment) =>
+          comment.author?.accountType === "app" &&
+          comment.body?.content?.some(
+            (paragraph) =>
+              (paragraph.type === "paragraph" ||
+                paragraph.type === "codeBlock") &&
+              paragraph.content?.every(
+                (node) => node.type === "text" || node.type === "hardBreak",
+              ) &&
+              paragraph.content
+                .map((node) =>
+                  node.type === "hardBreak" ? "\n" : (node.text ?? ""),
+                )
+                .join("")
+                .split("\n")
+                .includes(marker),
+          ),
       );
       if (found) return found.id;
       startAt += page.comments.length;

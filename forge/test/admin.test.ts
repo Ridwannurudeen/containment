@@ -18,6 +18,7 @@ const settings: SiteSettings = {
 
 function fixture() {
   let allowed = true;
+  let agentPending = false;
   let checks = 0;
   const calls: { name: string; site: string; input?: unknown }[] = [];
   const failure = sampleRecords().find(
@@ -82,6 +83,9 @@ function fixture() {
       },
     },
     service: {
+      async agentSync() {
+        return agentPending ? "pending" : "ready";
+      },
       async configure(site, input) {
         calls.push({ name: "configure", site, input: parseSettings(input) });
       },
@@ -114,6 +118,9 @@ function fixture() {
   });
   return {
     calls,
+    setAgentPending(value: boolean) {
+      agentPending = value;
+    },
     invoke: (functionKey: string, payload: unknown = {}, cloudId = "site-a") =>
       resolver({ call: { functionKey, payload }, context: { cloudId } }),
     revoke: () => {
@@ -133,6 +140,29 @@ function fixture() {
 }
 
 describe("admin invocation boundary", () => {
+  test("offline registration is reported without failing successful administrator operations", async () => {
+    const app = fixture();
+    app.setAgentPending(true);
+    for (const [name, payload] of [
+      ["bootstrap", {}],
+      ["saveSettings", settings],
+      ["createSample", {}],
+      ["runLookBack", {}],
+      ["resetSample", { confirmation: "RESET" }],
+    ] as const) {
+      const response = (await app.invoke(name, payload)) as {
+        ok: boolean;
+        agentSync?: string;
+      };
+      assert.equal(response.ok, true);
+      assert.equal(response.agentSync, "pending");
+    }
+    app.setAgentPending(false);
+    assert.equal(
+      ((await app.invoke("bootstrap")) as { agentSync?: string }).agentSync,
+      undefined,
+    );
+  });
   test("checks invoking-user administrator permission afresh before every action or SQL read", async () => {
     const app = fixture();
     for (const name of [

@@ -37,6 +37,13 @@ export interface MappedRecord {
   ready: boolean;
 }
 
+export type NotebookRegistration = {
+  projectId: string;
+  revision: string | null;
+  anchorIssueId: string | null;
+  generation: string;
+};
+
 const MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_001_settings",
@@ -126,6 +133,18 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, lot_issue_id)
     )`,
   },
+  {
+    name: "asfound_010_notebook_sync",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_notebook_sync (
+      site_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      revision CHAR(64),
+      anchor_issue_id VARCHAR(128),
+      generation VARCHAR(128) NOT NULL,
+      pending BOOLEAN NOT NULL DEFAULT TRUE,
+      PRIMARY KEY (site_id, project_id)
+    )`,
+  },
 ];
 
 const forgeSql: SqlAdapter = {
@@ -167,7 +186,7 @@ export class Database {
     try {
       const { rows } = await this.adapter.execute(
         "SELECT version FROM asfound_schema WHERE version = ?",
-        [2],
+        [3],
       );
       if (!Array.isArray(rows))
         throw new Error("SQL schema probe did not return rows");
@@ -175,22 +194,24 @@ export class Database {
     } catch (error) {
       const debug =
         error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
-      if (!(
-        error instanceof ForgeSQLAPIError &&
-        error.code === errorCodes.SQL_EXECUTION_ERROR &&
-        typeof debug === "object" &&
-        debug !== null &&
-        "code" in debug &&
-        debug.code === "ER_NO_SUCH_TABLE" &&
-        "errno" in debug &&
-        debug.errno === 1146
-      ))
+      if (
+        !(
+          error instanceof ForgeSQLAPIError &&
+          error.code === errorCodes.SQL_EXECUTION_ERROR &&
+          typeof debug === "object" &&
+          debug !== null &&
+          "code" in debug &&
+          debug.code === "ER_NO_SUCH_TABLE" &&
+          "errno" in debug &&
+          debug.errno === 1146
+        )
+      )
         throw error;
     }
     await this.adapter.migrate(MIGRATIONS);
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [2],
+      [3],
     );
   }
 
@@ -250,6 +271,56 @@ export class Database {
       `INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)
        ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json)`,
       [site, JSON.stringify(value)],
+    );
+  }
+
+  async queueNotebookSync(
+    site: string,
+    projectId: string,
+    revision: string | null,
+    anchorIssueId: string | null,
+  ): Promise<NotebookRegistration> {
+    const generation = randomUUID();
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_notebook_sync (site_id, project_id, revision, anchor_issue_id, generation, pending)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE revision = VALUES(revision), anchor_issue_id = VALUES(anchor_issue_id), generation = VALUES(generation), pending = VALUES(pending)`,
+      [site, projectId, revision, anchorIssueId, generation, 1],
+    );
+    return { projectId, revision, anchorIssueId, generation };
+  }
+
+  async pendingNotebookSync(
+    site: string,
+    includeAcknowledged = false,
+  ): Promise<NotebookRegistration[]> {
+    const rows = await this.rows<{
+      project_id: string;
+      revision: string | null;
+      anchor_issue_id: string | null;
+      generation: string;
+    }>(
+      `SELECT project_id, revision, anchor_issue_id, generation FROM asfound_notebook_sync WHERE site_id = ?${includeAcknowledged ? "" : " AND pending = ?"} ORDER BY project_id`,
+      includeAcknowledged ? [site] : [site, 1],
+    );
+    return rows.map((row) => ({
+      projectId: row.project_id,
+      revision: row.revision,
+      anchorIssueId: row.anchor_issue_id,
+      generation: row.generation,
+    }));
+  }
+
+  async completeNotebookSync(
+    site: string,
+    projectId: string,
+    generation: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_notebook_sync SET pending = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
+      [0, site, projectId, generation],
     );
   }
 

@@ -47,6 +47,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId! }],
   };
   let canBrowse = true;
+  let agentPending = false;
   let canEdit = true;
   let canCreate = true;
   let actor: string | undefined = "person-a";
@@ -101,6 +102,9 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
     },
     service: {
+      async agentSync() {
+        return agentPending ? "pending" : "ready";
+      },
       async snapshot(site) {
         calls.push({ name: "snapshot", site });
         onRead?.();
@@ -192,6 +196,9 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   });
   return {
     calls,
+    setAgentPending(value: boolean) {
+      agentPending = value;
+    },
     setActor: (value: string | undefined) => {
       actor = value;
     },
@@ -254,6 +261,44 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       ),
   };
 }
+
+test("authorized lab, save, import and containment responses expose pending agent registration", async () => {
+  const app = fixture();
+  app.setAgentPending(true);
+  for (const [name, payload] of [
+    ["labSnapshot", {}],
+    ["panelSnapshot", {}],
+    [
+      "saveRecord",
+      { revision: app.snapshot.revision, record: app.failure.record },
+    ],
+    [
+      "saveMeasurements",
+      { revision: app.snapshot.revision, rows: sampleLab().measurements },
+    ],
+    ["holdLot", { lotId: "2292", hash: "a".repeat(64) }],
+    ["signRelease", { lotId: "2292", hash: "a".repeat(64) }],
+    ["draftNotice", { lotId: "2292", hash: "a".repeat(64) }],
+  ] as const) {
+    const response = (await app.invoke(name, payload)) as {
+      ok: boolean;
+      agentSync?: string;
+    };
+    assert.equal(response.ok, true, name);
+    assert.equal(response.agentSync, "pending", name);
+  }
+  app.browse(false);
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error: "Browse denied",
+  });
+  app.browse(true);
+  app.setAgentPending(false);
+  assert.equal(
+    ((await app.invoke("labSnapshot")) as { agentSync?: string }).agentSync,
+    undefined,
+  );
+});
 
 test("lab resolver uses runtime site/project/issue context and reads every mapped item as the user", async () => {
   const app = fixture();

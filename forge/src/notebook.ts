@@ -13,6 +13,20 @@ export interface NotebookSnapshot {
   checks: InterimCheck[];
 }
 
+export function notebookAnchor(records: MappedRecord[]): string | null {
+  return (
+    records
+      .flatMap((entry) =>
+        entry.record.kind === "calibration" && entry.issueId
+          ? [entry.issueId]
+          : [],
+      )
+      .sort((a, b) =>
+        BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0,
+      )[0] ?? null
+  );
+}
+
 export type NotebookIndex =
   | { version: 1; ready: false }
   | { version: 1; ready: true; revision: string; chunks: string[] };

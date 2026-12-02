@@ -16,20 +16,27 @@ shared-engine, Custom UI, dependency, scope or manifest changes are planned.
   unregistered revisions. This lane sends both nullable fields explicitly.
 - `forge/src/database.ts` adds a migration and bumps the schema marker for a
   durable registration outbox keyed by site and project. A generation identifies
-  the desired revision/anchor; acknowledgement removes only that generation.
+  the desired revision/anchor; acknowledgement clears only that generation's
+  pending flag. Retain the latest acknowledged desired state so reconciliation
+  can repair an older timed-out request's late remote side effect.
   Reset preserves pending revocations and changing project retains both projects'
   pending entries.
 - `forge/src/service.ts` records intent before attempting registration, bounds
   each attempt with `Promise.race` at 3 seconds, handles remote errors/timeouts as
   pending and clears timers. No detached continuation writes SQL after timeout.
-  Reconciliation and the next authorized Lab load retry persisted intents under
-  the existing sample lease. Genuine Jira/SQL failures continue to fail closed.
+  Reconciliation reasserts all desired states; the next authorized Lab load
+  retries pending intents. Independent projects retry concurrently under the
+  existing sample lease. All workers settle before a SQL failure propagates and
+  releases that lease. Genuine Jira/SQL failures continue to fail closed.
 - `forge/src/index.ts` sends the new contract and returns `agentSync: "pending"`
   when the remote has not acknowledged the desired state. Existing administrator,
   user/item permission and trusted-site checks remain in force.
 - `persistEdit` reuses loaded state and limits full snapshot passes to three,
-  retaining conflict checks before publication and invalidating on a detected
-  late conflict. A sample save writes at most notebook chunks plus three
+  with a pre-write comparison, a fresh snapshot after writes and before
+  publication, and a final comparison after the ready index. A detected late
+  conflict invalidates the anchor. External raw property writes remain
+  non-atomic: changes during chunk staging/registration are caught after the
+  ready write. A sample save writes at most notebook chunks plus three
   sequential Jira PUTs: invalidation, edited record and ready index.
 - `Jira.findComment` retains exact-text matching for containment recovery. A
   separate app-authored `look-back <hash>` marker lookup lets Forge reuse a remote
