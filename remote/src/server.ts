@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
-import type { AgentCard } from "@a2a-js/sdk";
+import { type AgentCard, TaskState } from "@a2a-js/sdk";
 import {
   DefaultRequestHandler,
+  DefaultExecutionEventBus,
+  DefaultExecutionEventBusManager,
+  type EventListener,
+  type ExecutionEventBus,
+  type ServerCallContext,
   defaultServerCallContextBuilder,
 } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler } from "@a2a-js/sdk/server/express";
@@ -21,7 +26,11 @@ import {
 import { createFitVerifier, FitError, ForgeUser } from "./fit.js";
 import type { Logger } from "./log.js";
 import type { LabStore } from "./store.js";
-import { DurableTaskStore, taskNamespace } from "./task-store.js";
+import {
+  type Continuation,
+  DurableTaskStore,
+  taskNamespace,
+} from "./task-store.js";
 import { readNotebook, type NotebookLoader } from "./notebook.js";
 
 export const RPC_PATH = "/a2a/json-rpc";
@@ -113,6 +122,10 @@ const INVOCATION_TYPES = new Set([
   "AUTOMATION",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMPTY_CONTEXT_HASH = createHash("sha256").update("").digest("hex");
+const resumesWithoutContext = (descriptor: Continuation | undefined) =>
+  descriptor?.phase === "running" &&
+  (!descriptor.contextHash || descriptor.contextHash === EMPTY_CONTEXT_HASH);
 
 function requestId(id: unknown): string | number | undefined {
   if (typeof id === "number" && Number.isSafeInteger(id)) return id;
@@ -167,6 +180,37 @@ export function createApp(options: AppOptions): {
     options.keys,
   );
   const taskStore = new DurableTaskStore(options.store.file, taskNamespace);
+  const eventBuses = new DefaultExecutionEventBusManager(taskNamespace);
+  const recoveryBus = (taskId: string, context: ServerCallContext) => {
+    const existing = eventBuses.getByTaskId(taskId, context);
+    const bus = eventBuses.createOrGetByTaskId(taskId, context);
+    let state: TaskState | undefined;
+    const observe: EventListener = (event) => {
+      if (event.kind === "task") state = event.data.status?.state;
+      if (event.kind === "statusUpdate") state = event.data.status?.state;
+    };
+    if (!existing) bus.on("event", observe);
+    return {
+      bus,
+      settle: () => {
+        if (existing) return;
+        bus.off("event", observe);
+        if (
+          (state === undefined ||
+            [
+              TaskState.TASK_STATE_COMPLETED,
+              TaskState.TASK_STATE_FAILED,
+              TaskState.TASK_STATE_CANCELED,
+              TaskState.TASK_STATE_REJECTED,
+            ].includes(state)) &&
+          eventBuses.getByTaskId(taskId, context) === bus
+        ) {
+          bus.finished();
+          eventBuses.cleanupByTaskId(taskId, context);
+        }
+      },
+    };
+  };
   const agent = new AsFoundAgent({
     taskStore,
     store: options.store,
@@ -176,7 +220,80 @@ export function createApp(options: AppOptions): {
     loadNotebook: options.loadNotebook ?? readNotebook,
     fetchImpl: options.fetchImpl ?? fetch,
   });
-  const requestHandler = new DefaultRequestHandler(agentCard, taskStore, agent);
+  const recoveries = new Map<string, Promise<void>>();
+  const recover = (
+    taskId: string,
+    context: ServerCallContext,
+    bus: ExecutionEventBus,
+  ) => {
+    const key = `${taskNamespace(context)}:${taskId}`;
+    const current = recoveries.get(key);
+    if (current) return current;
+    const recovery = agent.recoverTask(taskId, context, bus).finally(() => {
+      if (recoveries.get(key) === recovery) recoveries.delete(key);
+    });
+    recoveries.set(key, recovery);
+    return recovery;
+  };
+  const requestHandler = new DefaultRequestHandler(
+    agentCard,
+    taskStore,
+    agent,
+    eventBuses,
+  );
+  const resubscribe = requestHandler.resubscribe.bind(requestHandler);
+  requestHandler.resubscribe = async function* (params, context) {
+    const user = context.user instanceof ForgeUser ? context.user : undefined;
+    if (!user?.systemToken) {
+      yield* resubscribe(params, context);
+      return;
+    }
+    const descriptor = taskStore.loadContinuation(
+      taskNamespace(context),
+      params.id,
+    );
+    if (
+      !resumesWithoutContext(descriptor) &&
+      !eventBuses.getByTaskId(params.id, context)
+    ) {
+      const stream = resubscribe(params, context);
+      try {
+        const first = await stream.next();
+        if (first.done) return;
+        await recover(params.id, context, new DefaultExecutionEventBus());
+        yield {
+          payload: {
+            $case: "task",
+            value: await requestHandler.getTask(params, context),
+          },
+        };
+      } finally {
+        await stream.return();
+      }
+      return;
+    }
+    const recovery = recoveryBus(params.id, context);
+    let resumed: Promise<{ error: unknown } | undefined> | undefined;
+    const stream = resubscribe(params, context);
+    try {
+      // The SDK attaches its queue before yielding the initial task snapshot.
+      const first = await stream.next();
+      if (first.done) return;
+      resumed = recover(params.id, context, recovery.bus)
+        .finally(recovery.settle)
+        .then(
+          () => undefined,
+          (error: unknown) => ({ error }),
+        );
+      yield first.value;
+      yield* stream;
+    } finally {
+      await stream.return();
+      if (!resumed) recovery.settle();
+      const failure = await resumed;
+      if (failure) throw failure.error;
+    }
+  };
   const users = new WeakMap<Request, ForgeUser>();
 
   const app = express();
@@ -291,11 +408,21 @@ export function createApp(options: AppOptions): {
         const mappedTaskId = agent.activeTaskForContext(message.contextId, ctx);
         if (mappedTaskId) message.taskId = mappedTaskId;
       }
-      if (
-        body.params?.id &&
-        (body.method === "GetTask" || body.method === "SubscribeToTask")
-      )
-        await agent.recoverTask(body.params.id, ctx);
+      if (body.params?.id && body.method === "GetTask" && user.systemToken) {
+        const descriptor = taskStore.loadContinuation(
+          taskNamespace(ctx),
+          body.params.id,
+        );
+        if (resumesWithoutContext(descriptor)) {
+          const recovery = recoveryBus(body.params.id, ctx);
+          try {
+            await recover(body.params.id, ctx, recovery.bus);
+          } finally {
+            recovery.settle();
+          }
+        } else
+          await recover(body.params.id, ctx, new DefaultExecutionEventBus());
+      }
       log(invocationRecord(req, users.get(req) as ForgeUser, body));
       next();
     },

@@ -10,9 +10,12 @@ import { readNotebook } from "../src/notebook.js";
 import {
   assignmentRequest,
   chatReply,
+  eventState,
+  eventText,
   makeKeys,
   pinNotebook as pin,
   startHarness,
+  parseSse,
   sseEvents,
   type Harness,
   type JsonRpcEnvelope,
@@ -262,6 +265,181 @@ test("Space Instructions pause for review, Relevant Context is cited, and the co
   }
 });
 
+test("follow-up context preserves earlier Space Instructions and citations", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture.revision);
+    const request = assignmentRequest(
+      "SendMessage",
+      "ISSUE_ASSIGNMENT",
+      fixture.failure.issueKey,
+    );
+    request.params.message.parts[0].text =
+      "## Space Instructions\nDo not post comments.\n## Relevant Context for This Task\nhttps://example.invalid/original-procedure";
+    const started = await call(harness, request);
+    const contextId = started.result?.task.contextId;
+    const addition =
+      "## Relevant Context for This Task\nhttps://example.invalid/additional-certificate";
+    const paused = await call(
+      harness,
+      chatReply("SendMessage", contextId, addition),
+    );
+    assert.equal(paused.result?.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+    const done = await call(
+      harness,
+      chatReply("SendMessage", contextId, "yes"),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      JSON.stringify(done),
+    );
+    assert.equal(
+      fixture.comments.length,
+      0,
+      "additional context cannot remove a write restriction",
+    );
+    assert.match(text(done), /Do not post comments/);
+    assert.match(text(done), /https:\/\/example.invalid\/original-procedure/);
+    assert.match(
+      text(done),
+      /https:\/\/example.invalid\/additional-certificate/,
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+for (const depth of [2, 3])
+  test(`Space Instructions retain descendant headings at level ${depth + 1} until the enclosing section ends`, async () => {
+    const fixture = notebookFixture();
+    const harness = await startHarness({
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    try {
+      await pin(harness, fixture.revision);
+      const request = assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      );
+      const heading = "#".repeat(depth);
+      request.params.message.parts[0].text = `${heading} Space Instructions\nReview procedure.\n${heading}# Confidentiality\nDo not post comments.\n${heading} Relevant Context for This Task\nhttps://example.invalid/procedure\n${heading}# Certificates\nhttps://example.invalid/certificate\n${heading} Other task material\nexcluded-context-sentinel`;
+      const started = await call(harness, request);
+      assert.match(text(started), /Do not post comments/);
+      const done = await call(
+        harness,
+        chatReply("SendMessage", started.result?.task.contextId, "yes"),
+      );
+      assert.equal(
+        done.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        JSON.stringify(done),
+      );
+      assert.equal(fixture.comments.length, 0);
+      assert.match(text(done), /Do not post comments/);
+      assert.match(text(done), /https:\/\/example.invalid\/certificate/);
+      assert.doesNotMatch(text(done), /excluded-context-sentinel/);
+    } finally {
+      await harness.close();
+    }
+  });
+
+for (const method of ["SendMessage", "SendStreamingMessage"] as const)
+  test(`a reconstructed terminal task is returned on ${method} after the calibration is corrected while offline`, async (t) => {
+    const path = file(t);
+    const fixture = notebookFixture();
+    const keys = await makeKeys();
+    let harness = await startHarness({
+      keys,
+      dbFile: path,
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    await pin(harness, fixture.revision);
+    const request = assignmentRequest(
+      "SendMessage",
+      "ISSUE_ASSIGNMENT",
+      fixture.failure.issueKey,
+    );
+    request.params.message.parts[0].text =
+      "## Space Instructions\nReview procedure.";
+    const started = await call(harness, request);
+    const task = started.result?.task;
+    assert.equal(task.status.state, "TASK_STATE_INPUT_REQUIRED");
+    await harness.close();
+    const issue = fixture.issues.get(fixture.failure.issueId)!;
+    if (issue.properties.asfound.kind === "calibration")
+      issue.properties.asfound.data.result = "pass";
+    issue.fields.status.name = "To Do";
+    harness = await startHarness({
+      keys,
+      dbFile: path,
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    try {
+      const response = await harness.rpc(
+        chatReply(method, task.contextId, "yes"),
+      );
+      const events =
+        method === "SendMessage"
+          ? [(await response.json()) as JsonRpcEnvelope]
+          : parseSse(await response.text());
+      assert.ok(events.length > 0);
+      for (const event of events)
+        assert.equal(event.error, undefined, JSON.stringify(event));
+      assert.equal(
+        eventState(events.at(-1)!),
+        "TASK_STATE_COMPLETED",
+        JSON.stringify(events),
+      );
+      assert.equal(events[0].result?.task.id, task.id);
+      assert.match(eventText(events.at(-1)!) ?? "", /not a failed calibration/);
+      assert.equal(fixture.comments.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+test("a nested Relevant Context heading does not end its enclosing Space Instructions", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture.revision);
+    const request = assignmentRequest(
+      "SendMessage",
+      "ISSUE_ASSIGNMENT",
+      fixture.failure.issueKey,
+    );
+    request.params.message.parts[0].text =
+      "## Space Instructions\nReview procedure.\n### Relevant Context for This Task\nhttps://example.invalid/procedure\n### Confidentiality\nDo not post comments.";
+    const first = await call(harness, request);
+    assert.match(text(first), /Do not post comments/);
+    const done = await call(
+      harness,
+      chatReply("SendMessage", first.result?.task.contextId, "yes"),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      JSON.stringify(done),
+    );
+    assert.match(text(done), /Do not post comments/);
+    assert.equal(fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a paused structured task survives restart without storing its instructions, context links, tokens, or account ids", async (t) => {
   const path = file(t);
   const fixture = notebookFixture();
@@ -346,7 +524,7 @@ test("a paused structured task survives restart without storing its instructions
   }
 });
 
-for (const method of ["GetTask", "SendMessage"] as const)
+for (const method of ["GetTask", "SendMessage", "SubscribeToTask"] as const)
   test(`a persisted running task resumes on ${method} with fresh credentials`, async (t) => {
     const path = file(t);
     const fixture = notebookFixture();
@@ -389,23 +567,42 @@ for (const method of ["GetTask", "SendMessage"] as const)
       fetchImpl: fixture.fetchImpl,
     });
     try {
-      const polled =
-        method === "GetTask"
-          ? await call(harness, {
+      if (method === "SubscribeToTask") {
+        const events = parseSse(
+          await (
+            await harness.rpc({
               jsonrpc: "2.0",
-              id: "poll",
-              method: "GetTask",
+              id: "subscribe",
+              method,
               params: { id: task.id },
             })
-          : await call(
-              harness,
-              chatReply("SendMessage", task.contextId, "continue"),
-            );
-      assert.equal(
-        polled.result?.task?.status.state ?? polled.result?.status.state,
-        "TASK_STATE_COMPLETED",
-        JSON.stringify(polled),
-      );
+          ).text(),
+        );
+        assert.ok(events.length > 1, JSON.stringify(events));
+        for (const event of events)
+          assert.equal(event.error, undefined, JSON.stringify(event));
+        assert.equal(events[0].result?.task.id, task.id);
+        assert.equal(eventState(events.at(-1)!), "TASK_STATE_COMPLETED");
+        assert.match(eventText(events.at(-1)!) ?? "", /^REF-100G look-back:/);
+      } else {
+        const polled =
+          method === "GetTask"
+            ? await call(harness, {
+                jsonrpc: "2.0",
+                id: "poll",
+                method,
+                params: { id: task.id },
+              })
+            : await call(
+                harness,
+                chatReply("SendMessage", task.contextId, "continue"),
+              );
+        assert.equal(
+          polled.result?.task?.status.state ?? polled.result?.status.state,
+          "TASK_STATE_COMPLETED",
+          JSON.stringify(polled),
+        );
+      }
       assert.equal(fixture.comments.length, 1);
     } finally {
       await harness.close();
@@ -893,3 +1090,286 @@ test("a context reply waits for in-flight GetTask recovery of the same task", as
     await harness.close();
   }
 });
+
+async function restartFixture(
+  t: TestContext,
+  running: boolean | "with-context" = false,
+) {
+  const path = file(t);
+  const fixture = notebookFixture();
+  const keys = await makeKeys();
+  const harness = await startHarness({
+    keys,
+    dbFile: path,
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  const instructions = "## Space Instructions\nReview procedure.";
+  let taskId: string;
+  let contextId: string;
+  try {
+    await pin(harness, fixture.revision);
+    const request = assignmentRequest(
+      "SendMessage",
+      "ISSUE_ASSIGNMENT",
+      fixture.failure.issueKey,
+    );
+    request.params.message.parts[0].text = instructions;
+    const result = await call(harness, request);
+    assert.equal(result.result?.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+    taskId = result.result?.task.id;
+    contextId = result.result?.task.contextId;
+  } finally {
+    await harness.close();
+  }
+  if (running) {
+    const db = new DatabaseSync(path);
+    const row = db
+      .prepare("SELECT descriptor FROM continuations WHERE task_id = ?")
+      .get(taskId) as { descriptor: string };
+    const descriptor = JSON.parse(row.descriptor) as Record<string, unknown>;
+    descriptor.phase = "running";
+    if (running === true)
+      descriptor.contextHash = createHash("sha256").update("").digest("hex");
+    db.prepare("UPDATE continuations SET descriptor = ? WHERE task_id = ?").run(
+      JSON.stringify(descriptor),
+      taskId,
+    );
+    db.prepare("UPDATE tasks SET state = 2 WHERE id = ?").run(taskId);
+    db.close();
+  }
+  return { path, fixture, keys, taskId, contextId, instructions };
+}
+
+for (const running of [false, "with-context"] as const)
+  test(`a paused GetTask recovery (${running ? "running with context" : "confirm"}) does not answer a concurrent context-restoration reply`, async (t) => {
+    const { path, fixture, keys, taskId, contextId, instructions } =
+      await restartFixture(t, running);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const harness = await startHarness({
+      keys,
+      dbFile: path,
+      fetchImpl: fixture.fetchImpl,
+      loadNotebook: async (...args) => {
+        const notebook = await readNotebook(...args);
+        waiting();
+        await released;
+        return notebook;
+      },
+    });
+    try {
+      const pending = call(harness, {
+        jsonrpc: "2.0",
+        id: "poll",
+        method: "GetTask",
+        params: { id: taskId },
+      });
+      await reached;
+      const reply = call(
+        harness,
+        chatReply("SendMessage", contextId, instructions),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      release();
+      const [polled, restored] = await Promise.all([pending, reply]);
+      assert.equal(polled.result?.id, taskId, JSON.stringify(polled));
+      assert.equal(restored.result?.task.id, taskId, JSON.stringify(restored));
+      assert.match(text(restored), /Context restored/);
+      const done = await call(
+        harness,
+        chatReply("SendMessage", contextId, "yes"),
+      );
+      assert.equal(
+        done.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        JSON.stringify(done),
+      );
+      assert.equal(fixture.comments.length, 1);
+    } finally {
+      release();
+      await harness.close();
+    }
+  });
+
+test(
+  "SubscribeToTask shares in-flight GetTask recovery and streams progress before a blocked write, then cancellation",
+  { timeout: 10000 },
+  async (t) => {
+    const { path, fixture, keys, taskId } = await restartFixture(t, true);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const harness = await startHarness({
+      keys,
+      dbFile: path,
+      loadNotebook: readNotebook,
+      fetchImpl: async (input, init) => {
+        const response = await fixture.fetchImpl(input, init);
+        if (
+          (!init?.method || init.method === "GET") &&
+          new URL(String(input)).pathname.endsWith("/comment")
+        ) {
+          waiting();
+          await released;
+        }
+        return response;
+      },
+    });
+    try {
+      const pending = call(harness, {
+        jsonrpc: "2.0",
+        id: "poll",
+        method: "GetTask",
+        params: { id: taskId },
+      });
+      await reached;
+      const response = await harness.rpc({
+        jsonrpc: "2.0",
+        id: "subscribe",
+        method: "SubscribeToTask",
+        params: { id: taskId },
+      });
+      assert.match(
+        response.headers.get("content-type") ?? "",
+        /text\/event-stream/,
+      );
+      const events = sseEvents(response);
+      const first = await events.next();
+      assert.equal(first.value?.result?.task.id, taskId);
+      const canceled = await call(harness, {
+        jsonrpc: "2.0",
+        id: "cancel",
+        method: "CancelTask",
+        params: { id: taskId },
+      });
+      assert.equal(canceled.result?.status.state, "TASK_STATE_CANCELED");
+      release();
+      const received = [first.value!];
+      for await (const event of events) received.push(event);
+      assert.equal(
+        eventState(received.at(-1)!),
+        "TASK_STATE_CANCELED",
+        JSON.stringify(received),
+      );
+      assert.equal((await pending).result?.status.state, "TASK_STATE_CANCELED");
+      assert.equal(fixture.comments.length, 0);
+    } finally {
+      release();
+      await harness.close();
+    }
+  },
+);
+
+test(
+  "a tokenless restart subscription closes with a snapshot and leaves credentialed recovery possible",
+  { timeout: 10000 },
+  async (t) => {
+    const { path, fixture, keys, taskId } = await restartFixture(t, true);
+    const harness = await startHarness({
+      keys,
+      dbFile: path,
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    try {
+      const request = {
+        jsonrpc: "2.0",
+        id: "subscribe",
+        method: "SubscribeToTask",
+        params: { id: taskId },
+      };
+      const events = parseSse(
+        await (
+          await harness.rpc(request, { "x-forge-oauth-system": "" })
+        ).text(),
+      );
+      assert.equal(events.length, 1, JSON.stringify(events));
+      assert.equal(eventState(events[0]), "TASK_STATE_WORKING");
+      assert.equal(fixture.comments.length, 0);
+      const recovered = parseSse(await (await harness.rpc(request)).text());
+      assert.equal(
+        eventState(recovered.at(-1)!),
+        "TASK_STATE_COMPLETED",
+        JSON.stringify(recovered),
+      );
+      assert.equal(fixture.comments.length, 1);
+      const terminal = await call(harness, request);
+      assert.equal(terminal.error?.code, -32004);
+      const unknown = await call(harness, {
+        ...request,
+        params: { id: crypto.randomUUID() },
+      });
+      assert.equal(unknown.error?.code, -32001);
+    } finally {
+      await harness.close();
+    }
+  },
+);
+
+for (const method of ["GetTask", "SubscribeToTask"] as const)
+  test(`a second paused subscription waits for in-flight ${method} reconstruction`, async (t) => {
+    const { path, fixture, keys, taskId } = await restartFixture(t);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const harness = await startHarness({
+      keys,
+      dbFile: path,
+      fetchImpl: fixture.fetchImpl,
+      loadNotebook: async (...args) => {
+        const notebook = await readNotebook(...args);
+        waiting();
+        await released;
+        return notebook;
+      },
+    });
+    try {
+      const request = {
+        jsonrpc: "2.0",
+        id: "first",
+        method,
+        params: { id: taskId },
+      };
+      const pending = harness.rpc(request);
+      await reached;
+      const second = harness.rpc({
+        ...request,
+        id: "second",
+        method: "SubscribeToTask",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      release();
+      const [, raw] = await Promise.all([
+        pending.then((response) => response.text()),
+        second.then((response) => response.text()),
+      ]);
+      const events = parseSse(raw);
+      assert.equal(
+        eventState(events.at(-1)!),
+        "TASK_STATE_INPUT_REQUIRED",
+        JSON.stringify(events),
+      );
+      assert.match(eventText(events.at(-1)!) ?? "", /task survived a restart/);
+      assert.equal(fixture.comments.length, 0);
+    } finally {
+      release();
+      await harness.close();
+    }
+  });

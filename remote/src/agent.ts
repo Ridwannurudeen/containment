@@ -266,10 +266,23 @@ const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
 function contextEvidence(text: string): string {
-  const sections =
-    text.match(
-      /(?:^|\n)#{0,6}\s*(?:Space Instructions|Relevant Context for This Task)\s*:?[^]*?(?=\n#{1,6}\s|$)/gi,
-    ) ?? [];
+  const sections: string[] = [];
+  let depth: number | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const section =
+      /^[ \t]*(#{1,6})?[ \t]*(?:Space Instructions|Relevant Context for This Task)\b[ \t]*:?/i.exec(
+        line,
+      );
+    if (section) {
+      const level = section[1]?.length ?? 1;
+      depth = depth === undefined ? level : Math.min(depth, level);
+    } else {
+      const heading = /^[ \t]*(#{1,6})[ \t]+/.exec(line);
+      if (heading && depth !== undefined && heading[1].length <= depth)
+        depth = undefined;
+    }
+    if (depth !== undefined) sections.push(line);
+  }
   return sections.join("\n").trim();
 }
 
@@ -312,7 +325,11 @@ export class AsFoundAgent implements AgentExecutor {
     );
   }
 
-  async recoverTask(taskId: string, context: ServerCallContext): Promise<void> {
+  async recoverTask(
+    taskId: string,
+    context: ServerCallContext,
+    bus: ExecutionEventBus,
+  ): Promise<void> {
     const store = this.options.taskStore;
     if (!(store instanceof DurableTaskStore) || this.sessions.has(taskId))
       return;
@@ -353,7 +370,7 @@ export class AsFoundAgent implements AgentExecutor {
       );
       await this.start(
         rc,
-        new DefaultExecutionEventBus(),
+        bus,
         user,
         descriptor.issueKey,
         descriptor.requestedAt,
@@ -423,6 +440,10 @@ export class AsFoundAgent implements AgentExecutor {
           descriptor.phase === "running",
         );
         if (this.sessions.has(rc.taskId)) await this.executeTurn(rc, bus);
+        else if (descriptor.phase !== "running") {
+          const task = await this.options.taskStore.load(rc.taskId, rc.context);
+          if (task) bus.publish(AgentEvent.task(task));
+        }
         return;
       }
     }
@@ -498,7 +519,10 @@ export class AsFoundAgent implements AgentExecutor {
         await this.runStructured(bus, existing, true);
       } else {
         const context = contextEvidence(answer);
-        if (context) existing.contextEvidence = context;
+        if (context && !existing.contextEvidence.includes(context))
+          existing.contextEvidence = [existing.contextEvidence, context]
+            .filter(Boolean)
+            .join("\n");
         await this.publishStatus(
           bus,
           existing,
