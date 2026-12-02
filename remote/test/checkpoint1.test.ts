@@ -380,8 +380,11 @@ function cyclicLab(result: "pass" | "fail"): Lab {
 }
 
 test("the validator rejects a chronological cycle through a failed recalibration exactly when the engine would loop", () => {
-  assert.doesNotThrow(() => validateCalibrations(cyclicLab("pass")));
-  assert.doesNotThrow(() => lookBack(cyclicLab("pass"), failure));
+  assert.throws(
+    () => validateCalibrations(cyclicLab("pass")),
+    CalibrationError,
+  );
+  assert.throws(() => lookBack(cyclicLab("pass"), failure), CalibrationError);
   assert.throws(
     () => validateCalibrations(cyclicLab("fail")),
     (error) =>

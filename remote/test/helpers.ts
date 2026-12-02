@@ -4,6 +4,7 @@ import * as jose from "jose";
 import { AGENT_NAME } from "../src/brand.js";
 import type { PolicyModel, WriteBackMode } from "../src/config.js";
 import type { Logger, LogRecord } from "../src/log.js";
+import { SAMPLE_FAILURE } from "../src/sample-lab.js";
 import { createApp, RPC_PATH } from "../src/server.js";
 import { LabStore } from "../src/store.js";
 
@@ -111,7 +112,7 @@ export interface FakeJira {
   close: () => Promise<void>;
 }
 
-export const FAILED_REF = "REF-100G failed calibration, as-found +0.80 mg ± 0.10 mg";
+export const FAILED_REF = `${SAMPLE_FAILURE.instrumentId} failed calibration, as-found +${SAMPLE_FAILURE.asFound.toFixed(2)} mg ± ${SAMPLE_FAILURE.asFoundU.toFixed(2)} mg`;
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -124,8 +125,14 @@ export async function startFakeJira(): Promise<FakeJira> {
   const comments: CapturedComment[] = [];
   const reads: string[] = [];
   const issues: Record<string, FakeIssue> = {
-    "CAL-7": { summary: FAILED_REF, description: "Found during the annual check." },
-    "CAL-8": { summary: "Marketing", description: "Nothing about calibration." },
+    "CAL-7": {
+      summary: FAILED_REF,
+      description: "Found during the annual check.",
+    },
+    "CAL-8": {
+      summary: "Marketing",
+      description: "Nothing about calibration.",
+    },
   };
   const server = createServer(async (req, res) => {
     const body = await readBody(req);
@@ -153,7 +160,9 @@ export async function startFakeJira(): Promise<FakeJira> {
                         content: [
                           {
                             type: "paragraph",
-                            content: [{ type: "text", text: issue.description }],
+                            content: [
+                              { type: "text", text: issue.description },
+                            ],
                           },
                         ],
                       }

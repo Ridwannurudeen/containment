@@ -66,12 +66,12 @@ describe("SSE streaming (SendStreamingMessage, SubscribeToTask)", () => {
         "Re-judged REF-100G",
         "Re-judged REF-100G -> BAL-01",
         "Re-judged REF-100G -> BAL-02",
-        "Re-judged REF-100G -> BAL-01 -> PIP-01",
+        "Re-judged REF-100G -> BAL-01 -> DOSE-01",
       ],
     );
     assert.match(
       eventText(events[5]) ?? "",
-      /^REF-100G look-back: 52 still conform/,
+      /^REF-100G look-back: 42 still conform, 4 now fail, 11 indeterminate\./,
     );
     for (const event of events)
       assert.equal(

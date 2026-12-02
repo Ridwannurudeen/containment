@@ -1,4 +1,9 @@
-import type { LookBackReport, MeasurementResult, Model } from "./engine.js";
+import type {
+  DecisionRule,
+  LookBackReport,
+  MeasurementResult,
+  Model,
+} from "./engine.js";
 import { flagged, NO_CUSTOMER } from "./engine.js";
 
 const MODELS: Model[] = ["step", "linear", "bounded"];
@@ -14,15 +19,15 @@ function range([lo, hi]: [number, number], digits: number): string {
     : `${lo.toFixed(digits)}..${hi.toFixed(digits)}`;
 }
 
-/** One line: "REF-100G look-back: 52 still conform, 3 now fail, 2 indeterminate." */
+/** One-line counts from the computed report. */
 export function summaryLine(report: LookBackReport): string {
   const { counts } = report;
   const extra = [
     counts["not made worse"]
       ? `, ${counts["not made worse"]} not made worse`
       : "",
-    counts["out of tolerance at release"]
-      ? `, ${counts["out of tolerance at release"]} out of tolerance at release`
+    counts["not accepted at release"]
+      ? `, ${counts["not accepted at release"]} not accepted at release`
       : "",
   ].join("");
   return `${report.failure.instrumentId} look-back: ${counts["still conforms"]} still conform, ${counts["now fails"]} now fail, ${counts.indeterminate} indeterminate${extra}.`;
@@ -42,6 +47,12 @@ export function shippedLine(report: LookBackReport): string {
   return shipped + held;
 }
 
+function ruleText(rule: DecisionRule): string {
+  return rule.kind === "simple"
+    ? "simple (guard band 0)"
+    : `guarded (fixed guard band ${rule.guardBand})`;
+}
+
 function resultLine(r: MeasurementResult): string {
   const models = MODELS.map((m) => {
     const x = r.models[m];
@@ -49,7 +60,7 @@ function resultLine(r: MeasurementResult): string {
   }).join("; ");
   const who = `${r.customer ?? NO_CUSTOMER}, ${r.shipped ? "shipped" : "not shipped"}`;
   const paths = r.paths.map((path) => path.join(" -> ")).join(" | ");
-  return `${r.measurementId} on ${r.instrumentId} (${paths}), lot ${r.lot} (${who}), ${r.at.slice(0, 10)}: value ${r.value.toFixed(4)} ${r.unit}, limits ${r.lower.toFixed(4)}..${r.upper.toFixed(4)}, u ${r.u.toFixed(4)}. ${models}. Overall: ${r.overall.toUpperCase()}.`;
+  return `${r.measurementId} on ${r.instrumentId} (${paths}), lot ${r.lot} (${who}), ${r.at.slice(0, 10)}: value ${r.value.toFixed(4)} ${r.unit}, limits ${r.lower.toFixed(4)}..${r.upper.toFixed(4)}, U ${r.U.toFixed(4)} (k=${r.k}), rule ${ruleText(r.decisionRule)}. ${models}. Overall: ${r.overall.toUpperCase()}.`;
 }
 
 /** Plain-text evidence: every assumption, window and non-conforming row, with the arithmetic. */
@@ -57,7 +68,7 @@ export function evidence(report: LookBackReport, unit: string): string {
   const { failure } = report;
   const review = report.results.filter(flagged);
   const atRelease = report.results.filter(
-    (r) => r.overall === "out of tolerance at release" && !r.madeWorse,
+    (r) => r.overall === "not accepted at release" && !r.madeWorse,
   );
   const notMadeWorse = report.results.filter(
     (r) => r.overall === "not made worse",
@@ -68,7 +79,7 @@ export function evidence(report: LookBackReport, unit: string): string {
       : "";
   const lines = [
     "computed evidence; disposition by a qualified person",
-    `failure: ${failure.instrumentId} as-found ${signed(failure.asFound, 4)} ${unit} ± ${failure.asFoundU.toFixed(4)} ${unit} (k = 2), recorded ${failure.at} (${failure.dateSource})${load}`,
+    `failure: ${failure.instrumentId} as-found ${signed(failure.asFound, 4)} ${unit} ± ${failure.asFoundU.toFixed(4)} ${unit} (k = ${failure.k ?? 2}), recorded ${failure.at} (${failure.dateSource})${load}`,
     `policy model for "now fails": ${report.policy}`,
     `report hash (sha256 of lab and result): ${report.hash}`,
     "",
@@ -79,6 +90,20 @@ export function evidence(report: LookBackReport, unit: string): string {
     ...report.exposures.map(
       (e) =>
         `- ${e.path.join(" -> ")}: ${e.note} (${e.measurements} measurements)`,
+    ),
+    "",
+    "recorded release rules (reused unchanged; legacy assumption described above):",
+    ...report.results.map(
+      (r) =>
+        `- ${r.measurementId}: ${ruleText(r.decisionRule)} ${r.unit}; U=${r.U}, k=${r.k}; originally ${r.originallyConforming ? "accepted" : "not accepted"}`,
+    ),
+    "",
+    "interim checks (coverage intervals, not recalibrations):",
+    ...report.controlCharts.flatMap((c) =>
+      c.points.map(
+        (p) =>
+          `- ${p.id} on ${c.instrumentId}, ${p.at}: error ${p.value} ± ${p.U} ${c.unit}, k=${p.k ?? 2}; control limits ${p.lower}..${p.upper}`,
+      ),
     ),
     "",
     "lots:",
@@ -92,7 +117,7 @@ export function evidence(report: LookBackReport, unit: string): string {
   if (atRelease.length) {
     lines.push(
       "",
-      `out of tolerance at release, not made worse by this failure (${atRelease.length}):`,
+      `not accepted at release, not made worse by this failure (${atRelease.length}):`,
       ...atRelease.map((r) => `- ${resultLine(r)}`),
     );
   }

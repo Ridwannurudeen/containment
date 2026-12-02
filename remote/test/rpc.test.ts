@@ -12,7 +12,7 @@ import {
 } from "./helpers.js";
 
 const SUMMARY =
-  "REF-100G look-back: 52 still conform, 3 now fail, 2 indeterminate.";
+  "REF-100G look-back: 42 still conform, 4 now fail, 11 indeterminate.";
 
 describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
   let harness: Harness;
@@ -37,7 +37,7 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
     assert.equal(task.status.message.role, "ROLE_AGENT");
     assert.match(
       task.status.message.parts[0].text,
-      /^REF-100G failed calibration on 2026-11-18 \(work item created\): as-found \+0\.8 mg ± 0\.1 mg, so REF-100G is 0\.8 mg above its assigned value and instruments adjusted against it read low\. Window: from its last calibration on 2026-05-04 and still open\. .* You wrote: "REF-100G failed calibration, as-found \+0\.80 mg ± 0\.10 mg"\. Run the look-back .*\(policy: step\)\? \(yes\/no\)$/,
+      /^REF-100G failed calibration on 2026-11-18 \(work item created\): as-found \+80 mg ± 0\.1 mg, so REF-100G is 80 mg above its assigned value and instruments adjusted against it read low\. Window: from its last calibration on 2026-05-04 and still open\. .* You wrote: "REF-100G failed calibration, as-found \+80\.00 mg ± 0\.10 mg"\. Run the look-back .*\(policy: step\)\? \(yes\/no\)$/,
     );
     assert.deepEqual(harness.jira.reads, ["CAL-7"]);
 
@@ -66,11 +66,15 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
     assert.ok(finalText.startsWith(SUMMARY), finalText);
     assert.match(
       finalText,
-      /Shipped lots needing review: Acme Medical \(lots? [\d, ]+\); Nimbus Diagnostics \(lots? [\d, ]+\)\./,
+      /Shipped lots needing review: Fictional Customer A \(lots? [\d, ]+\); Fictional Customer B \(lots? [\d, ]+\)\./,
     );
     assert.match(
       finalText,
       /<details>\n<summary>Evidence<\/summary>[\s\S]*report hash \(sha256 of lab and result\): [0-9a-f]{64}[\s\S]*<\/details>/,
+    );
+    assert.match(
+      finalText,
+      /DOSE01-03 on DOSE-01 \(REF-100G -> BAL-01 -> DOSE-01\)[^\n]*step:[^;\n]* -> fails[^\n]*Overall: NOW FAILS\./,
     );
     assert.ok(
       finalText.includes(
@@ -88,9 +92,7 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
       "/rest/api/3/issue/CAL-7/comment",
     );
     const comment = JSON.stringify(harness.jira.comments[0].body);
-    assert.ok(
-      comment.includes(`${AGENT_NAME}: REF-100G look-back: 52 still conform`),
-    );
+    assert.ok(comment.includes(`${AGENT_NAME}: ${SUMMARY}`));
     assert.match(comment, /BAL01-B-02 on BAL-01/);
 
     const polled = await call({
@@ -125,7 +127,7 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
     const question: string = first.result?.task.status.message.parts[0].text;
     assert.match(
       question,
-      /REF-100G already has a failure recorded under CAL-7 \(as-found \+0\.8 mg on 2026-11-18\) and has not been recalibrated since\. Reply "replace" .* "add" .* or "no" to stop \(policy: step\)\.$/,
+      /REF-100G already has a failure recorded under CAL-7 \(as-found \+80 mg on 2026-11-18\) and has not been recalibrated since\. Reply "replace" .* "add" .* or "no" to stop \(policy: step\)\.$/,
     );
     assert.doesNotMatch(question, /Also recorded in this window/);
     const yes = await call(chatReply("SendMessage", contextId, "yes"));
@@ -135,7 +137,7 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
     assert.match(text, /^REF-100G look-back: 57 still conform, 0 now fail/);
     assert.match(
       text,
-      /This replaces the failure recorded under CAL-7 \(REF-100G as-found \+0\.8 on 2026-11-18\), which stays on record as superseded; any comment already posted on CAL-7 still shows the old result\./,
+      /This replaces the failure recorded under CAL-7 \(REF-100G as-found \+80 on 2026-11-18\), which stays on record as superseded; any comment already posted on CAL-7 still shows the old result\./,
     );
     const last = JSON.stringify(harness.jira.comments.at(-1)?.body);
     assert.match(last, /This replaces the failure recorded under CAL-7/);
@@ -431,7 +433,7 @@ describe("JSON-RPC: questions about repeated failures", () => {
     );
     assert.match(
       text(done),
-      /^REF-100G look-back: 56 still conform, 1 now fail, 0 indeterminate\./,
+      /^REF-100G look-back: 57 still conform, 0 now fail, 0 indeterminate\./,
     );
   });
 

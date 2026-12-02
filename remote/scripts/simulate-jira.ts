@@ -118,15 +118,30 @@ async function simulate(): Promise<void> {
     const finalText = eventText(resumed.at(-1) as JsonRpcEnvelope) ?? "";
     check(
       finalText.startsWith(
-        "REF-100G look-back: 52 still conform, 3 now fail, 2 indeterminate.",
+        "REF-100G look-back: 42 still conform, 4 now fail, 11 indeterminate.",
       ),
       "verdict counts match the hand-worked sample lab",
     );
-    for (const row of ["BAL01-B-02", "BAL01-B-03"])
+    for (const [row, verdict] of [
+      ["BAL01-B-02", "NOW FAILS"],
+      ["BAL01-B-03", "INDETERMINATE"],
+    ])
       check(
-        finalText.includes(`${row} on BAL-01`),
-        `worked row ${row} listed in the evidence`,
+        finalText
+          .split("\n")
+          .some(
+            (line) =>
+              line.startsWith(`- ${row} on BAL-01 (`) &&
+              line.endsWith(`Overall: ${verdict}.`),
+          ),
+        `worked row ${row} is ${verdict}`,
       );
+    check(
+      /DOSE01-03 on DOSE-01 \(REF-100G -> BAL-01 -> DOSE-01\)[^\n]*step:[^;\n]* -> fails[^\n]*Overall: NOW FAILS\./.test(
+        finalText,
+      ),
+      "third-level worked row DOSE01-03 now fails",
+    );
     check(
       !finalText.includes("BAL01-B-01 on"),
       "worked row BAL01-B-01 still conforms (not listed)",

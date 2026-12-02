@@ -6,6 +6,7 @@ import {
   canonical,
   type Failure,
   type Instrument,
+  type InterimCheck,
   type Lab,
   type LookBackReport,
   lookBack,
@@ -44,13 +45,15 @@ CREATE TABLE IF NOT EXISTS labs (
 );
 CREATE TABLE IF NOT EXISTS instruments (
   cloud_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL,
-  nominal REAL, unit TEXT NOT NULL,
+  nominal REAL, unit TEXT NOT NULL, resolution REAL,
   PRIMARY KEY (cloud_id, id)
 );
 CREATE TABLE IF NOT EXISTS calibrations (
   cloud_id TEXT NOT NULL, id TEXT NOT NULL, instrument_id TEXT NOT NULL,
   at TEXT NOT NULL, standard_id TEXT, link TEXT NOT NULL, point REAL,
   result TEXT NOT NULL, as_found REAL NOT NULL, as_found_u REAL NOT NULL,
+  adjusted INTEGER NOT NULL DEFAULT 1, k REAL NOT NULL DEFAULT 2,
+  as_left REAL, as_left_u REAL,
   superseded_at TEXT,
   PRIMARY KEY (cloud_id, id)
 );
@@ -58,6 +61,14 @@ CREATE TABLE IF NOT EXISTS measurements (
   cloud_id TEXT NOT NULL, id TEXT NOT NULL, instrument_id TEXT NOT NULL,
   at TEXT NOT NULL, value REAL NOT NULL, lower REAL NOT NULL, upper REAL NOT NULL,
   u REAL NOT NULL, lot TEXT NOT NULL, customer TEXT, shipped INTEGER NOT NULL,
+  k REAL NOT NULL DEFAULT 2,
+  decision_rule TEXT NOT NULL DEFAULT '{"kind":"simple"}',
+  PRIMARY KEY (cloud_id, id)
+);
+CREATE TABLE IF NOT EXISTS checks (
+  cloud_id TEXT NOT NULL, id TEXT NOT NULL, instrument_id TEXT NOT NULL,
+  at TEXT NOT NULL, value REAL NOT NULL, expanded_u REAL NOT NULL,
+  k REAL NOT NULL DEFAULT 2, lower REAL NOT NULL, upper REAL NOT NULL, point REAL,
   PRIMARY KEY (cloud_id, id)
 );
 CREATE TABLE IF NOT EXISTS lookbacks (
@@ -73,6 +84,7 @@ interface InstrumentRow {
   kind: Instrument["kind"];
   nominal: number | null;
   unit: string;
+  resolution: number | null;
 }
 
 interface CalibrationRow {
@@ -85,6 +97,10 @@ interface CalibrationRow {
   result: Calibration["result"];
   as_found: number;
   as_found_u: number;
+  adjusted: number;
+  k: number;
+  as_left: number | null;
+  as_left_u: number | null;
 }
 
 interface MeasurementRow {
@@ -94,10 +110,25 @@ interface MeasurementRow {
   value: number;
   lower: number;
   upper: number;
+  /** The existing column stores expanded uncertainty. */
   u: number;
+  k: number;
+  decision_rule: string;
   lot: string;
   customer: string | null;
   shipped: number;
+}
+
+interface CheckRow {
+  id: string;
+  instrument_id: string;
+  at: string;
+  value: number;
+  expanded_u: number;
+  k: number;
+  lower: number;
+  upper: number;
+  point: number | null;
 }
 
 interface LookBackRow {
@@ -119,6 +150,45 @@ export class LabStore {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec(SCHEMA);
+    const additions = {
+      instruments: { resolution: "REAL" },
+      calibrations: {
+        adjusted: "INTEGER NOT NULL DEFAULT 1",
+        k: "REAL NOT NULL DEFAULT 2",
+        as_left: "REAL",
+        as_left_u: "REAL",
+      },
+      measurements: {
+        k: "REAL NOT NULL DEFAULT 2",
+        decision_rule: `TEXT NOT NULL DEFAULT '{"kind":"simple"}'`,
+      },
+    };
+    this.db.exec("BEGIN");
+    try {
+      for (const [table, definitions] of Object.entries(additions)) {
+        const columns = new Set(
+          (
+            this.db.prepare(`PRAGMA table_info(${table})`).all() as {
+              name: string;
+            }[]
+          ).map((column) => column.name),
+        );
+        for (const [column, definition] of Object.entries(definitions)) {
+          if (columns.has(column)) continue;
+          this.db.exec(
+            `ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`,
+          );
+          if (table === "calibrations" && column === "adjusted")
+            this.db.exec(
+              "UPDATE calibrations SET adjusted = 0 WHERE result = 'fail' AND standard_id IS NULL",
+            );
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /** The site's lab: current calibrations only (superseded failure rows are left out). */
@@ -128,7 +198,7 @@ export class LabStore {
     const instruments = (
       this.db
         .prepare(
-          "SELECT id, kind, nominal, unit FROM instruments WHERE cloud_id = ? ORDER BY id",
+          "SELECT id, kind, nominal, unit, resolution FROM instruments WHERE cloud_id = ? ORDER BY id",
         )
         .all(cloudId) as unknown as InstrumentRow[]
     ).map(
@@ -137,6 +207,7 @@ export class LabStore {
         kind: r.kind,
         nominal: r.nominal ?? undefined,
         unit: r.unit,
+        resolution: r.resolution ?? undefined,
       }),
     );
     const calibrations = (
@@ -156,6 +227,10 @@ export class LabStore {
         result: r.result,
         asFound: r.as_found,
         asFoundU: r.as_found_u,
+        adjusted: r.adjusted === 1,
+        k: r.k,
+        asLeft: r.as_left ?? undefined,
+        asLeftU: r.as_left_u ?? undefined,
       }),
     );
     const measurements = (
@@ -172,13 +247,34 @@ export class LabStore {
         value: r.value,
         lower: r.lower,
         upper: r.upper,
-        u: r.u,
+        U: r.u,
+        k: r.k,
+        decisionRule: JSON.parse(
+          r.decision_rule,
+        ) as Measurement["decisionRule"],
         lot: r.lot,
         customer: r.customer ?? undefined,
         shipped: r.shipped === 1,
       }),
     );
-    return { instruments, calibrations, measurements };
+    const checks = (
+      this.db
+        .prepare("SELECT * FROM checks WHERE cloud_id = ? ORDER BY at, id")
+        .all(cloudId) as unknown as CheckRow[]
+    ).map(
+      (r): InterimCheck => ({
+        id: r.id,
+        instrumentId: r.instrument_id,
+        at: r.at,
+        value: r.value,
+        U: r.expanded_u,
+        k: r.k,
+        lower: r.lower,
+        upper: r.upper,
+        point: r.point ?? undefined,
+      }),
+    );
+    return { instruments, calibrations, measurements, checks };
   }
 
   /**
@@ -269,10 +365,7 @@ export class LabStore {
           !replacing.includes(row.issue_key) &&
           answer(
             lookBack(
-              this.labWithout(cloudId, issueKey, [
-                ...replacing,
-                row.issue_key,
-              ]),
+              this.labWithout(cloudId, issueKey, [...replacing, row.issue_key]),
               failure,
               policy,
             ),
@@ -369,6 +462,8 @@ export class LabStore {
         result: "fail",
         asFound: failure.asFound,
         asFoundU: failure.asFoundU,
+        adjusted: false,
+        k: failure.k,
       });
       this.db
         .prepare(
@@ -415,6 +510,7 @@ export class LabStore {
         "instruments",
         "calibrations",
         "measurements",
+        "checks",
         "lookbacks",
       ]) {
         this.db.prepare(`DELETE FROM ${table} WHERE cloud_id = ?`).run(cloudId);
@@ -484,13 +580,20 @@ export class LabStore {
     this.db.exec("BEGIN");
     try {
       const instrument = this.db.prepare(
-        "INSERT INTO instruments (cloud_id, id, kind, nominal, unit) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO instruments (cloud_id, id, kind, nominal, unit, resolution) VALUES (?, ?, ?, ?, ?, ?)",
       );
       for (const i of lab.instruments)
-        instrument.run(cloudId, i.id, i.kind, i.nominal ?? null, i.unit);
+        instrument.run(
+          cloudId,
+          i.id,
+          i.kind,
+          i.nominal ?? null,
+          i.unit,
+          i.resolution ?? null,
+        );
       for (const c of lab.calibrations) this.insertCalibration(cloudId, c);
       const measurement = this.db.prepare(
-        "INSERT INTO measurements (cloud_id, id, instrument_id, at, value, lower, upper, u, lot, customer, shipped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO measurements (cloud_id, id, instrument_id, at, value, lower, upper, u, lot, customer, shipped, k, decision_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
       for (const m of lab.measurements)
         measurement.run(
@@ -501,10 +604,28 @@ export class LabStore {
           m.value,
           m.lower,
           m.upper,
-          m.u,
+          m.U,
           m.lot,
           m.customer ?? null,
           m.shipped ? 1 : 0,
+          m.k ?? 2,
+          canonical(m.decisionRule),
+        );
+      const check = this.db.prepare(
+        "INSERT INTO checks (cloud_id, id, instrument_id, at, value, expanded_u, k, lower, upper, point) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const c of lab.checks ?? [])
+        check.run(
+          cloudId,
+          c.id,
+          c.instrumentId,
+          c.at,
+          c.value,
+          c.U,
+          c.k ?? 2,
+          c.lower,
+          c.upper,
+          c.point ?? null,
         );
       this.db
         .prepare("INSERT INTO labs (cloud_id, seeded_at) VALUES (?, ?)")
@@ -519,7 +640,7 @@ export class LabStore {
   private insertCalibration(cloudId: string, c: Calibration): void {
     this.db
       .prepare(
-        "INSERT INTO calibrations (cloud_id, id, instrument_id, at, standard_id, link, point, result, as_found, as_found_u) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO calibrations (cloud_id, id, instrument_id, at, standard_id, link, point, result, as_found, as_found_u, adjusted, k, as_left, as_left_u) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         cloudId,
@@ -532,6 +653,10 @@ export class LabStore {
         c.result,
         c.asFound,
         c.asFoundU,
+        (c.adjusted ?? true) ? 1 : 0,
+        c.k ?? 2,
+        c.asLeft ?? null,
+        c.asLeftU ?? null,
       );
   }
 }

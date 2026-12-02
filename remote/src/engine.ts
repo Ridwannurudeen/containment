@@ -8,12 +8,11 @@ import { convert } from "./units.js";
  * - Material standard: asFound is the deviation d = actual − assigned value,
  *   so r = assigned − actual = −d. A standard that is heavy by d makes
  *   everything adjusted against it read low by d.
- * An item calibrated against a parent agrees with the parent's reading, so it
- * inherits the parent's reporting error, carried across the link.
+ * Only an item adjusted against a parent inherits its reporting error.
+ * A verification retains the child's observation and the parent's uncertainty.
  *
- * Calibration rows that are a pass, or that were made against a standard,
- * reset an item's error ("resets"). A bare failure row (result fail, no
- * standard) records an as-found without an adjustment ("knot").
+ * Calibration rows delimit states; every as-found, pass or fail, is a
+ * pre-adjustment observation. Interim checks observe without recalibrating.
  */
 export type Link = "relative" | "offset";
 export type Model = "step" | "linear" | "bounded";
@@ -21,7 +20,7 @@ export type Verdict = "conforms" | "fails" | "indeterminate";
 export type Overall =
   | "still conforms"
   | "not made worse"
-  | "out of tolerance at release"
+  | "not accepted at release"
   | "indeterminate"
   | "now fails";
 
@@ -31,6 +30,8 @@ export interface Instrument {
   /** Assigned value of a standard, in the unit. */
   nominal?: number;
   unit: string;
+  /** Smallest displayed increment in the instrument's unit. */
+  resolution?: number;
 }
 
 export interface Calibration {
@@ -48,9 +49,20 @@ export interface Calibration {
   point?: number;
   result: "pass" | "fail";
   asFound: number;
-  /** Expanded uncertainty (k = 2) of the as-found value. */
+  /** Expanded uncertainty U of the as-found value. */
   asFoundU: number;
+  /** Certificate coverage factor; defaults to 2. */
+  k?: number;
+  /** Defaults to true for legacy calibration links. Bare failures never adjust. */
+  adjusted?: boolean;
+  /** Recorded post-adjustment residual and expanded uncertainty, in the item's unit. */
+  asLeft?: number;
+  asLeftU?: number;
 }
+
+export type DecisionRule =
+  | { kind: "simple" }
+  | { kind: "guarded"; guardBand: number };
 
 export interface Measurement {
   id: string;
@@ -59,17 +71,34 @@ export interface Measurement {
   value: number;
   lower: number;
   upper: number;
-  /** Expanded uncertainty (k = 2) of the measurement. */
-  u: number;
+  /** Expanded uncertainty of the measurement. Standard uncertainty is u = U/k. */
+  U: number;
+  k?: number;
+  decisionRule: DecisionRule;
   lot: string;
   customer?: string;
   shipped?: boolean;
+}
+
+export interface InterimCheck {
+  id: string;
+  instrumentId: string;
+  at: string;
+  /** Observed error, with the same sign convention as a calibration as-found. */
+  value: number;
+  U: number;
+  k?: number;
+  lower: number;
+  upper: number;
+  /** Comparison load in the instrument's unit. */
+  point?: number;
 }
 
 export interface Lab {
   instruments: Instrument[];
   calibrations: Calibration[];
   measurements: Measurement[];
+  checks?: InterimCheck[];
 }
 
 export interface Failure {
@@ -80,19 +109,20 @@ export interface Failure {
   dateSource: string;
   asFound: number;
   asFoundU: number;
+  k?: number;
   /** Test load of the as-found, in the item's unit. */
   point?: number;
 }
 
 /**
- * One possible reporting error, affine in the reading v: b = a + k·v,
- * with expanded uncertainty (k = 2) U_b = sqrt(ua² + (uk·v)²).
+ * One possible reporting error, affine in the reading v: b = a + s·v,
+ * with standard uncertainty u_b = sqrt(ua² + (us·v)²).
  */
 interface End {
   a: number;
-  k: number;
+  s: number;
   ua: number;
-  uk: number;
+  us: number;
 }
 
 export interface ModelResult {
@@ -100,8 +130,10 @@ export interface ModelResult {
   bias: [number, number];
   /** Corrected value v − bias, as [low, high]. */
   corrected: [number, number];
-  /** The judged interval: corrected values widened by U = sqrt(u² + U_b²) at each end. */
+  /** Coverage interval: corrected ± U′, U′ = k·sqrt((U_m/k_m)² + u_b²). */
   interval: [number, number];
+  /** Range of expanded combined uncertainties at the possible bias ends. */
+  U: [number, number];
   verdict: Verdict;
 }
 
@@ -114,7 +146,9 @@ export interface MeasurementResult {
   value: number;
   lower: number;
   upper: number;
-  u: number;
+  U: number;
+  k: number;
+  decisionRule: DecisionRule;
   lot: string;
   customer?: string;
   shipped: boolean;
@@ -145,6 +179,11 @@ export interface LookBackReport {
   customers: { customer: string; lots: string[] }[];
   /** Unshipped lots holding a flagged measurement. */
   held: string[];
+  controlCharts: {
+    instrumentId: string;
+    unit: string;
+    points: InterimCheck[];
+  }[];
   hash: string;
 }
 
@@ -153,11 +192,11 @@ const MODELS: Model[] = ["step", "linear", "bounded"];
 const SEVERITY: Record<Overall, number> = {
   "still conforms": 0,
   "not made worse": 1,
-  "out of tolerance at release": 2,
+  "not accepted at release": 2,
   indeterminate: 3,
   "now fails": 4,
 };
-const ZERO: End = { a: 0, k: 0, ua: 0, uk: 0 };
+const ZERO: End = { a: 0, s: 0, ua: 0, us: 0 };
 const NEW_FAILURE = "this look-back";
 
 const ms = (iso: string) => Date.parse(iso);
@@ -179,16 +218,16 @@ function calibrationsOf(lab: Lab, id: string): Calibration[] {
 
 function unique(ends: End[]): End[] {
   const seen = new Map<string, End>();
-  for (const e of ends) seen.set(`${e.a},${e.k},${e.ua},${e.uk}`, e);
+  for (const e of ends) seen.set(`${e.a},${e.s},${e.ua},${e.us}`, e);
   return [...seen.values()];
 }
 
 function mix(e1: End, e2: End, f: number): End {
   return {
     a: (1 - f) * e1.a + f * e2.a,
-    k: (1 - f) * e1.k + f * e2.k,
+    s: (1 - f) * e1.s + f * e2.s,
     ua: Math.hypot((1 - f) * e1.ua, f * e2.ua),
-    uk: Math.hypot((1 - f) * e1.uk, f * e2.uk),
+    us: Math.hypot((1 - f) * e1.us, f * e2.us),
   };
 }
 
@@ -216,7 +255,6 @@ function lastResetBefore(lab: Lab, id: string, at: string): Calibration | null {
 function knotsIn(lab: Lab, id: string, interval: Interval): Calibration[] {
   return calibrationsOf(lab, id).filter(
     (c) =>
-      c.result === "fail" &&
       (interval.start === null || ms(c.at) > ms(interval.start.at)) &&
       (interval.end === null || ms(c.at) <= ms(interval.end.at)),
   );
@@ -258,15 +296,24 @@ function knotEnds(
   expanding: Set<string>,
 ): End[] {
   const r = item.kind === "standard" ? -knot.asFound : knot.asFound;
+  const reference = knot.standardId
+    ? instrumentFor(lab, knot.standardId)
+    : undefined;
+  const comparisonPoint = reference
+    ? (knot.point ??
+      (reference.kind === "standard" ? reference.nominal : undefined))
+    : knot.point;
   const load = loadOf(
     lab,
     item,
     reset,
-    knot.standardId ? loadOf(lab, item, knot) : knot.point,
+    reference && comparisonPoint !== undefined
+      ? convert(comparisonPoint, reference.unit, item.unit)
+      : comparisonPoint,
   );
   const own: End = load
-    ? { a: 0, k: r / load, ua: 0, uk: knot.asFoundU / load }
-    : { a: r, k: 0, ua: knot.asFoundU, uk: 0 };
+    ? { a: 0, s: r / load, ua: 0, us: knot.asFoundU / (knot.k ?? 2) / load }
+    : { a: r, s: 0, ua: knot.asFoundU / (knot.k ?? 2), us: 0 };
   if (!knot.standardId) return [own];
   if (expanding.has(knot.id))
     throw new CalibrationError(
@@ -282,9 +329,9 @@ function knotEnds(
     lastResetBefore(lab, parent.id, knot.at),
   ).map((p) => ({
     a: own.a + p.a,
-    k: own.k + p.k,
+    s: own.s + p.s,
     ua: Math.hypot(own.ua, p.ua),
-    uk: Math.hypot(own.uk, p.uk),
+    us: Math.hypot(own.us, p.us),
   }));
 }
 
@@ -297,6 +344,7 @@ function transfer(
   child: Instrument,
   parentReset: Calibration | null,
 ): End[] {
+  if (cal.adjusted === false) ends = ends.map((e) => ({ ...e, a: 0, s: 0 }));
   const point =
     cal.point ??
     (parent.kind === "standard"
@@ -305,7 +353,7 @@ function transfer(
         ? convert(child.nominal, child.unit, parent.unit)
         : loadOf(lab, parent, parentReset));
   const needed = ends.some((e) =>
-    cal.link === "relative" ? e.a !== 0 || e.ua !== 0 : e.k !== 0 || e.uk !== 0,
+    cal.link === "relative" ? e.a !== 0 || e.ua !== 0 : e.s !== 0 || e.us !== 0,
   );
   if (needed && !point)
     throw new Error(
@@ -316,9 +364,9 @@ function transfer(
     return unique(
       ends.map((e) => ({
         a: 0,
-        k: e.k + (e.a === 0 ? 0 : e.a / p),
+        s: e.s + (e.a === 0 ? 0 : e.a / p),
         ua: 0,
-        uk: Math.hypot(e.uk, e.ua === 0 ? 0 : e.ua / p),
+        us: Math.hypot(e.us, e.ua === 0 ? 0 : e.ua / p),
       })),
     );
   }
@@ -330,10 +378,10 @@ function transfer(
   const p = point ?? 0;
   return unique(
     ends.map((e) => ({
-      a: (e.a + e.k * p) * c,
-      k: 0,
-      ua: Math.hypot(e.ua, e.uk * p) * c,
-      uk: 0,
+      a: (e.a + e.s * p) * c,
+      s: 0,
+      ua: Math.hypot(e.ua, e.us * p) * c,
+      us: 0,
     })),
   );
 }
@@ -366,38 +414,60 @@ function intervalState(
 ): End[] {
   const { start } = interval;
   const base = (m: Model): End[] => {
-    if (!start?.standardId) return [ZERO];
-    if (expanding.has(start.id))
-      throw new CalibrationError(
-        `circular traceability through calibration ${start.id}`,
-      );
-    const parent = instrumentFor(lab, start.standardId);
-    return transfer(
+    if (!start) return [ZERO];
+    const adjusted = start.adjusted !== false;
+    return knotEnds(
       lab,
-      stateAt(lab, parent.id, start.at, m, new Set(expanding).add(start.id)),
-      start,
-      parent,
       item,
-      lastResetBefore(lab, parent.id, start.at),
+      start,
+      adjusted && start.asLeft !== undefined
+        ? { ...start, asFound: start.asLeft, asFoundU: start.asLeftU as number }
+        : start,
+      m,
+      expanding,
     );
   };
   const knots: { at: string; ends: End[] }[] = [];
-  for (const c of knotsIn(lab, item.id, interval)) {
+  const observations: Calibration[] = [
+    ...knotsIn(lab, item.id, interval),
+    ...(lab.checks ?? [])
+      .filter(
+        (c) =>
+          c.instrumentId === item.id &&
+          (!start || ms(c.at) >= ms(start.at)) &&
+          (!interval.end || ms(c.at) <= ms(interval.end.at)),
+      )
+      .map((c) => ({
+        id: `check:${c.id}`,
+        instrumentId: c.instrumentId,
+        at: c.at,
+        link: start?.link ?? "offset",
+        point: c.point,
+        result: "pass" as const,
+        asFound: c.value,
+        asFoundU: c.U,
+        k: c.k,
+        adjusted: false,
+      })),
+  ].sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id));
+  for (const c of observations) {
     const ends = knotEnds(lab, item, start, c, model, expanding);
     const last = knots.at(-1);
     if (last && ms(last.at) === ms(c.at)) last.ends.push(...ends);
     else knots.push({ at: c.at, ends });
   }
+  const exact = knots.find((k) => ms(k.at) === ms(t));
+  if (exact) return unique(exact.ends);
   if (!knots.length || (start && ms(t) === ms(start.at))) return base(model);
   const next = knots.findIndex((k) => ms(k.at) >= ms(t));
   const j = next === -1 ? knots.length - 1 : next;
-  if (model === "bounded")
-    return unique([
-      ...base("bounded"),
-      ...knots.slice(0, j + 1).flatMap((k) => k.ends),
-    ]);
-  if (model === "step" || next === -1 || !start) return knots[j].ends;
-  const prev = j === 0 ? { at: start.at, ends: base("linear") } : knots[j - 1];
+  if (next === -1) return knots[j].ends;
+  const prev =
+    j === 0
+      ? { at: start?.at ?? knots[j].at, ends: base(model) }
+      : knots[j - 1];
+  if (model === "bounded") return unique([...prev.ends, ...knots[j].ends]);
+  if (model === "step" || (!start && j === 0)) return knots[j].ends;
   const f = (ms(t) - ms(prev.at)) / (ms(knots[j].at) - ms(prev.at));
   return unique(
     prev.ends.flatMap((e1) => knots[j].ends.map((e2) => mix(e1, e2, f))),
@@ -484,7 +554,7 @@ function scopesFrom(lab: Lab, failure: Failure): Scope[] {
         from: cal.at,
         fromInclusive: true,
         to: next?.at ?? null,
-        note: `calibrated against ${parentScope.instrumentId} on ${cal.at} (${cal.link} link)${next ? `; recalibrated on ${next.at}` : "; not recalibrated since"}`,
+        note: `calibrated against ${parentScope.instrumentId} on ${cal.at} (${cal.link} link; adjusted: ${cal.adjusted ?? true}${cal.adjusted === undefined ? ", legacy default" : ""})${next ? `; recalibrated on ${next.at}` : "; not recalibrated since"}`,
       };
       all.push(scope);
       queue.push(scope);
@@ -494,16 +564,17 @@ function scopesFrom(lab: Lab, failure: Failure): Scope[] {
 }
 
 function judge(low: number, high: number, m: Measurement): Verdict {
-  if (low >= m.lower && high <= m.upper) return "conforms";
-  if (low > m.upper || high < m.lower) return "fails";
+  const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
+  if (low >= m.lower + band && high <= m.upper - band) return "conforms";
+  if (low > m.upper + band || high < m.lower - band) return "fails";
   return "indeterminate";
 }
 
 function modelResult(m: Measurement, ends: End[]): ModelResult {
   const points = ends.map((e) => {
-    const b = e.a + e.k * m.value;
-    const U = Math.sqrt(m.u ** 2 + e.ua ** 2 + (e.uk * m.value) ** 2);
-    return { b, low: m.value - b - U, high: m.value - b + U };
+    const b = e.a + e.s * m.value;
+    const U = (m.k ?? 2) * Math.hypot(m.U / (m.k ?? 2), e.ua, e.us * m.value);
+    return { b, U, low: m.value - b - U, high: m.value - b + U };
   });
   const bLow = Math.min(...points.map((p) => p.b));
   const bHigh = Math.max(...points.map((p) => p.b));
@@ -515,7 +586,11 @@ function modelResult(m: Measurement, ends: End[]): ModelResult {
     bias: [bLow, bHigh],
     corrected: [m.value - bHigh, m.value - bLow],
     interval,
-    verdict: judge(interval[0], interval[1], m),
+    U: [
+      Math.min(...points.map((p) => p.U)),
+      Math.max(...points.map((p) => p.U)),
+    ],
+    verdict: judge(m.value - bHigh, m.value - bLow, m),
   };
 }
 
@@ -528,13 +603,14 @@ function rejudge(
   const models = {} as Record<Model, ModelResult>;
   for (const model of MODELS)
     models[model] = modelResult(m, stateAt(lab, m.instrumentId, m.at, model));
-  const accepted = m.lower <= m.value && m.value <= m.upper;
-  const [low, high] = models.bounded.interval;
+  const accepted = judge(m.value, m.value, m) === "conforms";
+  const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
+  const [low, high] = models.bounded.corrected;
   const madeWorse =
-    low < Math.min(m.lower, m.value - m.u) ||
-    high > Math.max(m.upper, m.value + m.u);
+    low - band < Math.min(m.lower, m.value - band) ||
+    high + band > Math.max(m.upper, m.value + band);
   const overall: Overall = !accepted
-    ? "out of tolerance at release"
+    ? "not accepted at release"
     : models.bounded.verdict === "conforms"
       ? "still conforms"
       : !madeWorse
@@ -551,11 +627,13 @@ function rejudge(
     value: m.value,
     lower: m.lower,
     upper: m.upper,
-    u: m.u,
+    U: m.U,
+    k: m.k ?? 2,
+    decisionRule: m.decisionRule,
     lot: m.lot,
     customer: m.customer,
     shipped: Boolean(m.shipped),
-    originallyConforming: judge(m.value - m.u, m.value + m.u, m) === "conforms",
+    originallyConforming: accepted,
     madeWorse,
     models,
     overall,
@@ -567,7 +645,7 @@ export function flagged(r: MeasurementResult): boolean {
   return (
     r.overall === "now fails" ||
     r.overall === "indeterminate" ||
-    (r.overall === "out of tolerance at release" && r.madeWorse)
+    (r.overall === "not accepted at release" && r.madeWorse)
   );
 }
 
@@ -607,16 +685,23 @@ function assumptionsFor(lab: Lab, failure: Failure, policy: Model): string[] {
     `The failure is dated ${failure.at} (${failure.dateSource}). The suspect window runs from the item's last calibration and stays open until it is recalibrated.`,
     loadLine(lab, failure),
     "The as-found was measured against a good reference.",
-    "As left: the error at the last calibration is the error inherited then (zero for a pass against no suspect parent).",
+    "Every pass as-found remains a measured knot with its U. Adjusted links use the recorded as-left residual; if absent, the observed as-found is assumed to persist, not proven to bound the post-adjustment residual. No earlier calibration means an assumed zero baseline with no known uncertainty budget.",
     "step: each recorded as-found existed from just after the previous known state.",
     "linear: the error moved in a straight line between known states (the last calibration, then each recorded as-found).",
-    "bounded: the error was anywhere between the as-left state and each as-found recorded up to the first one taken at or after that reading.",
+    "bounded: between adjacent observations the error lies in their envelope. At a check it is anchored to the observed value with its own U, never reset to zero. After the latest observation the observed state is assumed to persist.",
     "Relative (span) errors scale with the full reading.",
-    "Items calibrated against a suspect item inherit its error at their calibration time and keep it until their next passing calibration or calibration against a standard.",
-    "Each model's interval is v − b ± U with U = sqrt(u² + U_b²), k = 2, where U_b is the carried as-found uncertainty (scaled by the link and, for linear, by the onset fraction; zero at the as-left end).",
-    "Decision rule: ILAC G8:09/2019 non-binary; 'indeterminate' merges its conditional pass and conditional fail.",
-    "Release decision taken as simple acceptance (value within limits), since no release record is kept.",
-    `Overall: 'out of tolerance at release' if the value was outside the limits; 'still conforms' if bounded conforms; 'not made worse' if the bounded interval reaches no further past the limits than the original one; 'now fails' if the ${policy} model fails; otherwise 'indeterminate'.`,
+    "Only adjusted links inherit the parent's signed reporting error. A verify-only link retains the child's measured error and adds the parent's uncertainty; a parent U alone is not evidence of an unknown child's error. Legacy adjusted defaults to true. Calibration windows remain open through interim checks.",
+    "Standard uncertainty u = U/k. Independent standard components combine as u_c = sqrt((U_m/k_m)² + u_b²); U′ = k_m·u_c. Coverage intervals are v − b ± U′. Correlation is not estimated; independence of observation components is an assumption. Coverage intervals are not guaranteed bounds.",
+    "Decision rule per result: reuse the agreed rule at release and look-back. Simple acceptance has zero guard band; guarded uses a fixed absolute band w. Pass inside [lower+w, upper−w], fail beyond [lower−w, upper+w], otherwise indeterminate (ILAC G8:09/2019 conditional outcomes merged). Onset-model ambiguity can also produce indeterminate. Coverage U′ does not change the stored band.",
+    "Legacy SQLite records without a decision-rule field are imported with M1's simple-acceptance assumption; historical agreement is unverified and must be checked against the release record.",
+    `Overall: 'not accepted at release' if the recorded rule did not pass; 'still conforms' if bounded conforms; 'not made worse' if the bounded corrected range reaches no further past the decision limits than the original value; 'now fails' if the ${policy} model fails; otherwise 'indeterminate'.`,
+    ...lab.calibrations
+      .filter(isReset)
+      .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id))
+      .map(
+        (c) =>
+          `${c.id}: as-found ${c.asFound} ± ${c.asFoundU} ${instrumentFor(lab, c.instrumentId).unit}, k=${c.k ?? 2}; adjusted: ${c.adjusted ?? true}${c.adjusted === undefined ? " (legacy default)" : ""}; ${c.adjusted === false ? "verify only" : c.asLeft !== undefined ? `as-left ${c.asLeft} ± ${c.asLeftU}` : "no recorded as-left, observed as-found assumed"}; ${c.link} link.`,
+      ),
   ];
 }
 
@@ -644,6 +729,56 @@ export function validateCalibrations(lab: Lab): void {
           `calibration ${calibration.id}: unknown standard ${calibration.standardId}`,
         );
     }
+    if (
+      !Number.isFinite(calibration.asFound) ||
+      !Number.isFinite(calibration.asFoundU) ||
+      calibration.asFoundU < 0 ||
+      !Number.isFinite(calibration.k ?? 2) ||
+      (calibration.k ?? 2) <= 0 ||
+      (calibration.adjusted !== undefined &&
+        typeof calibration.adjusted !== "boolean") ||
+      (calibration.point !== undefined &&
+        (!Number.isFinite(calibration.point) || calibration.point <= 0)) ||
+      (calibration.asLeft === undefined) !==
+        (calibration.asLeftU === undefined) ||
+      (calibration.asLeft !== undefined &&
+        (!Number.isFinite(calibration.asLeft) ||
+          !Number.isFinite(calibration.asLeftU) ||
+          (calibration.asLeftU as number) < 0))
+    )
+      throw new CalibrationError(
+        `calibration ${calibration.id}: invalid error, uncertainty, coverage factor or adjustment record`,
+      );
+  }
+  for (const m of lab.measurements) {
+    if (
+      !lab.instruments.some((i) => i.id === m.instrumentId) ||
+      ![m.value, m.lower, m.upper, m.U, m.k ?? 2].every(Number.isFinite) ||
+      m.U < 0 ||
+      (m.k ?? 2) <= 0 ||
+      m.lower > m.upper ||
+      !m.decisionRule ||
+      (m.decisionRule.kind !== "simple" && m.decisionRule.kind !== "guarded") ||
+      (m.decisionRule.kind === "guarded" &&
+        (!Number.isFinite(m.decisionRule.guardBand) ||
+          m.decisionRule.guardBand < 0 ||
+          m.decisionRule.guardBand * 2 > m.upper - m.lower))
+    )
+      throw new CalibrationError(
+        `measurement ${m.id}: invalid measurement or agreed decision rule`,
+      );
+  }
+  for (const c of lab.checks ?? []) {
+    if (
+      !lab.instruments.some((i) => i.id === c.instrumentId) ||
+      !Number.isFinite(ms(c.at)) ||
+      ![c.value, c.U, c.k ?? 2, c.lower, c.upper].every(Number.isFinite) ||
+      c.U < 0 ||
+      (c.k ?? 2) <= 0 ||
+      c.lower > c.upper ||
+      (c.point !== undefined && (!Number.isFinite(c.point) || c.point <= 0))
+    )
+      throw new CalibrationError(`check ${c.id}: invalid interim check`);
   }
   const visiting = new Set<Calibration>();
   const done = new Set<Calibration>();
@@ -682,6 +817,19 @@ export function lookBack(
   policy: Model = "step",
 ): LookBackReport {
   validateCalibrations(lab);
+  if (
+    !Number.isFinite(ms(failure.at)) ||
+    !Number.isFinite(failure.asFound) ||
+    !Number.isFinite(failure.asFoundU) ||
+    failure.asFoundU < 0 ||
+    !Number.isFinite(failure.k ?? 2) ||
+    (failure.k ?? 2) <= 0 ||
+    (failure.point !== undefined &&
+      (!Number.isFinite(failure.point) || failure.point <= 0))
+  )
+    throw new CalibrationError(
+      "failure: invalid as-found, uncertainty, coverage factor or time",
+    );
   const item = instrumentFor(lab, failure.instrumentId);
   const withFailure: Lab = {
     ...lab,
@@ -696,6 +844,8 @@ export function lookBack(
         result: "fail",
         asFound: failure.asFound,
         asFoundU: failure.asFoundU,
+        k: failure.k,
+        adjusted: false,
       },
     ],
   };
@@ -761,6 +911,16 @@ export function lookBack(
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([customer, set]) => ({ customer, lots: [...set].sort() })),
     held: [...held].sort(),
+    controlCharts: lab.instruments
+      .filter((i) => (lab.checks ?? []).some((c) => c.instrumentId === i.id))
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((i) => ({
+        instrumentId: i.id,
+        unit: i.unit,
+        points: (lab.checks ?? [])
+          .filter((c) => c.instrumentId === i.id)
+          .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id)),
+      })),
   };
   const hash = createHash("sha256")
     .update(canonical({ lab, input: body }))

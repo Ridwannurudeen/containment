@@ -8,7 +8,7 @@ import {
   type MeasurementResult,
   NO_CUSTOMER,
 } from "../src/engine.js";
-import { sampleLab } from "../src/sample-lab.js";
+import { sampleLab, SAMPLE_FAILURE } from "../src/sample-lab.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const T_MID = "2026-01-11T00:00:00.000Z";
@@ -32,7 +32,8 @@ function measurement(
     value,
     lower: 99_999,
     upper: 100_001,
-    u: 0.2,
+    U: 0.2,
+    decisionRule: { kind: "guarded", guardBand: 0.2 },
     lot: "2291",
     ...extra,
   };
@@ -70,7 +71,7 @@ function workedLab(): Lab {
       measurement("m-pip", "PIP-01", day(15), 1_000, {
         lower: 990,
         upper: 1_010,
-        u: 2,
+        U: 2,
         lot: "2290",
       }),
     ],
@@ -93,6 +94,8 @@ function cal(
     result: "pass",
     asFound: 0,
     asFoundU: 0,
+    asLeft: standardId ? 0 : undefined,
+    asLeftU: standardId ? 0 : undefined,
     ...extra,
   };
 }
@@ -111,81 +114,98 @@ function byId(results: MeasurementResult[], id: string): MeasurementResult {
   return found;
 }
 
-describe("look-back: the three worked rows", () => {
-  const report = lookBack(workedLab(), REF_FAILURE);
+describe("look-back: the new sample lab worked rows", () => {
+  const report = lookBack(sampleLab(), SAMPLE_FAILURE);
 
-  test("a heavy standard makes the balance read low (bias is negative)", () => {
-    const row = byId(report.results, "m-fail");
-    assert.ok(row.models.step.bias[0] < 0);
-    assert.ok(Math.abs(row.models.step.bias[0] - -0.8) < 1e-4);
+  test("a heavy reference transfers -80/100000 of each reading through adjusted span links", () => {
+    const row = byId(report.results, "BAL01-B-02");
+    // b=-80/100000*100060=-80.048 mg; v-b=100140.048 mg.
+    near(row.models.step.bias[0], -80.048);
+    near(row.models.step.corrected[0], 100140.048);
     assert.deepEqual(row.paths, [["REF-100G", "BAL-01"]]);
   });
 
-  test("U combines the measurement and as-found uncertainty in quadrature", () => {
-    const [low, high] = byId(report.results, "m-ok").models.step.interval;
-    assert.ok(Math.abs((high - low) / 2 - Math.sqrt(0.05)) < 1e-5);
+  test("standard uncertainties combine, then expand with the measurement k", () => {
+    const row = byId(report.results, "BAL01-B-02");
+    // u_m=.2/2; reference u=.1/2 scaled by v/100000; as-left u=.05/2 scaled likewise.
+    const expected =
+      2 *
+      Math.hypot(0.2 / 2, (Math.hypot(0.1 / 2, 0.05 / 2) * row.value) / 100000);
+    near(row.models.step.U[0], expected);
   });
 
-  test("v = -0.50 mg still conforms", () => {
-    const row = byId(report.results, "m-ok");
+  test("BAL01-B-01 stays inside the agreed guarded limits under every onset", () => {
+    // 99950 + 79.96 = 100029.96 mg, inside [99900.2,100099.8].
+    const row = byId(report.results, "BAL01-B-01");
     assert.equal(row.models.step.verdict, "conforms");
     assert.equal(row.models.bounded.verdict, "conforms");
     assert.equal(row.overall, "still conforms");
   });
 
-  test("v = +0.60 mg now fails under step, linear is indeterminate", () => {
-    const row = byId(report.results, "m-fail");
+  test("BAL01-B-02 now fails under step, while linear passes its recorded rule", () => {
+    // 100140.048 > outer guarded limit100100.2; linear's earlier calibration bias is much smaller.
+    const row = byId(report.results, "BAL01-B-02");
     assert.equal(row.models.step.verdict, "fails");
-    assert.ok(Math.abs(row.models.linear.bias[0] - -0.4) < 1e-4);
-    assert.equal(row.models.linear.verdict, "indeterminate");
+    assert.equal(row.models.linear.verdict, "conforms");
     assert.equal(row.overall, "now fails");
     assert.equal(row.originallyConforming, true);
   });
 
-  test("v = +0.10 mg is indeterminate", () => {
-    const row = byId(report.results, "m-ind");
+  test("BAL01-B-03 lies in the fixed conditional zone under step", () => {
+    // 100020 + 80.016 = 100100.016, between inner100099.8 and outer100100.2.
+    const row = byId(report.results, "BAL01-B-03");
     assert.equal(row.models.step.verdict, "indeterminate");
     assert.equal(row.overall, "indeterminate");
   });
 
-  test("measurements before the suspect calibration or after a good recalibration are excluded", () => {
-    const ids = report.results.map((r) => r.measurementId);
-    assert.ok(!ids.includes("m-before"));
-    assert.ok(!ids.includes("m-after-recal"));
+  test("measurements before the suspect calibration are excluded", () => {
+    assert.ok(
+      !report.results.some((r) => r.measurementId.startsWith("BAL01-PRE")),
+    );
+    assert.equal(report.results.length, 57);
   });
 
-  test("depth 2: the pipette inherits 8 ppm, about -0.008 mg at 1 g, and still conforms", () => {
-    const row = byId(report.results, "m-pip");
-    assert.deepEqual(row.paths, [["REF-100G", "BAL-01", "PIP-01"]]);
-    assert.ok(Math.abs(row.models.step.bias[0] - -0.008) < 1e-6);
-    assert.equal(row.overall, "still conforms");
+  test("depth changes the 50g dose verdict at a low accuracy ratio", () => {
+    const row = byId(report.results, "DOSE01-03");
+    // b=-.0008*50030=-40.024; corrected50070.024 exceeds outer50065.
+    // Recorded50030 was within inner[49965,50035], with fixed w=15mg and process U=15mg.
+    assert.deepEqual(row.paths, [["REF-100G", "BAL-01", "DOSE-01"]]);
+    near(row.models.step.bias[0], -40.024);
+    assert.equal(row.overall, "now fails");
+    const noAdjustment = sampleLab();
+    const link = noAdjustment.calibrations.find(
+      (c) => c.instrumentId === "DOSE-01",
+    );
+    assert.ok(link);
+    link.adjusted = false;
+    assert.equal(
+      byId(lookBack(noAdjustment, SAMPLE_FAILURE).results, "DOSE01-03").overall,
+      "still conforms",
+    );
   });
 
   test("counts, lots and customers roll up worst-first", () => {
     assert.deepEqual(report.counts, {
-      "still conforms": 2,
+      "still conforms": 42,
       "not made worse": 0,
-      "out of tolerance at release": 0,
-      indeterminate: 1,
-      "now fails": 1,
+      "not accepted at release": 0,
+      indeterminate: 11,
+      "now fails": 4,
     });
-    const lot2291 = report.lots.find((l) => l.lot === "2291");
-    assert.equal(lot2291?.verdict, "now fails");
-    const lot2290 = report.lots.find((l) => l.lot === "2290");
-    assert.equal(lot2290?.verdict, "still conforms");
-    assert.deepEqual(
-      report.customers.map((c) => [c.customer, c.lots]),
-      [
-        ["Acme", ["2291"]],
-        ["Borealis", ["2292"]],
-      ],
+    assert.equal(
+      report.lots.find((l) => l.lot === "2291")?.verdict,
+      "now fails",
     );
+    assert.ok(
+      report.customers.some((c) => c.customer === "Fictional Customer A"),
+    );
+    assert.ok(report.held.includes("2292"));
   });
 
   test("lists every affected instrument with its window", () => {
     assert.deepEqual(
       report.exposures.map((e) => e.instrumentId),
-      ["REF-100G", "BAL-01", "PIP-01"],
+      ["REF-100G", "BAL-01", "BAL-02", "DOSE-01"],
     );
   });
 });
@@ -196,7 +216,7 @@ describe("look-back: signs, links and timing", () => {
       instruments: [{ id: "G-1", kind: "instrument", unit: "mm" }],
       calibrations: [cal("g", "G-1", day(1), undefined, { link: "offset" })],
       measurements: [
-        measurement("x", "G-1", day(5), 0.2, { lower: -1, upper: 1, u: 0 }),
+        measurement("x", "G-1", day(5), 0.2, { lower: -1, upper: 1, U: 0 }),
       ],
     };
     const report = lookBack(lab, {
@@ -224,7 +244,7 @@ describe("look-back: signs, links and timing", () => {
         cal("b", "B", day(3), "W", { link: "offset" }),
       ],
       measurements: [
-        measurement("y", "B", day(4), 0.5, { lower: -1, upper: 1, u: 0 }),
+        measurement("y", "B", day(4), 0.5, { lower: -1, upper: 1, U: 0 }),
       ],
     };
     const report = lookBack(lab, {
@@ -243,6 +263,7 @@ describe("look-back: signs, links and timing", () => {
 
   test("a negative as-found deviation flips the correction", () => {
     const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
     const report = lookBack(lab, { ...REF_FAILURE, asFound: -0.8 });
     const row = byId(report.results, "m-ok");
     assert.ok(row.models.step.bias[0] > 0);
@@ -251,9 +272,9 @@ describe("look-back: signs, links and timing", () => {
 
   test("inherited linear bias is the standard's error at the instrument's calibration time", () => {
     const lab = workedLab();
-    lab.calibrations = lab.calibrations.map((c) =>
-      c.id === "c3" ? { ...c, at: day(16) } : c,
-    );
+    lab.calibrations = lab.calibrations
+      .filter((c) => c.id !== "c5")
+      .map((c) => (c.id === "c3" ? { ...c, at: day(16) } : c));
     lab.measurements = [measurement("late", "BAL-01", day(17), 100_000)];
     const report = lookBack(lab, REF_FAILURE);
     const row = byId(report.results, "late");
@@ -296,7 +317,8 @@ describe("look-back: ILAC G8 boundaries (U' = 0.5 exactly, limits ±1, E = +0.5)
         measurement("x", "G-1", day(5), value, {
           lower: -1,
           upper: 1,
-          u: 0,
+          U: 0,
+          decisionRule: { kind: "guarded", guardBand: 0.5 },
         }),
       ],
     };
@@ -400,7 +422,7 @@ describe("look-back: link scaling and units", () => {
         measurement("x", "B", day(4), 50_000, {
           lower: 49_990,
           upper: 50_010,
-          u: 0,
+          U: 0,
         }),
       ],
     };
@@ -442,8 +464,8 @@ describe("look-back: link scaling and units", () => {
         cal("p", "P", day(4), "B", { point: 1_000 }),
       ],
       measurements: [
-        measurement("xb", "B", day(5), 50_000, { lower: 0, upper: 1e6, u: 0 }),
-        measurement("xp", "P", day(5), 1_000, { lower: 0, upper: 1e6, u: 0 }),
+        measurement("xb", "B", day(5), 50_000, { lower: 0, upper: 1e6, U: 0 }),
+        measurement("xp", "P", day(5), 1_000, { lower: 0, upper: 1e6, U: 0 }),
       ],
     };
     const report = lookBack(lab, failR);
@@ -498,7 +520,7 @@ describe("look-back: link scaling and units", () => {
     near(byId(report.results, "x").models.step.bias[0], -0.4);
   });
 
-  test("a failed balance and its failed reference give the pipette the same span error", () => {
+  test("a failed balance and its failed reference give the dosing controller the same span error", () => {
     const at = "2026-11-18T00:00:00.000Z";
     const pip = (instrumentId: string, asFound: number) =>
       lookBack(sampleLab(), {
@@ -507,10 +529,10 @@ describe("look-back: link scaling and units", () => {
         asFound,
         asFoundU: 0.1,
         dateSource: "test",
-      }).results.find((r) => r.instrumentId === "PIP-01")?.models.step
+      }).results.find((r) => r.instrumentId === "DOSE-01")?.models.step
         .bias[0] as number;
-    near(pip("REF-100G", 0.8), -0.007976);
-    near(pip("BAL-01", -0.8), -0.007976);
+    near(pip("REF-100G", 80), -39.992);
+    near(pip("BAL-01", -80), -39.992);
   });
 });
 
@@ -538,25 +560,28 @@ describe("look-back: release decision, roll-ups and the bounded envelope", () =>
     ]);
   });
 
-  test("a value out of tolerance at release is labelled so, and listed only when the failure made it worse", () => {
+  test("a value not accepted at release is labelled so, and listed only when the failure made it worse", () => {
     const worse = rowFor(100_001.3);
-    assert.equal(worse.results[0].overall, "out of tolerance at release");
+    assert.equal(worse.results[0].overall, "not accepted at release");
     assert.equal(worse.results[0].madeWorse, true);
     assert.equal(worse.customers.length, 1);
     const better = rowFor(100_001.3, -0.8);
-    assert.equal(better.results[0].overall, "out of tolerance at release");
+    assert.equal(better.results[0].overall, "not accepted at release");
     assert.equal(better.results[0].madeWorse, false);
     assert.equal(better.customers.length, 0);
   });
 
-  test("a conditional pass that the failure moves toward the centre is not made worse", () => {
+  test("a guarded conditional release is recorded as not accepted even if correction moves inward", () => {
     const report = rowFor(99_999.1);
-    assert.equal(report.results[0].overall, "not made worse");
+    assert.equal(report.results[0].overall, "not accepted at release");
     assert.equal(report.customers.length, 0);
   });
 
-  test("a conditional pass pushed toward the limit now fails", () => {
-    assert.equal(rowFor(100_000.9).results[0].overall, "now fails");
+  test("a guarded conditional release is not relabelled as a new failure", () => {
+    assert.equal(
+      rowFor(100_000.9).results[0].overall,
+      "not accepted at release",
+    );
   });
 
   test("the as-left end carries only the measurement uncertainty (v = -0.78 still conforms)", () => {
@@ -565,7 +590,7 @@ describe("look-back: release decision, roll-ups and the bounded envelope", () =>
     near(report.results[0].models.bounded.interval[0], 99_999.22 - 0.2);
   });
 
-  test("an as-found of zero is not read as the as-left end", () => {
+  test("a zero as-found retains its uncertainty without silently changing the fixed decision rule", () => {
     const lab: Lab = {
       instruments: [{ id: "G-1", kind: "instrument", unit: "mm" }],
       calibrations: [cal("g", "G-1", day(1), undefined, { link: "offset" })],
@@ -580,7 +605,8 @@ describe("look-back: release decision, roll-ups and the bounded envelope", () =>
       asFoundU: 0.1,
       dateSource: "test",
     });
-    assert.notEqual(report.results[0].overall, "still conforms");
+    assert.equal(report.results[0].overall, "still conforms");
+    near(report.results[0].models.step.U[0], Math.hypot(0.2, 0.1));
   });
 
   test("bounded conforming implies step and linear conform at every onset fraction", () => {
@@ -649,12 +675,16 @@ describe("look-back: windows, merging and recorded failures", () => {
       ],
       measurements: [measurement("late", "B", day(8), 100_000.6)],
     };
-    const report = lookBack(lab, { ...REF_FAILURE, instrumentId: "R" });
-    near(byId(report.results, "late").models.step.bias[0], -0.8 * 1.000006);
+    // The later pass as-found is now evidence too, exposing a recursive reference chain.
+    assert.throws(
+      () => lookBack(lab, { ...REF_FAILURE, instrumentId: "R" }),
+      /circular traceability/,
+    );
   });
 
   test("an earlier recorded failure of the same item widens bounded and sets step before it", () => {
     const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
     lab.calibrations.push(
       cal("FAIL-1", "REF-100G", day(13, 12), undefined, {
         result: "fail",
@@ -724,7 +754,7 @@ describe("look-back: windows, merging and recorded failures", () => {
           }),
         ],
         measurements: [
-          measurement("m", "G", day(10), 0, { lower: -10, upper: 10, u: 0 }),
+          measurement("m", "G", day(10), 0, { lower: -10, upper: 10, U: 0 }),
         ],
       };
       const row = lookBack(lab, {
@@ -754,7 +784,7 @@ describe("look-back: windows, merging and recorded failures", () => {
         }),
       ],
       measurements: [
-        measurement("m", "G", day(10), 0, { lower: -10, upper: 10, u: 0 }),
+        measurement("m", "G", day(10), 0, { lower: -10, upper: 10, U: 0 }),
       ],
     };
     const row = byId(
@@ -767,7 +797,11 @@ describe("look-back: windows, merging and recorded failures", () => {
       }).results,
       "m",
     );
-    near(row.models.step.bias[0], -0.3, "step: +0.5 against R, which read low by 0.8");
+    near(
+      row.models.step.bias[0],
+      -0.3,
+      "step: +0.5 against R, which read low by 0.8",
+    );
     near(row.models.bounded.bias[0], -0.8, "bounded low");
     near(row.models.bounded.bias[1], 0.5, "bounded high");
   });
@@ -782,6 +816,294 @@ describe("look-back: windows, merging and recorded failures", () => {
     assert.equal(report.exposures[0].to, T_FAIL);
     assert.ok(
       !report.results.some((r) => r.measurementId === "m-after-ref-recal"),
+    );
+  });
+});
+
+describe("checkpoint 2 metrology regressions", () => {
+  test("a non-finite or non-positive comparison load cannot erase an error or its uncertainty", () => {
+    for (const point of [0, -1, Infinity, NaN]) {
+      assert.throws(
+        () =>
+          lookBack(sampleLab(), {
+            ...SAMPLE_FAILURE,
+            instrumentId: "BAL-01",
+            point,
+          }),
+        /invalid/,
+      );
+      const lab = sampleLab();
+      lab.calibrations[2].point = point;
+      assert.throws(
+        () => lookBack(lab, SAMPLE_FAILURE),
+        /CAL-BAL01-MAR.*invalid/,
+      );
+    }
+  });
+  test("a pass as-found at a new offset comparison point still constrains the earlier span state at that load", () => {
+    const lab: Lab = {
+      instruments: [
+        mgStandard("R"),
+        { id: "B", kind: "instrument", unit: "mg" },
+      ],
+      calibrations: [
+        cal("r", "R", day(1), undefined),
+        cal("span", "B", day(2), "R", { point: 100000 }),
+        cal("offset", "B", day(10), "R", {
+          link: "offset",
+          point: 50000,
+          asFound: 0.5,
+          asFoundU: 0.1,
+        }),
+      ],
+      measurements: [measurement("point", "B", day(5), 100000)],
+    };
+    const row = lookBack(lab, {
+      instrumentId: "R",
+      at: day(20),
+      asFound: 0,
+      asFoundU: 0,
+      dateSource: "test",
+    }).results[0];
+    // The pre-adjustment span error was .5mg at50g, thus1mg at100g.
+    near(row.models.step.bias[0], 1);
+  });
+  test("a later passing calibration's as-found constrains earlier readings before its adjustment", () => {
+    const lab = workedLab();
+    const pass = lab.calibrations.find((c) => c.id === "c5");
+    assert.ok(pass);
+    pass.asFound = 0.3;
+    pass.asFoundU = 0.1;
+    const row = byId(lookBack(lab, REF_FAILURE).results, "m-fail");
+    // The later comparison at 100g found +.3mg before adjustment against REF-B.
+    near(row.models.step.bias[0], (0.3 * row.value) / 100000);
+    near(row.models.step.U[0], Math.hypot(0.2, (0.1 * row.value) / 100000));
+    assert.ok(row.models.bounded.bias[0] < -0.79);
+  });
+
+  test("recorded as-left values apply after adjustment while the pre-adjustment knot stays before it", () => {
+    const lab: Lab = {
+      instruments: [{ id: "G", kind: "instrument", unit: "mm" }],
+      calibrations: [
+        cal("start", "G", day(1), undefined, {
+          link: "offset",
+          asFound: 0.7,
+          asFoundU: 0.1,
+          adjusted: true,
+          asLeft: 0.2,
+          asLeftU: 0.05,
+        }),
+      ],
+      measurements: [
+        measurement("after", "G", day(6), 0, { lower: -2, upper: 2 }),
+      ],
+    };
+    const row = lookBack(lab, {
+      instrumentId: "G",
+      at: day(11),
+      asFound: 0.4,
+      asFoundU: 0.1,
+      dateSource: "test",
+    }).results[0];
+    // Halfway from recorded as-left .2 to as-found .4, rather than from .7 or zero.
+    near(row.models.linear.bias[0], 0.3);
+    assert.deepEqual(row.models.bounded.bias, [0.2, 0.4]);
+  });
+
+  test("legacy adjusted defaults to true and is named in the evidence", () => {
+    const legacy = sampleLab();
+    const link = legacy.calibrations.find((c) => c.id === "CAL-BAL01-JUN");
+    assert.ok(link);
+    delete link.adjusted;
+    const report = lookBack(legacy, SAMPLE_FAILURE);
+    near(byId(report.results, "BAL01-B-02").models.step.bias[0], -80.048);
+    assert.ok(
+      report.assumptions.some(
+        (a) =>
+          a.includes("CAL-BAL01-JUN") && a.includes("true (legacy default)"),
+      ),
+    );
+  });
+
+  test("the contracted guard band stays fixed even when U changes", () => {
+    const lab: Lab = {
+      instruments: [{ id: "G", kind: "instrument", unit: "mm" }],
+      calibrations: [cal("g", "G", day(1), undefined, { link: "offset" })],
+      measurements: [
+        measurement("fixed", "G", day(5), 0.7, {
+          lower: -1,
+          upper: 1,
+          U: 2,
+          decisionRule: { kind: "guarded", guardBand: 0.1 },
+        }),
+        measurement("simple", "G", day(5), 0.95, {
+          lower: -1,
+          upper: 1,
+          U: 2,
+          decisionRule: { kind: "simple" },
+        }),
+      ],
+    };
+    const report = lookBack(lab, {
+      instrumentId: "G",
+      at: day(11),
+      asFound: 0,
+      asFoundU: 3,
+      dateSource: "test",
+    });
+    for (const row of report.results) {
+      assert.equal(row.originallyConforming, true);
+      assert.equal(row.models.step.verdict, "conforms");
+      assert.ok(row.models.step.interval[1] > 1);
+    }
+  });
+
+  test("a check narrows all models at its time and afterwards, and returns a dated control series", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    lab.checks = [
+      {
+        id: "check",
+        instrumentId: "BAL-01",
+        at: day(13),
+        value: 0.35,
+        U: 0.05,
+        k: 2,
+        lower: -0.5,
+        upper: 0.5,
+        point: 100000,
+      },
+    ];
+    const report = lookBack(lab, REF_FAILURE);
+    for (const id of ["m-fail", "m-ind"]) {
+      const row = byId(report.results, id);
+      for (const model of ["step", "linear", "bounded"] as const) {
+        near(row.models[model].bias[0], (0.35 * row.value) / 100000);
+        near(row.models[model].bias[1], (0.35 * row.value) / 100000);
+        near(
+          row.models[model].U[0],
+          Math.hypot(0.2, (0.05 * row.value) / 100000),
+        );
+      }
+    }
+    assert.deepEqual(report.controlCharts, [
+      { instrumentId: "BAL-01", unit: "mg", points: lab.checks },
+    ]);
+    const firstHash = report.hash;
+    lab.checks[0].value = 0.36;
+    assert.notEqual(lookBack(lab, REF_FAILURE).hash, firstHash);
+  });
+
+  test("changing only the agreed rule changes the hash and original release decision", () => {
+    const lab = workedLab();
+    lab.measurements = [
+      measurement("rule", "BAL-01", day(13), 100000.9, {
+        decisionRule: { kind: "simple" },
+      }),
+    ];
+    const simple = lookBack(lab, REF_FAILURE);
+    lab.measurements[0].decisionRule = { kind: "guarded", guardBand: 0.2 };
+    const guarded = lookBack(lab, REF_FAILURE);
+    assert.notEqual(simple.hash, guarded.hash);
+    assert.equal(simple.results[0].originallyConforming, true);
+    assert.equal(guarded.results[0].originallyConforming, false);
+    assert.equal(guarded.results[0].overall, "not accepted at release");
+  });
+
+  test("invalid new metrology records fail with their record id", () => {
+    for (const kind of ["rule", "coverage", "check", "as-left"]) {
+      const lab = sampleLab();
+      if (kind === "rule")
+        lab.measurements[0].decisionRule = { kind: "guarded", guardBand: -1 };
+      if (kind === "coverage") lab.calibrations[0].k = 0;
+      if (kind === "check") {
+        assert.ok(lab.checks);
+        lab.checks[0].U = -1;
+      }
+      if (kind === "as-left") lab.calibrations[2].asLeftU = undefined;
+      assert.throws(
+        () => lookBack(lab, SAMPLE_FAILURE),
+        /measurement BAL01-PRE-01|calibration CAL-REFB-2026|check CHECK-REF-MAY|calibration CAL-BAL01-MAR/,
+      );
+    }
+  });
+
+  test("a passing reference retains its measured nonzero error and U in the bounded envelope", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    lab.calibrations[0] = {
+      ...lab.calibrations[0],
+      asFound: 0.25,
+      asFoundU: 0.1,
+    };
+    const row = byId(lookBack(lab, REF_FAILURE).results, "m-fail");
+    near(row.models.bounded.bias[1], (-0.25 * row.value) / 100_000);
+  });
+
+  test("a verify-only link keeps its own error and parent's U without inheriting signed parent bias", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    const verify = {
+      ...lab.calibrations[2],
+      adjusted: false,
+      asFound: 0.3,
+      asFoundU: 0.2,
+    };
+    lab.calibrations[2] = verify;
+    const row = byId(lookBack(lab, REF_FAILURE).results, "m-fail");
+    near(row.models.step.bias[0], (0.3 * row.value) / 100_000);
+  });
+
+  test("simple acceptance stays simple when the revised coverage interval crosses a limit", () => {
+    const lab = workedLab();
+    const simple = {
+      ...measurement("simple", "BAL-01", day(13), 100_000.1),
+      decisionRule: { kind: "simple" as const },
+    };
+    lab.measurements = [simple];
+    assert.equal(
+      lookBack(lab, REF_FAILURE).results[0].models.step.verdict,
+      "conforms",
+    );
+  });
+
+  test("an interim check anchors its observed error, never zero, without closing the suspect window", () => {
+    const lab = {
+      ...workedLab(),
+      checks: [
+        {
+          id: "CHECK-1",
+          instrumentId: "BAL-01",
+          at: day(13),
+          value: 0.35,
+          U: 0.05,
+          k: 2,
+          lower: -0.5,
+          upper: 0.5,
+          point: 100_000,
+        },
+      ],
+    };
+    const row = byId(lookBack(lab, REF_FAILURE).results, "m-fail");
+    near(row.models.step.bias[0], (0.35 * row.value) / 100_000);
+    assert.ok(
+      lookBack(lab, REF_FAILURE).results.some(
+        (r) => r.measurementId === "m-ind",
+      ),
+    );
+  });
+
+  test("certificate k is converted to standard uncertainty before combining", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    const failure = { ...REF_FAILURE, k: 1 };
+    const row = byId(lookBack(lab, failure).results, "m-fail");
+    const halfWidth =
+      (row.models.step.interval[1] - row.models.step.interval[0]) / 2;
+    near(
+      halfWidth,
+      2 * Math.hypot(0.2 / 2, (0.1 * row.value) / 100_000),
+      "expanded U at k=2",
     );
   });
 });
