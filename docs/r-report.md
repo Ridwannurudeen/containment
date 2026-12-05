@@ -118,7 +118,7 @@ is retained; changing the release default to Done belongs to R9.
   Hash-bound exports, chunk limits, partial setup/reset refusal and exact-text
   containment recovery remain intact.
 - A sample record save uses **chunks + 3 Jira PUTs**: invalidate, edited property,
-  ready index. `persistEdit` uses **3** full snapshot passes, plus the editor's
+  ready index. Before the review fixes below, `persistEdit` used **3** full snapshot passes, plus the editor's
   initial pass: compare before writing, reload/validate after writes before
   publication, compare after publication. All five external-edit race cases
   still reject and revoke the anchor.
@@ -180,8 +180,9 @@ untouched. Protected documents have no changes.
 **forge lint deferred**. No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred.
 
-Raw Jira property writers remain non-atomic: changes during chunk staging or
-registration are detected after the ready write and invalidate the anchor.
+Raw Jira property writers remain non-atomic. The review fixes below catch changes
+during chunk staging or registration before readiness; a change after that
+comparison, during the ready PUT, is detected afterward and invalidates the anchor.
 `agentSync` reports pending acknowledgement, not continuous remote health; a late
 remote side effect is repaired by the next reconciliation. Actual save latency,
 registration healing within five minutes and installation behavior require the
@@ -193,3 +194,112 @@ recovery. The existing remote authenticity tests pass; the new anchor reader is
 not implemented by lane A. No R9/R11 module probe or later step was built.
 Reviewer focus: timeout/late-side-effect repair, SQL generation and lease
 ordering, single-anchor readiness, authorization and exact marker matching.
+
+# R8-A: independent review fixes
+
+Both P2 findings in `../codex-runs/r/R8-A-review.md` are valid; none is rejected.
+Review-fix design committed before test/code edits as **7356b59** in `r8-a.md`.
+
+## Verified before the fixes
+
+- The complete baseline gates pass: remote **208 + 118 = 326**, Forge/UI
+  **199 + 140 = 339**, with no failed, cancelled, skipped or todo tests. Both
+  TypeScript compiles, local simulation, actual NodeBundler/Vite/admin build,
+  generated hashes, three-policy SQL-backed parity, offline manifest/schema
+  and client linters, NOTICE and diff/format checks pass. Manifest validation
+  checks **36** transport operations with **0** outbound requests.
+- Finding 1: the existing five-phase save-race tests asserted only rejection and
+  eventual invalidation. Recording ready-index writes makes the chunk-staging
+  and registration cases fail with **1 !== 0** before production changes.
+  Two new measurement-import cases inject an unrelated instrument edit while
+  registration refuses or times out; both fail with **1 !== 0** too.
+- Finding 2: moving registration after the ready PUT in ignored compiled output
+  still passes the original registration-order test (**1/1**). The corrected
+  test captures callback observations and asserts after `configure` returns.
+  The same mutation then fails on captured `ready:true`; moving registration
+  before chunk staging fails on missing staged keys. Restoring compiled output
+  gives **1/1**. Each mutation restores the original file byte-for-byte in
+  `finally`; no tracked production source has been mutated for these probes.
+
+## Snapshot-budget clarification
+
+The original three-pass design leaves out the required post-staging,
+prepublication barrier. Retaining the pre-write comparison, authoritative
+post-write export, pre-ready comparison and post-ready comparison requires
+four persistence snapshots (five with the editor load). The Jira adapter uses
+unconditional PUTs and exposes no verified atomic comparison primitive to
+combine these barriers. The orchestrator approved **four persistence snapshots**
+(**five with the initial save load**), prioritising correctness over the
+three-pass cap. The chunks-plus-three PUT limit and every original race test
+are retained. The existing cap assertions now allow four/five; the new timing
+test requires exactly four/five and all **80** sample issue GETs.
+
+## Production fix and budget evidence
+
+- `LabService.publishNotebook` awaits the existing bounded registration, then
+  compares a fresh authoritative revision with the staged snapshot. Jira's
+  existing callback already runs after every chunk and before the ready PUT,
+  so `jira.ts` needs no change. The comparison remains outside the best-effort
+  remote error handler, and rejection/timeout cannot suppress a local conflict.
+  The existing post-ready comparison and revocation/invalidation path remain.
+- The entire service suite reproduced **90 passed / 4 failed** before source
+  changes, with no skips. Adding the budget test produced five failures: the
+  four stale-ready assertions plus **4 !== 5** for snapshot count. After the
+  fix, **95/95** service tests pass with zero failures or skips.
+- The timing regression runs the **16-item sample**, with **25 ms per awaited
+  in-memory Notebook operation**, **200 ms per Jira request**, and both remote
+  registrations hanging for **30 seconds**, each bounded at **3 seconds**. It
+  completes in **9,175 ms** and requires completion after at least **6 seconds**
+  and before the agreed plan's **10-second** target, exactly four persistence snapshots, five total
+  save snapshots, **80 GETs**, and exactly **chunks + 3 PUTs**. It checks the
+  saved/exported value, desired pending revision/anchor, lease release, and that
+  late acknowledgements cannot clear the pending intent.
+- This is deterministic service-level latency evidence, not live G1 timing.
+  Resolver authorization requests, SQL internal query multiplicity/cold setup,
+  CPU time and variable network latency are outside this model. The owner must
+  still measure a real fresh-site save at G1.
+- Registration-order mutations were rerun this session in ignored emitted
+  JavaScript: moving registration after readiness or before chunk staging both
+  fail the captured-observation assertion. The original bytes were restored in
+  `finally`, and the restored ordering control passes.
+
+Files changed: `forge/src/service.ts`, `forge/test/service.test.ts`,
+`docs/r8-a.md` and this report. No dependency, scope, manifest, UI, engine or
+workflow changes. No existing test was skipped, deleted or weakened; only the
+approved snapshot cap changed, with exact-count coverage added.
+
+## Final checkpoint 7 local gates
+
+Node **24.22.3**, installed TypeScript **5.9.3**. Both projects compiled before
+four parallel Node test shards, using the unchanged complete test globs and
+`--test-shard=1/2` / `2/2`, including every Custom UI test and SQL-backed parity.
+Build, simulation and NOTICE ran concurrently with those shards.
+
+| Gate                                      | Result                                                               |
+| ----------------------------------------- | -------------------------------------------------------------------- |
+| Remote shards                             | **208 + 118 = 326 passed**, unchanged                                |
+| Forge/UI shards                           | **202 + 140 = 342 passed**, baseline 339                             |
+| Failed / cancelled / skipped / todo       | **0 / 0 / 0 / 0**                                                    |
+| Local simulation                          | **12 PASS checks**, then `all checks passed`                         |
+| Both TypeScript checks                    | Passed                                                               |
+| Actual Forge build                        | NodeBundler **7.3.0**, Vite **8.4.1** and admin builds passed        |
+| Shared/generated backend source hashes    | Passed                                                               |
+| SQL-backed Forge/remote parity            | Step, linear and bounded passed                                      |
+| Offline manifest/schema/client linters    | **16** linters, **36** transport operations, **0** outbound requests |
+| NOTICE                                    | **67 + 142 + 3** entries; **124** retained texts                     |
+| Prettier **3.8.3** and `git diff --check` | Passed                                                               |
+| Independent final review                  | Passed; **11/11** focused emitted tests independently rerun          |
+
+Three tests were added to the original 339: refused/timeout import conflicts and
+the four-snapshot budget regression. Existing registration-order and five-phase
+race tests were strengthened. Offline manifest validation followed the completed
+build, checking current generated hashes. Simulation used fictional local APIs
+with `SIM_TARGET` removed and an isolated ignored log. Verification logs are
+removed before commit; pre-existing untracked folders remain untouched. The
+final commit subject is **`R8-A: review fixes; forge lint deferred`**.
+
+Cloud **forge lint deferred**. No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Baseline simulation used
+fictional local APIs with `SIM_TARGET` removed and an isolated ignored log;
+the log was deleted. Protected documents and pre-existing untracked folders
+remain untouched.

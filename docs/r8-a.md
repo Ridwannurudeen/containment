@@ -31,12 +31,13 @@ shared-engine, Custom UI, dependency, scope or manifest changes are planned.
 - `forge/src/index.ts` sends the new contract and returns `agentSync: "pending"`
   when the remote has not acknowledged the desired state. Existing administrator,
   user/item permission and trusted-site checks remain in force.
-- `persistEdit` reuses loaded state and limits full snapshot passes to three,
+- `persistEdit` reuses loaded state and limits full snapshot passes to four,
   with a pre-write comparison, a fresh snapshot after writes and before
-  publication, and a final comparison after the ready index. A detected late
+  staging, a comparison after registration before readiness, and a final
+  comparison after the ready index. A detected late
   conflict invalidates the anchor. External raw property writes remain
-  non-atomic: changes during chunk staging/registration are caught after the
-  ready write. A sample save writes at most notebook chunks plus three
+  non-atomic: the final comparison-to-PUT race is detected after the ready
+  write. A sample save writes at most notebook chunks plus three
   sequential Jira PUTs: invalidation, edited record and ready index.
 - `Jira.findComment` retains exact-text matching for containment recovery. A
   separate app-authored `look-back <hash>` marker lookup lets Forge reuse a remote
@@ -74,9 +75,14 @@ changes supersede the publication ordering described above:
 - Those two checks plus the existing pre-write and post-write reads require four
   complete snapshot passes inside `persistEdit`, five including the editor load.
   The agreed three-pass cap cannot retain all four barriers with the adapter's
-  unconditional Jira PUTs. This budget amendment is awaiting the owner's answer;
-  publication code and the budget assertion remain unchanged until then. The
-  chunks-plus-three PUT limit remains in force.
+  unconditional Jira PUTs. The orchestrator approved four persistence snapshots:
+  correctness takes precedence over the three-pass cap. The chunks-plus-three
+  PUT limit remains in force. A deterministic save-budget regression uses the
+  16-item sample, 25 ms per awaited notebook operation, 200 ms per Jira request
+  and both 30-second remote hangs, bounded at 3 seconds each. It requires all
+  five save snapshots, four within persistence, and completion under the agreed
+  plan's 10-second G1 target. This models latency; actual G1 timing remains an
+  owner check.
 - The registration-order test captures callback arguments, a cloned anchor index,
   saved policy and staged chunk keys, then asserts them after `configure` returns.
   No assertion remains in the best-effort registration callback. A temporary

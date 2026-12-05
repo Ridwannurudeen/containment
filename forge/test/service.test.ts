@@ -743,7 +743,7 @@ test("R8 reconciliation repairs a late timed-out revocation after the latest rev
   assert.equal(await service.agentSync(SITE), "ready");
 });
 
-test("R8 a sample record save uses at most chunks plus three PUTs and four full snapshot passes", async () => {
+test("R8 a sample record save uses at most chunks plus three PUTs and five full snapshot passes", async () => {
   const { db, fake } = await fixture();
   const service = new LabService(db, new Jira(fake.transport), async () => {});
   const snapshot = await service.snapshot(SITE);
@@ -779,9 +779,9 @@ test("R8 a sample record save uses at most chunks plus three PUTs and four full 
     puts.length <= index.chunks.length + 3,
     `${puts.length} PUTs for ${index.chunks.length} chunks`,
   );
-  assert(passes <= 4, `${passes} full snapshots`);
+  assert(passes <= 5, `${passes} full snapshots`);
   assert(
-    persistPasses <= 3,
+    persistPasses <= 4,
     `${persistPasses} full snapshots inside persistEdit`,
   );
   assert.equal(
@@ -795,6 +795,127 @@ test("R8 a sample record save uses at most chunks plus three PUTs and four full 
       .length,
     1,
   );
+});
+
+test("R8 four persistence snapshots keep a sample save under ten seconds with both registrations timing out", async (context) => {
+  const { db, fake, service: initial } = await fixture();
+  const snapshot = await initial.snapshot(SITE);
+  assert.equal(snapshot.records.length, 16);
+  const record = structuredClone(
+    snapshot.records.find(
+      (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    )!.record,
+  );
+  if (record.kind !== "calibration")
+    throw new Error("fixture calibration missing");
+  record.data.asFound = 40;
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const delay = (milliseconds: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+  const delayed =
+    <Args extends unknown[], Result>(
+      operation: (...args: Args) => Promise<Result>,
+    ) =>
+    async (...args: Args): Promise<Result> => {
+      await delay(25);
+      return operation(...args);
+    };
+  let passes = 0;
+  let persistPasses = 0;
+  let persisting = false;
+  const listRecords = db.listRecords.bind(db);
+  const queueNotebookSync = db.queueNotebookSync.bind(db);
+  Object.assign(db, {
+    acquireLease: delayed(db.acquireLease.bind(db)),
+    releaseLease: delayed(db.releaseLease.bind(db)),
+    isResetting: delayed(db.isResetting.bind(db)),
+    getSettings: delayed(db.getSettings.bind(db)),
+    listRecords: delayed(async (site: string) => {
+      passes++;
+      if (persisting) persistPasses++;
+      return listRecords(site);
+    }),
+    listMeasurements: delayed(db.listMeasurements.bind(db)),
+    listChecks: delayed(db.listChecks.bind(db)),
+    putRecord: delayed(db.putRecord.bind(db)),
+    queueNotebookSync: delayed(
+      async (
+        site: string,
+        projectId: string,
+        revision: string | null,
+        anchorIssueId: string | null,
+      ) => {
+        persisting = true;
+        return queueNotebookSync(site, projectId, revision, anchorIssueId);
+      },
+    ),
+  });
+  const registrations: (string | null)[] = [];
+  const service = new LabService(
+    db,
+    new Jira(async (path, options) => {
+      await delay(200);
+      return fake.transport(path, options);
+    }),
+    async (_site, _project, revision) => {
+      registrations.push(revision);
+      await delay(30000);
+    },
+  );
+  const before = fake.requests.length;
+  const started = Date.now();
+  let settled = false;
+  const saving = service.saveRecord(SITE, snapshot.revision, record);
+  void saving.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  for (let i = 0; i < 400 && !settled; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!settled) context.mock.timers.tick(25);
+  }
+  assert.equal(settled, true, "save must finish within the ten-second budget");
+  const saved = await saving;
+  const elapsed = Date.now() - started;
+  assert(elapsed >= 6000 && elapsed < 10000, `${elapsed}ms save`);
+  context.diagnostic(
+    `Modeled save completed in ${elapsed}ms (budget <10000ms).`,
+  );
+  assert.equal(passes, 5);
+  assert.equal(persistPasses, 4);
+  const requests = fake.requests.slice(before);
+  assert.equal(
+    requests.filter((request) => request.method === "GET").length,
+    5 * 16,
+  );
+  const { index, payload } = exportedNotebook(fake);
+  assert.equal(
+    requests.filter((request) => request.method === "PUT").length,
+    index.chunks.length + 3,
+  );
+  assert.deepEqual(registrations, [null, index.revision]);
+  assert.deepEqual(
+    payload.records.find((entry) => entry.record.data.id === record.data.id)
+      ?.record,
+    record,
+  );
+  assert.equal(
+    saved.lab.calibrations.find((entry) => entry.id === SAMPLE_FAILURE_ID)
+      ?.asFound,
+    40,
+  );
+  const pending = await db.pendingNotebookSync(SITE);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].revision, index.revision);
+  assert.equal(pending[0].anchorIssueId, notebookIssueId(fake));
+  context.mock.timers.tick(30000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(await db.pendingNotebookSync(SITE), pending);
+  assert.equal(db.leases.has(`${SITE}:sample`), false);
 });
 
 for (const mode of ["jira", "forge-storage"] as const) {
@@ -1663,6 +1784,14 @@ test("reset recovers when a calibration delete succeeded but its acknowledgement
 test("trusted revision registration brackets SQL mutation and precedes every ready index", async () => {
   const { fake, db } = await fixture();
   const registrations: (string | null)[] = [];
+  const observations: {
+    site: string;
+    projectId: string;
+    revision: string | null;
+    index: unknown;
+    policy: Model | undefined;
+    chunkKeys: string[];
+  }[] = [];
   const save = db.saveSettings.bind(db);
   db.saveSettings = async (site, settings) => {
     assert.deepEqual(registrations, [null]);
@@ -1672,32 +1801,45 @@ test("trusted revision registration brackets SQL mutation and precedes every rea
     db,
     new Jira(fake.transport),
     async (site, projectId, revision) => {
-      assert.equal(site, SITE);
-      assert.equal(projectId, SETTINGS.projectId);
       registrations.push(revision);
-      if (revision !== null) {
-        assert.deepEqual(
-          fake.notebookProperties.get(
-            `${notebookIssueId(fake)}:asfound-notebook`,
-          ),
-          { version: 1, ready: false },
-        );
-        assert.equal((await db.getSettings(SITE))?.policy, "bounded");
-        const chunks = [...fake.notebookProperties.entries()].filter(
-          ([key, value]) =>
-            key.startsWith(
-              `${notebookIssueId(fake)}:asfound-notebook-${revision}-`,
-            ) && typeof value === "object",
-        );
-        assert(chunks.length > 0);
-      }
+      const anchor = notebookIssueId(fake);
+      const index = structuredClone(
+        fake.notebookProperties.get(`${anchor}:asfound-notebook`),
+      );
+      const chunkKeys = [...fake.notebookProperties.keys()].filter((key) =>
+        key.startsWith(`${anchor}:asfound-notebook-${revision}-`),
+      );
+      observations.push({
+        site,
+        projectId,
+        revision,
+        index,
+        policy: (await db.getSettings(SITE))?.policy,
+        chunkKeys,
+      });
     },
   );
   await service.configure(SITE, { ...SETTINGS, policy: "bounded" }, "jira");
-  assert.deepEqual(registrations, [
-    null,
-    exportedNotebook(fake).index.revision,
-  ]);
+  const { index } = exportedNotebook(fake);
+  assert.deepEqual(registrations, [null, index.revision]);
+  assert.deepEqual(
+    observations.map(({ site, projectId, revision }) => ({
+      site,
+      projectId,
+      revision,
+    })),
+    [null, index.revision].map((revision) => ({
+      site: SITE,
+      projectId: SETTINGS.projectId,
+      revision,
+    })),
+  );
+  assert.deepEqual(observations[1].index, { version: 1, ready: false });
+  assert.equal(observations[1].policy, "bounded");
+  assert.deepEqual(
+    observations[1].chunkKeys.sort(),
+    index.chunks.map((key) => `${notebookIssueId(fake)}:${key}`).sort(),
+  );
 });
 
 test("failed trust invalidation or revision registration saves Forge evidence and retains the desired registration", async () => {
@@ -2161,6 +2303,7 @@ for (const phase of [
   test(`an external authoritative edit during ${phase} stops a stale save and revokes publication`, async () => {
     const { db, fake, issueId } = await fixture();
     let injected = false;
+    let readyWrites = 0;
     const registrations: (string | null)[] = [];
     const external = () => {
       injected = true;
@@ -2185,6 +2328,13 @@ for (const phase of [
     const service = new LabService(
       db,
       new Jira(async (path, options) => {
+        if (
+          path.endsWith("/properties/asfound-notebook") &&
+          options.method === "PUT" &&
+          options.body &&
+          (JSON.parse(options.body) as { ready?: boolean }).ready === true
+        )
+          readyWrites++;
         if (
           !injected &&
           ((phase === "invalidate" &&
@@ -2222,6 +2372,7 @@ for (const phase of [
       /changed.*reload/i,
     );
     assert.equal(injected, true);
+    assert.equal(readyWrites, phase === "ready" ? 1 : 0);
     const current = await service.snapshot(SITE);
     if (phase !== "invalidate")
       assert.equal(
@@ -2252,6 +2403,69 @@ for (const phase of [
       )!.record,
     );
     exportedNotebook(fake);
+  });
+}
+
+for (const outcome of ["refused", "timeout"] as const) {
+  test(`a ${outcome} registration cannot publish a measurement import after an unrelated authoritative edit`, async (context) => {
+    const { db, fake } = await fixture();
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const instrument = [...fake.issues.values()].find(
+      (issue) => (issue.properties?.asfound as LabRecord).kind === "instrument",
+    )!;
+    const property = instrument.properties!.asfound as Extract<
+      LabRecord,
+      { kind: "instrument" }
+    >;
+    let injected = false;
+    let readyWrites = 0;
+    const service = new LabService(
+      db,
+      new Jira(async (path, options) => {
+        if (
+          path.endsWith("/properties/asfound-notebook") &&
+          options.method === "PUT" &&
+          options.body &&
+          (JSON.parse(options.body) as { ready?: boolean }).ready === true
+        )
+          readyWrites++;
+        return fake.transport(path, options);
+      }),
+      async (_site, _project, revision) => {
+        if (revision !== null) {
+          injected = true;
+          property.data.resolution = 0.6;
+          if (outcome === "refused")
+            throw new Error("Remote registration refused");
+          await new Promise<void>((resolve) => setTimeout(resolve, 30000));
+        }
+      },
+    );
+    const before = await service.snapshot(SITE);
+    const saving = assert.rejects(
+      service.saveMeasurements(SITE, before.revision, [
+        {
+          ...before.lab.measurements[0],
+          value: before.lab.measurements[0].value + 1,
+        },
+      ]),
+      /changed.*reload/i,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(3000);
+    await saving;
+    assert.equal(injected, true);
+    assert.equal(readyWrites, 0);
+    assert.deepEqual(
+      fake.notebookProperties.get(`${notebookIssueId(fake)}:asfound-notebook`),
+      { version: 1, ready: false },
+    );
+    const desired = await db.pendingNotebookSync(SITE, true);
+    assert.equal(desired[0].revision, null);
+    context.mock.timers.tick(30000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(await db.pendingNotebookSync(SITE, true), desired);
+    assert.equal(db.leases.has(`${SITE}:sample`), false);
   });
 }
 

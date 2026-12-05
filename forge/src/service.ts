@@ -539,8 +539,14 @@ export class LabService {
     await this.jira.publishNotebook(
       anchor,
       { settings, records, measurements, checks },
-      (revision) =>
-        this.registerNotebook(site, settings.projectId, revision, anchor),
+      async (revision) => {
+        await this.registerNotebook(site, settings.projectId, revision, anchor);
+        if (
+          snapshot &&
+          (await this.readSnapshot(site)).revision !== snapshot.revision
+        )
+          throw new Error("The lab changed. Reload before saving your edit.");
+      },
     );
   }
 
