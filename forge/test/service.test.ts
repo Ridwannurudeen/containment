@@ -24,6 +24,7 @@ import {
 import { notebookAnchor, notebookExport } from "../src/notebook.ts";
 import type {
   MappedRecord,
+  ReleaseGuard,
   EvidencePostClaim,
   EvidenceSource,
   EvidenceRendererInput,
@@ -279,6 +280,21 @@ class MemoryNotebook {
   }
   async putContainment(site: string, state: ContainmentRecord) {
     this.containment.set(`${site}:${state.lotIssueId}`, structuredClone(state));
+  }
+  releaseGuards = new Map<string, ReleaseGuard>();
+  async queueReleaseGuard(site: string, guard: ReleaseGuard) {
+    this.releaseGuards.set(
+      `${site}:${guard.issueId}:${guard.changeId}`,
+      structuredClone(guard),
+    );
+  }
+  async listReleaseGuards(site: string) {
+    return [...this.releaseGuards.entries()]
+      .filter(([key]) => key.startsWith(`${site}:`))
+      .map(([, guard]) => structuredClone(guard));
+  }
+  async completeReleaseGuard(site: string, issueId: string, changeId: string) {
+    this.releaseGuards.delete(`${site}:${issueId}:${changeId}`);
   }
   async saveSettings(site: string, value: SiteSettings) {
     this.settings.set(site, structuredClone(value));
@@ -676,7 +692,7 @@ async function assertOfflineContainment(
   assert.equal(held.held, true);
   assert.equal(held.approved, false);
   assert.equal(
-    await containment.validateRelease(SITE, lot.issueId!, "Done"),
+    await containment.validateRelease(SITE, lot.issueId!, "Released"),
     false,
   );
   await assert.rejects(
@@ -689,7 +705,7 @@ async function assertOfflineContainment(
     true,
   );
   assert.equal(
-    await containment.validateRelease(SITE, lot.issueId!, "Done"),
+    await containment.validateRelease(SITE, lot.issueId!, "Released"),
     true,
   );
   assert.deepEqual(await db.pendingNotebookSync(SITE), pending);

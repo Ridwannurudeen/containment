@@ -140,3 +140,37 @@ schema and the client-side linters.
 `check:manifest`, `node scripts/check-notice.mjs`, remote `npm run simulate`,
 Prettier, `git diff --check`. Live-only: the event payload shape, the move
 back as the app, the Lab page path and the lozenges.
+
+## Review fixes: fail-closed guard, legacy release status
+
+From `codex-runs/r/R9-A-opus-review.md`, with the orchestrator's decisions.
+These replace the "Errors" paragraph and the "Done" fallback above.
+
+- **Legacy release status (P2-1).** Saved settings with no `releaseStatus`
+  keep the old gate, "Released" (`LEGACY_RELEASE_STATUS`): the validator,
+  `installGate`, the guard and the admin page all read it that way. "Done" is
+  only the admin form's starting value, so new sites save it.
+- **Fail closed (P1-1).** Under the lease, the approval check runs up to three
+  times. Verified approval: idle. A definite "not approved": move back with
+  one comment; if no transition leads back, or reading or making the
+  transition fails, comment once and add `asfound-release-unapproved`. A check
+  that still throws (for example the calibration is no longer failed, the lot
+  left the report, or a record is unsaved): comment once and add the label,
+  leaving the item in place, so a transient error never reverses an approved
+  release yet nothing stays unflagged. An item deleted from Jira (404) is
+  settled as gone.
+- **Pending guard rows.** Before the first attempt, `issueUpdated` writes a
+  row to the new table `asfound_release_guards` (migration 017; key site,
+  work item, Jira change id or "" when absent; it also stores the previous
+  status id). Settling the item deletes the row. A busy lease or another
+  error leaves it, and the 5-minute `reconcile` re-runs every pending row
+  before its own work, until each settles. Settling is idempotent (one
+  comment per text, label added once), and the app's own move back and label
+  are idle, so it never loops.
+- **Cheap skip (P3-3).** Before any lease, an item is guarded only if it is a
+  mapped lot, has containment state, or in Jira carries a lot `asfound`
+  property, the held label or the containment property. Ordinary Done
+  transitions in the space cost two SQL reads and one Jira read, and take no
+  lock.
+- **Test (P3-5).** The admin restore test saves values that preselection
+  would not pick.

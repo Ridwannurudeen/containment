@@ -62,6 +62,13 @@ export interface EvidenceSource {
   receipt: string;
 }
 
+/** A revert guard still to settle: one per work item and Jira change ("" when the event has no change id). */
+export interface ReleaseGuard {
+  issueId: string;
+  changeId: string;
+  from: string;
+}
+
 export interface EvidenceConfirmer {
   hash: string;
   accountId: string;
@@ -213,6 +220,16 @@ const MIGRATIONS: readonly SqlMigration[] = [
       run_hash CHAR(64) NOT NULL,
       account_id VARCHAR(128) NOT NULL,
       PRIMARY KEY (site_id, issue_id, run_hash, account_id)
+    )`,
+  },
+  {
+    name: "asfound_017_release_guards",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_release_guards (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      change_id VARCHAR(128) NOT NULL,
+      from_status VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, change_id)
     )`,
   },
 ];
@@ -398,6 +415,43 @@ export class Database {
     await this.adapter.execute(
       "UPDATE asfound_notebook_sync SET pending = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
       [0, site, projectId, generation],
+    );
+  }
+
+  async queueReleaseGuard(site: string, guard: ReleaseGuard): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_release_guards (site_id, issue_id, change_id, from_status) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE from_status = VALUES(from_status)`,
+      [site, guard.issueId, guard.changeId, guard.from],
+    );
+  }
+
+  async listReleaseGuards(site: string): Promise<ReleaseGuard[]> {
+    const rows = await this.rows<{
+      issue_id: string;
+      change_id: string;
+      from_status: string;
+    }>(
+      "SELECT issue_id, change_id, from_status FROM asfound_release_guards WHERE site_id = ? ORDER BY issue_id, change_id",
+      [site],
+    );
+    return rows.map((row) => ({
+      issueId: row.issue_id,
+      changeId: row.change_id,
+      from: row.from_status,
+    }));
+  }
+
+  async completeReleaseGuard(
+    site: string,
+    issueId: string,
+    changeId: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_release_guards WHERE site_id = ? AND issue_id = ? AND change_id = ?",
+      [site, issueId, changeId],
     );
   }
 

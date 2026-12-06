@@ -13,7 +13,7 @@ import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
-  DEFAULT_RELEASE_STATUS,
+  LEGACY_RELEASE_STATUS,
   parseMeasurement,
   parseRecord,
   type SiteSettings,
@@ -683,7 +683,7 @@ export const handler = createAdminResolver({
       return await workflows.install({
         projectId: settings.projectId,
         issueTypeId: settings.issueTypeId,
-        releaseStatus: settings.releaseStatus ?? DEFAULT_RELEASE_STATUS,
+        releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
         appId: runtime.appAri.appId,
         environmentId: runtime.environmentAri.environmentId,
         moduleKey: "asfound-release-gate",
@@ -778,10 +778,17 @@ function statusChange(
   );
   const to =
     item && Object.hasOwn(item, "toString") ? item.toString : undefined;
-  if (!item || typeof item.from !== "string" || typeof to !== "string")
+  if (
+    !item ||
+    typeof item.from !== "string" ||
+    !item.from ||
+    item.from.length > 128 ||
+    typeof to !== "string"
+  )
     return undefined;
   return {
-    ...(typeof id === "string" || typeof id === "number"
+    ...((typeof id === "string" && id && id.length <= 128) ||
+    typeof id === "number"
       ? { id: String(id) }
       : {}),
     from: item.from,
@@ -801,7 +808,7 @@ export function createIssueUpdated(dependencies: {
   appContext(): InstallationContext;
   db: Pick<Database, "getSettings">;
   service: Pick<LabService, "run">;
-  containment: Pick<ContainmentService, "revertRelease">;
+  containment: Pick<ContainmentService, "queueReleaseGuard" | "revertRelease">;
   labPath(projectKey: string): string;
   pause(ms: number): Promise<void>;
 }) {
@@ -813,23 +820,26 @@ export function createIssueUpdated(dependencies: {
     if (change) {
       const settings = await dependencies.db.getSettings(site);
       const project = eventProjectId(event);
+      const guard = {
+        ...(change.id === undefined ? {} : { id: change.id }),
+        from: change.from,
+      };
+      // A failed attempt leaves the queued row for the 5-minute reconcile.
       if (
         settings &&
         (project === undefined || project === settings.projectId) &&
         change.to.trim().toLowerCase() ===
-          (settings.releaseStatus ?? DEFAULT_RELEASE_STATUS)
+          (settings.releaseStatus ?? LEGACY_RELEASE_STATUS)
             .trim()
-            .toLowerCase()
+            .toLowerCase() &&
+        (await dependencies.containment.queueReleaseGuard(site, issueId, guard))
       )
         for (let attempt = 1; ; attempt++) {
           try {
             await dependencies.containment.revertRelease(
               site,
               issueId,
-              {
-                ...(change.id === undefined ? {} : { id: change.id }),
-                from: change.from,
-              },
+              guard,
               dependencies.labPath,
             );
             break;
@@ -843,15 +853,17 @@ export function createIssueUpdated(dependencies: {
   };
 }
 
+function labPath(projectKey: string): string {
+  const runtime = getAppContext();
+  return `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${runtime.appAri.appId}/${runtime.environmentAri.environmentId}`;
+}
+
 export const issueUpdated = createIssueUpdated({
   appContext: getAppContext,
   db,
   service,
   containment,
-  labPath(projectKey) {
-    const runtime = getAppContext();
-    return `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${runtime.appAri.appId}/${runtime.environmentAri.environmentId}`;
-  },
+  labPath,
   pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 });
 
@@ -859,6 +871,11 @@ export async function reconcile(
   _event: unknown,
   context: unknown,
 ): Promise<{ statusCode: number }> {
-  await service.reconcile(trustedSite(context, getAppContext()));
+  const site = trustedSite(context, getAppContext());
+  try {
+    await containment.reconcileReleases(site, labPath);
+  } finally {
+    await service.reconcile(site);
+  }
   return { statusCode: 204 };
 }

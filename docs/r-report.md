@@ -1406,3 +1406,69 @@ reverting the lozenge commit stays clean.
   of `remote/`, which includes `remote/deploy` and `remote/logs`; only lines
   from `remote/dist` (build output) matched and were printed. No file under
   `remote/deploy` or `remote/logs` was opened or copied.
+
+### R9 lane A: review fixes (fail-closed guard, legacy release status)
+
+Commit subject: `R9 lane A: review fixes (fail-closed guard, legacy release status)`.
+Review: `codex-runs/r/R9-A-opus-review.md` (VERDICT FIX). Design: "Review
+fixes" in `docs/r9-a.md`. `manifest.yml` is untouched, so `c8e898b` stays the
+only commit that touches the lozenge modules.
+
+- **P2-1, legacy release status.** Settings saved without `releaseStatus`
+  mean "Released" again (`LEGACY_RELEASE_STATUS` replaces
+  `DEFAULT_RELEASE_STATUS`), in the validator, `installGate`, the guard
+  pre-filter and the admin page. "Done" is only the admin form's starting
+  value for new sites. This supersedes the "Done default" note above: a site
+  without a saved status no longer switches gates.
+- **P1-1, fail closed.** The guard never leaves an item in the release status
+  silently where the validator would block it:
+  - not approved: moved back with one comment;
+  - no transition back, or the transitions cannot be read, or the move back
+    is refused: one comment and `asfound-release-unapproved`;
+  - the approval check still throws after three tries (calibration no longer
+    failed, lot no longer in the report, unsaved record, Jira or SQL error):
+    one comment and the label, item left in place.
+  - A busy lease or any other error leaves a pending row in the new table
+    `asfound_release_guards` (migration `asfound_017_release_guards`), which
+    `reconcile` re-runs every 5 minutes until the item settles; settling
+    deletes the row. A deleted item (Jira 404) settles as gone.
+- **P3-3, cheap skip.** Only lab lot items (mapped lot, containment state, or
+  a lot `asfound` property, held label or containment property in Jira) are
+  queued and locked. Other items moved to Done take no lease.
+- **P3-5.** The admin restore test now saves space 5, type 6, link 7, Unknown
+  timing, no comment and "Quality released", none of which preselection
+  picks; a second test shows "Released" for saved settings without a status.
+- **Jira calls.** No new endpoint or scope; the guard still uses only the
+  calls listed above. **No new scope.** New SQL table (Forge SQL, no scope
+  change); `check:manifest` still counts 42 transport calls.
+- **Failing first.** Before the change the containment tests failed to
+  compile (`LEGACY_RELEASE_STATUS`, `queueReleaseGuard`, `reconcileReleases`
+  missing), and 5 guard and admin tests failed on their assertions (legacy
+  "Released", the queue step, the skip).
+- **Tests.** Forge/UI **467 → 477**: containment +6 (three evidence-drift
+  cases, refused move back, busy lease to reconcile, cheap skip; the old
+  "error never moves an item" test and the "defaults to Done" test were
+  replaced by the legacy-status and no-hold tests), guard +2, admin UI +1,
+  database +1. Eleven migration-count assertions in `database.test.ts` moved
+  up by one for migration 017. The containment and service release checks
+  that rely on settings without a status assert "Released" again, as before
+  this lane. Remote **399/399**.
+- **Open notes (review P3-1, P3-2, P3-4) for the owner checklist.**
+  - P3-1: the Lab path in the guard comment is plain text, as in the
+    existing evidence comments; check at G2 whether Jira makes it clickable.
+    A `link` mark is the fix if not.
+  - P3-2: if live events carry no `changelog.id`, the fallback comment is
+    identical across separate release attempts of the same item, so a second
+    attempt posts no new comment (the label stays). Confirm the payload at
+    G2, together with `field`/`fieldId`, `toString` and `selfGenerated`.
+  - P3-4: if the move back succeeds and the comment then fails, the item is
+    moved back without its comment, and the pending row is retried.
+    The retry finds the item outside the release status and settles. Also: a
+    move back whose success response is lost is treated as refused, so the
+    item gets the label and a "could not be moved back" comment while
+    already moved back.
+  - Owner check: on a workflow without the validator, hold a lot, move it to
+    Done, expect it moved back with one comment within 3 minutes; remove the
+    transition back and expect one comment plus the label; with a Lab save
+    running at the same moment, expect the result within the next reconcile
+    (5 minutes).

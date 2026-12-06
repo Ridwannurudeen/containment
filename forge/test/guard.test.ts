@@ -10,6 +10,7 @@ const SETTINGS: SiteSettings = {
   policy: "step",
   writeBack: "system",
   recordsMode: "jira",
+  releaseStatus: "Done",
 };
 
 // Assumed payload shape of avi:jira:updated:issue: the Forge events reference
@@ -43,6 +44,7 @@ function fixture(settings: SiteSettings | undefined) {
   const calls: unknown[][] = [];
   const pauses: number[] = [];
   let failures = 0;
+  let candidate = true;
   const labPath = (key: string) => `/lab/${key}`;
   const issueUpdated = createIssueUpdated({
     appContext: () => ({}),
@@ -59,6 +61,10 @@ function fixture(settings: SiteSettings | undefined) {
       },
     },
     containment: {
+      async queueReleaseGuard(site, issueId, change) {
+        calls.push(["queue", site, issueId, change]);
+        return candidate;
+      },
       async revertRelease(site, issueId, change, path) {
         calls.push(["guard", site, issueId, change, path === labPath]);
         if (failures > 0) {
@@ -79,6 +85,9 @@ function fixture(settings: SiteSettings | undefined) {
     fail(count: number) {
       failures = count;
     },
+    notLab() {
+      candidate = false;
+    },
   };
 }
 
@@ -90,6 +99,7 @@ test("a status change into the release status runs the guard, then the look-back
   await f.run(statusEvent("done"));
   assert.deepEqual(f.calls, [
     ["settings", "site-a"],
+    ["queue", "site-a", "20001", { id: "777", from: "10001" }],
     ["guard", "site-a", "20001", { id: "777", from: "10001" }, true],
     ["run", "site-a", "20001"],
   ]);
@@ -104,6 +114,27 @@ test("the guard reads a changelog given as a bare list or without an id", async 
     guards(f.calls).map((call) => call[3]),
     [{ from: "10001" }, { from: "10001" }],
   );
+});
+
+test("settings without a release status guard the old Released status", async () => {
+  const legacy: SiteSettings = { ...SETTINGS };
+  delete legacy.releaseStatus;
+  const f = fixture(legacy);
+  await f.run(statusEvent("Done"));
+  assert.equal(guards(f.calls).length, 0);
+  await f.run(statusEvent("Released"));
+  assert.equal(guards(f.calls).length, 1);
+});
+
+test("an item that is not a lab lot is never locked or guarded", async () => {
+  const f = fixture(SETTINGS);
+  f.notLab();
+  await f.run(statusEvent("Done"));
+  assert.deepEqual(f.calls, [
+    ["settings", "site-a"],
+    ["queue", "site-a", "20001", { id: "777", from: "10001" }],
+    ["run", "site-a", "20001"],
+  ]);
 });
 
 test("the guard follows the saved release status", async () => {
@@ -161,6 +192,7 @@ test("a busy lab is retried before the error propagates, and an error never runs
   g.fail(3);
   await assert.rejects(g.run(statusEvent("Done")), /another operation/);
   assert.equal(guards(g.calls).length, 3);
+  assert.equal(g.calls.filter((call) => call[0] === "queue").length, 1);
   assert.equal(g.calls.filter((call) => call[0] === "run").length, 0);
 });
 

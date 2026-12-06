@@ -44,8 +44,11 @@ export interface SiteSettings {
   releaseStatus?: string;
 }
 
-/** The release status used when the saved settings name none. */
-export const DEFAULT_RELEASE_STATUS = "Done";
+/**
+ * The release status of settings saved before it was configurable. New
+ * settings name one; the admin form starts at "Done".
+ */
+export const LEGACY_RELEASE_STATUS = "Released";
 
 const OVERALL: Overall[] = [
   "still conforms",

@@ -8,7 +8,7 @@ import {
   commentBody,
   type JiraIssue,
 } from "./jira.ts";
-import { DEFAULT_RELEASE_STATUS, parseRecord } from "./records.ts";
+import { LEGACY_RELEASE_STATUS, parseRecord } from "./records.ts";
 import type { LabService, PanelSnapshot } from "./service.ts";
 
 export const HELD_LABEL = "asfound-held";
@@ -59,6 +59,9 @@ type Store = Pick<
   | "putContainment"
   | "acquireLease"
   | "releaseLease"
+  | "queueReleaseGuard"
+  | "listReleaseGuards"
+  | "completeReleaseGuard"
 >;
 type Authorize = (
   issueId: string,
@@ -571,11 +574,57 @@ export class ContainmentService {
   }
 
   /**
-   * The revert guard for workflows without the release validator: an item
-   * still in the release status without current second-person approval is
-   * moved back as the app, or, with no transition back, labelled. One comment
-   * per Jira change; an item outside the configured space or the release
-   * status is left alone, so the app's own move back and label never act again.
+   * Records a pending revert guard for a lab lot item, without the lab lease:
+   * an item with no mapping, no containment state, no As-Found lot property
+   * and no held marker is not guarded. The row stays until `revertRelease`
+   * settles the item, so `reconcileReleases` finishes a guard the lease kept
+   * waiting.
+   */
+  async queueReleaseGuard(
+    site: string,
+    issueId: string,
+    change: { id?: string; from: string },
+  ): Promise<boolean> {
+    const [records, state] = await Promise.all([
+      this.db.listRecords(site),
+      this.db.getContainment(site, issueId),
+    ]);
+    if (
+      !state &&
+      !records.some(
+        (entry) => entry.issueId === issueId && entry.record.kind === "lot",
+      )
+    ) {
+      const issue = await this.jira.issue(issueId);
+      const record = issue.properties?.asfound;
+      if (
+        !issue.fields.labels.includes(HELD_LABEL) &&
+        !Object.hasOwn(issue.properties ?? {}, "asfound-containment") &&
+        !(
+          record &&
+          typeof record === "object" &&
+          "kind" in record &&
+          record.kind === "lot"
+        )
+      )
+        return false;
+    }
+    await this.db.queueReleaseGuard(site, {
+      issueId,
+      changeId: change.id ?? "",
+      from: change.from,
+    });
+    return true;
+  }
+
+  /**
+   * The revert guard for workflows without the release validator. It fails
+   * closed like the validator: an item still in the release status without
+   * verified, current second-person approval is moved back as the app; when
+   * the approval cannot be verified, or the item cannot be moved back, it is
+   * labelled instead. One comment per Jira change. An item outside the
+   * configured space or the release status is left alone, so the app's own
+   * move back and label never act again. Settling removes the pending row.
    */
   async revertRelease(
     site: string,
@@ -584,31 +633,100 @@ export class ContainmentService {
     labPath: (projectKey: string) => string,
   ): Promise<void> {
     await this.locked(site, async () => {
-      const settings = await this.db.getSettings(site);
-      const issue = await this.jira.issue(lotIssueId);
-      if (
-        !settings ||
-        issue.fields.project.id !== settings.projectId ||
-        (await this.releaseAllowed(site, lotIssueId, issue.fields.status.name))
-      )
-        return;
-      const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
-      const back = (await this.jira.transitions(lotIssueId)).find(
-        (entry) => entry.to.id === change.from,
-      );
-      if (back) {
-        await this.jira.transition(lotIssueId, back.id);
-        const text = `Lot ${issue.key} moved back to ${back.to.name} by As-Found. ${reason}`;
-        if (!(await this.jira.findComment(lotIssueId, text)))
-          await this.jira.comment(lotIssueId, text);
-        return;
+      await this.settleRelease(site, lotIssueId, change, labPath);
+      await this.db.completeReleaseGuard(site, lotIssueId, change.id ?? "");
+    });
+  }
+
+  /** Re-runs every pending revert guard; the first failure is rethrown. */
+  async reconcileReleases(
+    site: string,
+    labPath: (projectKey: string) => string,
+  ): Promise<void> {
+    const failures: unknown[] = [];
+    for (const guard of await this.db.listReleaseGuards(site)) {
+      try {
+        await this.revertRelease(
+          site,
+          guard.issueId,
+          {
+            ...(guard.changeId ? { id: guard.changeId } : {}),
+            from: guard.from,
+          },
+          labPath,
+        );
+      } catch (error) {
+        failures.push(error);
       }
-      const text = `Lot ${issue.key} was released without second-person approval and could not be moved back: no transition leads to its previous status. Label ${UNAPPROVED_LABEL} added. ${reason}`;
+    }
+    if (failures.length) throw failures[0];
+  }
+
+  private async settleRelease(
+    site: string,
+    lotIssueId: string,
+    change: { id?: string; from: string },
+    labPath: (projectKey: string) => string,
+  ): Promise<void> {
+    const settings = await this.db.getSettings(site);
+    let issue: JiraIssue;
+    try {
+      issue = await this.jira.issue(lotIssueId);
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 404) return;
+      throw error;
+    }
+    const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
+    if (
+      !settings ||
+      issue.fields.project.id !== settings.projectId ||
+      issue.fields.status.name.trim().toLowerCase() !==
+        releaseStatus.trim().toLowerCase()
+    )
+      return;
+    // A check that keeps failing is handled below as unverified (fail closed).
+    let verified: boolean | undefined;
+    for (let attempt = 0; attempt < 3 && verified === undefined; attempt++)
+      verified = await this.releaseAllowed(
+        site,
+        lotIssueId,
+        issue.fields.status.name,
+      ).catch(() => undefined);
+    if (verified) return;
+    const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
+    const flag = async (cause: string) => {
+      const text = `Lot ${issue.key} ${cause} Label ${UNAPPROVED_LABEL} added. ${reason}`;
       if (!(await this.jira.findComment(lotIssueId, text)))
         await this.jira.comment(lotIssueId, text);
       if (!issue.fields.labels.includes(UNAPPROVED_LABEL))
         await this.jira.addLabel(lotIssueId, UNAPPROVED_LABEL);
-    });
+    };
+    if (verified === undefined)
+      return flag(
+        "is in the release status, but As-Found could not verify current second-person approval of its evidence, so it was left in place.",
+      );
+    let cause =
+      "was released without second-person approval and could not be moved back: no transition leads to its previous status.";
+    let back: { id: string; to: { name: string } } | undefined;
+    let moved = false;
+    try {
+      back = (await this.jira.transitions(lotIssueId)).find(
+        (entry) => entry.to.id === change.from,
+      );
+      if (back) {
+        await this.jira.transition(lotIssueId, back.id);
+        moved = true;
+      }
+    } catch {
+      // Refused or unreadable: fail closed with the label below.
+      cause = back
+        ? `was released without second-person approval and could not be moved back: Jira refused the move back to ${back.to.name}.`
+        : "was released without second-person approval and could not be moved back: its transitions could not be read.";
+    }
+    if (!moved || !back) return flag(cause);
+    const text = `Lot ${issue.key} moved back to ${back.to.name} by As-Found. ${reason}`;
+    if (!(await this.jira.findComment(lotIssueId, text)))
+      await this.jira.comment(lotIssueId, text);
   }
 
   private async releaseAllowed(
@@ -617,7 +735,7 @@ export class ContainmentService {
     targetStatus: string,
   ): Promise<boolean> {
     const settings = await this.db.getSettings(site);
-    const releaseStatus = settings?.releaseStatus ?? DEFAULT_RELEASE_STATUS;
+    const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
     if (
       targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
     )

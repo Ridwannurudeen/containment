@@ -35,6 +35,7 @@ afterEach(() => {
 async function fixture(
   configured = true,
   loadError?: "SQL" | "Jira" | "types",
+  saved: Record<string, string> = {},
 ) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
@@ -119,6 +120,7 @@ async function fixture(
                     policy: "step",
                     writeBack: "system",
                     recordsMode: "jira",
+                    ...saved,
                   }
                 : null,
               projects: [
@@ -207,13 +209,30 @@ test("a fresh site preselects every setup choice and the Done release status wit
 });
 
 test("saved settings are restored rather than preselected", async () => {
-  const f = await fixture();
+  const f = await fixture(true, undefined, {
+    projectId: "5",
+    issueTypeId: "6",
+    linkTypeId: "7",
+    policy: "bounded",
+    writeBack: "none",
+    releaseStatus: "Quality released",
+  });
   const value = (id: string) =>
     (f.document.getElementById(id) as HTMLInputElement).value;
-  assert.equal(value("project"), "1");
-  assert.equal(value("issue-type"), "2");
-  assert.equal(value("link-type"), "3");
-  assert.equal(value("release-status"), "Done");
+  assert.equal(value("project"), "5");
+  assert.equal(value("issue-type"), "6");
+  assert.equal(value("link-type"), "7");
+  assert.equal(value("policy"), "bounded");
+  assert.equal(value("write-back"), "none");
+  assert.equal(value("release-status"), "Quality released");
+});
+
+test("saved settings without a release status show the old Released status", async () => {
+  const f = await fixture();
+  assert.equal(
+    (f.document.getElementById("release-status") as HTMLInputElement).value,
+    "Released",
+  );
 });
 
 test("the onset choices use the Saved policy wording", async () => {

@@ -14,7 +14,7 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import { sampleLab } from "../../shared/sample-lab.ts";
-import { DEFAULT_RELEASE_STATUS } from "../src/records.ts";
+import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import {
   sampleRecords,
   SAMPLE_FAILURE_ID,
@@ -87,6 +87,11 @@ function fixture() {
   );
   const states = new Map<string, ContainmentRecord>();
   let lease: string | undefined;
+  let leaseRequests = 0;
+  const guards = new Map<
+    string,
+    { issueId: string; changeId: string; from: string }
+  >();
   const db = {
     async getSettings() {
       return panel.settings;
@@ -101,12 +106,29 @@ function fixture() {
       states.set(state.lotIssueId, structuredClone(state));
     },
     async acquireLease(_site: string, _name: string, owner: string) {
+      leaseRequests++;
       if (lease && lease !== owner) return false;
       lease = owner;
       return true;
     },
     async releaseLease(_site: string, _name: string, owner: string) {
       if (lease === owner) lease = undefined;
+    },
+    async queueReleaseGuard(
+      _site: string,
+      guard: { issueId: string; changeId: string; from: string },
+    ) {
+      guards.set(`${guard.issueId}:${guard.changeId}`, { ...guard });
+    },
+    async listReleaseGuards() {
+      return [...guards.values()].map((guard) => ({ ...guard }));
+    },
+    async completeReleaseGuard(
+      _site: string,
+      issueId: string,
+      changeId: string,
+    ) {
+      guards.delete(`${issueId}:${changeId}`);
     },
   };
   const calls: { path: string; method: string; body?: unknown }[] = [];
@@ -119,6 +141,8 @@ function fixture() {
     }[]
   >();
   const faults = {
+    refuse: false,
+    unready: false,
     property: false,
     label: false,
     transition: false,
@@ -214,6 +238,11 @@ function fixture() {
           entry.id === (body as { transition: { id: string } }).transition.id,
       );
       assert(chosen, "Unavailable mock transition");
+      if (faults.refuse)
+        return response(
+          { errorMessages: ["A required field is missing."] },
+          400,
+        );
       issue.fields.status = { name: chosen.to.name };
       if (faults.transition) {
         faults.transition = false;
@@ -248,6 +277,10 @@ function fixture() {
   const jira = new Jira(transport);
   const service = new ContainmentService(db, jira, {
     async panelUnderLease() {
+      if (faults.unready)
+        throw new Error(
+          "Finish saving the pending failed calibration on the Lab page before opening its look-back.",
+        );
       return structuredClone(panel);
     },
   });
@@ -265,6 +298,10 @@ function fixture() {
     calls,
     comments,
     back,
+    guards,
+    get leaseRequests() {
+      return leaseRequests;
+    },
     get creates() {
       return creates;
     },
@@ -281,7 +318,7 @@ test("release blocks without an independent signature and permits the current se
     HOLDER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
     false,
   );
   await assert.rejects(
@@ -296,7 +333,7 @@ test("release blocks without an independent signature and permits the current se
     SIGNER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
     true,
   );
   assert.equal(
@@ -314,7 +351,10 @@ test("the validator ignores erased markers and forged approvals, and stale evide
     "asfound-containment": { held: true, approved: true },
   };
   issue.fields.labels.push(HELD_LABEL);
-  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Released"),
+    false,
+  );
   await f.service.hold(
     SITE,
     f.failure.issueId,
@@ -324,7 +364,10 @@ test("the validator ignores erased markers and forged approvals, and stale evide
   );
   issue.properties = { asfound: issue.properties?.asfound };
   issue.fields.labels = [SAMPLE_LABEL];
-  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Released"),
+    false,
+  );
   await f.service.hold(
     SITE,
     f.failure.issueId,
@@ -340,7 +383,10 @@ test("the validator ignores erased markers and forged approvals, and stale evide
     SIGNER,
   );
   f.panel.revision = "b".repeat(64);
-  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Released"),
+    false,
+  );
   await assert.rejects(
     f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, SIGNER),
     /changed|new hold/i,
@@ -356,7 +402,7 @@ for (const phase of ["property", "label", "transition"] as const)
       /interrupted/,
     );
     assert.equal(
-      await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+      await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
       false,
     );
     await f.service.hold(
@@ -507,7 +553,7 @@ test("a new hold generation invalidates the old signer after the notebook change
   assert.notEqual(next.generation, first.generation);
   assert.equal(next.approved, false);
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
     false,
   );
   assert.equal(
@@ -524,7 +570,7 @@ test("a new hold generation invalidates the old signer after the notebook change
     SIGNER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
     true,
   );
 });
@@ -550,7 +596,7 @@ test("retrying a second signature creates one audit and safe views contain no ac
     true,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
     false,
   );
   await f.service.sign(
@@ -911,9 +957,9 @@ for (const phase of ["create", "link"] as const) {
   });
 }
 
-test("release status defaults to Done", async () => {
+test("settings saved without a release status keep the old Released gate", async () => {
   const f = fixture();
-  assert.equal(DEFAULT_RELEASE_STATUS, "Done");
+  assert.equal(LEGACY_RELEASE_STATUS, "Released");
   assert.equal(f.panel.settings.releaseStatus, undefined);
   await f.service.hold(
     SITE,
@@ -922,6 +968,15 @@ test("release status defaults to Done", async () => {
     f.report.hash,
     HOLDER,
   );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    true,
+  );
+  f.panel.settings.releaseStatus = "Done";
   assert.equal(
     await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     false,
@@ -939,6 +994,7 @@ const guardComments = (f: ReturnType<typeof fixture>, issueId: string) =>
     .filter((body) => body.includes("Jira change"));
 
 async function releasedUnapproved(f: ReturnType<typeof fixture>) {
+  f.panel.settings.releaseStatus = "Done";
   await f.service.hold(
     SITE,
     f.failure.issueId,
@@ -1061,8 +1117,9 @@ test("revert guard without a transition back comments once and labels the item, 
   );
 });
 
-test("revert guard never touches an item without a hold, and an error never moves an item", async () => {
+test("revert guard never touches an item without a hold", async () => {
   const f = fixture();
+  f.panel.settings.releaseStatus = "Done";
   const instrument = f.issues.get(
     f.panel.records.find((entry) => entry.record.kind === "instrument")!
       .issueId!,
@@ -1081,20 +1138,176 @@ test("revert guard never touches an item without a hold, and an error never move
     f.calls.slice(before).filter((call) => call.method !== "GET").length,
     0,
   );
+});
 
+/** A held lot that a second person approved, then released. */
+async function releasedApproved(f: ReturnType<typeof fixture>) {
   const issue = await releasedUnapproved(f);
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  issue.fields.status = { name: "Done" };
+  return issue;
+}
+
+for (const [name, drift] of [
+  [
+    "the calibration is no longer failed",
+    (f: ReturnType<typeof fixture>) => {
+      f.panel.report = null;
+    },
+  ],
+  [
+    "the lot dropped out of the report",
+    (f: ReturnType<typeof fixture>) => {
+      f.panel.report = {
+        ...f.report,
+        lots: f.report.lots.filter((entry) => entry.lot !== f.lot.id),
+      };
+    },
+  ],
+  [
+    "a record is unsaved",
+    (f: ReturnType<typeof fixture>) => {
+      f.faults.unready = true;
+    },
+  ],
+] as const)
+  test(`revert guard fails closed when ${name}: one comment and the unapproved label`, async () => {
+    const f = fixture();
+    const issue = await releasedApproved(f);
+    f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+    drift(f);
+    await assert.rejects(
+      f.service.validateRelease(SITE, issue.id, "Done"),
+      Error,
+    );
+    for (let i = 0; i < 2; i++)
+      await f.service.revertRelease(
+        SITE,
+        issue.id,
+        { id: "9010", from: "41" },
+        labPath,
+      );
+    assert.equal(issue.fields.status.name, "Done");
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /could not verify/);
+    assert.match(posted[0], /asfound-release-unapproved/);
+    assert.equal(
+      issue.fields.labels.filter((label) => label === UNAPPROVED_LABEL).length,
+      1,
+    );
+  });
+
+test("revert guard labels the item when the move back is refused", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.faults.refuse = true;
+  for (let i = 0; i < 2; i++)
+    await f.service.revertRelease(
+      SITE,
+      issue.id,
+      { id: "9011", from: "41" },
+      labPath,
+    );
+  assert.equal(issue.fields.status.name, "Done");
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /could not be moved back/);
+  assert.equal(
+    issue.fields.labels.filter((label) => label === UNAPPROVED_LABEL).length,
+    1,
+  );
+});
+
+test("a busy lab leaves a pending guard that reconcile completes once", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  assert.equal(
+    await f.service.queueReleaseGuard(SITE, issue.id, {
+      id: "9012",
+      from: "41",
+    }),
+    true,
+  );
   assert(await f.db.acquireLease(SITE, "sample", "someone-else"));
   await assert.rejects(
     f.service.revertRelease(
       SITE,
       issue.id,
-      { id: "9006", from: "41" },
+      { id: "9012", from: "41" },
       labPath,
     ),
     /another operation/,
   );
   assert.equal(issue.fields.status.name, "Done");
-  assert.equal(guardComments(f, issue.id).length, 0);
+  assert.deepEqual(
+    [...f.guards.values()],
+    [{ issueId: issue.id, changeId: "9012", from: "41" }],
+  );
+  await assert.rejects(f.service.reconcileReleases(SITE, labPath));
+  assert.equal(f.guards.size, 1);
+  await f.db.releaseLease(SITE, "sample", "someone-else");
+  await f.service.reconcileReleases(SITE, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(guardComments(f, issue.id).length, 1);
+  assert.equal(f.guards.size, 0);
+  const after = f.calls.length;
+  await f.service.reconcileReleases(SITE, labPath);
+  assert.equal(f.calls.length, after);
+});
+
+test("only lab lot items are queued, without taking the lab lease", async () => {
+  const f = fixture();
+  f.panel.settings.releaseStatus = "Done";
+  f.issues.set("29999", {
+    id: "29999",
+    key: "LAB-99",
+    fields: {
+      project: { id: "10000" },
+      status: { name: "Done" },
+      labels: [],
+      issuelinks: [],
+    },
+  });
+  const leases = f.leaseRequests;
+  assert.equal(
+    await f.service.queueReleaseGuard(SITE, "29999", { id: "1", from: "41" }),
+    false,
+  );
+  const instrument = f.panel.records.find(
+    (entry) => entry.record.kind === "instrument",
+  )!.issueId!;
+  assert.equal(
+    await f.service.queueReleaseGuard(SITE, instrument, {
+      id: "2",
+      from: "41",
+    }),
+    false,
+  );
+  assert.equal(f.guards.size, 0);
+  assert.equal(
+    await f.service.queueReleaseGuard(SITE, f.lot.issueId!, { from: "41" }),
+    true,
+  );
+  assert.deepEqual(
+    [...f.guards.values()],
+    [{ issueId: f.lot.issueId, changeId: "", from: "41" }],
+  );
+  // An item carrying the held marker is guarded even without a mapping.
+  f.issues.get("29999")!.fields.labels.push(HELD_LABEL);
+  assert.equal(
+    await f.service.queueReleaseGuard(SITE, "29999", { id: "3", from: "41" }),
+    true,
+  );
+  assert.equal(f.leaseRequests, leases);
 });
 
 test("approval messages and the audit comment say second-person approval", async () => {

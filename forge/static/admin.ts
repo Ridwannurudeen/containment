@@ -1,5 +1,5 @@
 import { invoke, router, view } from "@forge/bridge";
-import { DEFAULT_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
+import { LEGACY_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -169,7 +169,7 @@ async function load(preserve = false): Promise<void> {
       policy.value = next.settings.policy;
       writeBack.value = next.settings.writeBack;
       releaseStatus.value =
-        next.settings.releaseStatus ?? DEFAULT_RELEASE_STATUS;
+        next.settings.releaseStatus ?? LEGACY_RELEASE_STATUS;
     } else {
       project.value = next.projects[0]?.id ?? "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
