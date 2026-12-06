@@ -210,6 +210,11 @@ const MIGRATIONS: readonly SqlMigration[] = [
   },
 ];
 
+const MIGRATION_LOCK_SITE = "";
+const MIGRATION_LOCK_NAME = "schema-migration";
+const MIGRATION_LOCK_TTL = 120;
+const MIGRATION_LOCK_WAIT_MS = 60_000;
+
 const forgeSql: SqlAdapter = {
   async migrate(migrations) {
     for (const migration of migrations)
@@ -271,11 +276,55 @@ export class Database {
         throw error;
     }
     // A schema marker can predate later migrations; the runner tracks each name.
-    await this.adapter.migrate(MIGRATIONS);
-    await this.adapter.execute(
-      "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [4],
-    );
+    // Cold workers share one migration history, so the runner reads it, the
+    // legacy backfill runs and the marker is written under a shared lease. A
+    // waiting worker reads the history only after the holder has finished.
+    const owner = randomUUID();
+    await this.lockMigrations(owner);
+    try {
+      await this.adapter.migrate(MIGRATIONS);
+      await this.adapter.execute(
+        "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
+        [4],
+      );
+    } finally {
+      await this.adapter.execute(
+        "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
+        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner],
+      );
+    }
+  }
+
+  private async lockMigrations(owner: string): Promise<void> {
+    const lease = MIGRATIONS.find((m) => m.name === "asfound_007_leases");
+    if (lease === undefined) throw new Error("Lease migration is missing");
+    await this.adapter.execute(lease.statement, []);
+    const deadline = Date.now() + MIGRATION_LOCK_WAIT_MS;
+    for (;;) {
+      await this.adapter.execute(
+        "INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() + ?)",
+        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner, MIGRATION_LOCK_TTL],
+      );
+      await this.adapter.execute(
+        `UPDATE asfound_leases SET owner = ?, expires_at = UNIX_TIMESTAMP() + ?
+         WHERE site_id = ? AND lease_name = ? AND (expires_at <= UNIX_TIMESTAMP() OR owner = ?)`,
+        [
+          owner,
+          MIGRATION_LOCK_TTL,
+          MIGRATION_LOCK_SITE,
+          MIGRATION_LOCK_NAME,
+          owner,
+        ],
+      );
+      const { rows } = await this.adapter.execute(
+        "SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at > UNIX_TIMESTAMP()",
+        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner],
+      );
+      if (Array.isArray(rows) && rows.length === 1) return;
+      if (Date.now() > deadline)
+        throw new Error("Timed out waiting for the schema upgrade lock");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   private async rows<T>(

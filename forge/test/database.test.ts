@@ -35,6 +35,7 @@ class MemorySql implements SqlAdapter {
   readonly executedMigrations: string[] = [];
   migrationCalls = 0;
   migrationLimit?: number;
+  overlapMigrations = false;
   now = 1_800_000_000;
   failMigration?: string;
   failBeforeQuery?: string;
@@ -47,8 +48,14 @@ class MemorySql implements SqlAdapter {
 
   async migrate(migrations: readonly SqlMigration[]): Promise<void> {
     this.migrationCalls++;
+    const call = this.migrationCalls;
+    const history = new Set(this.migrations);
     for (const migration of migrations.slice(0, this.migrationLimit)) {
-      if (this.migrations.has(migration.name)) continue;
+      if (this.overlapMigrations)
+        for (let i = 0; i < call * call * 10; i++)
+          await new Promise((r) => setImmediate(r));
+      if ((this.overlapMigrations ? history : this.migrations).has(migration.name))
+        continue;
       assert.doesNotMatch(
         migration.statement,
         /FOREIGN KEY|\bBEGIN\b|\bCOMMIT\b/,
@@ -415,6 +422,9 @@ describe("Forge SQL schema and bound queries", () => {
     for (const call of adapter.calls) {
       assert.doesNotMatch(call.statement, /site-a'|OR 1=1/);
       if (call.statement.includes("asfound_schema")) continue;
+      // The schema upgrade lock is global, not site data.
+      if (call.parameters.includes("schema-migration")) continue;
+      if (/^CREATE TABLE/.test(call.statement)) continue;
       assert.match(call.statement, /site_id/);
       assert.ok(
         call.parameters.includes(site) || call.parameters.includes("site-b"),
@@ -1422,5 +1432,32 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
       (name) => name === "asfound_014_evidence_inputs",
     ).length,
     2,
+  );
+});
+
+test("R8-D review: overlapping cold upgrades never give a new run a legacy claim", async () => {
+  const { adapter, database } = fixture();
+  adapter.migrationLimit = 12;
+  await database.ensureSchema();
+  adapter.migrationLimit = undefined;
+  await database.saveRun("site-a", "100", report);
+  adapter.overlapMigrations = true;
+  const first = new Database(adapter);
+  const second = new Database(adapter);
+  const written = first
+    .ensureSchema()
+    .then(() => first.saveRun("site-a", "200", report));
+  await Promise.all([written, second.ensureSchema()]);
+  assert.deepEqual(await second.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "legacy" },
+  ]);
+  assert.deepEqual(await second.listEvidenceClaims("site-a", "200"), []);
+  assert.equal(
+    await second.claimEvidencePost("site-a", "200", report.hash, "owner"),
+    true,
+  );
+  assert.equal(
+    adapter.db.prepare("SELECT owner FROM asfound_leases").all().length,
+    0,
   );
 });

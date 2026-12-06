@@ -761,3 +761,18 @@ pre-existing untracked verification folders remain untouched. Cloud lint, login,
 deploy, push, tenant/VPS calls and submission remain unrun. **forge lint deferred.**
 Commit subject:
 `R8-D: rebuild duplicate evidence from stored data; forge lint deferred`.
+
+
+## R8-D: review fixes (concurrent upgrade backfill)
+
+Finding (P2) was real: two cold workers could both see migration 013 pending, and
+the slower one's backfill gave a newer, unposted run a `legacy` claim, which
+refused its first comment. `Database.initializeSchema` now takes a shared lease
+(`asfound_leases`, site `""`, name `schema-migration`, 120 s TTL, up to 60 s wait)
+around the migration runner and schema marker. A waiting worker therefore reads
+migration history only after the holder has finished, so 013 runs once, before
+any run saved by the upgraded code. The lease is released in `finally`.
+Regression: "overlapping cold upgrades never give a new run a legacy claim"
+(the fake runner now snapshots history at call start like the real one; it failed
+before the fix). The site-parameter query test exempts the global lock and
+`CREATE TABLE` statements. `forge lint` deferred.
