@@ -17,7 +17,7 @@ dependency change.
   hashed `notebook-anchor:<project>` key, so the table whitelist is unchanged.
   The only stored value is the validated numeric id: no free text, no project
   id, no site data. `setNotebookRevision(namespace, projectId, revision,
-  anchorIssueId?)` writes both in one transaction; a null anchor removes it,
+anchorIssueId?)` writes both in one transaction; a null anchor removes it,
   an omitted argument leaves it as it was, and revocation keeps a supplied
   anchor. `getNotebookAnchor` reads it.
 - `notebook.ts`: `readNotebook` gains an optional trailing `anchorFor(projectId)`

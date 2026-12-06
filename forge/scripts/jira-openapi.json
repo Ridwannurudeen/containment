@@ -758,6 +758,39 @@
           }
         ]
       }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/comment/{id}": {
+      "delete": {
+        "operationId": "deleteComment",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "delete:comment:jira",
+              "delete:comment.property:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
     }
   }
 }

@@ -37,6 +37,7 @@ import { ForgeUser } from "./fit.js";
 import {
   type CommentResult,
   findEvidenceComment,
+  reconcileEvidenceComments,
   getIssue,
   postComment,
   type TokenKind,
@@ -1411,6 +1412,14 @@ export class AsFoundAgent implements AgentExecutor {
               );
             posting = `Posted on ${session.issueKey} as the app (system token).`;
           }
+          // Forge may have posted the same hash meanwhile: keep the lowest id.
+          await reconcileEvidenceComments(
+            this.options.fetchImpl,
+            session.apiBaseUrl,
+            session.systemToken,
+            session.issueKey,
+            lookBackLine,
+          );
         } finally {
           release();
           if (this.writeBacks.get(key) === current) this.writeBacks.delete(key);

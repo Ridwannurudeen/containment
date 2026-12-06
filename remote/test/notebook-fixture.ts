@@ -27,6 +27,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
   )!;
   const properties = new Map<string, unknown>();
   const comments: unknown[] = [];
+  let lastCommentId = 0;
   const requests: { path: string; token: string | null }[] = [];
   const issues = new Map(
     records.map((entry) => {
@@ -104,7 +105,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     if (path === "/rest/api/3/search/jql")
       return Response.json({ issues: [...issues.values()], isLast: true });
     const match =
-      /^\/rest\/api\/3\/issue\/([^/]+)(?:\/properties\/([^/]+)|\/(comment))?$/.exec(
+      /^\/rest\/api\/3\/issue\/([^/]+)(?:\/properties\/([^/]+)|\/(comment)(?:\/([^/]+))?)?$/.exec(
         path,
       );
     if (!match) return new Response("", { status: 404 });
@@ -117,21 +118,32 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         ? Response.json({ value: properties.get(match[2]) })
         : new Response("", { status: 404 });
     if (match[3]) {
+      const withId = (value: unknown) => {
+        const entry = value as { id?: string };
+        entry.id ??= String(++lastCommentId);
+        return entry as { id: string };
+      };
+      if (init?.method === "DELETE") {
+        const at = comments.findIndex((value) => withId(value).id === match[4]);
+        if (at < 0) return new Response("", { status: 404 });
+        comments.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
       if (init?.method === "POST") {
-        const body: unknown = JSON.parse(String(init.body));
+        const body = withId(JSON.parse(String(init.body)));
         comments.push(body);
         return Response.json(
           {
-            id: String(comments.length),
+            id: body.id,
             author: { displayName: "App", accountType: "app" },
           },
           { status: 201 },
         );
       }
       return Response.json({
-        comments: comments.map((value, position) => ({
-          id: String(position + 1),
+        comments: comments.map((value) => ({
           ...(value as object),
+          id: withId(value).id,
           author: { accountType: "app" },
         })),
         total: comments.length,

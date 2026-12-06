@@ -217,3 +217,74 @@ export async function findEvidenceComment(
     if (startAt >= page.total || page.comments.length === 0) return false;
   }
 }
+
+function earlier(a: string, b: string): boolean {
+  return /^\d+$/.test(a) && /^\d+$/.test(b) ? BigInt(a) < BigInt(b) : a < b;
+}
+
+/**
+ * Jira offers no compare-and-set for comments, so two writers (Forge and this
+ * agent) can both post before either sees the other. Every writer calls this
+ * after posting or finding: all app comments carrying the exact evidence line
+ * are listed, the lowest id stays and the rest are deleted. It is idempotent,
+ * so an interrupted run is repaired by the next one.
+ */
+export async function reconcileEvidenceComments(
+  fetchImpl: typeof fetch,
+  apiBaseUrl: string,
+  token: string,
+  issueKey: string,
+  line: string,
+): Promise<string | undefined> {
+  const base = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
+  const matches: string[] = [];
+  let startAt = 0;
+  for (;;) {
+    const response = await fetchImpl(
+      `${base}?startAt=${startAt}&maxResults=100`,
+      {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok)
+      throw new Error(
+        `Jira comment recovery returned HTTP ${response.status}.`,
+      );
+    const page = (await response.json()) as {
+      comments: {
+        id?: string;
+        author?: { accountType?: string };
+        body?: AdfNode;
+      }[];
+      total: number;
+    };
+    if (!Array.isArray(page.comments) || !Number.isInteger(page.total))
+      throw new Error("Invalid Jira comment page.");
+    for (const comment of page.comments)
+      if (
+        typeof comment.id === "string" &&
+        comment.author?.accountType === "app" &&
+        adfText(comment.body).split("\n").includes(line)
+      )
+        matches.push(comment.id);
+    startAt += page.comments.length;
+    if (startAt >= page.total || page.comments.length === 0) break;
+  }
+  if (!matches.length) return undefined;
+  const keep = matches.reduce((a, b) => (earlier(b, a) ? b : a));
+  for (const id of matches) {
+    if (id === keep) continue;
+    const response = await fetchImpl(`${base}/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok && response.status !== 404)
+      throw new Error(
+        `Jira duplicate comment removal returned HTTP ${response.status}.`,
+      );
+  }
+  return keep;
+}

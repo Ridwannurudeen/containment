@@ -1172,7 +1172,11 @@ export class LabService {
       if (settings.writeBack === "system" && !previous?.commentId) {
         const text = summary(report);
         const found = await this.jira.findLookBackComment(issueId, report.hash);
-        const commentId = found ?? (await this.jira.comment(issueId, text));
+        const posted = found ?? (await this.jira.comment(issueId, text));
+        // The remote agent may post the same hash at the same time: keep the lowest id.
+        const commentId =
+          (await this.jira.reconcileLookBackComments(issueId, report.hash)) ??
+          posted;
         await this.db.saveRun(site, issueId, report, commentId);
       }
       return report;

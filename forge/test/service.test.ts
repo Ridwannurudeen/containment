@@ -237,6 +237,8 @@ class FakeJira {
   ambiguousCreate = false;
   rejectedCreate = false;
   ambiguousDelete = false;
+  commentSeq = 0;
+  beforeCommentPost?: (issueId: string) => Promise<void>;
   admin = true;
   projectType = "software";
   requests: { path: string; method: string }[] = [];
@@ -362,11 +364,24 @@ class FakeJira {
         issue.properties = { ...issue.properties, asfound: body };
         return response(undefined, 201);
       }
+      const removal = /^\/comment\/([^/]+)$/.exec(match[2]);
+      if (removal && options.method === "DELETE") {
+        const comments = this.comments.get(issue.id) ?? [];
+        const at = comments.findIndex((entry) => entry.id === removal[1]);
+        if (at < 0) return response(undefined, 404);
+        comments.splice(at, 1);
+        return response(undefined, 204);
+      }
       if (match[2] === "/comment") {
+        if (options.method === "POST") {
+          const hook = this.beforeCommentPost;
+          this.beforeCommentPost = undefined;
+          await hook?.(issue.id);
+        }
         const comments = this.comments.get(issue.id) ?? [];
         if (options.method === "POST") {
           const value = {
-            id: String(30000 + comments.length),
+            id: String(30000 + this.commentSeq++),
             body: body?.body,
             author: { accountType: "app" },
           };
@@ -2981,3 +2996,33 @@ test("notebook export capacity and revision do not depend on database row order"
   });
   assert.equal(results[0], results[1]);
 });
+
+for (const [name, remoteId, kept] of [
+  ["earlier", "29999", "29999"],
+  ["later", "99999", "30000"],
+] as const) {
+  test(`R8 remote and Forge posting at once leave one evidence comment (${name} remote id)`, async () => {
+    const { db, fake, service, issueId } = await fixture();
+    const report = (await service.panel(SITE, issueId)).report!;
+    const line = `look-back ${report.hash}`;
+    for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
+    await db.saveRun(SITE, issueId, report);
+    fake.beforeCommentPost = async (id) => {
+      const comments = fake.comments.get(id) ?? [];
+      comments.push({
+        id: remoteId,
+        body: commentBody(`Remote evidence\n${line}`),
+        author: { accountType: "app" },
+      });
+      fake.comments.set(id, comments);
+    };
+    await service.run(SITE, issueId);
+    const comments = fake.comments.get(issueId) ?? [];
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].id, kept);
+    assert.equal(
+      (await db.getRun(SITE, issueId, report.hash))?.commentId,
+      kept,
+    );
+  });
+}

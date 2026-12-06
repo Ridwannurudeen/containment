@@ -428,10 +428,48 @@ export class Jira {
     }
   }
 
+  /** Lowest id of the app's evidence comments for this hash, after removing any later duplicates. */
+  async reconcileLookBackComments(
+    issueId: string,
+    hash: string,
+  ): Promise<string | undefined> {
+    const ids = await this.lookBackComments(issueId, hash);
+    if (!ids.length) return undefined;
+    const keep = ids.reduce((a, b) =>
+      /^\d+$/.test(a) && /^\d+$/.test(b)
+        ? BigInt(b) < BigInt(a)
+          ? b
+          : a
+        : b < a
+          ? b
+          : a,
+    );
+    for (const id of ids) {
+      if (id === keep) continue;
+      try {
+        await this.json(
+          `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
+          "DELETE",
+        );
+      } catch (error: unknown) {
+        if (!(error instanceof JiraError && error.status === 404)) throw error;
+      }
+    }
+    return keep;
+  }
+
   async findLookBackComment(
     issueId: string,
     hash: string,
   ): Promise<string | undefined> {
+    return (await this.lookBackComments(issueId, hash))[0];
+  }
+
+  private async lookBackComments(
+    issueId: string,
+    hash: string,
+  ): Promise<string[]> {
+    const ids: string[] = [];
     const marker = `look-back ${hash}`;
     let startAt = 0;
     for (;;) {
@@ -450,8 +488,8 @@ export class Jira {
       }>(
         `/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`,
       );
-      const found = page.comments.find(
-        (comment) =>
+      for (const comment of page.comments) {
+        const match =
           comment.author?.accountType === "app" &&
           comment.body?.content?.some(
             (paragraph) =>
@@ -467,11 +505,11 @@ export class Jira {
                 .join("")
                 .split("\n")
                 .includes(marker),
-          ),
-      );
-      if (found) return found.id;
+          );
+        if (match) ids.push(comment.id);
+      }
       startAt += page.comments.length;
-      if (startAt >= page.total || page.comments.length === 0) return undefined;
+      if (startAt >= page.total || page.comments.length === 0) return ids;
     }
   }
 

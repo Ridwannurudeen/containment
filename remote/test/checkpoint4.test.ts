@@ -1530,3 +1530,153 @@ test("the agent comment carries the look-back line so Forge reuses it", async ()
     await harness.close();
   }
 });
+
+async function evidenceHash(fixture: ReturnType<typeof notebookFixture>) {
+  const notebook = await readNotebook(
+    fixture.fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+    fixture.failure.issueKey,
+  );
+  return reportForCalibration(
+    notebook!.lab,
+    notebook!.calibration!.data,
+    "step",
+  ).hash;
+}
+
+function countLine(fixture: ReturnType<typeof notebookFixture>, line: string) {
+  return JSON.stringify(fixture.comments).split(line).length - 1;
+}
+
+test("Forge posting between the agent's search and its post leaves exactly one evidence comment", async () => {
+  const fixture = notebookFixture();
+  let raced = false;
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (!raced && init?.method === "POST" && url.endsWith("/comment")) {
+        raced = true;
+        const forge = new Jira(async (path, options) =>
+          fixture.fetchImpl(`https://jira.invalid${path}`, options),
+        );
+        assert.equal(
+          await forge.findLookBackComment(
+            fixture.failure.issueId,
+            await evidenceHash(fixture),
+          ),
+          undefined,
+        );
+        await forge.comment(
+          fixture.failure.issueId,
+          `Computed evidence.\nlook-back ${await evidenceHash(fixture)}`,
+        );
+      }
+      return fixture.fetchImpl(input, init);
+    },
+  });
+  try {
+    await pin(harness, fixture);
+    const done = await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(done),
+    );
+    assert.equal(raced, true);
+    assert.equal(fixture.comments.length, 1);
+    assert.match(JSON.stringify(fixture.comments[0]), /Computed evidence\./);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Forge finishing after the agent removes its own later duplicate", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture);
+    await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(fixture.comments.length, 1);
+    const hash = await evidenceHash(fixture);
+    const forge = new Jira(async (path, options) =>
+      fixture.fetchImpl(`https://jira.invalid${path}`, options),
+    );
+    // A stale Forge search found nothing, so it posts anyway.
+    await forge.comment(fixture.failure.issueId, `Summary\nlook-back ${hash}`);
+    assert.equal(fixture.comments.length, 2);
+    assert.equal(
+      await forge.reconcileLookBackComments(fixture.failure.issueId, hash),
+      "1",
+    );
+    assert.equal(fixture.comments.length, 1);
+    assert.equal(countLine(fixture, `look-back ${hash}`), 1);
+    assert.doesNotMatch(JSON.stringify(fixture.comments), /Summary/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a repeat run repairs duplicates left by an interrupted post", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture);
+    const hash = await evidenceHash(fixture);
+    for (const name of ["first", "second"])
+      fixture.comments.push({
+        body: {
+          type: "doc",
+          version: 1,
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: name },
+                { type: "hardBreak" },
+                { type: "text", text: `look-back ${hash}` },
+              ],
+            },
+          ],
+        },
+      });
+    const done = await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(done),
+    );
+    assert.equal(fixture.comments.length, 1);
+    assert.match(JSON.stringify(fixture.comments[0]), /first/);
+  } finally {
+    await harness.close();
+  }
+});

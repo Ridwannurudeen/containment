@@ -343,3 +343,5 @@ This also repairs duplicates left by an interrupted post. Design in
 (remote id earlier or later than Forge's). A comment from the same hash with
 different Space Instructions context is removed if it is not the earliest.
 Cloud forge lint deferred. No deploy, login, live test, VPS or Marketplace access.
+
+Gates for the fix (parallel shards): remote 208 + 127 = 335 pass; Forge/UI 204 + 140 = 344 pass; simulation, both TypeScript checks, Forge build, manifest/linters (37 transport calls, 0 outbound), NOTICE and Prettier pass. The new comment delete call is recorded in forge/scripts/jira-openapi.json from the official Jira metadata (needs write:jira-work, already declared); no manifest scope change.
