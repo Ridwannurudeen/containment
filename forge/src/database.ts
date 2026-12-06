@@ -62,6 +62,11 @@ export interface EvidenceSource {
   receipt: string;
 }
 
+export interface EvidenceConfirmer {
+  hash: string;
+  accountId: string;
+}
+
 const MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_001_settings",
@@ -199,6 +204,16 @@ const MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_015_run_posting_state",
     statement: `ALTER TABLE asfound_runs ADD COLUMN IF NOT EXISTS posting_state VARCHAR(16) NULL`,
+  },
+  {
+    name: "asfound_016_evidence_confirmers",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_confirmers (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, account_id)
+    )`,
   },
 ];
 
@@ -528,6 +543,19 @@ export class Database {
     };
   }
 
+  async listRuns(site: string, issueId: string): Promise<LookBackReport[]> {
+    const rows = await this.rows<{ run_hash: string; report_json: string }>(
+      "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash",
+      [site, issueId],
+    );
+    return rows.map((row) => {
+      const report = JSON.parse(row.report_json) as LookBackReport;
+      if (report.hash !== row.run_hash)
+        throw new Error("Stored look-back hash does not match the run");
+      return report;
+    });
+  }
+
   async saveRun(
     site: string,
     issueId: string,
@@ -724,6 +752,37 @@ export class Database {
       receipt: row.receipt,
       headline: row.headline,
       evidence: row.evidence,
+    }));
+  }
+
+  async saveEvidenceConfirmers(
+    site: string,
+    issueId: string,
+    hash: string,
+    accountIds: string[],
+  ): Promise<void> {
+    if (accountIds.length === 0) return;
+    if (accountIds.some((id) => !id.trim() || id.length > 128))
+      throw new Error("Invalid confirmer account id.");
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT IGNORE INTO asfound_evidence_confirmers (site_id, issue_id, run_hash, account_id)
+       VALUES ${accountIds.map(() => "(?, ?, ?, ?)").join(", ")}`,
+      accountIds.flatMap((id) => [site, issueId, hash, id]),
+    );
+  }
+
+  async listEvidenceConfirmers(
+    site: string,
+    issueId: string,
+  ): Promise<EvidenceConfirmer[]> {
+    const rows = await this.rows<{ run_hash: string; account_id: string }>(
+      "SELECT run_hash, account_id FROM asfound_evidence_confirmers WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, account_id",
+      [site, issueId],
+    );
+    return rows.map((row) => ({
+      hash: row.run_hash,
+      accountId: row.account_id,
     }));
   }
 

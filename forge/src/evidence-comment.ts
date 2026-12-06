@@ -19,37 +19,112 @@ export interface EvidenceText {
 }
 
 export interface EvidenceCommentInput extends EvidenceText {
-  /** Account id of the person who confirmed the run, named only in Jira. */
+  /** Account id of the person who confirmed the run. */
   confirmedBy?: string;
-  confirmedByIds?: string[];
-  supplements?: EvidenceText[];
 }
 
+/** The complete evidence document carried by a remote handoff property. */
 export function renderEvidenceComment(input: EvidenceCommentInput) {
-  const content: AdfNode[] = [];
-  const known = new Set<string>();
-  for (const record of [input, ...(input.supplements ?? [])]) {
-    const key = JSON.stringify([record.headline, record.evidence]);
-    if (known.has(key)) continue;
-    known.add(key);
-    const evidence = content.length
-      ? withoutTerminalMarker(record.evidence)
-      : record.evidence;
-    content.push(
-      { type: "paragraph", content: [{ type: "text", text: record.headline }] },
-      ...(evidence
-        ? [{ type: "codeBlock", content: [{ type: "text", text: evidence }] }]
-        : []),
-    );
-  }
-  const confirmers = new Set([
-    ...(input.confirmedBy ? [input.confirmedBy] : []),
-    ...(input.confirmedByIds ?? []),
-  ]);
-  content.push(...[...confirmers].map(confirmerParagraph));
+  const content: AdfNode[] = [
+    { type: "paragraph", content: [{ type: "text", text: input.headline }] },
+    ...(input.evidence
+      ? [
+          {
+            type: "codeBlock",
+            content: [{ type: "text", text: input.evidence }],
+          },
+        ]
+      : []),
+    ...(input.confirmedBy ? [confirmerParagraph(input.confirmedBy)] : []),
+  ];
   const body = { type: "doc", version: 1, content };
   assertValidEvidenceBody(body);
   return body;
+}
+
+/** Jira Cloud rejects a comment body longer than this many characters. */
+export const JIRA_COMMENT_LIMIT = 32767;
+/** Every summary serializes to at most half of Jira's limit. */
+export const SUMMARY_LIMIT = 16000;
+/** A complete remote comment is posted only up to this size, a margin below Jira's limit. */
+export const FULL_COMMENT_LIMIT = 30000;
+export const PANEL_POINTER =
+  "Complete evidence, every confirmer and all context and procedure citations are stored by As-Found: open the Look-back panel on this work item.";
+export const TASK_REPLY_POINTER =
+  "Shortened to fit Jira's comment limit. The complete evidence is in the As-Found agent's task reply.";
+
+const LINE_LIMIT = 300;
+const SUMMARY_LINES = 12;
+const SUMMARY_CONFIRMERS = 10;
+
+const clip = (text: string) =>
+  text.length > LINE_LIMIT ? `${text.slice(0, LINE_LIMIT - 1)}…` : text;
+
+/**
+ * A bounded comment rendered from stored data: the headline, the first
+ * evidence lines, a pointer to the complete evidence, the evidence's terminal
+ * marker line, and the first confirmers with a count of the rest.
+ */
+export function renderEvidenceSummary(
+  input: EvidenceText & { confirmers: string[]; pointer: string },
+) {
+  const lines = input.evidence.split(/\r?\n/);
+  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
+  const marker = lines.pop() ?? "";
+  const kept = lines.slice(0, SUMMARY_LINES).map(clip);
+  const omitted = lines.length - kept.length;
+  const more = input.confirmers.length - SUMMARY_CONFIRMERS;
+  const body = {
+    type: "doc",
+    version: 1,
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: clip(input.headline) }],
+      },
+      {
+        type: "codeBlock",
+        content: [
+          {
+            type: "text",
+            text: [
+              ...kept,
+              ...(omitted > 0 ? [`… ${omitted} further evidence lines.`] : []),
+              input.pointer,
+              clip(marker),
+            ].join("\n"),
+          },
+        ],
+      },
+      ...input.confirmers.slice(0, SUMMARY_CONFIRMERS).map(confirmerParagraph),
+      ...(more > 0
+        ? [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `${more} further confirmers are listed with the complete evidence.`,
+                },
+              ],
+            },
+          ]
+        : []),
+    ],
+  };
+  assertValidEvidenceBody(body);
+  if (JSON.stringify(body).length > SUMMARY_LIMIT)
+    throw new Error("Evidence summary exceeds its length bound.");
+  return body;
+}
+
+/** Rejects a comment Jira would refuse for its length, before it is sent. */
+export function assertCommentWithinLimit(body: AdfNode): void {
+  assertValidEvidenceBody(body);
+  if (JSON.stringify(body).length > JIRA_COMMENT_LIMIT)
+    throw new Error(
+      "Evidence comment exceeds Jira's 32,767-character comment limit.",
+    );
 }
 
 function confirmerParagraph(accountId: string): AdfNode {
@@ -109,13 +184,6 @@ export function evidenceHash(
     if (hash) return hash;
   }
   return undefined;
-}
-
-function withoutTerminalMarker(evidence: string): string {
-  const lines = evidence.split(/\r?\n/);
-  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
-  if (MARKERS.some((pattern) => pattern.test(lines.at(-1) ?? ""))) lines.pop();
-  return lines.join("\n").trimEnd();
 }
 
 /** Only a complete, top-level confirmation paragraph is a confirmation entry. */

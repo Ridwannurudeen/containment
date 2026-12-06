@@ -129,6 +129,7 @@ function fixture() {
             : [],
         ),
       },
+      evidence: [],
     });
   }
   const client: Client = {
@@ -290,6 +291,46 @@ test("empty state contains no fictitious chain, timeline or containment action",
   );
   assert.equal(view.container.querySelectorAll(".measurement-dot").length, 0);
   assert.equal(view.queryByRole("button", { name: "Hold" }), null);
+});
+
+test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
+  const data = fixture().snapshot();
+  const hash = "a".repeat(64);
+  const confirmers = Array.from(
+    { length: 101 },
+    (_, i) => `fictional-c-${String(i).padStart(3, "0")}`,
+  );
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [
+          {
+            hash,
+            computed: `Computed evidence; disposition by a qualified person.\nlook-back ${hash}`,
+            inputs: [
+              {
+                headline: "Remote",
+                evidence: `Space Instructions satisfied\nhttps://example.invalid/procedure-v2\nlook-back ${hash}`,
+              },
+            ],
+            confirmers,
+          },
+        ],
+      }}
+      openIssue={() => {}}
+    />,
+  );
+  assert(
+    view.getByRole("heading", { name: "No failed calibration on this item" }),
+  );
+  const section = within(view.getByRole("region", { name: "Stored evidence" }));
+  for (const id of confirmers) assert(section.getByText(id));
+  assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
+  assert(section.getByText(/Computed evidence; disposition/));
+  assert(section.getAllByText(new RegExp(hash)).length >= 1);
 });
 
 test("containment controls fail closed without an action handler", () => {

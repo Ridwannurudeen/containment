@@ -9,6 +9,7 @@ import { parseRecord } from "./records.ts";
 import {
   type AdfNode,
   type EvidenceCommentRef,
+  assertCommentWithinLimit,
   assertValidEvidenceBody,
   evidenceHash,
 } from "./evidence-comment.ts";
@@ -520,7 +521,7 @@ export class Jira {
     id: string,
     body: AdfNode,
   ): Promise<void> {
-    assertValidEvidenceBody(body);
+    assertCommentWithinLimit(body);
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
       "PUT",
@@ -569,7 +570,7 @@ export class Jira {
   }
 
   async postEvidenceBody(issueId: string, body: AdfNode): Promise<string> {
-    assertValidEvidenceBody(body);
+    assertCommentWithinLimit(body);
     const result = await this.json<{ id: string }>(
       `/rest/api/3/issue/${segment(issueId)}/comment`,
       "POST",

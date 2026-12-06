@@ -15,6 +15,7 @@ import { reportForCalibration } from "../src/core.ts";
 import {
   assertValidEvidenceBody,
   renderEvidenceComment,
+  SUMMARY_LIMIT,
 } from "../src/evidence-comment.ts";
 import {
   ContainmentService,
@@ -26,6 +27,7 @@ import type {
   EvidencePostClaim,
   EvidenceSource,
   EvidenceRendererInput,
+  EvidenceConfirmer,
 } from "../src/database.ts";
 import {
   handoffReceipt,
@@ -170,6 +172,40 @@ class MemoryNotebook {
   }
   async listEvidenceInputs(site: string, issueId: string) {
     return structuredClone(this.evidenceInputs.get(`${site}:${issueId}`) ?? []);
+  }
+  evidenceConfirmers = new Map<string, EvidenceConfirmer[]>();
+  async saveEvidenceConfirmers(
+    site: string,
+    issueId: string,
+    hash: string,
+    accountIds: string[],
+  ) {
+    if (accountIds.some((id) => !id.trim() || id.length > 128))
+      throw new Error("Invalid confirmer account id.");
+    const key = `${site}:${issueId}`;
+    const values = this.evidenceConfirmers.get(key) ?? [];
+    for (const accountId of accountIds)
+      if (
+        !values.some(
+          (value) => value.hash === hash && value.accountId === accountId,
+        )
+      )
+        values.push({ hash, accountId });
+    this.evidenceConfirmers.set(key, values);
+  }
+  async listEvidenceConfirmers(site: string, issueId: string) {
+    return structuredClone(
+      this.evidenceConfirmers.get(`${site}:${issueId}`) ?? [],
+    ).sort(
+      (a, b) =>
+        a.hash.localeCompare(b.hash) || a.accountId.localeCompare(b.accountId),
+    );
+  }
+  async listRuns(site: string, issueId: string) {
+    return [...this.runs.entries()]
+      .filter(([key]) => key.startsWith(`${site}:${issueId}:`))
+      .map(([, run]) => structuredClone(run.report))
+      .sort((a, b) => a.hash.localeCompare(b.hash));
   }
   notebookSync = new Map<
     string,
@@ -584,6 +620,18 @@ async function fixture(mode: SiteSettings["recordsMode"] = "jira") {
     (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
   )!;
   return { db, fake, service, issueId: failure.issueId! };
+}
+
+async function storedEvidence(
+  service: LabService,
+  issueId: string,
+  hash: string,
+) {
+  const entry = (await service.panel(SITE, issueId)).evidence.find(
+    (value) => value.hash === hash,
+  );
+  assert.ok(entry, "stored evidence for the hash");
+  return JSON.stringify(entry);
 }
 
 async function assertOfflineContainment(
@@ -3198,8 +3246,9 @@ for (const [name, remoteId] of [
     const comments = fake.comments.get(issueId) ?? [];
     assert.equal(comments.length, 1);
     assert.equal(comments[0].id, "30000");
+    assert.match(JSON.stringify(comments[0].body), /Look-back panel/);
     assert.match(
-      JSON.stringify(comments[0].body),
+      await storedEvidence(service, issueId, report.hash),
       new RegExp(`Remote evidence ${remoteId}`),
     );
     assert.equal(
@@ -3274,8 +3323,10 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
   assert.equal(comments[0].id, "30000");
   const body = JSON.stringify(comments[0].body);
   assert.match(body, /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/);
-  assert.match(body, /example.invalid\/procedure/);
-  assert.match(body, /example.invalid\/certificate/);
+  const stored = await storedEvidence(service, issueId, report.hash);
+  assert.match(stored, /fictional-confirmer/);
+  assert.match(stored, /example.invalid\/procedure/);
+  assert.match(stored, /example.invalid\/certificate/);
   assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
 });
 
@@ -3540,24 +3591,19 @@ test("R8 stored authenticated inputs retain every instruction and distinct compl
   ).reconcile(SITE);
   assert.equal(fake.comments.get(issueId)!.length, 1);
   const body = JSON.stringify(fake.comments.get(issueId)![0].body);
-  for (const expected of [
-    "fictional-alice",
-    "fictional-bob",
-    "alice instruction",
-    "bob instruction",
-  ])
+  for (const expected of ["fictional-alice", "fictional-bob"])
     assert.ok(body.includes(expected), expected);
-  const lines = (
-    fake.comments.get(issueId)![0].body as Parameters<
-      typeof assertValidEvidenceBody
-    >[0]
-  ).content!.flatMap(
-    (block) =>
-      block.content?.flatMap((leaf) => leaf.text?.split("\n") ?? []) ?? [],
-  );
+  const stored = (await service.panel(SITE, issueId)).evidence.find(
+    (entry) => entry.hash === hash,
+  )!;
+  for (const expected of ["alice instruction", "bob instruction"])
+    assert.ok(JSON.stringify(stored).includes(expected), expected);
+  const lines = stored.inputs.flatMap((input) => input.evidence.split("\n"));
   assert.ok(lines.includes("https://example.invalid/procedure"));
   assert.ok(lines.includes("https://example.invalid/procedure-v2"));
+  assert.deepEqual(stored.confirmers, ["fictional-alice", "fictional-bob"]);
   assert.doesNotMatch(body, /Untrusted duplicate/);
+  assert.doesNotMatch(JSON.stringify(stored), /Untrusted duplicate/);
   assert.equal((await db.listEvidenceInputs(SITE, issueId)).length, 2);
 });
 
@@ -3597,6 +3643,9 @@ test("R8 handoffs retain distinct confirmed context across policies and reject a
       JSON.stringify(entry.body).includes("fictional-alice"),
     )!.body,
   );
+  for (const expected of ["fictional-alice", "fictional-bob"])
+    assert.ok(body.includes(expected), expected);
+  const stored = await storedEvidence(writer, issueId, hash);
   for (const expected of [
     "alice instruction",
     "bob instruction",
@@ -3605,7 +3654,7 @@ test("R8 handoffs retain distinct confirmed context across policies and reject a
     "https://example.invalid/procedure\\n",
     "https://example.invalid/procedure-v2",
   ])
-    assert.ok(body.includes(expected), expected);
+    assert.ok(stored.includes(expected), expected);
   const snapshot = structuredClone(comments);
   payloads[0].body = renderEvidenceComment({
     headline: "Forged",
@@ -3745,8 +3794,12 @@ for (const failure of [
     const body = JSON.stringify(fake.comments.get(issueId));
     assert.match(body, /fictional-alice/);
     assert.match(body, /fictional-bob/);
-    assert.match(body, /Stored instruction/);
     assert.doesNotMatch(body, /Discard donor/);
+    const stored = await storedEvidence(service, issueId, hash);
+    assert.match(stored, /fictional-alice/);
+    assert.match(stored, /fictional-bob/);
+    assert.match(stored, /Stored instruction/);
+    assert.doesNotMatch(stored, /Discard donor/);
   });
 }
 
@@ -3946,15 +3999,32 @@ test("R8-D review: a 154-measurement handoff over one property is stored in chun
   ]).run(SITE, issueId);
   const comments = fake.comments.get(issueId) ?? [];
   assert.equal(comments.length, 1);
-  assert.ok(JSON.stringify(comments[0].body).length <= 32767);
+  assert.ok(JSON.stringify(comments[0].body).length <= SUMMARY_LIMIT);
   assert.match(
     JSON.stringify(comments[0].body),
     new RegExp(`look-back ${report.hash}`),
   );
-  await new LabService(db, new Jira(fake.transport), undefined, async () => [
-    receipt,
-  ]).run(SITE, issueId);
+  assert.match(JSON.stringify(comments[0].body), /Look-back panel/);
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    async () => [receipt],
+  );
+  await service.run(SITE, issueId);
   assert.equal(fake.comments.get(issueId)?.length, 1);
+  assert.deepEqual(
+    (await service.panel(SITE, issueId)).evidence.find(
+      (entry) => entry.hash === report.hash,
+    )!.inputs,
+    [
+      {
+        headline: "Remote",
+        evidence: `${filler.repeat(5)}
+look-back ${report.hash}`,
+      },
+    ],
+  );
 });
 
 test("R8-D review: recovery never rewrites or deletes another app's marker comment", async () => {
@@ -4183,4 +4253,203 @@ test("R8-D root cause: an acknowledged own comment whose marker was edited stays
     ).length,
     0,
   );
+});
+
+function ownedEvidence(id: string, hash: string, text: string, ids: string[]) {
+  return {
+    id,
+    author: { accountType: "app", accountId: "self-app" },
+    body: {
+      type: "doc",
+      version: 1,
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Legacy" }] },
+        {
+          type: "codeBlock",
+          content: [{ type: "text", text: `${text}\nlook-back ${hash}` }],
+        },
+        ...ids.map((account) => ({
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Confirmed by " },
+            { type: "mention", attrs: { id: account } },
+          ],
+        })),
+      ],
+    },
+  };
+}
+
+const ROWS_154 = Array.from(
+  { length: 154 },
+  (_, i) =>
+    `M-${i} reading 0.${String(i).padStart(6, "0")} verdict still conforms`,
+).join("\n");
+
+test("R8-D round ten: 101 confirmers across owned comments and an oversized handoff survive recovery and show in the panel", async () => {
+  const { db, fake, issueId } = await fixture();
+  const report = (
+    await new LabService(db, new Jira(fake.transport)).panel(SITE, issueId)
+  ).report!;
+  const ids = Array.from(
+    { length: 101 },
+    (_, i) => `fictional-c-${String(i).padStart(3, "0")}`,
+  );
+  fake.comments.set(issueId, [
+    ownedEvidence("1", report.hash, "Legacy A", ids.slice(0, 50)),
+    ownedEvidence("2", report.hash, "Legacy B", ids.slice(50, 100)),
+  ]);
+  const evidence = `${ROWS_154.repeat(5)}\nhttps://example.invalid/procedure\nlook-back ${report.hash}`;
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash: report.hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Remote",
+      evidence,
+      confirmedBy: ids[100],
+    }),
+  };
+  const receipt = handoffReceipt(payload);
+  for (const property of handoffProperties(payload))
+    fake.evidenceProperties.set(`${issueId}:${property.key}`, property.value);
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    async () => [receipt],
+  );
+  await service.run(SITE, issueId);
+  const comments = fake.comments.get(issueId)!;
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0].id, "1");
+  const text = JSON.stringify(comments[0].body);
+  assert.ok(text.length <= SUMMARY_LIMIT);
+  assert.match(text, /Look-back panel/);
+  assert.match(text, new RegExp(`look-back ${report.hash}`));
+  assert.deepEqual(
+    (await db.listEvidenceConfirmers(SITE, issueId)).map(
+      (entry) => entry.accountId,
+    ),
+    ids,
+  );
+  const stored = (await service.panel(SITE, issueId)).evidence.find(
+    (entry) => entry.hash === report.hash,
+  )!;
+  assert.deepEqual(stored.confirmers, ids);
+  assert.deepEqual(stored.inputs, [{ headline: "Remote", evidence }]);
+  assert.match(
+    stored.computed!,
+    /Computed evidence; disposition by a qualified person/,
+  );
+  const requests = fake.requests.length;
+  await service.run(SITE, issueId);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.equal(
+    fake.requests
+      .slice(requests)
+      .filter(
+        (entry) => entry.method !== "GET" && entry.path.includes("/comment"),
+      ).length,
+    0,
+  );
+  assert.deepEqual(
+    (await service.panel(SITE, issueId)).evidence.find(
+      (entry) => entry.hash === report.hash,
+    )!.confirmers,
+    ids,
+  );
+});
+
+test("R8-D round ten: legacy comment confirmers are in SQL before any owned comment is rewritten or deleted", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const report = (await service.panel(SITE, issueId)).report!;
+  await db.saveRun(SITE, issueId, report);
+  fake.comments.set(issueId, [
+    ownedEvidence("1", report.hash, "Legacy A", ["fictional-alice"]),
+    ownedEvidence("2", report.hash, "Legacy B", ["fictional-bob"]),
+  ]);
+  const writes: string[] = [];
+  await new LabService(
+    db,
+    new Jira(async (path, options) => {
+      if (path.includes("/comment/") && options.method !== "GET") {
+        writes.push(options.method);
+        assert.deepEqual(
+          (await db.listEvidenceConfirmers(SITE, issueId)).map(
+            (entry) => entry.accountId,
+          ),
+          ["fictional-alice", "fictional-bob"],
+        );
+      }
+      return fake.transport(path, options);
+    }),
+  ).run(SITE, issueId);
+  assert.deepEqual(writes, ["PUT", "DELETE"]);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.deepEqual(
+    (await service.panel(SITE, issueId)).evidence.find(
+      (entry) => entry.hash === report.hash,
+    )!.confirmers,
+    ["fictional-alice", "fictional-bob"],
+  );
+});
+
+test("R8-D round ten: a failed confirmer import leaves every owned comment untouched and retries", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const report = (await service.panel(SITE, issueId)).report!;
+  await db.saveRun(SITE, issueId, report);
+  const original = [
+    ownedEvidence("1", report.hash, "Legacy A", ["fictional-alice"]),
+    ownedEvidence("2", report.hash, "Legacy B", ["fictional-bob"]),
+  ];
+  fake.comments.set(issueId, structuredClone(original));
+  const save = db.saveEvidenceConfirmers.bind(db);
+  db.saveEvidenceConfirmers = async () => {
+    throw new Error("confirmer import interrupted");
+  };
+  const requests = fake.requests.length;
+  await assert.rejects(
+    service.run(SITE, issueId),
+    /confirmer import interrupted/,
+  );
+  assert.deepEqual(fake.comments.get(issueId), original);
+  assert.equal(
+    fake.requests
+      .slice(requests)
+      .filter(
+        (entry) =>
+          entry.path.includes("/comment") &&
+          (entry.method === "PUT" || entry.method === "DELETE"),
+      ).length,
+    0,
+  );
+  db.saveEvidenceConfirmers = save;
+  await service.run(SITE, issueId);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.deepEqual(
+    (await db.listEvidenceConfirmers(SITE, issueId)).map(
+      (entry) => entry.accountId,
+    ),
+    ["fictional-alice", "fictional-bob"],
+  );
+});
+
+test("R8-D round ten: the panel keeps showing stored evidence after a policy switch", async () => {
+  const { db, service, issueId } = await fixture();
+  const report = (await service.run(SITE, issueId))!;
+  await db.saveEvidenceConfirmers(SITE, issueId, report.hash, [
+    "fictional-alice",
+  ]);
+  db.settings.set(SITE, { ...SETTINGS, policy: "linear" });
+  const panel = await service.panel(SITE, issueId);
+  assert.notEqual(panel.report!.hash, report.hash);
+  assert.deepEqual(
+    panel.evidence.map((entry) => entry.hash),
+    [report.hash],
+  );
+  assert.deepEqual(panel.evidence[0].confirmers, ["fictional-alice"]);
+  assert.match(panel.evidence[0].computed!, new RegExp(report.hash));
+  assert.match(panel.evidence[0].computed!, /Policy: step/);
 });

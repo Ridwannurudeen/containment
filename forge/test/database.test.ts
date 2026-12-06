@@ -270,11 +270,11 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     .run("", "schema-migration", "dead-worker", adapter.now + 120);
   const upgraded = new Database(adapter);
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 15);
-  assert.equal(
-    adapter.executedMigrations.at(-1),
+  assert.equal(adapter.migrations.size, 16);
+  assert.deepEqual(adapter.executedMigrations.slice(-2), [
     "asfound_015_run_posting_state",
-  );
+    "asfound_016_evidence_confirmers",
+  ]);
   assert.ok(
     !adapter.executedMigrations.includes("asfound_013_legacy_evidence_claims"),
   );
@@ -468,7 +468,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 14);
+    assert.equal(adapter.executedMigrations.length, 15);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -486,7 +486,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 14);
+    assert.equal(adapter.migrations.size, 15);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -506,7 +506,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 14);
+    assert.equal(adapter.migrations.size, 15);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -1509,9 +1509,9 @@ test("R8-D review: schema four upgrades a legacy NULL-comment run without deleti
     true,
   );
   assert.equal(adapter.migrationCalls, 2);
-  assert.equal(adapter.migrations.size, 14);
+  assert.equal(adapter.migrations.size, 15);
   await new Database(adapter).ensureSchema();
-  assert.equal(adapter.executedMigrations.length, 14);
+  assert.equal(adapter.executedMigrations.length, 15);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
@@ -1530,7 +1530,7 @@ test("R8-D review: schema four retries an interrupted legacy backfill acknowledg
     upgraded.ensureSchema(),
     /SQL acknowledgement interrupted/,
   );
-  assert.equal(adapter.migrations.size, 14);
+  assert.equal(adapter.migrations.size, 15);
   assert.equal(
     adapter.db
       .prepare(
@@ -1562,7 +1562,7 @@ test("R8-D review: schema four retries an interrupted legacy backfill acknowledg
   assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
     { hash: report.hash, owner: "legacy" },
   ]);
-  assert.equal(adapter.migrations.size, 14);
+  assert.equal(adapter.migrations.size, 15);
   assert.equal(
     adapter.calls.filter(({ statement }) =>
       statement.startsWith("UPDATE asfound_runs SET posting_state"),
@@ -1604,8 +1604,8 @@ for (const [version, migrationCount] of [
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 14);
-    assert.equal(adapter.executedMigrations.length, 14);
+    assert.equal(adapter.migrations.size, 15);
+    assert.equal(adapter.executedMigrations.length, 15);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -1623,6 +1623,10 @@ for (const [version, migrationCount] of [
     assert.deepEqual(await upgraded.pendingNotebookSync("site-a"), []);
     assert.deepEqual(await upgraded.listEvidenceSources("site-a", "200"), []);
     assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "200"), []);
+    assert.deepEqual(
+      await upgraded.listEvidenceConfirmers("site-a", "200"),
+      [],
+    );
     assert.equal(await upgraded.getContainment("site-a", "300"), undefined);
     assert.equal(
       adapter.db
@@ -1678,7 +1682,7 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 14);
+  assert.equal(adapter.migrations.size, 15);
   assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -1709,5 +1713,87 @@ test("R8-D review: overlapping cold upgrades never give a new run a legacy claim
   assert.equal(
     adapter.db.prepare("SELECT owner FROM asfound_leases").all().length,
     0,
+  );
+});
+
+test("R8-D round ten: confirmers are stored exactly and uncapped, site-isolated, and survive reset and lost acknowledgements", async () => {
+  const { adapter, database } = fixture();
+  const ids = Array.from(
+    { length: 101 },
+    (_, i) => `fictional-c-${String(i).padStart(3, "0")}`,
+  );
+  adapter.failAfterQuery = "INSERT IGNORE INTO asfound_evidence_confirmers";
+  await assert.rejects(
+    database.saveEvidenceConfirmers("site-a", "100", report.hash, ids),
+    /acknowledgement interrupted/,
+  );
+  await new Database(adapter).saveEvidenceConfirmers(
+    "site-a",
+    "100",
+    report.hash,
+    ids,
+  );
+  await database.saveEvidenceConfirmers(
+    "site-a",
+    "100",
+    report.hash,
+    ids.slice(0, 3),
+  );
+  const stored = ids.map((accountId) => ({ hash: report.hash, accountId }));
+  assert.deepEqual(
+    await new Database(adapter).listEvidenceConfirmers("site-a", "100"),
+    stored,
+  );
+  assert.deepEqual(await database.listEvidenceConfirmers("site-b", "100"), []);
+  assert.deepEqual(await database.listEvidenceConfirmers("site-a", "101"), []);
+  await database.reset("site-a");
+  assert.deepEqual(
+    await database.listEvidenceConfirmers("site-a", "100"),
+    stored,
+  );
+  for (const invalid of ["", "  ", "x".repeat(129)])
+    await assert.rejects(
+      database.saveEvidenceConfirmers("site-a", "100", report.hash, [
+        "fictional-valid",
+        invalid,
+      ]),
+      /Invalid confirmer account id/,
+    );
+  assert.equal(
+    (await database.listEvidenceConfirmers("site-a", "100")).length,
+    101,
+  );
+  assert.ok(
+    adapter.calls
+      .filter(({ statement }) =>
+        statement.includes("asfound_evidence_confirmers"),
+      )
+      .every(({ statement }) => statement.includes("site_id")),
+  );
+});
+
+test("R8-D round ten: the confirmer migration retries safely after its acknowledgement is lost", async () => {
+  const adapter = await earlierSchema(14);
+  adapter.failMigration = "asfound_016_evidence_confirmers";
+  const upgraded = new Database(adapter);
+  await assert.rejects(
+    upgraded.ensureSchema(),
+    /Migration acknowledgement interrupted/,
+  );
+  await upgraded.ensureSchema();
+  assert.equal(adapter.migrations.size, 15);
+  assert.deepEqual(await upgraded.listEvidenceConfirmers("site-a", "100"), []);
+  assert.equal(
+    adapter.executedMigrations.filter(
+      (name) => name === "asfound_016_evidence_confirmers",
+    ).length,
+    2,
+  );
+  assert.ok(
+    adapter.migrationStatements
+      .find(({ name }) => name === "asfound_016_evidence_confirmers")!
+      .statement.startsWith(
+        "CREATE TABLE IF NOT EXISTS asfound_evidence_confirmers",
+      ),
   );
 });

@@ -1,6 +1,9 @@
 import {
   evidenceHash,
   renderEvidenceComment,
+  FULL_COMMENT_LIMIT,
+  renderEvidenceSummary,
+  TASK_REPLY_POINTER,
 } from "../../forge/src/evidence-comment.ts";
 import {
   handoffProperties,
@@ -35,9 +38,17 @@ export async function postComment(
   confirmedBy?: string,
 ): Promise<CommentResult> {
   const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
-  const body = {
-    body: renderEvidenceComment({ headline, evidence, confirmedBy }),
-  };
+  // The complete evidence is always in the task reply; the comment carries
+  // it only while it fits, and otherwise a bounded summary with its marker.
+  let comment = renderEvidenceComment({ headline, evidence, confirmedBy });
+  if (JSON.stringify(comment).length > FULL_COMMENT_LIMIT)
+    comment = renderEvidenceSummary({
+      headline,
+      evidence,
+      confirmers: confirmedBy ? [confirmedBy] : [],
+      pointer: TASK_REPLY_POINTER,
+    });
+  const body = { body: comment };
   try {
     const response = await fetchImpl(url, {
       method: "POST",

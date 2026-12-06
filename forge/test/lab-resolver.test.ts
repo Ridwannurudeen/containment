@@ -117,6 +117,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           report: failurePanel ? lookBack(sampleLab(), SAMPLE_FAILURE) : null,
           reports: null,
           lots: [],
+          evidence: [],
         };
       },
       async saveRecord(site, revision, value, authorize) {

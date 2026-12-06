@@ -5,11 +5,11 @@ import type {
   Model,
   Overall,
 } from "../../../shared/engine.ts";
-import type { PanelSnapshot } from "../../src/service.ts";
+import type { PanelView, StoredEvidence } from "../../src/service.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 
 export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
-export type PanelData = PanelSnapshot & {
+export type PanelData = PanelView & {
   containment?: { holds: LotContainmentView[] };
 };
 
@@ -297,6 +297,58 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
   );
 }
 
+function StoredEvidenceList({
+  evidence,
+  currentHash,
+}: {
+  evidence: StoredEvidence[];
+  currentHash?: string;
+}) {
+  if (evidence.length === 0) return null;
+  return (
+    <section
+      className="stored-evidence"
+      aria-labelledby="stored-evidence-title"
+    >
+      <h2 id="stored-evidence-title">Stored evidence</h2>
+      <p className="muted">
+        The complete evidence behind the look-back comments on this work item,
+        with every confirmer and every context and procedure citation.
+      </p>
+      {evidence.map((entry) => (
+        <details key={entry.hash} open={entry.hash === currentHash}>
+          <summary>
+            Run {entry.hash.slice(0, 12)}
+            {entry.hash === currentHash ? " (current policy)" : ""} ·{" "}
+            {entry.confirmers.length} confirmer
+            {entry.confirmers.length === 1 ? "" : "s"}
+          </summary>
+          <p className="hash">Evidence hash: {entry.hash}</p>
+          {entry.computed && (
+            <pre className="evidence-text">{entry.computed}</pre>
+          )}
+          {entry.inputs.map((input, index) => (
+            <figure key={index}>
+              <figcaption>{input.headline}</figcaption>
+              <pre className="evidence-text">{input.evidence}</pre>
+            </figure>
+          ))}
+          {entry.confirmers.length > 0 && (
+            <>
+              <h3>Confirmed by (Atlassian account ids)</h3>
+              <ul>
+                {entry.confirmers.map((id) => (
+                  <li key={id}>{id}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </details>
+      ))}
+    </section>
+  );
+}
+
 export function Panel({
   data,
   openIssue,
@@ -319,10 +371,13 @@ export function Panel({
   );
   if (!data.report || !data.reports)
     return (
-      <div className="empty">
-        <h1>No failed calibration on this item</h1>
-        <p>Open a Calibration item marked failed in the configured lab.</p>
-      </div>
+      <>
+        <div className="empty">
+          <h1>No failed calibration on this item</h1>
+          <p>Open a Calibration item marked failed in the configured lab.</p>
+        </div>
+        <StoredEvidenceList evidence={data.evidence} />
+      </>
     );
   const report = data.reports[selectedModel];
   const selected =
@@ -488,6 +543,10 @@ export function Panel({
         </ul>
         <p className="hash">Evidence hash: {report.hash}</p>
       </details>
+      <StoredEvidenceList
+        evidence={data.evidence}
+        currentHash={data.report.hash}
+      />
     </>
   );
 }

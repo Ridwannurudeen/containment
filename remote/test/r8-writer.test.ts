@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Jira } from "../../forge/src/jira.ts";
 import { LabService } from "../../forge/src/service.ts";
 import type {
+  EvidenceConfirmer,
   EvidencePostClaim,
   EvidenceRendererInput,
   EvidenceSource,
@@ -24,6 +25,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
   const claims = new Map<string, EvidencePostClaim>();
   const sources: EvidenceSource[] = [];
   const evidenceInputs = new Map<string, EvidenceRendererInput[]>();
+  const confirmers: EvidenceConfirmer[] = [];
   const runs = new Map<
     string,
     { report: LookBackReport; commentId?: string }
@@ -38,6 +40,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     listMeasurements: async () => notebook.lab.measurements,
     listChecks: async () => notebook.lab.checks ?? [],
     getRun: async (_site, _issue, hash) => runs.get(hash),
+    listRuns: async () => [...runs.values()].map((run) => run.report),
     saveRun: async (_site, _issue, report, commentId) => {
       runs.set(report.hash, { report, commentId });
     },
@@ -90,6 +93,16 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
           left.hash.localeCompare(right.hash) ||
           left.receipt.localeCompare(right.receipt),
       ),
+    saveEvidenceConfirmers: async (_site, _issue, hash, accountIds) => {
+      for (const accountId of accountIds)
+        if (
+          !confirmers.some(
+            (entry) => entry.hash === hash && entry.accountId === accountId,
+          )
+        )
+          confirmers.push({ hash, accountId });
+    },
+    listEvidenceConfirmers: async () => structuredClone(confirmers),
     pendingNotebookSync: async () => [],
     saveSettings: unexpected,
     setResetting: unexpected,
@@ -175,14 +188,13 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     assert.equal(notebook.comments.length, 1);
     await service.reconcile(SITE);
     assert.equal(notebook.comments.length, 1);
-    assert.equal(
-      (await db.listEvidenceInputs(SITE, notebook.failure.issueId)).length,
-      1,
-    );
+    const inputs = await db.listEvidenceInputs(SITE, notebook.failure.issueId);
+    assert.equal(inputs.length, 1);
     assert.match(
-      JSON.stringify(notebook.comments),
+      inputs[0].evidence,
       /report hash \(sha256 of lab and result\)/,
     );
+    assert.match(JSON.stringify(notebook.comments), /Look-back panel/);
     assert.equal(remotePosts, 0);
   } finally {
     release();

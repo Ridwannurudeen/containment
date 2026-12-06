@@ -861,3 +861,87 @@ and paired-version rollout checks remain. Commit subject:
 ### R8-D: review fixes (comment length)
 
 Finding 1 was real. A merged evidence comment could exceed Jira's 32,767-character limit, so every retry returned HTTP 400. The test mock now rejects oversized POST and PUT bodies, which made the 154-measurement test fail first. When the merged body passes 30,000 characters, Forge now writes one bounded summary instead. It keeps the headline, the first lines of evidence, a note and the look-back marker. The full evidence stays in the authenticated stored inputs and handoff properties. The test also checks that a second run leaves one comment. forge lint (cloud) is deferred.
+
+## R8-D round ten: evidence in Forge SQL, bounded summary comment
+
+Owner-approved redesign (`../codex-runs/r/R8-D-fix10-note.txt`) for both
+round-nine findings: oversized recovery dropped confirmer 101 and deleted its
+source comment, and the shortened comment pointed nowhere. [r8-d.md](r8-d.md)
+was updated first. It supersedes round seven's "no confirmer account id in
+SQL": confirmer ids now live in Forge SQL (Atlassian-hosted), never on the
+VPS. GOAL "Privacy" line 60 ("not stored by us") predates this owner
+decision and is left for the orchestrator; `docs/privacy-policy-draft.md`
+now lists the evidence tables and the confirmer ids.
+
+- `forge/src/database.ts`: named migration `asfound_016_evidence_confirmers`
+  (`CREATE TABLE IF NOT EXISTS`, run only by the installed `@forge/sql`
+  4.0.11 `migrationRunner`, which sends it through `executeDDL`);
+  `saveEvidenceConfirmers` (prepared `INSERT IGNORE`, ids validated, invalid
+  ids fail closed), `listEvidenceConfirmers` and `listRuns` (prepared
+  `SELECT`s with `site_id`). Confirmers survive sample reset, like inputs.
+- `forge/src/evidence-comment.ts`: `renderEvidenceSummary` (headline and
+  lines clipped to 300 characters, at most 12 lines, pointer, terminal
+  marker, at most 10 mentions and a count of the rest; asserted at most
+  `SUMMARY_LIMIT` 16,000 characters) and `assertCommentWithinLimit` (32,767).
+  The handoff renderer keeps one complete document; its unused
+  `supplements`/`confirmedByIds` merging and `withoutTerminalMarker` are gone.
+- `forge/src/service.ts`: every handoff and owned-comment confirmer is
+  written to SQL before any PUT or DELETE; the comment is always the summary
+  rendered from the saved run or stored input plus SQL confirmers; the old
+  `boundedEvidenceComment`/`COMMENT_BUDGET` path is removed. `panel()` returns
+  `evidence: StoredEvidence[]` for the verified issue (computed evidence,
+  verbatim remote inputs, every confirmer), for every stored hash.
+- `forge/src/jira.ts`: evidence POST and PUT enforce Jira's limit.
+- `forge/ui/src/{Panel,App}.tsx`, `styles.css`: the Look-back panel shows a
+  "Stored evidence" section, also when the item no longer fails.
+- `remote/src/jira.ts`: `postComment` (refusals and chat look-backs) keeps
+  the complete comment up to `FULL_COMMENT_LIMIT` 30,000 characters and
+  otherwise posts the same bounded summary with its terminal marker and a
+  pointer to the task reply. Nothing new is stored on the VPS; the handoff
+  still carries the complete evidence and confirmer to Forge.
+
+### Tests
+
+Failing first: the new renderer, SQL, UI and remote tests failed before the
+implementation (missing exports/methods; the panel had no "Stored evidence"
+region; the oversized remote comment was rejected with HTTP 400 by the mock).
+After implementation, a mutation that removes the owned-comment confirmer
+import makes the three recovery tests fail again.
+
+New: 101 confirmers across two owned comments and a 154-row chunked handoff
+survive recovery, are exact in SQL and in `panel()` data, survive a retry with
+no comment write, and the comment is under `SUMMARY_LIMIT` with the hash and
+the panel pointer; confirmers are in SQL before the PUT and DELETE; a failed
+confirmer import leaves both comments untouched and retries; stored evidence
+stays in the panel after a policy switch; migration 016 replays after a lost
+checkpoint; confirmer storage is exact, uncapped, site-isolated, reset-proof
+and validated; the summary stays bounded for a 40,000-character headline,
+770 rows and 101 confirmers; the limit check rejects 32,768+; the panel lists
+101 confirmers and citations without a current failure; an oversized remote
+refusal posts a bounded summary that keeps its marker.
+
+Adapted, not weakened: six service test definitions (nine cases) and
+`remote/test/r8-writer.test.ts`
+that asserted remote instructions or citations inside the comment now assert
+them in the stored panel data, and that the comment points to the panel;
+confirmer assertions on the comment remain. Full-schema migration counts rise
+by one (14 to 15, 15 to 16); the completed-013 test checks the last two
+migrations. Deleted only the two renderer tests for the removed merge inputs
+(distinct `confirmedByIds`, `supplements` citations); their behaviour is now
+covered by SQL confirmer and stored-input tests. The remote harness mock now
+rejects comments over 32,767 characters.
+
+### Verification
+
+- Literal Forge/UI `npm test`: **412 → 420**, 0 failures, skips or todo.
+- Literal remote `npm test`: **382 → 383**, 0 failures, skips or todo.
+- Forge build (NodeBundler 7.3.0, Vite 8.4.1, shared-source hashes),
+  `npm run check:manifest` (16 linters, 42 transport calls, 0 outbound),
+  `node scripts/check-notice.mjs` (132 remote + 143 Forge + 3 helper, 125
+  texts), remote `npm run simulate`, Prettier 3.8.3 and `git diff --check`
+  pass. No dependency, scope or manifest change.
+
+Not done: legacy comment text other than exact confirmers is still not
+archived (round seven's rule; every hash with a saved run or stored input is
+rebuilt from SQL, and duplicates without one still fail closed). No cloud
+lint, login, deploy, push, tenant or VPS call. **forge lint deferred.**

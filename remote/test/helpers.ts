@@ -187,6 +187,11 @@ export async function startFakeJira(): Promise<FakeJira> {
       req.method === "POST" &&
       /\/rest\/api\/3\/issue\/[^/]+\/comment$/.test(req.url ?? "")
     ) {
+      if (JSON.stringify(JSON.parse(body).body).length > 32767) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ errorMessages: ["too long"] }));
+        return;
+      }
       comments.push({
         path: req.url ?? "",
         authorization: req.headers.authorization,

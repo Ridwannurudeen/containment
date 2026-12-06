@@ -7,8 +7,19 @@ import {
   handoffReceipt,
   parseHandoff,
 } from "../../forge/src/evidence-handoff.ts";
-import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
-import { createEvidenceCommentFinder } from "../src/jira.js";
+import {
+  type AdfNode,
+  evidenceConfirmers,
+  JIRA_COMMENT_LIMIT,
+  renderEvidenceComment,
+  SUMMARY_LIMIT,
+  TASK_REPLY_POINTER,
+} from "../../forge/src/evidence-comment.ts";
+import {
+  adfText,
+  createEvidenceCommentFinder,
+  postComment,
+} from "../src/jira.js";
 import { readNotebook } from "../src/notebook.js";
 import {
   APP_ARI,
@@ -594,3 +605,55 @@ for (const value of [
     );
     assert.equal(commentReads, 0);
   });
+
+test("R8-D round ten: an oversized remote comment posts a bounded summary that keeps its marker and points to the task reply", async () => {
+  const bodies: AdfNode[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const { body } = JSON.parse(String(init?.body)) as { body: AdfNode };
+    if (JSON.stringify(body).length > JIRA_COMMENT_LIMIT)
+      return Response.json({ errorMessages: ["too long"] }, { status: 400 });
+    bodies.push(body);
+    return Response.json({ id: String(bodies.length) }, { status: 201 });
+  };
+  const marker = `asfound-refusal ${"a".repeat(64)} context ${"b".repeat(64)}`;
+  const rows = Array.from(
+    { length: 154 },
+    (_, i) =>
+      `M-${i} on BAL-01 reading 0.${String(i).padStart(6, "0")} mg, limits 99900..100100, still conforms`,
+  );
+  const long = await postComment(
+    fetchImpl,
+    "https://fictional.invalid",
+    "token",
+    "system",
+    "CAL-1",
+    "Measurement declined",
+    [...rows, ...rows, ...rows, ...rows, ...rows, marker].join("\n"),
+    "fictional-confirmer",
+  );
+  assert.equal(long.ok, true, long.error);
+  assert.ok(JSON.stringify(bodies[0]).length <= SUMMARY_LIMIT);
+  const lines = adfText(bodies[0]).split("\n");
+  assert.ok(lines.includes(marker));
+  assert.ok(lines.includes(TASK_REPLY_POINTER));
+  assert.deepEqual(evidenceConfirmers(bodies[0]), ["fictional-confirmer"]);
+  const short = await postComment(
+    fetchImpl,
+    "https://fictional.invalid",
+    "token",
+    "system",
+    "CAL-1",
+    "Measurement declined",
+    `One line\n${marker}`,
+    "fictional-confirmer",
+  );
+  assert.equal(short.ok, true, short.error);
+  assert.deepEqual(
+    bodies[1],
+    renderEvidenceComment({
+      headline: "Measurement declined",
+      evidence: `One line\n${marker}`,
+      confirmedBy: "fictional-confirmer",
+    }),
+  );
+});

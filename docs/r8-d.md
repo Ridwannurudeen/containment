@@ -1,5 +1,88 @@
 # R8 lane D: single evidence writer and durable posting claims
 
+## Owner-approved round-ten redesign: evidence in Forge SQL, bounded summary comment
+
+This section supersedes every earlier rule that keeps evidence or confirmers
+only in a Jira comment, including round seven's "no confirmer account id is
+stored in SQL" and "confirmations remain only in Jira". Root cause of nine
+review rounds: the evidence comment was the only home of some evidence
+(confirmers, complete remote inputs, context and procedure citations), so
+every comment rule (format, duplicates, Jira's 32,767-character limit) could
+lose data. The comment is now a pointer; the evidence lives in Forge SQL.
+
+1. **Store everything in Forge SQL.** Forge's own report stays in
+   `asfound_runs`/`asfound_results`; authenticated remote inputs (complete
+   evidence, context and procedure citations) stay in `asfound_evidence_inputs`.
+   New named migration `asfound_016_evidence_confirmers` adds
+   `asfound_evidence_confirmers (site_id, issue_id, run_hash, account_id)`,
+   one row per distinct confirmer, exact and uncapped. DDL runs only through
+   the installed `@forge/sql` 4.0.11 `migrationRunner` (`executeDDL`, the DDL
+   endpoint); every read and write is a prepared `execute` (`INSERT IGNORE`,
+   `SELECT ... ORDER BY`). The migration is `CREATE TABLE IF NOT EXISTS`, so
+   it is lock-free and idempotent from every earlier schema prefix and after a
+   lost checkpoint. Account ids are validated (non-blank, at most 128
+   characters) and an invalid one fails closed before any comment changes.
+   Confirmers, like inputs, sources and claims, survive sample reset, because
+   the Jira comments they belong to survive it too.
+2. **Confirmers come from stored data.** Before any PUT or DELETE, Forge
+   imports into SQL every exact confirmer from every authenticated handoff
+   (including zero-revision ones) and from every owned evidence comment
+   (survivor, duplicates and lone comments), and awaits the writes. The
+   summary and the panel read confirmers from SQL only. A failed import stops
+   recovery with every comment intact; retry is safe because inserts are
+   idempotent.
+3. **Bounded summary comment.** `renderEvidenceSummary` in
+   `forge/src/evidence-comment.ts` renders, from stored data only: a headline
+   (at most 300 characters), at most 12 evidence lines of at most 300
+   characters each, a pointer line naming the Look-back panel on the work
+   item as the home of the complete evidence, every confirmer and all
+   citations, then `look-back <hash>` as the terminal line of the primary code
+   block, so `evidenceHash`, lane A's and the remote's marker checks still
+   work. At most 10 confirmer mentions follow, then a count of the rest in
+   the panel. The rendered ADF is schema-validated and asserted to serialize
+   to at most 16,000 characters (`SUMMARY_LIMIT`), half of Jira's limit.
+   Every Forge evidence POST and PUT also enforces Jira's 32,767-character
+   limit (`assertCommentWithinLimit`) before sending. Rendering is
+   deterministic, so a repeat run writes nothing.
+4. **Panel shows the complete evidence.** `LabService.panel` adds
+   `evidence: StoredEvidence[]` for the verified panel issue only, one entry
+   per stored hash: Forge's complete computed evidence text, every stored
+   remote input verbatim and every confirmer. The Look-back panel renders it
+   as plain text, also when the item no longer fails or the policy changed.
+5. **Duplicate recovery** keeps the existing order: import confirmers, store
+   authenticated inputs, rebuild one canonical summary from the saved run or
+   the stored inputs, PUT it on the lowest owned comment, then delete owned
+   duplicates. Because no evidence lives only in a comment, deleting cannot
+   lose it. A hash with neither a saved run nor a stored input still fails
+   closed for duplicates and leaves a lone comment untouched. Donor text is
+   never parsed or copied beyond exact top-level confirmers.
+
+Unchanged guarantees: ownership only by the app account id from
+`GET /rest/api/3/myself` (fail closed), identity lookup retries after failure,
+durable posting claims, valid ADF from our renderers only, no donor ADF
+copying, lock-free idempotent migrations with explicit run posting states.
+
+**Remote mirror.** The remote never stores confirmers or evidence text on the
+VPS. Its handoff stays complete and uncapped (it is a property, not a
+comment), carrying the confirmer to Forge, which stores it. Its own comment
+writes (measurement refusals and chat-only look-backs) go through
+`postComment`, which now renders the full evidence only while it serializes
+to at most 30,000 characters (`FULL_COMMENT_LIMIT`, a margin below Jira's
+limit, so today's chat comments are unchanged); otherwise it renders the same
+bounded summary (at most `SUMMARY_LIMIT`), keeping the terminal marker line
+that refusal recovery matches, with a pointer to the complete evidence in the
+agent's task reply. No remote comment can reach Jira's limit.
+
+Tests first: 101 confirmers across owned comments and a handoff survive
+recovery, appear in SQL and in `panel()` data, and survive a retry; a failed
+confirmer import leaves every comment undeleted; a 154-row handoff yields a
+comment under the cap that names the hash and the panel while the panel data
+holds the full evidence; legacy comment confirmers are in SQL before the
+DELETE request; migration 016 from earlier prefixes; the remote mock rejects
+oversized comments and an oversized refusal posts a bounded summary. Tests
+that asserted full evidence inside the comment are adapted to assert it in
+the panel data instead.
+
 ## Round-eight correction: lock-free legacy backfill and SQL endpoint parity
 
 This section supersedes the migration lease and the insert/select backfill in

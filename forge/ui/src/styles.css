@@ -436,6 +436,17 @@ summary {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.stored-evidence {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.evidence-text {
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
 .editor {
   margin-top: 24px;
 }

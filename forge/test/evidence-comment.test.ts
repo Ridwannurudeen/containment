@@ -3,13 +3,18 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import Ajv from "ajv-draft-04";
 import {
+  assertCommentWithinLimit,
   assertValidEvidenceBody,
   type AdfNode,
   commentText,
   evidenceHash,
   evidenceConfirmers,
   evidenceInput,
+  JIRA_COMMENT_LIMIT,
+  PANEL_POINTER,
   renderEvidenceComment,
+  renderEvidenceSummary,
+  SUMMARY_LIMIT,
 } from "../src/evidence-comment.ts";
 
 const STEP = "a".repeat(64);
@@ -27,52 +32,6 @@ function confirmed(instruction: string, url: string, account: string) {
     confirmedBy: account,
   });
 }
-
-test("R8-D stored-data renderer retains every distinct confirmer without donor blocks", () => {
-  const input = {
-    headline: "Stored computed evidence",
-    evidence: `Stored report.\nlook-back ${STEP}`,
-    confirmedBy: "alice",
-    confirmedByIds: ["bob", "carol", "bob", "alice"],
-  };
-  const body = renderEvidenceComment(input);
-  assert.equal(validateAdf(body), true);
-  assert.deepEqual(
-    body.content.slice(2).map((node) => node.content?.[1].attrs?.id),
-    ["alice", "bob", "carol"],
-  );
-});
-
-test("R8-D stored-data renderer keeps separate complete citations and only one primary marker", () => {
-  const input = {
-    headline: "Stored report",
-    evidence: `Computed report.\nlook-back ${STEP}`,
-    supplements: [
-      {
-        headline: "First context",
-        evidence: `First instruction.\nhttps://example.invalid/procedure\nlook-back ${STEP}`,
-      },
-      {
-        headline: "Second context",
-        evidence: `Second instruction.\nhttps://example.invalid/procedure-v2\nlook-back ${STEP}`,
-      },
-    ],
-  };
-  const body = renderEvidenceComment(input);
-  const text = commentText(body);
-  assert.deepEqual(
-    [...text.matchAll(/https?:\/\/[^\s]+/g)].map((match) => match[0]),
-    [
-      "https://example.invalid/procedure",
-      "https://example.invalid/procedure-v2",
-    ],
-  );
-  assert.match(text, /First instruction\./);
-  assert.match(text, /Second instruction\./);
-  assert.equal(text.split(`look-back ${STEP}`).length - 1, 1);
-  assert.equal(evidenceHash(body), STEP);
-  assert.equal(validateAdf(body), true);
-});
 
 test("R8-D every renderer return is validated against the installed schema", () => {
   assert.throws(
@@ -316,7 +275,9 @@ test("R8-D confirmer parsing is anchored and never reads quoted entries or arbit
 test("R8-D rebuilding ignores valid donor formatting and renders only parsed confirmer data", () => {
   const stored = {
     headline: "Stored report",
-    evidence: `Original stored evidence.\nlook-back ${STEP}`,
+    evidence: `Original stored evidence.
+look-back ${STEP}`,
+    pointer: PANEL_POINTER,
   };
   const donor: AdfNode = confirmed(
     "Untrusted donor text",
@@ -327,15 +288,14 @@ test("R8-D rebuilding ignores valid donor formatting and renders only parsed con
   donor.content![1].marks = [{ type: "alignment", attrs: { align: "center" } }];
   donor.content![2].marks = [{ type: "breakout", attrs: { mode: "wide" } }];
   assert.equal(validateAdf(donor), true);
-  const input = {
-    ...stored,
-    confirmedByIds: ["alice", ...evidenceConfirmers(donor)],
-  };
   const before = structuredClone(donor);
-  const result = renderEvidenceComment(input);
+  const result = renderEvidenceSummary({
+    ...stored,
+    confirmers: ["alice", ...evidenceConfirmers(donor)],
+  });
   assert.deepEqual(
     result.content.slice(0, 2),
-    renderEvidenceComment(stored).content,
+    renderEvidenceSummary({ ...stored, confirmers: [] }).content,
   );
   assert.deepEqual(evidenceConfirmers(result), ["alice", "bob"]);
   assert.doesNotMatch(
@@ -346,9 +306,9 @@ test("R8-D rebuilding ignores valid donor formatting and renders only parsed con
   assert.equal(validateAdf(result), true);
   assert.deepEqual(donor, before);
   assert.deepEqual(
-    renderEvidenceComment({
+    renderEvidenceSummary({
       ...stored,
-      confirmedByIds: evidenceConfirmers(result),
+      confirmers: evidenceConfirmers(result),
     }),
     result,
   );
@@ -367,7 +327,7 @@ test("R8-D authenticated handoffs decode to plain input data, refusing arbitrary
   assert.deepEqual(
     renderEvidenceComment({
       ...input,
-      confirmedByIds: evidenceConfirmers(body),
+      confirmedBy: evidenceConfirmers(body)[0],
     }),
     body,
   );
@@ -396,5 +356,72 @@ test("R8-D authenticated handoffs decode to plain input data, refusing arbitrary
         ],
       }),
     /Invalid/i,
+  );
+});
+
+test("R8-D round ten: the summary stays far below Jira's limit, keeps the marker and points to the panel", () => {
+  const rows = Array.from(
+    { length: 154 },
+    (_, i) =>
+      `M-${i} reading 0.${String(i).padStart(6, "0")} verdict still conforms`,
+  ).join("\n");
+  const confirmers = Array.from(
+    { length: 101 },
+    (_, i) => `fictional-c-${String(i).padStart(3, "0")}-${"x".repeat(100)}`,
+  );
+  const body = renderEvidenceSummary({
+    headline: "H".repeat(40000),
+    evidence: `${"L".repeat(40000)}\n${rows.repeat(5)}\nlook-back ${STEP}`,
+    confirmers,
+    pointer: PANEL_POINTER,
+  });
+  assert.equal(validateAdf(body), true);
+  assert.ok(JSON.stringify(body).length <= SUMMARY_LIMIT);
+  assert.ok(SUMMARY_LIMIT <= JIRA_COMMENT_LIMIT / 2);
+  assert.equal(evidenceHash(body), STEP);
+  const text = commentText(body);
+  assert.match(text, /Look-back panel/);
+  assert.match(text, /91 further confirmers/);
+  assert.deepEqual(evidenceConfirmers(body), confirmers.slice(0, 10));
+  assert.deepEqual(
+    renderEvidenceSummary({
+      headline: "H".repeat(40000),
+      evidence: `${"L".repeat(40000)}\n${rows.repeat(5)}\nlook-back ${STEP}`,
+      confirmers,
+      pointer: PANEL_POINTER,
+    }),
+    body,
+    "deterministic",
+  );
+});
+
+test("R8-D round ten: a short summary keeps every line and confirmer", () => {
+  const body = renderEvidenceSummary({
+    headline: "Computed evidence",
+    evidence: `Policy: step.\nlook-back ${STEP}`,
+    confirmers: ["alice", "bob"],
+    pointer: PANEL_POINTER,
+  });
+  assert.equal(
+    commentText(body.content[1]),
+    `Policy: step.\n${PANEL_POINTER}\nlook-back ${STEP}\n`,
+  );
+  assert.deepEqual(evidenceConfirmers(body), ["alice", "bob"]);
+  assert.equal(body.content.length, 4);
+});
+
+test("R8-D round ten: Jira's comment limit is enforced before any write", () => {
+  const body = renderEvidenceComment({
+    headline: "Long",
+    evidence: `${"x".repeat(JIRA_COMMENT_LIMIT)}\nlook-back ${STEP}`,
+  });
+  assert.throws(() => assertCommentWithinLimit(body), /32,767/);
+  assert.doesNotThrow(() =>
+    assertCommentWithinLimit(
+      renderEvidenceComment({
+        headline: "Short",
+        evidence: `look-back ${STEP}`,
+      }),
+    ),
   );
 });

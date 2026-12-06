@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
-import type { LabSnapshot, PanelSnapshot } from "../../src/service.ts";
+import type { LabSnapshot, PanelView } from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
@@ -37,7 +37,7 @@ export function App({
     setBusy(true);
     setError("");
     try {
-      const next = await client.request<LabSnapshot | PanelSnapshot>(
+      const next = await client.request<LabSnapshot | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
       if (!active.current || sequence !== requestId.current) return;

@@ -19,9 +19,10 @@ import {
   evidenceHash,
   evidenceConfirmers,
   evidenceInput,
-  renderEvidenceComment,
-  type EvidenceCommentInput,
+  PANEL_POINTER,
+  renderEvidenceSummary,
   type EvidenceCommentRef,
+  type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
 import {
@@ -49,6 +50,20 @@ export interface PanelSnapshot extends LabSnapshot {
   report: LookBackReport | null;
   reports: Record<Model, LookBackReport> | null;
   lots: { id: string; issueId?: string; issueKey?: string }[];
+}
+
+/** The complete stored evidence for one run hash of a work item. */
+export interface StoredEvidence {
+  hash: string;
+  /** Forge's computed evidence for its saved run. */
+  computed?: string;
+  /** Authenticated remote evidence, verbatim, with its context and citations. */
+  inputs: EvidenceText[];
+  confirmers: string[];
+}
+
+export interface PanelView extends PanelSnapshot {
+  evidence: StoredEvidence[];
 }
 
 export function sampleRecords(): LabRecord[] {
@@ -132,6 +147,7 @@ type Notebook = Pick<
   | "listChecks"
   | "putChecks"
   | "getRun"
+  | "listRuns"
   | "saveRun"
   | "claimEvidencePost"
   | "acknowledgeEvidencePost"
@@ -142,6 +158,8 @@ type Notebook = Pick<
   | "listEvidenceSources"
   | "saveEvidenceInput"
   | "listEvidenceInputs"
+  | "saveEvidenceConfirmers"
+  | "listEvidenceConfirmers"
   | "putResults"
   | "acquireLease"
   | "releaseLease"
@@ -748,9 +766,43 @@ export class LabService {
     }
   }
 
-  async panel(site: string, issueId: string): Promise<PanelSnapshot> {
+  async panel(site: string, issueId: string): Promise<PanelView> {
     const snapshot = await this.snapshot(site);
-    return this.panelSnapshot(snapshot, issueId);
+    return {
+      ...this.panelSnapshot(snapshot, issueId),
+      evidence: await this.storedEvidence(site, issueId),
+    };
+  }
+
+  private async storedEvidence(
+    site: string,
+    issueId: string,
+  ): Promise<StoredEvidence[]> {
+    const [runs, inputs, confirmers] = await Promise.all([
+      this.db.listRuns(site, issueId),
+      this.db.listEvidenceInputs(site, issueId),
+      this.db.listEvidenceConfirmers(site, issueId),
+    ]);
+    const hashes = [
+      ...new Set([
+        ...runs.map((report) => report.hash),
+        ...inputs.map((input) => input.hash),
+        ...confirmers.map((entry) => entry.hash),
+      ]),
+    ].sort();
+    return hashes.map((hash) => {
+      const report = runs.find((entry) => entry.hash === hash);
+      return {
+        hash,
+        ...(report ? { computed: summary(report) } : {}),
+        inputs: inputs
+          .filter((input) => input.hash === hash)
+          .map(({ headline, evidence }) => ({ headline, evidence })),
+        confirmers: confirmers
+          .filter((entry) => entry.hash === hash)
+          .map((entry) => entry.accountId),
+      };
+    });
   }
 
   async panelUnderLease(site: string, issueId: string): Promise<PanelSnapshot> {
@@ -1247,7 +1299,7 @@ export class LabService {
       const hash = evidenceHash(comment.body)!;
       groups.set(hash, [...(groups.get(hash) ?? []), comment]);
     }
-    const sources = new Map<string, string[]>();
+    const sources = new Set<string>();
     const registered = await this.db.listEvidenceSources(site, issueId);
     const receipts = new Set([
       ...registered.map((source) => source.receipt),
@@ -1278,12 +1330,25 @@ export class LabService {
           ...input,
         });
       }
-      sources.set(payload.hash, [
-        ...(sources.get(payload.hash) ?? []),
-        ...evidenceConfirmers(payload.body),
-      ]);
+      await this.db.saveEvidenceConfirmers(
+        site,
+        issueId,
+        payload.hash,
+        evidenceConfirmers(payload.body),
+      );
+      sources.add(payload.hash);
     }
+    // Every confirmer in an owned comment is stored before any comment is
+    // rewritten or deleted, so recovery never depends on comment text.
+    for (const comment of comments)
+      await this.db.saveEvidenceConfirmers(
+        site,
+        issueId,
+        evidenceHash(comment.body)!,
+        evidenceConfirmers(comment.body),
+      );
     const savedInputs = await this.db.listEvidenceInputs(site, issueId);
+    const savedConfirmers = await this.db.listEvidenceConfirmers(site, issueId);
     // Comment ids saved by earlier versions become acknowledged claims, so an
     // invisible comment is pending rather than a licence to post again.
     const acknowledged = await this.db.listEvidenceClaims(site, issueId);
@@ -1302,7 +1367,7 @@ export class LabService {
     const claims = await this.db.listEvidenceClaims(site, issueId);
     const hashes = new Set([
       ...groups.keys(),
-      ...sources.keys(),
+      ...sources,
       ...savedInputs.map((input) => input.hash),
       ...claims.map((claim) => claim.hash),
       ...(report ? [report.hash] : []),
@@ -1312,35 +1377,23 @@ export class LabService {
     for (const hash of hashes) {
       const entries = groups.get(hash) ?? [];
       const inputs = savedInputs.filter((input) => input.hash === hash);
-      const confirmers = [
-        ...new Set([
-          ...entries.flatMap((entry) => evidenceConfirmers(entry.body)),
-          ...(sources.get(hash) ?? []),
-        ]),
-      ];
-      let body: ReturnType<typeof renderEvidenceComment> | undefined;
+      let body: ReturnType<typeof renderEvidenceSummary> | undefined;
       if (entries.length !== 1 || inputs.length || sources.has(hash)) {
         const saved = await this.db.getRun(site, issueId, hash);
-        let base:
-          | Pick<EvidenceCommentInput, "headline" | "evidence">
-          | undefined;
+        let base: EvidenceText | undefined = inputs[0];
         if (saved) {
           const [headline, ...rest] = summary(saved.report).split("\n");
           base = { headline, evidence: rest.join("\n") };
-        } else base = inputs[0];
-        if (base) {
-          const supplements = inputs.filter((input) => input !== base);
-          body = renderEvidenceComment({
+        }
+        if (base)
+          body = renderEvidenceSummary({
             ...base,
-            confirmedByIds: confirmers,
-            supplements,
+            confirmers: savedConfirmers
+              .filter((entry) => entry.hash === hash)
+              .map((entry) => entry.accountId),
+            pointer: PANEL_POINTER,
           });
-          // Jira rejects a comment over its length limit, so an oversized
-          // merge becomes one bounded summary. The complete evidence stays in
-          // the authenticated stored inputs and handoff properties.
-          if (JSON.stringify(body).length > COMMENT_BUDGET)
-            body = boundedEvidenceComment(base, confirmers, supplements.length);
-        } else if (entries.length > 1)
+        else if (entries.length > 1)
           throw new Error(
             "Stored evidence records are missing. Restore them before duplicate recovery.",
           );
@@ -1414,31 +1467,6 @@ export class LabService {
     }
     if (failures.length) throw failures[0];
   }
-}
-
-const COMMENT_BUDGET = 30000;
-
-function boundedEvidenceComment(
-  base: Pick<EvidenceCommentInput, "headline" | "evidence">,
-  confirmers: string[],
-  more: number,
-): ReturnType<typeof renderEvidenceComment> {
-  const lines = base.evidence.split(/\r?\n/);
-  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
-  const marker = lines.at(-1) ?? "";
-  const note = `[Evidence shortened to fit Jira's comment limit${more ? `; ${more} further stored record(s) omitted` : ""}. The complete evidence is stored by this app.]`;
-  const keep: string[] = [];
-  let size = 0;
-  for (const line of lines.slice(0, -1)) {
-    size += line.length + 1;
-    if (size > 12000) break;
-    keep.push(line);
-  }
-  return renderEvidenceComment({
-    headline: base.headline.slice(0, 1000),
-    evidence: [...keep, note, marker].join("\n"),
-    confirmedByIds: confirmers.slice(0, 100),
-  });
 }
 
 function summary(report: LookBackReport): string {
