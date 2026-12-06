@@ -95,6 +95,17 @@ test("a status change into the release status runs the guard, then the look-back
   ]);
 });
 
+test("the guard reads a changelog given as a bare list or without an id", async () => {
+  const item = statusEvent("Done").changelog.items[0];
+  const f = fixture(SETTINGS);
+  await f.run({ issue: { id: "20001" }, changelog: [item] });
+  await f.run({ issue: { id: "20001" }, changelog: { items: [item] } });
+  assert.deepEqual(
+    guards(f.calls).map((call) => call[3]),
+    [{ from: "10001" }, { from: "10001" }],
+  );
+});
+
 test("the guard follows the saved release status", async () => {
   const f = fixture({ ...SETTINGS, releaseStatus: "Quality released" });
   await f.run(statusEvent("Done"));

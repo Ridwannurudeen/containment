@@ -574,20 +574,25 @@ export class ContainmentService {
    * The revert guard for workflows without the release validator: an item
    * still in the release status without current second-person approval is
    * moved back as the app, or, with no transition back, labelled. One comment
-   * per Jira change; an item outside the release status is left alone, so the
-   * app's own move back and label never act again.
+   * per Jira change; an item outside the configured space or the release
+   * status is left alone, so the app's own move back and label never act again.
    */
   async revertRelease(
     site: string,
     lotIssueId: string,
-    change: { id: string; from: string },
+    change: { id?: string; from: string },
     labPath: (projectKey: string) => string,
   ): Promise<void> {
     await this.locked(site, async () => {
+      const settings = await this.db.getSettings(site);
       const issue = await this.jira.issue(lotIssueId);
-      if (await this.releaseAllowed(site, lotIssueId, issue.fields.status.name))
+      if (
+        !settings ||
+        issue.fields.project.id !== settings.projectId ||
+        (await this.releaseAllowed(site, lotIssueId, issue.fields.status.name))
+      )
         return;
-      const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}. Jira change ${change.id}.`;
+      const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
       const back = (await this.jira.transitions(lotIssueId)).find(
         (entry) => entry.to.id === change.from,
       );

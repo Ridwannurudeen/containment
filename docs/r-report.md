@@ -1328,7 +1328,7 @@ Design note: [r9-a.md](r9-a.md), committed before code. Commit subject:
   `DEFAULT_RELEASE_STATUS` missing). The first run after the change failed
   one test: a fixture default parameter hid the "no settings" case; the test
   was fixed, not the code.
-- **Tests.** Forge/UI **450 → 464** (`guard.test.ts` +5; containment +5:
+- **Tests.** Forge/UI **450 → 464** (`guard.test.ts` +5; containment +6:
   Done default, move back, approved idle, no-transition fallback, no hold and
   busy lease, approval wording; admin UI +3: preselection, restore, Saved
   policy wording; validator assertions extended). Release checks that relied
@@ -1363,3 +1363,46 @@ calibration on this item" empty state. Manifest only: no function, no
 **The live module probe has not run**, so whether Jira renders them is
 unproven. To remove them, revert that one commit (`git revert <sha>`); it
 touches only `forge/manifest.yml`.
+
+### R9 lane A: review fixes
+
+Commit subject: `R9 lane A: review fixes`. `manifest.yml` is untouched, so
+reverting the lozenge commit stays clean.
+
+- **Space scope.** `revertRelease` compares the re-read item's space with the
+  saved `projectId` (as `service.run` does), so it never acts outside the
+  configured space even if the event payload carries no
+  `issue.fields.project.id`.
+- **Changelog shape.** The status item is found in `changelog.items` or in a
+  bare `changelog` list; the change id is optional. Without an id, the
+  fallback comment carries no "Jira change" line and is posted once per
+  item (the move back needs no id, because a repeated event finds the item
+  out of the release status).
+- **Failing first.** The three new tests (other space, no id, bare list)
+  failed before the change. Forge/UI **464 → 467**, 0 failures. One full
+  run, made while the build and remote suites ran on a loaded machine,
+  failed lane C's 4.5 s `waitFor` in "a calibration edit refreshes another
+  mounted panel"; `components.test.js` alone passed 39/39 twice, and a full
+  rerun passed 467/467. Remote **399/399**, Forge build, `check:manifest`,
+  `check-notice`, remote `simulate`, Prettier and `git diff --check` pass at
+  the final commit.
+- **For the orchestrator, not changed here.**
+  - The guard is weaker than the validator when the approval check throws
+    instead of returning false: a busy lease, but also deterministic cases
+    (the held lot is no longer in the report, the calibration is no longer
+    failed, a record is unready). The validator blocks in all of these; the
+    guard retries three times and then leaves the item in the release status
+    with no comment or label, and nothing sweeps it later. Moving items on a
+    throw, or a reconcile sweep, is a design decision.
+  - `scripts/verify-site.md` line 43 still says the default destination is
+    **Released**. `forge/ui` and `README.md` have no "Released" hit.
+- **Live-only, added.** The changelog container shape (object with `items`
+  or a list) and whether the payload carries `issue.fields.project.id`.
+  Owner check: on an unwired workflow, hold a lot, move it to Done by hand,
+  and expect it moved back with one app comment within 3 minutes; then
+  remove the transition back and expect one comment plus the label
+  `asfound-release-unapproved`.
+- **Disclosure.** One early recursive search for "sign" wording ran over all
+  of `remote/`, which includes `remote/deploy` and `remote/logs`; only lines
+  from `remote/dist` (build output) matched and were printed. No file under
+  `remote/deploy` or `remote/logs` was opened or copied.

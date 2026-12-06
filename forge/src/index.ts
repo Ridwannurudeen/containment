@@ -746,27 +746,30 @@ export const releaseValidator = createReleaseValidator({
 });
 
 /**
- * A status change in an `avi:jira:updated:issue` event: the Jira change id,
- * the previous status id and the new status name. The app's own events are
- * skipped; the guard's state checks also stop a loop without this.
+ * A status change in an `avi:jira:updated:issue` event: the Jira change id
+ * when present, the previous status id and the new status name. The
+ * changelog may be an object with `items` or a bare list. The app's own events
+ * are skipped; the guard's state checks also stop a loop without this.
  */
 function statusChange(
   event: unknown,
-): { id: string; from: string; to: string } | undefined {
+): { id?: string; from: string; to: string } | undefined {
   if (!event || typeof event !== "object") return undefined;
   const input = event as Context;
   if (input.selfGenerated === true) return undefined;
-  const changelog =
-    input.changelog && typeof input.changelog === "object"
-      ? (input.changelog as Context)
+  const changelog = input.changelog;
+  const items = Array.isArray(changelog)
+    ? changelog
+    : changelog &&
+        typeof changelog === "object" &&
+        Array.isArray((changelog as Context).items)
+      ? ((changelog as Context).items as unknown[])
+      : [];
+  const id =
+    changelog && typeof changelog === "object" && !Array.isArray(changelog)
+      ? (changelog as Context).id
       : undefined;
-  if (
-    !changelog ||
-    !["string", "number"].includes(typeof changelog.id) ||
-    !Array.isArray(changelog.items)
-  )
-    return undefined;
-  const item = (changelog.items as unknown[]).find(
+  const item = items.find(
     (entry): entry is Context =>
       !!entry &&
       typeof entry === "object" &&
@@ -777,7 +780,13 @@ function statusChange(
     item && Object.hasOwn(item, "toString") ? item.toString : undefined;
   if (!item || typeof item.from !== "string" || typeof to !== "string")
     return undefined;
-  return { id: String(changelog.id), from: item.from, to };
+  return {
+    ...(typeof id === "string" || typeof id === "number"
+      ? { id: String(id) }
+      : {}),
+    from: item.from,
+    to,
+  };
 }
 
 function eventProjectId(event: unknown): string | undefined {
@@ -817,7 +826,10 @@ export function createIssueUpdated(dependencies: {
             await dependencies.containment.revertRelease(
               site,
               issueId,
-              { id: change.id, from: change.from },
+              {
+                ...(change.id === undefined ? {} : { id: change.id }),
+                from: change.from,
+              },
               dependencies.labPath,
             );
             break;

@@ -1143,3 +1143,35 @@ test("approval messages and the audit comment say second-person approval", async
   assert.equal(audit.length, 1);
   assert.doesNotMatch(audit[0], /sign/i);
 });
+
+test("revert guard leaves items outside the configured space alone", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  issue.fields.project = { id: "10099" };
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(
+    SITE,
+    issue.id,
+    { id: "9007", from: "41" },
+    labPath,
+  );
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(
+    f.calls.slice(before).filter((call) => call.method !== "GET").length,
+    0,
+  );
+});
+
+test("revert guard without a Jira change id still comments once", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  for (let i = 0; i < 2; i++)
+    await f.service.revertRelease(SITE, issue.id, { from: "41" }, labPath);
+  const posted = (f.comments.get(issue.id) ?? [])
+    .map((entry) => JSON.stringify(entry.body))
+    .filter((body) => body.includes("could not be moved back"));
+  assert.equal(posted.length, 1);
+  assert.doesNotMatch(posted[0], /Jira change/);
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+});
