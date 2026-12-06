@@ -24,6 +24,41 @@ modules:
           propertyKey: asfound
           objectName: kind
           value: calibration
+  jira:issueContext:
+    - key: asfound-instrument-context
+      title: As-Found
+      label: As-Found
+      status:
+        type: lozenge
+        value:
+          label: Instrument
+          type: default
+      resource: lab-lookback
+      resolver:
+        function: lab-ui-resolver
+      displayConditions:
+        entityPropertyEqualTo:
+          entity: issue
+          propertyKey: asfound
+          objectName: kind
+          value: instrument
+    - key: asfound-lot-context
+      title: As-Found
+      label: As-Found
+      status:
+        type: lozenge
+        value:
+          label: Lot
+          type: new
+      resource: lab-lookback
+      resolver:
+        function: lab-ui-resolver
+      displayConditions:
+        entityPropertyEqualTo:
+          entity: issue
+          propertyKey: asfound
+          objectName: kind
+          value: lot
   jira:projectPage:
     - key: asfound-lab
       title: Lab
