@@ -425,3 +425,28 @@ test("R8-D round ten: Jira's comment limit is enforced before any write", () => 
     ),
   );
 });
+
+test("R8-D round ten: the summary bound holds for escaped characters and never splits a surrogate pair", () => {
+  const escaped = '"\\\u0001'.repeat(200);
+  const emoji = `${"x".repeat(296)}😀😀`;
+  const body = renderEvidenceSummary({
+    headline: emoji,
+    evidence: [
+      ...Array.from({ length: 14 }, () => escaped),
+      `${escaped}\nlook-back ${STEP}`,
+    ].join("\n"),
+    confirmers: Array.from({ length: 11 }, (_, i) =>
+      `${i}${"\u0001".repeat(127)}`.slice(0, 128),
+    ),
+    pointer: PANEL_POINTER,
+  });
+  assert.equal(validateAdf(body), true);
+  assert.ok(JSON.stringify(body).length <= SUMMARY_LIMIT);
+  assert.equal(evidenceHash(body), STEP);
+  const headline = body.content[0].content![0].text!;
+  assert.ok(JSON.stringify(headline).length <= 300);
+  assert.equal(headline.endsWith("…"), true);
+  assert.doesNotMatch(headline, /[\ud800-\udbff](?![\udc00-\udfff])/);
+  for (const line of commentText(body.content[1]).split("\n"))
+    assert.ok(JSON.stringify(line).length <= 300, line);
+});

@@ -33,8 +33,8 @@ lose data. The comment is now a pointer; the evidence lives in Forge SQL.
    idempotent.
 3. **Bounded summary comment.** `renderEvidenceSummary` in
    `forge/src/evidence-comment.ts` renders, from stored data only: a headline
-   (at most 300 characters), at most 12 evidence lines of at most 300
-   characters each, a pointer line naming the Look-back panel on the work
+   (at most 300 serialized characters), at most 12 evidence lines of at most
+   300 serialized characters each, cut on a code-point boundary, a pointer line naming the Look-back panel on the work
    item as the home of the complete evidence, every confirmer and all
    citations, then `look-back <hash>` as the terminal line of the primary code
    block, so `evidenceHash`, lane A's and the remote's marker checks still
@@ -54,8 +54,11 @@ lose data. The comment is now a pointer; the evidence lives in Forge SQL.
    the stored inputs, PUT it on the lowest owned comment, then delete owned
    duplicates. Because no evidence lives only in a comment, deleting cannot
    lose it. A hash with neither a saved run nor a stored input still fails
-   closed for duplicates and leaves a lone comment untouched. Donor text is
-   never parsed or copied beyond exact top-level confirmers.
+   closed for duplicates. A lone owned comment is rewritten only when a new
+   handoff or a stored input exists for its hash; otherwise it is left as it
+   is (its confirmers are still imported), even when a run is saved, so a
+   legacy comment is never rewritten without a reason. Donor text is never
+   parsed or copied beyond exact top-level confirmers.
 
 Unchanged guarantees: ownership only by the app account id from
 `GET /rest/api/3/myself` (fail closed), identity lookup retries after failure,

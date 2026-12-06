@@ -880,14 +880,16 @@ now lists the evidence tables and the confirmer ids.
   ids fail closed), `listEvidenceConfirmers` and `listRuns` (prepared
   `SELECT`s with `site_id`). Confirmers survive sample reset, like inputs.
 - `forge/src/evidence-comment.ts`: `renderEvidenceSummary` (headline and
-  lines clipped to 300 characters, at most 12 lines, pointer, terminal
+  lines clipped to 300 serialized characters on a code-point boundary, at most 12 lines, pointer, terminal
   marker, at most 10 mentions and a count of the rest; asserted at most
   `SUMMARY_LIMIT` 16,000 characters) and `assertCommentWithinLimit` (32,767).
   The handoff renderer keeps one complete document; its unused
   `supplements`/`confirmedByIds` merging and `withoutTerminalMarker` are gone.
 - `forge/src/service.ts`: every handoff and owned-comment confirmer is
-  written to SQL before any PUT or DELETE; the comment is always the summary
-  rendered from the saved run or stored input plus SQL confirmers; the old
+  written to SQL before any PUT or DELETE; every new or rebuilt comment is the
+  summary rendered from the saved run or stored input plus SQL confirmers (a
+  lone owned comment is rebuilt only when a handoff or stored input exists
+  for its hash, as before); the old
   `boundedEvidenceComment`/`COMMENT_BUDGET` path is removed. `panel()` returns
   `evidence: StoredEvidence[]` for the verified issue (computed evidence,
   verbatim remote inputs, every confirmer), for every stored hash.
@@ -902,11 +904,19 @@ now lists the evidence tables and the confirmer ids.
 
 ### Tests
 
-Failing first: the new renderer, SQL, UI and remote tests failed before the
-implementation (missing exports/methods; the panel had no "Stored evidence"
-region; the oversized remote comment was rejected with HTTP 400 by the mock).
-After implementation, a mutation that removes the owned-comment confirmer
-import makes the three recovery tests fail again.
+Failing first, as observed: the UI test failed before the Panel change
+(no "Stored evidence" region), the remote test failed before the `postComment`
+change (the mock rejected the oversized comment with HTTP 400), the
+escaped-character summary test failed before the serialized-length clip, and
+the resolver pass-through test failed on its first run. The renderer and SQL
+tests were written before their code but first ran after it. For the service
+behaviour, the new tests were run against the previous `service.ts`
+(HEAD~1, emitted despite its type errors): the 154-row and 101-confirmer
+tests failed with no "Look-back panel" pointer, the import-before-write test
+failed on missing SQL confirmers, the failed-import test got "Missing expected
+rejection", and the policy-switch test had no panel evidence. A mutation that
+removes only the owned-comment confirmer import also fails the three recovery
+tests.
 
 New: 101 confirmers across two owned comments and a 154-row chunked handoff
 survive recovery, are exact in SQL and in `panel()` data, survive a retry with
@@ -916,7 +926,9 @@ confirmer import leaves both comments untouched and retries; stored evidence
 stays in the panel after a policy switch; migration 016 replays after a lost
 checkpoint; confirmer storage is exact, uncapped, site-isolated, reset-proof
 and validated; the summary stays bounded for a 40,000-character headline,
-770 rows and 101 confirmers; the limit check rejects 32,768+; the panel lists
+770 rows and 101 confirmers, and for quotes, backslashes, control characters
+and an emoji at the cut; the limit check rejects 32,768+; the resolver passes
+stored evidence through with and without a current failure; the panel lists
 101 confirmers and citations without a current failure; an oversized remote
 refusal posts a bounded summary that keeps its marker.
 
@@ -933,13 +945,17 @@ rejects comments over 32,767 characters.
 
 ### Verification
 
-- Literal Forge/UI `npm test`: **412 → 420**, 0 failures, skips or todo.
+- Literal Forge/UI `npm test`: **412 → 422**, 0 failures, skips or todo.
 - Literal remote `npm test`: **382 → 383**, 0 failures, skips or todo.
 - Forge build (NodeBundler 7.3.0, Vite 8.4.1, shared-source hashes),
   `npm run check:manifest` (16 linters, 42 transport calls, 0 outbound),
   `node scripts/check-notice.mjs` (132 remote + 143 Forge + 3 helper, 125
   texts), remote `npm run simulate`, Prettier 3.8.3 and `git diff --check`
   pass. No dependency, scope or manifest change.
+
+Unverified: the panel reply carries every stored input (each handoff up to
+256 KiB) with no size bound; Forge's resolver response limit was not checked
+offline.
 
 Not done: legacy comment text other than exact confirmers is still not
 archived (round seven's rule; every hash with a saved run or stored input is

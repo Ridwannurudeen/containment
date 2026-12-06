@@ -11,6 +11,7 @@ import {
   sampleRecords,
   SAMPLE_FAILURE_ID,
   type LabSnapshot,
+  type StoredEvidence,
 } from "../src/service.ts";
 
 const SETTINGS: SiteSettings = {
@@ -21,6 +22,18 @@ const SETTINGS: SiteSettings = {
   writeBack: "system",
   recordsMode: "jira",
 };
+const STORED_EVIDENCE: StoredEvidence[] = [
+  {
+    hash: "b".repeat(64),
+    inputs: [
+      {
+        headline: "Remote",
+        evidence: `https://example.invalid/procedure\nlook-back ${"b".repeat(64)}`,
+      },
+    ],
+    confirmers: ["fictional-confirmer"],
+  },
+];
 
 function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   const settings = { ...SETTINGS, recordsMode };
@@ -117,7 +130,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           report: failurePanel ? lookBack(sampleLab(), SAMPLE_FAILURE) : null,
           reports: null,
           lots: [],
-          evidence: [],
+          evidence: STORED_EVIDENCE,
         };
       },
       async saveRecord(site, revision, value, authorize) {
@@ -323,6 +336,19 @@ test("lab resolver uses runtime site/project/issue context and reads every mappe
       .filter((call) => call.site)
       .every((call) => call.site === "site-a"),
   );
+});
+
+test("panelSnapshot returns the stored evidence with and without a current failure", async () => {
+  const app = fixture();
+  const extension = { issue: { id: app.failure.issueId } };
+  for (const failed of [false, true]) {
+    if (failed) app.showFailedPanel();
+    const response = (await app.invoke("panelSnapshot", {}, extension)) as {
+      value: { evidence?: unknown; report?: unknown };
+    };
+    assert.equal(response.value.report === null, !failed);
+    assert.deepEqual(response.value.evidence, STORED_EVIDENCE);
+  }
 });
 
 test("wrong or missing trusted project/issue context is rejected before computation", async () => {

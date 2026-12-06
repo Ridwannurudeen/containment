@@ -57,8 +57,18 @@ const LINE_LIMIT = 300;
 const SUMMARY_LINES = 12;
 const SUMMARY_CONFIRMERS = 10;
 
-const clip = (text: string) =>
-  text.length > LINE_LIMIT ? `${text.slice(0, LINE_LIMIT - 1)}…` : text;
+const serialized = (text: string) => JSON.stringify(text).length;
+
+/** Shortens text to at most LINE_LIMIT serialized characters, on a code-point boundary. */
+function clip(text: string): string {
+  if (serialized(text) <= LINE_LIMIT) return text;
+  let kept = "";
+  for (const point of text) {
+    if (serialized(`${kept}${point}…`) > LINE_LIMIT) break;
+    kept += point;
+  }
+  return `${kept}…`;
+}
 
 /**
  * A bounded comment rendered from stored data: the headline, the first
