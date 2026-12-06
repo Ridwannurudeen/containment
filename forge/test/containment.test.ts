@@ -5,6 +5,7 @@ import {
   ContainmentService,
   draftNoticeText,
   HELD_LABEL,
+  UNAPPROVED_LABEL,
 } from "../src/containment.ts";
 import {
   Jira,
@@ -13,6 +14,7 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import { sampleLab } from "../../shared/sample-lab.ts";
+import { DEFAULT_RELEASE_STATUS } from "../src/records.ts";
 import {
   sampleRecords,
   SAMPLE_FAILURE_ID,
@@ -125,6 +127,8 @@ function fixture() {
     link: false,
   };
   let creates = 0;
+  const back: { id: string; name: string; to: { id: string; name: string } }[] =
+    [];
   const transport: JiraTransport = async (path, options) => {
     const body: unknown = options.body ? JSON.parse(options.body) : undefined;
     calls.push({ path, method: options.method, body });
@@ -198,14 +202,19 @@ function fixture() {
       return response(undefined, 204);
     }
     if (match[2] === "/transitions") {
-      if (options.method === "GET")
-        return response({
-          transitions:
-            issue.fields.status.name === "Held"
-              ? []
-              : [{ id: "31", name: "Hold", to: { id: "41", name: "Held" } }],
-        });
-      issue.fields.status = { name: "Held" };
+      const available =
+        issue.fields.status.name === "Done"
+          ? back
+          : issue.fields.status.name === "Held"
+            ? []
+            : [{ id: "31", name: "Hold", to: { id: "41", name: "Held" } }];
+      if (options.method === "GET") return response({ transitions: available });
+      const chosen = available.find(
+        (entry) =>
+          entry.id === (body as { transition: { id: string } }).transition.id,
+      );
+      assert(chosen, "Unavailable mock transition");
+      issue.fields.status = { name: chosen.to.name };
       if (faults.transition) {
         faults.transition = false;
         throw new Error("Transition acknowledgement interrupted");
@@ -225,7 +234,9 @@ function fixture() {
       return response(value, 201);
     }
     if (options.method === "PUT") {
-      issue.fields.labels.push(HELD_LABEL);
+      for (const change of (body as { update: { labels: { add: string }[] } })
+        .update.labels)
+        issue.fields.labels.push(change.add);
       if (faults.label) {
         faults.label = false;
         throw new Error("Label acknowledgement interrupted");
@@ -253,6 +264,7 @@ function fixture() {
     faults,
     calls,
     comments,
+    back,
     get creates() {
       return creates;
     },
@@ -269,7 +281,7 @@ test("release blocks without an independent signature and permits the current se
     HOLDER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     false,
   );
   await assert.rejects(
@@ -284,7 +296,7 @@ test("release blocks without an independent signature and permits the current se
     SIGNER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     true,
   );
   assert.equal(
@@ -302,10 +314,7 @@ test("the validator ignores erased markers and forged approvals, and stale evide
     "asfound-containment": { held: true, approved: true },
   };
   issue.fields.labels.push(HELD_LABEL);
-  assert.equal(
-    await f.service.validateRelease(SITE, issue.id, "Released"),
-    false,
-  );
+  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
   await f.service.hold(
     SITE,
     f.failure.issueId,
@@ -315,10 +324,7 @@ test("the validator ignores erased markers and forged approvals, and stale evide
   );
   issue.properties = { asfound: issue.properties?.asfound };
   issue.fields.labels = [SAMPLE_LABEL];
-  assert.equal(
-    await f.service.validateRelease(SITE, issue.id, "Released"),
-    false,
-  );
+  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
   await f.service.hold(
     SITE,
     f.failure.issueId,
@@ -334,10 +340,7 @@ test("the validator ignores erased markers and forged approvals, and stale evide
     SIGNER,
   );
   f.panel.revision = "b".repeat(64);
-  assert.equal(
-    await f.service.validateRelease(SITE, issue.id, "Released"),
-    false,
-  );
+  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
   await assert.rejects(
     f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, SIGNER),
     /changed|new hold/i,
@@ -353,7 +356,7 @@ for (const phase of ["property", "label", "transition"] as const)
       /interrupted/,
     );
     assert.equal(
-      await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+      await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
       false,
     );
     await f.service.hold(
@@ -504,7 +507,7 @@ test("a new hold generation invalidates the old signer after the notebook change
   assert.notEqual(next.generation, first.generation);
   assert.equal(next.approved, false);
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     false,
   );
   assert.equal(
@@ -521,7 +524,7 @@ test("a new hold generation invalidates the old signer after the notebook change
     SIGNER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     true,
   );
 });
@@ -547,7 +550,7 @@ test("retrying a second signature creates one audit and safe views contain no ac
     true,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
     false,
   );
   await f.service.sign(
@@ -907,3 +910,236 @@ for (const phase of ["create", "link"] as const) {
     );
   });
 }
+
+test("release status defaults to Done", async () => {
+  const f = fixture();
+  assert.equal(DEFAULT_RELEASE_STATUS, "Done");
+  assert.equal(f.panel.settings.releaseStatus, undefined);
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    false,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    true,
+  );
+});
+
+const labPath = (key: string) => `/jira/software/projects/${key}/apps/a/e`;
+const guardComments = (f: ReturnType<typeof fixture>, issueId: string) =>
+  (f.comments.get(issueId) ?? [])
+    .map((entry) => JSON.stringify(entry.body))
+    .filter((body) => body.includes("Jira change"));
+
+async function releasedUnapproved(f: ReturnType<typeof fixture>) {
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.fields.status = { name: "Done" };
+  return issue;
+}
+
+test("revert guard moves an unapproved release back as the app with one comment linking the Lab page", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(
+    SITE,
+    issue.id,
+    { id: "9001", from: "41" },
+    labPath,
+  );
+  assert.equal(issue.fields.status.name, "Held");
+  assert.deepEqual(
+    f.calls
+      .slice(before)
+      .filter(
+        (call) => call.method === "POST" && call.path.endsWith("/transitions"),
+      )
+      .map((call) => call.body),
+    [{ transition: { id: "51" } }],
+  );
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /moved back to Held/);
+  assert.match(posted[0], /\/jira\/software\/projects\/LAB\/apps\/a\/e/);
+  assert.match(posted[0], /Jira change 9001/);
+  assert.match(posted[0], /second-person approval/);
+  assert.doesNotMatch(posted[0], /sign/i);
+  assert.doesNotMatch(posted[0], /"mention"/);
+  assert(!issue.fields.labels.includes(UNAPPROVED_LABEL));
+
+  // The same event delivered again, and the event of the app's own move
+  // back, find the item outside the release status: nothing more happens.
+  const after = f.calls.length;
+  await f.service.revertRelease(
+    SITE,
+    issue.id,
+    { id: "9001", from: "41" },
+    labPath,
+  );
+  assert.equal(
+    f.calls.slice(after).filter((call) => call.method !== "GET").length,
+    0,
+  );
+  assert.equal(guardComments(f, issue.id).length, 1);
+});
+
+test("revert guard is idle when the release has second-person approval", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  issue.fields.status = { name: "Held" };
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  issue.fields.status = { name: "Done" };
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(
+    SITE,
+    issue.id,
+    { id: "9002", from: "41" },
+    labPath,
+  );
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(
+    f.calls.slice(before).filter((call) => call.method !== "GET").length,
+    0,
+  );
+  assert.equal(guardComments(f, issue.id).length, 0);
+});
+
+test("revert guard without a transition back comments once and labels the item, idempotently", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  for (let i = 0; i < 2; i++)
+    await f.service.revertRelease(
+      SITE,
+      issue.id,
+      { id: "9003", from: "41" },
+      labPath,
+    );
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(
+    issue.fields.labels.filter((label) => label === UNAPPROVED_LABEL).length,
+    1,
+  );
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /could not be moved back/);
+  assert.match(posted[0], /asfound-release-unapproved/);
+  assert.match(posted[0], /\/jira\/software\/projects\/LAB\/apps\/a\/e/);
+
+  // A later, separate release attempt gets its own comment; the label stays single.
+  await f.service.revertRelease(
+    SITE,
+    issue.id,
+    { id: "9004", from: "41" },
+    labPath,
+  );
+  assert.equal(guardComments(f, issue.id).length, 2);
+  assert.equal(
+    issue.fields.labels.filter((label) => label === UNAPPROVED_LABEL).length,
+    1,
+  );
+});
+
+test("revert guard never touches an item without a hold, and an error never moves an item", async () => {
+  const f = fixture();
+  const instrument = f.issues.get(
+    f.panel.records.find((entry) => entry.record.kind === "instrument")!
+      .issueId!,
+  )!;
+  instrument.fields.status = { name: "Done" };
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(
+    SITE,
+    instrument.id,
+    { id: "9005", from: "41" },
+    labPath,
+  );
+  assert.equal(instrument.fields.status.name, "Done");
+  assert.equal(
+    f.calls.slice(before).filter((call) => call.method !== "GET").length,
+    0,
+  );
+
+  const issue = await releasedUnapproved(f);
+  assert(await f.db.acquireLease(SITE, "sample", "someone-else"));
+  await assert.rejects(
+    f.service.revertRelease(
+      SITE,
+      issue.id,
+      { id: "9006", from: "41" },
+      labPath,
+    ),
+    /another operation/,
+  );
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(guardComments(f, issue.id).length, 0);
+});
+
+test("approval messages and the audit comment say second-person approval", async () => {
+  const f = fixture();
+  const wording = (error: unknown) => {
+    assert(error instanceof Error);
+    assert.match(error.message, /approv/);
+    assert.doesNotMatch(error.message, /sign/i);
+    return true;
+  };
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, SIGNER),
+    wording,
+  );
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER),
+    wording,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  await assert.rejects(
+    f.service.sign(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      f.report.hash,
+      "fictional-third-person",
+    ),
+    wording,
+  );
+  const audit = (f.comments.get(f.lot.issueId!) ?? [])
+    .map((entry) => JSON.stringify(entry.body))
+    .filter((body) => body.includes("Second-person approval recorded"));
+  assert.equal(audit.length, 1);
+  assert.doesNotMatch(audit[0], /sign/i);
+});

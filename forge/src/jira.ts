@@ -343,9 +343,9 @@ export class Jira {
     );
   }
 
-  async addHeldLabel(issueId: string): Promise<void> {
+  async addLabel(issueId: string, label: string): Promise<void> {
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
-      update: { labels: [{ add: "asfound-held" }] },
+      update: { labels: [{ add: label }] },
     });
   }
 

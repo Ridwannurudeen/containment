@@ -1,5 +1,5 @@
 import { invoke, router, view } from "@forge/bridge";
-import type { SiteSettings } from "../src/records.ts";
+import { DEFAULT_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -76,6 +76,14 @@ function controls(): void {
   root.setAttribute("aria-busy", String(busy));
 }
 
+/** The entry named `name` (case-insensitive), else the first entry. */
+function preferred(values: { id: string; name: string }[], name: string) {
+  return (
+    values.find((entry) => entry.name.toLowerCase() === name.toLowerCase()) ??
+    values[0]
+  )?.id;
+}
+
 function options(
   select: HTMLSelectElement,
   values: { id: string; name: string }[],
@@ -109,7 +117,7 @@ async function projectDetails(selected = ""): Promise<void> {
       ? "Choose a work-item type"
       : "No available work-item types",
   );
-  issueType.value = selected;
+  issueType.value = selected || (preferred(result.issueTypes, "Task") ?? "");
   controls();
 }
 
@@ -160,7 +168,11 @@ async function load(preserve = false): Promise<void> {
       linkType.value = next.settings.linkTypeId;
       policy.value = next.settings.policy;
       writeBack.value = next.settings.writeBack;
-      releaseStatus.value = next.settings.releaseStatus ?? "Released";
+      releaseStatus.value =
+        next.settings.releaseStatus ?? DEFAULT_RELEASE_STATUS;
+    } else {
+      project.value = next.projects[0]?.id ?? "";
+      linkType.value = preferred(next.linkTypes, "Relates") ?? "";
     }
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;

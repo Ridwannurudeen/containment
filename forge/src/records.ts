@@ -44,6 +44,9 @@ export interface SiteSettings {
   releaseStatus?: string;
 }
 
+/** The release status used when the saved settings name none. */
+export const DEFAULT_RELEASE_STATUS = "Done";
+
 const OVERALL: Overall[] = [
   "still conforms",
   "not made worse",

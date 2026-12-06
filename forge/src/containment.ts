@@ -8,10 +8,11 @@ import {
   commentBody,
   type JiraIssue,
 } from "./jira.ts";
-import { parseRecord } from "./records.ts";
+import { DEFAULT_RELEASE_STATUS, parseRecord } from "./records.ts";
 import type { LabService, PanelSnapshot } from "./service.ts";
 
 export const HELD_LABEL = "asfound-held";
+export const UNAPPROVED_LABEL = "asfound-release-unapproved";
 
 export interface ContainmentRecord {
   version: 1;
@@ -303,7 +304,7 @@ export class ContainmentService {
       await this.db.putContainment(site, state);
       await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
       if (!issue!.fields.labels.includes(HELD_LABEL))
-        await this.jira.addHeldLabel(issue!.id);
+        await this.jira.addLabel(issue!.id, HELD_LABEL);
       if (
         target &&
         !["held", "hold"].includes(
@@ -330,7 +331,7 @@ export class ContainmentService {
           canonical(mirror(state, evidenceLink))
       )
         throw new Error(
-          "The held state changed during the hold. Repair the hold before signing.",
+          "The held state changed during the hold. Repair the hold before approving.",
         );
       state.hold.ready = true;
       await this.db.putContainment(site, state);
@@ -357,21 +358,25 @@ export class ContainmentService {
       const state = await this.db.getContainment(site, issue!.id);
       const hold = state?.hold;
       if (!state || !hold)
-        throw new Error("Place a hold before requesting a second signature.");
+        throw new Error(
+          "Place a hold before requesting second-person approval.",
+        );
       if (hold.by === actor)
-        throw new Error("A different person must sign the release review.");
+        throw new Error(
+          "A different person must give the second-person approval.",
+        );
       if (
         hold.hash !== expectedHash ||
         hold.revision !== snapshot.revision ||
         hold.calibrationIssueId !== calibrationIssueId
       )
         throw new Error(
-          "The evidence changed. Place a new hold before signing.",
+          "The evidence changed. Place a new hold before approving.",
         );
       if (!hold.ready && !hold.signer)
-        throw new Error("Finish the interrupted hold before signing.");
+        throw new Error("Finish the interrupted hold before approving.");
       if (hold.signer && hold.signer !== actor)
-        throw new Error("This hold already has a second signer.");
+        throw new Error("This hold already has second-person approval.");
       if (
         hold.ready &&
         !hold.signer &&
@@ -380,13 +385,13 @@ export class ContainmentService {
           !issue!.fields.labels.includes(HELD_LABEL))
       )
         throw new Error(
-          "The held state changed. Repair the hold before signing.",
+          "The held state changed. Repair the hold before approving.",
         );
       hold.signer = actor;
       hold.ready = false;
       await this.db.putContainment(site, state);
       await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
-      const text = `Second-person release review signed for lot ${lotId}. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${hold.generation}. This signature permits the configured release transition; it does not send a customer notice.`;
+      const text = `Second-person approval recorded for lot ${lotId}. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${hold.generation}. This approval permits the configured release transition; it does not send a customer notice.`;
       if (!(await this.jira.findComment(issue!.id, text, actor)))
         await this.jira.comment(issue!.id, text, actor);
       const fresh = await this.current(
@@ -397,7 +402,7 @@ export class ContainmentService {
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
-          "The evidence changed during signing. Place a new hold before signing.",
+          "The evidence changed during approval. Place a new hold before approving.",
         );
       if (
         !fresh.issue!.fields.labels.includes(HELD_LABEL) ||
@@ -405,7 +410,7 @@ export class ContainmentService {
           canonical(mirror(state, evidenceLink))
       )
         throw new Error(
-          "The held state changed during signing. Repair the hold before signing.",
+          "The held state changed during approval. Repair the hold before approving.",
         );
       hold.ready = true;
       await this.db.putContainment(site, state);
@@ -560,44 +565,88 @@ export class ContainmentService {
     lotIssueId: string,
     targetStatus: string,
   ): Promise<boolean> {
-    return this.locked(site, async () => {
-      const settings = await this.db.getSettings(site);
-      const releaseStatus = settings?.releaseStatus ?? "Released";
-      if (
-        targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
-      )
-        return true;
-      const state = await this.db.getContainment(site, lotIssueId);
+    return this.locked(site, () =>
+      this.releaseAllowed(site, lotIssueId, targetStatus),
+    );
+  }
+
+  /**
+   * The revert guard for workflows without the release validator: an item
+   * still in the release status without current second-person approval is
+   * moved back as the app, or, with no transition back, labelled. One comment
+   * per Jira change; an item outside the release status is left alone, so the
+   * app's own move back and label never act again.
+   */
+  async revertRelease(
+    site: string,
+    lotIssueId: string,
+    change: { id: string; from: string },
+    labPath: (projectKey: string) => string,
+  ): Promise<void> {
+    await this.locked(site, async () => {
       const issue = await this.jira.issue(lotIssueId);
-      if (!state?.hold)
-        return (
-          !issue.fields.labels.includes(HELD_LABEL) &&
-          !Object.hasOwn(issue.properties ?? {}, "asfound-containment")
-        );
-      const hold = state.hold;
-      if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
-      const mappings = await this.db.listRecords(site);
-      if (
-        !mappings.some(
-          (entry) =>
-            entry.issueId === lotIssueId &&
-            entry.record.kind === "lot" &&
-            entry.record.data.id === state.lotId,
-        )
-      )
-        return false;
-      const { snapshot, evidenceLink } = await this.current(
-        site,
-        hold.calibrationIssueId,
-        state.lotId,
+      if (await this.releaseAllowed(site, lotIssueId, issue.fields.status.name))
+        return;
+      const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}. Jira change ${change.id}.`;
+      const back = (await this.jira.transitions(lotIssueId)).find(
+        (entry) => entry.to.id === change.from,
       );
-      return (
-        snapshot.report?.hash === hold.hash &&
-        snapshot.revision === hold.revision &&
-        issue.fields.labels.includes(HELD_LABEL) &&
-        canonical(issue.properties?.["asfound-containment"]) ===
-          canonical(mirror(state, evidenceLink))
-      );
+      if (back) {
+        await this.jira.transition(lotIssueId, back.id);
+        const text = `Lot ${issue.key} moved back to ${back.to.name} by As-Found. ${reason}`;
+        if (!(await this.jira.findComment(lotIssueId, text)))
+          await this.jira.comment(lotIssueId, text);
+        return;
+      }
+      const text = `Lot ${issue.key} was released without second-person approval and could not be moved back: no transition leads to its previous status. Label ${UNAPPROVED_LABEL} added. ${reason}`;
+      if (!(await this.jira.findComment(lotIssueId, text)))
+        await this.jira.comment(lotIssueId, text);
+      if (!issue.fields.labels.includes(UNAPPROVED_LABEL))
+        await this.jira.addLabel(lotIssueId, UNAPPROVED_LABEL);
     });
+  }
+
+  private async releaseAllowed(
+    site: string,
+    lotIssueId: string,
+    targetStatus: string,
+  ): Promise<boolean> {
+    const settings = await this.db.getSettings(site);
+    const releaseStatus = settings?.releaseStatus ?? DEFAULT_RELEASE_STATUS;
+    if (
+      targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
+    )
+      return true;
+    const state = await this.db.getContainment(site, lotIssueId);
+    const issue = await this.jira.issue(lotIssueId);
+    if (!state?.hold)
+      return (
+        !issue.fields.labels.includes(HELD_LABEL) &&
+        !Object.hasOwn(issue.properties ?? {}, "asfound-containment")
+      );
+    const hold = state.hold;
+    if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
+    const mappings = await this.db.listRecords(site);
+    if (
+      !mappings.some(
+        (entry) =>
+          entry.issueId === lotIssueId &&
+          entry.record.kind === "lot" &&
+          entry.record.data.id === state.lotId,
+      )
+    )
+      return false;
+    const { snapshot, evidenceLink } = await this.current(
+      site,
+      hold.calibrationIssueId,
+      state.lotId,
+    );
+    return (
+      snapshot.report?.hash === hold.hash &&
+      snapshot.revision === hold.revision &&
+      issue.fields.labels.includes(HELD_LABEL) &&
+      canonical(issue.properties?.["asfound-containment"]) ===
+        canonical(mirror(state, evidenceLink))
+    );
   }
 }

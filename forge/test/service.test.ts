@@ -676,7 +676,7 @@ async function assertOfflineContainment(
   assert.equal(held.held, true);
   assert.equal(held.approved, false);
   assert.equal(
-    await containment.validateRelease(SITE, lot.issueId!, "Released"),
+    await containment.validateRelease(SITE, lot.issueId!, "Done"),
     false,
   );
   await assert.rejects(
@@ -689,7 +689,7 @@ async function assertOfflineContainment(
     true,
   );
   assert.equal(
-    await containment.validateRelease(SITE, lot.issueId!, "Released"),
+    await containment.validateRelease(SITE, lot.issueId!, "Done"),
     true,
   );
   assert.deepEqual(await db.pendingNotebookSync(SITE), pending);

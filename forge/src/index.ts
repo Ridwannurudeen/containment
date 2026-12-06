@@ -12,7 +12,12 @@ import { Jira } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
-import { parseMeasurement, parseRecord, type SiteSettings } from "./records.ts";
+import {
+  DEFAULT_RELEASE_STATUS,
+  parseMeasurement,
+  parseRecord,
+  type SiteSettings,
+} from "./records.ts";
 import {
   eventIssueId,
   labView,
@@ -678,7 +683,7 @@ export const handler = createAdminResolver({
       return await workflows.install({
         projectId: settings.projectId,
         issueTypeId: settings.issueTypeId,
-        releaseStatus: settings.releaseStatus ?? "Released",
+        releaseStatus: settings.releaseStatus ?? DEFAULT_RELEASE_STATUS,
         appId: runtime.appAri.appId,
         environmentId: runtime.environmentAri.environmentId,
         moduleKey: "asfound-release-gate",
@@ -722,13 +727,13 @@ export function createReleaseValidator(dependencies: {
         : {
             result: false,
             errorMessage:
-              "This lot is held. A different person must sign its current evidence before release. Open the source calibration Look-back panel.",
+              "This lot is held. Release needs second-person approval: a different person must approve its current evidence. Open the source calibration Look-back panel.",
           };
     } catch {
       return {
         result: false,
         errorMessage:
-          "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second signature.",
+          "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.",
       };
     }
   };
@@ -740,14 +745,103 @@ export const releaseValidator = createReleaseValidator({
   containment,
 });
 
-export async function issueUpdated(
+/**
+ * A status change in an `avi:jira:updated:issue` event: the Jira change id,
+ * the previous status id and the new status name. The app's own events are
+ * skipped; the guard's state checks also stop a loop without this.
+ */
+function statusChange(
   event: unknown,
-  context: unknown,
-): Promise<void> {
-  const issueId = eventIssueId(event);
-  if (!issueId) return;
-  await service.run(trustedSite(context, getAppContext()), issueId);
+): { id: string; from: string; to: string } | undefined {
+  if (!event || typeof event !== "object") return undefined;
+  const input = event as Context;
+  if (input.selfGenerated === true) return undefined;
+  const changelog =
+    input.changelog && typeof input.changelog === "object"
+      ? (input.changelog as Context)
+      : undefined;
+  if (
+    !changelog ||
+    !["string", "number"].includes(typeof changelog.id) ||
+    !Array.isArray(changelog.items)
+  )
+    return undefined;
+  const item = (changelog.items as unknown[]).find(
+    (entry): entry is Context =>
+      !!entry &&
+      typeof entry === "object" &&
+      ((entry as Context).field === "status" ||
+        (entry as Context).fieldId === "status"),
+  );
+  const to =
+    item && Object.hasOwn(item, "toString") ? item.toString : undefined;
+  if (!item || typeof item.from !== "string" || typeof to !== "string")
+    return undefined;
+  return { id: String(changelog.id), from: item.from, to };
 }
+
+function eventProjectId(event: unknown): string | undefined {
+  const issue = (
+    event as { issue?: { fields?: { project?: { id?: unknown } } } }
+  ).issue;
+  const id = issue?.fields?.project?.id;
+  return typeof id === "string" ? id : undefined;
+}
+
+export function createIssueUpdated(dependencies: {
+  appContext(): InstallationContext;
+  db: Pick<Database, "getSettings">;
+  service: Pick<LabService, "run">;
+  containment: Pick<ContainmentService, "revertRelease">;
+  labPath(projectKey: string): string;
+  pause(ms: number): Promise<void>;
+}) {
+  return async (event: unknown, context: unknown): Promise<void> => {
+    const issueId = eventIssueId(event);
+    if (!issueId) return;
+    const site = trustedSite(context, dependencies.appContext());
+    const change = statusChange(event);
+    if (change) {
+      const settings = await dependencies.db.getSettings(site);
+      const project = eventProjectId(event);
+      if (
+        settings &&
+        (project === undefined || project === settings.projectId) &&
+        change.to.trim().toLowerCase() ===
+          (settings.releaseStatus ?? DEFAULT_RELEASE_STATUS)
+            .trim()
+            .toLowerCase()
+      )
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await dependencies.containment.revertRelease(
+              site,
+              issueId,
+              { id: change.id, from: change.from },
+              dependencies.labPath,
+            );
+            break;
+          } catch (error: unknown) {
+            if (attempt === 3) throw error;
+            await dependencies.pause(2000);
+          }
+        }
+    }
+    await dependencies.service.run(site, issueId);
+  };
+}
+
+export const issueUpdated = createIssueUpdated({
+  appContext: getAppContext,
+  db,
+  service,
+  containment,
+  labPath(projectKey) {
+    const runtime = getAppContext();
+    return `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${runtime.appAri.appId}/${runtime.environmentAri.environmentId}`;
+  },
+  pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+});
 
 export async function reconcile(
   _event: unknown,

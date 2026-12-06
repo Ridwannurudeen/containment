@@ -1266,3 +1266,100 @@ and P3-4; P3-3 (reply size) and P3-5 (lane A wording) are left as instructed.
   `request.test.js` alone passes **71/71**.
 - Forge build, `check:manifest`, `check-notice`, Prettier and
   `git diff --check` pass. **forge lint deferred**.
+
+## R9 lane A: Done default, revert guard, second-person approval wording
+
+Design note: [r9-a.md](r9-a.md), committed before code. Commit subject:
+`R9 lane A: Done default, revert guard, second-person approval wording; forge lint deferred`.
+
+- **Done default.** `DEFAULT_RELEASE_STATUS = "Done"` in `records.ts`
+  replaces the four "Released" literals (`containment.ts`, `index.ts`
+  `installGate`, `static/admin.ts`, `static/index.html`). A site whose saved
+  settings carry no `releaseStatus` (the admin form always sends one) now
+  gates "Done" instead of "Released".
+- **Setup preselected.** With no saved settings, the admin page selects the
+  first software space Jira lists, "Task" (else the first type) and
+  "Relates" (else the first link type); policy, summary comment and "Done"
+  were already defaults. Nothing is saved until the admin chooses Save.
+  With several spaces the first one is preselected, so the admin must check
+  it.
+- **Revert guard.** `issueUpdated` (now `createIssueUpdated`) reads the
+  status change from the event's changelog and, when it enters the release
+  status in the configured space, calls `ContainmentService.revertRelease`
+  before the existing look-back run. Under the site lease that re-reads the
+  item and uses the same check as the validator (`releaseAllowed`). Without
+  current second-person approval, the app moves the item back to its
+  previous status and posts one comment; with no transition back, it posts
+  one comment and adds `asfound-release-unapproved`. The comment says "moved
+  back" or "could not be moved back", carries the Lab page path and the Jira
+  change id. No loop: the app's move back leaves the release status and its
+  label event has no status change, so both are idle; a repeated event finds
+  the item moved back, or the comment (same change id) and the label
+  present. `selfGenerated` events are skipped as a secondary check. A thrown
+  check never moves an item; the guard retries three times, 2 s apart, then
+  the error propagates.
+- **Jira calls added (all on the app instance, existing methods):**
+  `GET /rest/api/3/issue/{id}` (`read:jira-work`),
+  `GET /rest/api/3/issue/{id}/transitions` (`read:jira-work`),
+  `POST /rest/api/3/issue/{id}/transitions` (`write:jira-work`),
+  `GET /rest/api/3/myself` and `GET /rest/api/3/issue/{id}/comment` through
+  `findComment` (`read:jira-user`, `read:jira-work`),
+  `POST /rest/api/3/issue/{id}/comment` (`write:jira-work`) and the label add
+  `PUT /rest/api/3/issue/{id}` with `update.labels` (`write:jira-work`;
+  `addHeldLabel` became `addLabel(issueId, label)`). Every scope was already
+  in the manifest; **no scope was added**. `check:manifest` still counts 42
+  transport calls, all mapped to existing scopes.
+- **Wording.** "sign"/"signature" copy is now "second-person approval" in the
+  validator description (`manifest.yml`), both validator messages
+  (`index.ts`), the approval errors and the approval audit comment
+  (`containment.ts`: "Second-person approval recorded for lot ..."), and the
+  admin page: "Explore onset" in Start here, "Saved policy" with "Worst case /
+  Gradual / Unknown timing" (values unchanged). Internal names (`sign`,
+  `signRelease`, `signer`, `signedBy`) are unchanged. After deploy, a retried
+  approval on an already-approved hold posts the new comment text once.
+- **Lane B carry-over (P3-C).** `docs/r9-b.md` "Limit" now states the
+  duplicate-item case for a shared id under stale search after reverting a
+  flip.
+- **Panel reply fields (lane C note): kept.** `reports` is asserted by
+  `forge/test/service.test.ts` and lane C's component fixtures; `lots` is read
+  by `ContainmentService.snapshot`.
+- **Failing first.** The new and changed tests failed to compile against the
+  old source (`revertRelease`, `createIssueUpdated`, `UNAPPROVED_LABEL`,
+  `DEFAULT_RELEASE_STATUS` missing). The first run after the change failed
+  one test: a fixture default parameter hid the "no settings" case; the test
+  was fixed, not the code.
+- **Tests.** Forge/UI **450 → 464** (`guard.test.ts` +5; containment +5:
+  Done default, move back, approved idle, no-transition fallback, no hold and
+  busy lease, approval wording; admin UI +3: preselection, restore, Saved
+  policy wording; validator assertions extended). Release checks that relied
+  on the old default now pass "Done". Remote **399 → 399**. 0 failures,
+  skips or todo.
+- **Gates.** Forge build, `check:manifest` (16 linters, 42 transport calls,
+  0 outbound), `check-notice`, remote `simulate`, Prettier 3.8.3 and
+  `git diff --check` pass. **forge lint deferred** (cloud, owner).
+- **Live-only, unverified.** (1) The changelog item field names (`field`,
+  `fieldId`) and `from` as a status id: the Forge events reference documents
+  `changelog`, `selfGenerated` and the status `toString`, not the item
+  fields; the parser accepts either name. (2) The app can transition the lot
+  back (app account permissions, workflow conditions). (3) The Lab page path
+  `/jira/software/projects/<KEY>/apps/<appId>/<environmentId>` (documented
+  project-page form) for both space types, and that a plain-text path is
+  useful in the comment (existing evidence comments use the same style).
+  (4) Trigger delivery can take up to 3 minutes, so a lot can sit in the
+  release status that long. (5) Every status change into the release status
+  in the configured space takes the site lease briefly, so a concurrent lab
+  action may see "another operation is running" and need a retry.
+
+### R9 lane A: issue context lozenges (unproven)
+
+Commit subject: `R9 lane A: issue context lozenges (unproven; revert this commit to remove)`.
+Two `jira:issueContext` modules, `asfound-instrument-context` and
+`asfound-lot-context`, shown on items whose `asfound` property has kind
+`instrument` or `lot`, each with the label "As-Found" and a static lozenge
+("Instrument" or "Lot"). They reuse the `lab-lookback` resource and
+`lab-ui-resolver`; the expanded body shows the panel's "No failed
+calibration on this item" empty state. Manifest only: no function, no
+`dynamicProperties` (absent from the installed 13.7.0 schema), no UI change.
+**The live module probe has not run**, so whether Jira renders them is
+unproven. To remove them, revert that one commit (`git revert <sha>`); it
+touches only `forge/manifest.yml`.

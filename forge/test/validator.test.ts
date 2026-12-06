@@ -45,6 +45,8 @@ test("validator resolves the trusted destination status ID and blocks missing ap
   const result = await app.validate(app.event);
   assert.equal(result.result, false);
   assert.match(result.errorMessage!, /different person/);
+  assert.match(result.errorMessage!, /second-person approval/);
+  assert.doesNotMatch(result.errorMessage!, /sign/i);
   assert.deepEqual(app.calls, [
     ["status", "20001"],
     ["site-a", "10001", "Released"],
@@ -65,6 +67,8 @@ test("validator cannot be unlocked by client signature fields and fails closed o
   const result = await app.validate(app.event);
   assert.equal(result.result, false);
   assert.match(result.errorMessage!, /could not verify/);
+  assert.match(result.errorMessage!, /second-person approval/);
+  assert.doesNotMatch(result.errorMessage!, /sign/i);
   assert.doesNotMatch(result.errorMessage!, /SQL unavailable/);
 });
 

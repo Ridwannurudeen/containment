@@ -209,7 +209,10 @@ each such record up with `findSample` and save the issue id they find; Reset
 then deletes the item as usual. If search finds nothing and the notebook
 holds another sample, Reset drops the record, since retrying Create is no
 longer a route. Limit: if Jira search is merely stale, the dropped record's
-item stays in the space as an orphan sample item (a test pins this). Within
+item stays in the space as an orphan sample item (a test pins this). For an
+id two samples share, a duplicate Jira item can result: if search stays stale
+through Reset and through the next Create after the flip is reverted, that
+Create cannot find the orphan and creates the item again. Within
 one sample nothing changes: Reset still refuses and points to Create, which
 recovers once search catches up.
 

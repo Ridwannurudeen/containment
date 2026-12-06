@@ -130,7 +130,9 @@ idempotent on a repeated event; no-transition fallback adds the label and
 one comment; idle for other statuses, other events and `selfGenerated`; an
 error never moves the item. Done default: `containment.test.ts` and
 `service.test.ts` release checks use the default; admin UI tests cover
-preselection and "Done". Manifest test for the lozenge commit.
+preselection and "Done". The lozenge commit has no unit test (no test
+reads the manifest); `check:manifest` validates it against the installed
+schema and the client-side linters.
 
 ## Checks
 

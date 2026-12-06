@@ -100,7 +100,12 @@ async function fixture(
         if (name === "projectDetails")
           return {
             ok: true,
-            value: { issueTypes: [{ id: "2", name: "Task" }] },
+            value: {
+              issueTypes: [
+                { id: "6", name: "Bug" },
+                { id: "2", name: "Task" },
+              ],
+            },
           };
         if (name === "bootstrap")
           return {
@@ -118,8 +123,12 @@ async function fixture(
                 : null,
               projects: [
                 { id: "1", key: "DEMO", name: "Fictional demo space" },
+                { id: "5", key: "OPS", name: "Fictional operations space" },
               ],
-              linkTypes: [{ id: "3", name: "Relates" }],
+              linkTypes: [
+                { id: "7", name: "Blocks" },
+                { id: "3", name: "Relates" },
+              ],
               recordsMode: "jira",
               sample: { count: 16, ready: true },
               failure: { id: "4", key: "DEMO-4" },
@@ -172,6 +181,60 @@ test("Start here explains the non-contributor install/create/fail/watch journey 
     2,
   );
   assert.equal(f.button.disabled, false);
+});
+
+test("a fresh site preselects every setup choice and the Done release status without saving", async () => {
+  const f = await fixture(false);
+  const value = (id: string) =>
+    (f.document.getElementById(id) as HTMLInputElement).value;
+  await waitFor(() => assert.equal(value("issue-type"), "2"), {
+    container: f.document.body,
+  });
+  assert.equal(value("project"), "1");
+  assert.equal(value("link-type"), "3");
+  assert.equal(value("policy"), "step");
+  assert.equal(value("write-back"), "system");
+  assert.equal(value("release-status"), "Done");
+  assert(!f.calls.includes("saveSettings"));
+  const save = f.document.getElementById("save") as HTMLButtonElement;
+  assert.equal(save.disabled, false);
+  assert.equal(
+    (
+      f.document.getElementById("settings-form") as HTMLFormElement
+    ).checkValidity(),
+    true,
+  );
+});
+
+test("saved settings are restored rather than preselected", async () => {
+  const f = await fixture();
+  const value = (id: string) =>
+    (f.document.getElementById(id) as HTMLInputElement).value;
+  assert.equal(value("project"), "1");
+  assert.equal(value("issue-type"), "2");
+  assert.equal(value("link-type"), "3");
+  assert.equal(value("release-status"), "Done");
+});
+
+test("the onset choices use the Saved policy wording", async () => {
+  const f = await fixture(false);
+  assert.equal(
+    f.document.querySelector('label[for="policy"]')!.textContent,
+    "Saved policy",
+  );
+  assert.deepEqual(
+    [...(f.document.getElementById("policy") as HTMLSelectElement).options].map(
+      (option) => [option.value, option.textContent],
+    ),
+    [
+      ["step", "Worst case"],
+      ["linear", "Gradual"],
+      ["bounded", "Unknown timing"],
+    ],
+  );
+  const text = f.document.body.textContent!;
+  assert.match(text, /Explore onset/);
+  assert.doesNotMatch(text, /onset model|sign/i);
 });
 
 test("Self-test renders all checks and removes stale results when settings are edited", async () => {

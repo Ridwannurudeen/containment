@@ -6,7 +6,7 @@ modules:
   jira:workflowValidator:
     - key: asfound-release-gate
       name: As-Found release gate
-      description: Requires a different person to sign the current evidence before a held lot can be released.
+      description: Requires second-person approval of the current evidence, by someone other than the person who placed the hold, before a held lot can be released.
       function: lab-release-validator
       projectTypes:
         - company-managed
