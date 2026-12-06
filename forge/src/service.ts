@@ -1169,15 +1169,28 @@ export class LabService {
         canonical(evidence)
       )
         await this.jira.setEvidence(issueId, evidence);
-      if (settings.writeBack === "system" && !previous?.commentId) {
-        const text = summary(report);
-        const found = await this.jira.findLookBackComment(issueId, report.hash);
-        const posted = found ?? (await this.jira.comment(issueId, text));
-        // The remote agent may post the same hash at the same time: keep the lowest id.
-        const commentId =
-          (await this.jira.reconcileLookBackComments(issueId, report.hash)) ??
-          posted;
-        await this.db.saveRun(site, issueId, report, commentId);
+      if (settings.writeBack === "system") {
+        // Every run scans for this hash's comments, so duplicates left by an
+        // overlapping or interrupted writer converge whether or not an id is saved.
+        let commentId = await this.jira.reconcileLookBackComments(
+          issueId,
+          report.hash,
+        );
+        if (!commentId && !previous?.commentId) {
+          const [headline, ...rest] = summary(report).split("\n");
+          const posted = await this.jira.postEvidenceComment(
+            issueId,
+            headline,
+            rest.join("\n"),
+          );
+          // The remote agent may post the same hash at the same time.
+          commentId =
+            (await this.jira.reconcileLookBackComments(issueId, report.hash)) ??
+            posted;
+        }
+        commentId ??= previous?.commentId;
+        if (commentId && commentId !== previous?.commentId)
+          await this.db.saveRun(site, issueId, report, commentId);
       }
       return report;
     } finally {

@@ -68,3 +68,34 @@ writer removes. Forge stores the surviving id as the run's comment id.
 Tests (failing first): the agent loses a race to Forge, Forge loses to the agent
 (both id orders), and a repeat run repairs duplicates left by an interruption.
 Cloud forge lint deferred.
+
+## Second review fix: scan on every run, never lose evidence
+
+Findings (review 2): cleanup only ran when no comment id was saved, so a
+remote comment landing after Forge finished stayed a duplicate forever; and the
+lowest-id Forge summary survived while the richer remote comment (confirmer,
+procedure and certificate links) was deleted.
+
+- `forge/src/evidence-comment.ts` (lane A file, imported by the remote agent
+  like `core.ts` already is) holds one renderer, `renderEvidenceComment`, used by
+  Forge's post and the remote `postComment`, and one pure rule, `planReconcile`.
+- Rule: the lowest id survives. If any duplicate has a confirmer mention or a
+  link the survivor lacks, the survivor is first updated (PUT) to the most
+  complete body, with any missing confirmer and links appended, and only then
+  are the duplicates deleted. A lone comment yields no write, so the scan is
+  idempotent and cheap.
+- Forge `run` now scans for the hash on every run when write-back is `system`,
+  with or without a saved comment id, so scheduled `reconcile` converges an
+  interrupted remote post. It posts only when nothing is found and no id was
+  saved; the surviving id is saved when it changes.
+- The Jira comment update call is recorded in the scope snapshot (PUT, needs
+  `write:jira-work`, already declared); no manifest change.
+- Tests (failing first): Forge saved id with Forge-then-remote duplicates,
+  `reconcile` then `run`, one comment holding confirmer and both links; remote
+  Forge-first confirmed run, survivor id 1 holding confirmer and links; the
+  original overlap tests stay. The first remote overlap test now asserts the
+  surviving lowest id holds the full evidence instead of Forge's plain text.
+- Limit: Forge's own summary lines are replaced by the richer remote body when
+  that body survives; the agent's evidence already contains the same figures.
+
+Cloud forge lint deferred.

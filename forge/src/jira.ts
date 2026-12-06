@@ -6,6 +6,13 @@ import {
 } from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
+import {
+  type AdfNode,
+  type EvidenceCommentRef,
+  commentLines,
+  planReconcile,
+  renderEvidenceComment,
+} from "./evidence-comment.ts";
 
 export interface JiraResponse {
   status: number;
@@ -428,24 +435,24 @@ export class Jira {
     }
   }
 
-  /** Lowest id of the app's evidence comments for this hash, after removing any later duplicates. */
+  /**
+   * Converges every app comment carrying this hash's look-back line to one:
+   * the lowest id survives, completed with any confirmer or links a duplicate
+   * had, and only then are the others deleted. Returns the survivor's id.
+   */
   async reconcileLookBackComments(
     issueId: string,
     hash: string,
   ): Promise<string | undefined> {
-    const ids = await this.lookBackComments(issueId, hash);
-    if (!ids.length) return undefined;
-    const keep = ids.reduce((a, b) =>
-      /^\d+$/.test(a) && /^\d+$/.test(b)
-        ? BigInt(b) < BigInt(a)
-          ? b
-          : a
-        : b < a
-          ? b
-          : a,
-    );
-    for (const id of ids) {
-      if (id === keep) continue;
+    const plan = planReconcile(await this.lookBackComments(issueId, hash));
+    if (!plan) return undefined;
+    if (plan.update)
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/comment/${segment(plan.keep)}`,
+        "PUT",
+        { body: plan.update },
+      );
+    for (const id of plan.remove) {
       try {
         await this.json(
           `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
@@ -455,64 +462,58 @@ export class Jira {
         if (!(error instanceof JiraError && error.status === 404)) throw error;
       }
     }
-    return keep;
+    return plan.keep;
   }
 
   async findLookBackComment(
     issueId: string,
     hash: string,
   ): Promise<string | undefined> {
-    return (await this.lookBackComments(issueId, hash))[0];
+    return planReconcile(await this.lookBackComments(issueId, hash))?.keep;
   }
 
   private async lookBackComments(
     issueId: string,
     hash: string,
-  ): Promise<string[]> {
-    const ids: string[] = [];
+  ): Promise<EvidenceCommentRef[]> {
+    const found: EvidenceCommentRef[] = [];
     const marker = `look-back ${hash}`;
     let startAt = 0;
     for (;;) {
       const page = await this.json<{
         comments: {
           id: string;
-          body: {
-            content?: {
-              type?: string;
-              content?: { type?: string; text?: string }[];
-            }[];
-          };
+          body: AdfNode;
           author?: { accountType: string };
         }[];
         total: number;
       }>(
         `/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`,
       );
-      for (const comment of page.comments) {
-        const match =
+      for (const comment of page.comments)
+        if (
           comment.author?.accountType === "app" &&
-          comment.body?.content?.some(
-            (paragraph) =>
-              (paragraph.type === "paragraph" ||
-                paragraph.type === "codeBlock") &&
-              paragraph.content?.every(
-                (node) => node.type === "text" || node.type === "hardBreak",
-              ) &&
-              paragraph.content
-                .map((node) =>
-                  node.type === "hardBreak" ? "\n" : (node.text ?? ""),
-                )
-                .join("")
-                .split("\n")
-                .includes(marker),
-          );
-        if (match) ids.push(comment.id);
-      }
+          commentLines(comment.body).includes(marker)
+        )
+          found.push({ id: comment.id, body: comment.body });
       startAt += page.comments.length;
-      if (startAt >= page.total || page.comments.length === 0) return ids;
+      if (startAt >= page.total || page.comments.length === 0) return found;
     }
   }
 
+  /** Posts the evidence comment through the renderer the remote agent also uses. */
+  async postEvidenceComment(
+    issueId: string,
+    headline: string,
+    evidence: string,
+  ): Promise<string> {
+    const result = await this.json<{ id: string }>(
+      `/rest/api/3/issue/${segment(issueId)}/comment`,
+      "POST",
+      { body: renderEvidenceComment({ headline, evidence }) },
+    );
+    return result.id;
+  }
   async comment(
     issueId: string,
     text: string,

@@ -345,3 +345,15 @@ different Space Instructions context is removed if it is not the earliest.
 Cloud forge lint deferred. No deploy, login, live test, VPS or Marketplace access.
 
 Gates for the fix (parallel shards): remote 208 + 127 = 335 pass; Forge/UI 204 + 140 = 344 pass; simulation, both TypeScript checks, Forge build, manifest/linters (37 transport calls, 0 outbound), NOTICE and Prettier pass. The new comment delete call is recorded in forge/scripts/jira-openapi.json from the official Jira metadata (needs write:jira-work, already declared); no manifest scope change.
+
+### R8-D second review fix
+
+Both review-2 findings were real. Cleanup now runs on every Forge run and
+scheduled reconcile regardless of a saved comment id, and the survivor is
+completed with any confirmer and links before duplicates are deleted. Shared
+renderer and rule: `forge/src/evidence-comment.ts`. Design in [r8-d.md](r8-d.md).
+Changed assertion: the first overlap test no longer expects Forge's plain text
+to remain; it expects the lowest id to hold the full evidence. Gates (parallel):
+remote 336 pass, Forge/UI 345 pass, both type checks, Forge build, manifest and
+client linters (0 outbound), NOTICE pass. Cloud forge lint deferred. No deploy,
+login, live test, VPS or Marketplace access.

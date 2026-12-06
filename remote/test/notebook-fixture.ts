@@ -123,6 +123,14 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         entry.id ??= String(++lastCommentId);
         return entry as { id: string };
       };
+      if (init?.method === "PUT") {
+        const entry = comments.find((value) => withId(value).id === match[4]);
+        if (!entry) return new Response("", { status: 404 });
+        (entry as { body?: unknown }).body = (
+          JSON.parse(String(init.body)) as { body: unknown }
+        ).body;
+        return new Response(null, { status: 204 });
+      }
       if (init?.method === "DELETE") {
         const at = comments.findIndex((value) => withId(value).id === match[4]);
         if (at < 0) return new Response("", { status: 404 });

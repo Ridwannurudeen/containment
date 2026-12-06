@@ -1,3 +1,9 @@
+import {
+  commentLines,
+  planReconcile,
+  renderEvidenceComment,
+  type EvidenceCommentRef,
+} from "../../forge/src/evidence-comment.ts";
 export type TokenKind = "user" | "system";
 
 export interface CommentResult {
@@ -28,25 +34,7 @@ export async function postComment(
 ): Promise<CommentResult> {
   const url = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
   const body = {
-    body: {
-      type: "doc",
-      version: 1,
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: headline }] },
-        { type: "codeBlock", content: [{ type: "text", text: evidence }] },
-        ...(confirmedBy
-          ? [
-              {
-                type: "paragraph",
-                content: [
-                  { type: "text", text: "Confirmed by " },
-                  { type: "mention", attrs: { id: confirmedBy } },
-                ],
-              },
-            ]
-          : []),
-      ],
-    },
+    body: renderEvidenceComment({ headline, evidence, confirmedBy }),
   };
   try {
     const response = await fetchImpl(url, {
@@ -218,16 +206,14 @@ export async function findEvidenceComment(
   }
 }
 
-function earlier(a: string, b: string): boolean {
-  return /^\d+$/.test(a) && /^\d+$/.test(b) ? BigInt(a) < BigInt(b) : a < b;
-}
-
 /**
  * Jira offers no compare-and-set for comments, so two writers (Forge and this
  * agent) can both post before either sees the other. Every writer calls this
- * after posting or finding: all app comments carrying the exact evidence line
- * are listed, the lowest id stays and the rest are deleted. It is idempotent,
- * so an interrupted run is repaired by the next one.
+ * after posting or finding, and Forge calls its twin on every run: all app
+ * comments carrying the exact evidence line are listed, the lowest id stays,
+ * is completed with any confirmer or links a duplicate held (shared rule in
+ * forge/src/evidence-comment.ts), and only then are the rest deleted. It is
+ * idempotent, so an interrupted run is repaired by the next one.
  */
 export async function reconcileEvidenceComments(
   fetchImpl: typeof fetch,
@@ -237,7 +223,7 @@ export async function reconcileEvidenceComments(
   line: string,
 ): Promise<string | undefined> {
   const base = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
-  const matches: string[] = [];
+  const matches: EvidenceCommentRef[] = [];
   let startAt = 0;
   for (;;) {
     const response = await fetchImpl(
@@ -267,16 +253,30 @@ export async function reconcileEvidenceComments(
       if (
         typeof comment.id === "string" &&
         comment.author?.accountType === "app" &&
-        adfText(comment.body).split("\n").includes(line)
+        commentLines(comment.body).includes(line)
       )
-        matches.push(comment.id);
+        matches.push({ id: comment.id, body: comment.body });
     startAt += page.comments.length;
     if (startAt >= page.total || page.comments.length === 0) break;
   }
-  if (!matches.length) return undefined;
-  const keep = matches.reduce((a, b) => (earlier(b, a) ? b : a));
-  for (const id of matches) {
-    if (id === keep) continue;
+  const plan = planReconcile(matches);
+  if (!plan) return undefined;
+  if (plan.update) {
+    const response = await fetchImpl(`${base}/${encodeURIComponent(plan.keep)}`, {
+      method: "PUT",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ body: plan.update }),
+    });
+    if (!response.ok)
+      throw new Error(
+        `Jira evidence comment update returned HTTP ${response.status}.`,
+      );
+  }
+  for (const id of plan.remove) {
     const response = await fetchImpl(`${base}/${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
@@ -286,5 +286,5 @@ export async function reconcileEvidenceComments(
         `Jira duplicate comment removal returned HTTP ${response.status}.`,
       );
   }
-  return keep;
+  return plan.keep;
 }

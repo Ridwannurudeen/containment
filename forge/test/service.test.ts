@@ -365,6 +365,14 @@ class FakeJira {
         return response(undefined, 201);
       }
       const removal = /^\/comment\/([^/]+)$/.exec(match[2]);
+      if (removal && options.method === "PUT") {
+        const entry = (this.comments.get(issue.id) ?? []).find(
+          (value) => value.id === removal[1],
+        );
+        if (!entry) return response(undefined, 404);
+        entry.body = body?.body;
+        return response(undefined, 204);
+      }
       if (removal && options.method === "DELETE") {
         const comments = this.comments.get(issue.id) ?? [];
         const at = comments.findIndex((entry) => entry.id === removal[1]);
@@ -1739,7 +1747,7 @@ test("notebook chunks fit the serialized UTF8 property limit with multibyte and 
   const rows = await db.listMeasurements(SITE);
   db.measurements.set(
     SITE,
-    rows.map((row) => ({ ...row, customer: '測定🧪"\\\n'.repeat(100) })),
+    rows.map((row) => ({ ...row, customer: 'æ¸¬å®šðŸ§ª"\\\n'.repeat(100) })),
   );
   await service.configure(
     SITE,
@@ -3026,3 +3034,57 @@ for (const [name, remoteId, kept] of [
     );
   });
 }
+
+test("R8 saved comment id does not stop duplicate cleanup, and the survivor keeps the confirmer and links", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const report = (await service.panel(SITE, issueId)).report!;
+  const line = `look-back ${report.hash}`;
+  for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
+  await db.saveRun(SITE, issueId, report, "30000");
+  // Forge posted first (lower id). The remote's richer comment landed after the
+  // run finished and the remote stopped before its own cleanup.
+  fake.comments.set(issueId, [
+    {
+      id: "30000",
+      body: commentBody(`Forge summary\n${line}`),
+      author: { accountType: "app" },
+    },
+    {
+      id: "30001",
+      body: {
+        type: "doc",
+        version: 1,
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Agent" }] },
+          {
+            type: "codeBlock",
+            content: [
+              {
+                type: "text",
+                text: `Evidence\nhttps://example.invalid/procedure\nhttps://example.invalid/certificate\n${line}`,
+              },
+            ],
+          },
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Confirmed by " },
+              { type: "mention", attrs: { id: "fictional-confirmer" } },
+            ],
+          },
+        ],
+      },
+      author: { accountType: "app" },
+    },
+  ]);
+  await service.reconcile(SITE);
+  await service.run(SITE, issueId);
+  const comments = fake.comments.get(issueId) ?? [];
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0].id, "30000");
+  const body = JSON.stringify(comments[0].body);
+  assert.match(body, /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/);
+  assert.match(body, /example.invalid\/procedure/);
+  assert.match(body, /example.invalid\/certificate/);
+  assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
+});
