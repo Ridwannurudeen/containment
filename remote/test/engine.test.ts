@@ -6,9 +6,19 @@ import {
   lookBack,
   type Measurement,
   type MeasurementResult,
+  type Model,
   NO_CUSTOMER,
+  type LookBackReport,
 } from "../../shared/engine.ts";
-import { sampleLab, SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import {
+  sampleLab,
+  SAMPLE_FAILURE,
+  SAMPLE_THERMAL_FAILURE,
+  SAMPLE_V3_EVENTS,
+  SAMPLE_V3_FAILURE,
+  sampleLabThermal,
+  sampleLabV3,
+} from "../../shared/sample-lab.ts";
 import { evidence } from "../src/report.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
@@ -1282,5 +1292,227 @@ describe("checkpoint 2 metrology regressions", () => {
       2 * Math.hypot(0.2 / 2, (0.1 * row.value) / 100_000),
       "expanded U at k=2",
     );
+  });
+});
+
+function modelOnly(report: LookBackReport, model: Model) {
+  const counts = { conforms: 0, fails: 0, indeterminate: 0 };
+  for (const r of report.results) counts[r.models[model].verdict]++;
+  return counts;
+}
+
+function overallCounts(lab: Lab, failure: typeof SAMPLE_FAILURE) {
+  return Object.fromEntries(
+    (["step", "linear", "bounded"] as const).map((policy) => {
+      const { counts } = lookBack(lab, failure, policy);
+      return [
+        policy,
+        [counts["still conforms"], counts["now fails"], counts.indeterminate],
+      ];
+    }),
+  );
+}
+
+/** Forge builds one lot item per lot: one customer, one shipped state, one spec per instrument. */
+function assertLotsConsistent(lab: Lab) {
+  for (const lot of new Set(lab.measurements.map((m) => m.lot))) {
+    const rows = lab.measurements.filter((m) => m.lot === lot);
+    assert.equal(new Set(rows.map((m) => m.customer)).size, 1, lot);
+    assert.equal(new Set(rows.map((m) => m.shipped)).size, 1, lot);
+    for (const id of new Set(rows.map((m) => m.instrumentId)))
+      assert.equal(
+        new Set(
+          rows
+            .filter((m) => m.instrumentId === id)
+            .map((m) =>
+              JSON.stringify([m.lower, m.upper, m.U, m.k, m.decisionRule]),
+            ),
+        ).size,
+        1,
+        `${lot} ${id}`,
+      );
+  }
+}
+
+describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
+  const report = lookBack(sampleLabV3(), SAMPLE_V3_FAILURE);
+
+  test("model-only counts separate the three onset models", () => {
+    const step = modelOnly(report, "step");
+    const linear = modelOnly(report, "linear");
+    const bounded = modelOnly(report, "bounded");
+    assert.deepEqual(step, { conforms: 49, fails: 8, indeterminate: 8 });
+    assert.deepEqual(linear, { conforms: 60, fails: 2, indeterminate: 3 });
+    assert.deepEqual(bounded, { conforms: 49, fails: 0, indeterminate: 16 });
+    assert.ok(step.fails >= 4);
+    assert.ok(linear.fails >= 1 && linear.fails < step.fails);
+    assert.equal(bounded.fails, 0);
+  });
+
+  test("overall counts per policy: still conforms, now fails, indeterminate", () => {
+    assert.deepEqual(overallCounts(sampleLabV3(), SAMPLE_V3_FAILURE), {
+      step: [49, 8, 8],
+      linear: [49, 2, 14],
+      bounded: [49, 0, 16],
+    });
+    assert.equal(report.results.length, 65);
+  });
+
+  test("BAL-03, commissioned against the labelled weight, fails under step and linear", () => {
+    const row = byId(report.results, "BAL03-03");
+    assert.deepEqual(row.paths, [["REF-100G", "BAL-03"]]);
+    // step: -80/100000*100055 = -80.044 mg; corrected 100135.044 > 100100.2.
+    near(row.models.step.bias[0], -80.044);
+    assert.equal(row.models.step.verdict, "fails");
+    // linear at 31 Aug: f = 133/212 from the 20 Apr check (+0.05) to +80.
+    near(
+      row.models.linear.bias[0],
+      ((-0.05 - (79.95 * 133) / 212) * 100_055) / 100_000,
+    );
+    assert.equal(row.models.linear.verdict, "fails");
+    assert.equal(row.models.bounded.verdict, "indeterminate");
+    assert.equal(row.overall, "now fails");
+  });
+
+  test("BAL-01, adjusted before the label, fails only under step", () => {
+    const row = byId(report.results, "BAL01-03");
+    near(row.models.step.bias[0], (-80 * 100_034) / 100_000);
+    assert.equal(row.models.step.verdict, "fails");
+    // linear at 8 Jun: f = 49/212.
+    near(
+      row.models.linear.bias[0],
+      ((-0.05 - (79.95 * 49) / 212) * 100_034) / 100_000,
+    );
+    assert.equal(row.models.linear.verdict, "conforms");
+  });
+
+  test("DOSE-01 inherits half the span error at its 50 g point through BAL-03", () => {
+    const row = byId(report.results, "DOSE01-03");
+    assert.deepEqual(row.paths, [["REF-100G", "BAL-03", "DOSE-01"]]);
+    near(row.models.step.bias[0], (-80 * 50_031) / 100_000);
+    assert.equal(row.models.step.verdict, "fails");
+    assert.equal(row.models.linear.verdict, "indeterminate");
+  });
+
+  test("BAL-02, adjusted between two passing checks, still conforms; pre-June BAL-01 rows are excluded", () => {
+    const bal02 = report.results.filter((r) => r.instrumentId === "BAL-02");
+    assert.equal(bal02.length, 19);
+    assert.ok(bal02.every((r) => r.overall === "still conforms"));
+    assert.ok(
+      !report.results.some((r) => r.measurementId.startsWith("BAL01-PRE")),
+    );
+  });
+
+  test("the Q4 lot is held and shipped flagged lots reach their customers", () => {
+    assert.deepEqual(report.held, ["GP-26Q4"]);
+    assert.deepEqual(report.customers, [
+      { customer: "Fictional Customer B", lots: ["GP-26Q2"] },
+      { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+    ]);
+    assertLotsConsistent(sampleLabV3());
+  });
+
+  test("three dated events are linked to REF-100G inside its suspect window", () => {
+    const lab = sampleLabV3();
+    const cal = lab.calibrations.find((c) => c.id === "CAL-REF100G-2026");
+    assert.ok(cal);
+    assert.deepEqual(
+      SAMPLE_V3_EVENTS.map((e) => e.kind),
+      ["maintenance", "asset tag", "deviation"],
+    );
+    for (const e of SAMPLE_V3_EVENTS) {
+      assert.equal(e.instrumentId, SAMPLE_V3_FAILURE.instrumentId);
+      assert.ok(Date.parse(e.at) > Date.parse(cal.at), e.id);
+      assert.ok(Date.parse(e.at) < Date.parse(SAMPLE_V3_FAILURE.at), e.id);
+    }
+    const tag = SAMPLE_V3_EVENTS.find((e) => e.kind === "asset tag");
+    const at = (id: string) =>
+      Date.parse(lab.calibrations.find((c) => c.id === id)?.at ?? "");
+    assert.ok(tag);
+    assert.ok(at("CAL-BAL01-JUN") < Date.parse(tag.at));
+    assert.ok(Date.parse(tag.at) < at("CAL-BAL03-AUG"));
+  });
+
+  test("evidence renders the report", () => {
+    assert.match(evidence(report, "mg"), /REF-100G/);
+  });
+});
+
+describe("R9 candidate: sampleLabThermal, sterilisation with ice-point checks", () => {
+  const report = lookBack(sampleLabThermal(), SAMPLE_THERMAL_FAILURE);
+
+  test("model-only counts per onset model", () => {
+    assert.deepEqual(modelOnly(report, "step"), {
+      conforms: 21,
+      fails: 4,
+      indeterminate: 0,
+    });
+    assert.deepEqual(modelOnly(report, "linear"), {
+      conforms: 24,
+      fails: 1,
+      indeterminate: 0,
+    });
+    assert.deepEqual(modelOnly(report, "bounded"), {
+      conforms: 21,
+      fails: 0,
+      indeterminate: 4,
+    });
+  });
+
+  test("overall counts per policy: still conforms, now fails, indeterminate", () => {
+    assert.deepEqual(
+      overallCounts(sampleLabThermal(), SAMPLE_THERMAL_FAILURE),
+      {
+        step: [21, 4, 0],
+        linear: [21, 1, 3],
+        bounded: [21, 0, 4],
+      },
+    );
+    assert.equal(report.results.length, 25);
+  });
+
+  test("a probe reading high overstates the hold temperature: AC2-03 fails under step and linear", () => {
+    const row = byId(report.results, "AC2-03");
+    assert.deepEqual(row.paths, [["REF-PRT", "TP-AC2"]]);
+    near(row.models.step.bias[0], 0.5);
+    near(row.models.step.corrected[0], 120.65);
+    assert.equal(row.models.step.verdict, "fails");
+    // linear at 12 Aug: f = 35/91 from the 8 Jul ice point (+0.006) to +0.5.
+    near(row.models.linear.bias[0], 0.006 + (0.494 * 35) / 91);
+    assert.equal(row.models.linear.verdict, "fails");
+    assert.equal(row.models.bounded.verdict, "indeterminate");
+  });
+
+  test("passing ice-point checks bracket TP-AC1's June adjustment, so it still conforms", () => {
+    const ac1 = report.results.filter((r) => r.instrumentId === "TP-AC1");
+    assert.equal(ac1.length, 17);
+    assert.ok(ac1.every((r) => r.overall === "still conforms"));
+  });
+
+  test("counts do not depend on scaling ice-point values to 121 °C (factor 1.04 to 1.52)", () => {
+    for (const factor of [1.04, 1.52]) {
+      const lab = sampleLabThermal();
+      lab.checks = (lab.checks ?? []).map((c) => ({
+        ...c,
+        value: c.value * factor,
+      }));
+      assert.deepEqual(
+        overallCounts(lab, SAMPLE_THERMAL_FAILURE),
+        overallCounts(sampleLabThermal(), SAMPLE_THERMAL_FAILURE),
+      );
+    }
+  });
+
+  test("the October batch is held and lots are consistent", () => {
+    assert.deepEqual(report.held, ["ST-2610"]);
+    assert.deepEqual(
+      report.customers.flatMap((c) => c.lots),
+      ["ST-2608", "ST-2609"],
+    );
+    assertLotsConsistent(sampleLabThermal());
+  });
+
+  test("evidence renders the report", () => {
+    assert.match(evidence(report, "°C"), /REF-PRT/);
   });
 });

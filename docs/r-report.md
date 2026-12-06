@@ -1082,3 +1082,34 @@ self-check), `check-notice`, remote `simulate`, Prettier and
 
 Still unverified: Forge's resolver response limit; the panel UI outside
 jsdom. Not budgeted: per-run metadata and the panel's lab and reports.
+
+# R9 lane B: sampleLabV3 and sampleLabThermal candidates
+
+Design note: `docs/r9-b.md` (committed before code). The default sample is
+unchanged; the flip stays an orchestrator-scheduled commit.
+
+- `shared/sample-lab.ts` adds `sampleLabV3()`, `SAMPLE_V3_FAILURE` and
+  `SAMPLE_V3_EVENTS`. This is the mass chain: an adhesive asset label on
+  REF-100G after its checks lapsed, quarterly gravimetric preparation lots
+  and three dated events linked to the standard (maintenance, asset tag,
+  deviation). It also adds `sampleLabThermal()` and
+  `SAMPLE_THERMAL_FAILURE`: a reference PRT with quarterly ice-point checks,
+  autoclave record probes and the 121 to 124 °C hold band. No engine change.
+- Model-only counts (conforms/fails/indeterminate):
+  - V3: step 49/8/8, linear 60/2/3, bounded 49/0/16.
+  - Thermal: step 21/4/0, linear 24/1/0, bounded 21/0/4.
+- Overall counts (still conforms/now fails/indeterminate):
+  - V3: step 49/8/8, linear 49/2/14, bounded 49/0/16.
+  - Thermal: step 21/4/0, linear 21/1/3, bounded 21/0/4.
+- Failing first: the 16 new engine tests failed to compile against the
+  missing exports before the data was added.
+- Local gates: remote `npm test` **383 → 399**, Forge `npm test`
+  **433 → 433**, 0 failures, skips or todo. Forge build (shared source
+  hashes), `check:manifest`, `check-notice`, remote `simulate`, Prettier and
+  `git diff --check` pass. Before the change, both remote baseline runs
+  (383 tests) had 382 passing: the pre-existing 100 ms timing test in
+  `request.test.ts` failed both times (100.04 ms in the full-output run).
+  After the change, the remote suite passed 399/399.
+- Unverified (see the design note): the label mass, the gravity spread, the
+  IEC 60751 coefficients behind the 1.04 to 1.52 ice-point scaling, ice-point
+  U, the size of the R0 shift and the probe U. No paid review yet.
