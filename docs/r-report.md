@@ -857,3 +857,7 @@ and pre-existing untracked folders remain untouched. No cloud lint, login,
 deploy, push, tenant/VPS call or submission. **forge lint deferred.** Owner G1
 and paired-version rollout checks remain. Commit subject:
 `R8-D: lock-free legacy backfill, DDL only via migrations; forge lint deferred`.
+
+### R8-D: review fixes (comment length)
+
+Finding 1 was real. A merged evidence comment could exceed Jira's 32,767-character limit, so every retry returned HTTP 400. The test mock now rejects oversized POST and PUT bodies, which made the 154-measurement test fail first. When the merged body passes 30,000 characters, Forge now writes one bounded summary instead. It keeps the headline, the first lines of evidence, a note and the look-back marker. The full evidence stays in the authenticated stored inputs and handoff properties. The test also checks that a second run leaves one comment. forge lint (cloud) is deferred.

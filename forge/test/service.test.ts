@@ -514,6 +514,8 @@ class FakeJira {
           (value) => value.id === removal[1],
         );
         if (!entry) return response(undefined, 404);
+        if (JSON.stringify(body?.body).length > 32767)
+          return response({ errorMessages: ["too long"] }, 400);
         entry.body = body?.body;
         return response(undefined, 204);
       }
@@ -531,6 +533,11 @@ class FakeJira {
           await hook?.(issue.id);
         }
         const comments = this.comments.get(issue.id) ?? [];
+        if (
+          options.method === "POST" &&
+          JSON.stringify(body?.body).length > 32767
+        )
+          return response({ errorMessages: ["too long"] }, 400);
         if (options.method === "POST") {
           const value = {
             id: String(30000 + this.commentSeq++),
@@ -3939,7 +3946,15 @@ test("R8-D review: a 154-measurement handoff over one property is stored in chun
   ]).run(SITE, issueId);
   const comments = fake.comments.get(issueId) ?? [];
   assert.equal(comments.length, 1);
-  assert.ok(JSON.stringify(comments[0].body).includes("M-153 reading"));
+  assert.ok(JSON.stringify(comments[0].body).length <= 32767);
+  assert.match(
+    JSON.stringify(comments[0].body),
+    new RegExp(`look-back ${report.hash}`),
+  );
+  await new LabService(db, new Jira(fake.transport), undefined, async () => [
+    receipt,
+  ]).run(SITE, issueId);
+  assert.equal(fake.comments.get(issueId)?.length, 1);
 });
 
 test("R8-D review: recovery never rewrites or deletes another app's marker comment", async () => {

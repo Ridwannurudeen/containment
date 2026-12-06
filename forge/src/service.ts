@@ -1328,13 +1328,19 @@ export class LabService {
           const [headline, ...rest] = summary(saved.report).split("\n");
           base = { headline, evidence: rest.join("\n") };
         } else base = inputs[0];
-        if (base)
+        if (base) {
+          const supplements = inputs.filter((input) => input !== base);
           body = renderEvidenceComment({
             ...base,
             confirmedByIds: confirmers,
-            supplements: inputs.filter((input) => input !== base),
+            supplements,
           });
-        else if (entries.length > 1)
+          // Jira rejects a comment over its length limit, so an oversized
+          // merge becomes one bounded summary. The complete evidence stays in
+          // the authenticated stored inputs and handoff properties.
+          if (JSON.stringify(body).length > COMMENT_BUDGET)
+            body = boundedEvidenceComment(base, confirmers, supplements.length);
+        } else if (entries.length > 1)
           throw new Error(
             "Stored evidence records are missing. Restore them before duplicate recovery.",
           );
@@ -1408,6 +1414,31 @@ export class LabService {
     }
     if (failures.length) throw failures[0];
   }
+}
+
+const COMMENT_BUDGET = 30000;
+
+function boundedEvidenceComment(
+  base: Pick<EvidenceCommentInput, "headline" | "evidence">,
+  confirmers: string[],
+  more: number,
+): ReturnType<typeof renderEvidenceComment> {
+  const lines = base.evidence.split(/\r?\n/);
+  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
+  const marker = lines.at(-1) ?? "";
+  const note = `[Evidence shortened to fit Jira's comment limit${more ? `; ${more} further stored record(s) omitted` : ""}. The complete evidence is stored by this app.]`;
+  const keep: string[] = [];
+  let size = 0;
+  for (const line of lines.slice(0, -1)) {
+    size += line.length + 1;
+    if (size > 12000) break;
+    keep.push(line);
+  }
+  return renderEvidenceComment({
+    headline: base.headline.slice(0, 1000),
+    evidence: [...keep, note, marker].join("\n"),
+    confirmedByIds: confirmers.slice(0, 100),
+  });
 }
 
 function summary(report: LookBackReport): string {
