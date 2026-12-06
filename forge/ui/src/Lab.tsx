@@ -1,18 +1,30 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import {
   parseMeasurement,
   parseRecord,
   type LabRecord,
 } from "../../src/records.ts";
-import type { LabSnapshot } from "../../src/service.ts";
+import type { LabView } from "../../src/service.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
-import { number } from "./Panel.tsx";
+import { LookBack, number } from "./Panel.tsx";
 
 type Kind = "instrument" | "calibration" | "measurement";
+type Tab = "lookback" | "edit" | "csv";
+const TABS: [Tab, string][] = [
+  ["lookback", "Look-back"],
+  ["edit", "Record edit"],
+  ["csv", "CSV import"],
+];
+const KEYS: Record<string, (index: number) => number> = {
+  ArrowRight: (index) => (index + 1) % TABS.length,
+  ArrowLeft: (index) => (index + TABS.length - 1) % TABS.length,
+  Home: () => 0,
+  End: () => TABS.length - 1,
+};
 interface Props {
-  data: LabSnapshot;
+  data: LabView;
   busy: boolean;
   epoch: number;
   onDirty(value: boolean): void;
@@ -73,6 +85,9 @@ export function Lab({
   saveMeasurements,
   openIssue,
 }: Props) {
+  const ids = useId();
+  const [tab, setTab] = useState<Tab>("lookback");
+  const [failureId, setFailureId] = useState("");
   const [kind, setKind] = useState<Kind>("measurement");
   const [selectedId, setSelectedId] = useState("");
   const [error, setError] = useState("");
@@ -111,6 +126,18 @@ export function Lab({
     kind === "measurement"
       ? data.lab.measurements.find((row) => row.id === selected?.id)
       : undefined;
+  const lookBack =
+    data.lookBacks.find((entry) => entry.failureId === failureId) ??
+    data.lookBacks[0];
+
+  function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const target = KEYS[event.key];
+    if (!target) return;
+    event.preventDefault();
+    const next = target(index);
+    setTab(TABS[next][0]);
+    (event.currentTarget.parentElement!.children[next] as HTMLElement).focus();
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -240,14 +267,109 @@ export function Lab({
             <button
               type="button"
               disabled={busy || recordDirty || csvDirty}
-              onClick={() => choose("calibration", entry.record.data.id)}
+              onClick={() => {
+                choose("calibration", entry.record.data.id);
+                setTab("edit");
+              }}
             >
               Finish {entry.record.data.id}
             </button>
           </div>
         ))}
-      <section className="editor" aria-labelledby="edit-title">
-        <h2 id="edit-title">Edit a record</h2>
+      {error && (
+        <p className="problem" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="tabs" role="tablist" aria-label="Lab views">
+        {TABS.map(([key, label], index) => (
+          <button
+            type="button"
+            role="tab"
+            key={key}
+            id={`${ids}-${key}-tab`}
+            aria-controls={`${ids}-${key}`}
+            aria-selected={tab === key}
+            tabIndex={tab === key ? 0 : -1}
+            onClick={() => setTab(key)}
+            onKeyDown={(event) => move(event, index)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div
+        className="tabpanel"
+        role="tabpanel"
+        id={`${ids}-lookback`}
+        aria-labelledby={`${ids}-lookback-tab`}
+        hidden={tab !== "lookback"}
+      >
+        {data.failures.length === 0 ? (
+          <div className="empty">
+            <h2>No failed calibration in this lab</h2>
+            <p>
+              Record a failed calibration in Record edit; its look-back opens
+              here.
+            </p>
+            <button type="button" onClick={() => setTab("edit")}>
+              Open Record edit
+            </button>
+          </div>
+        ) : lookBack ? (
+          <>
+            {data.lookBacks.length > 1 && (
+              <label className="record-picker">
+                Failed calibration
+                <select
+                  value={lookBack.failureId}
+                  onChange={(event) => setFailureId(event.target.value)}
+                >
+                  {data.lookBacks.map((entry) => (
+                    <option value={entry.failureId} key={entry.failureId}>
+                      {entry.failureId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {"report" in lookBack ? (
+              <LookBack
+                key={lookBack.failureId}
+                report={lookBack.report}
+                lab={data.lab}
+                records={data.records}
+                heading="h2"
+                openIssue={openIssue}
+                lotsNote={
+                  <p className="muted">
+                    Holds, customer notices and second-person approval are on
+                    the failed calibration's work item; open it with the button
+                    above.
+                  </p>
+                }
+              />
+            ) : (
+              <p className="problem" role="alert">
+                The look-back for {lookBack.failureId} cannot be computed:{" "}
+                {lookBack.error} Correct the records in Record edit.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="muted">
+            Finish saving the pending record to see its look-back.
+          </p>
+        )}
+      </div>
+      <section
+        className="editor tabpanel"
+        role="tabpanel"
+        id={`${ids}-edit`}
+        aria-labelledby={`${ids}-edit-tab`}
+        hidden={tab !== "edit"}
+      >
+        <h2>Edit a record</h2>
         <div className="record-kinds" aria-label="Record type">
           {(["measurement", "calibration", "instrument"] as Kind[]).map(
             (item) => (
@@ -277,11 +399,6 @@ export function Lab({
             ))}
           </select>
         </label>
-        {error && (
-          <p className="problem" role="alert">
-            {error}
-          </p>
-        )}
         {csvDirty && (
           <p className="muted">
             Import or discard the CSV before editing a record.
@@ -463,8 +580,14 @@ export function Lab({
           <p>No {kind} records in this lab.</p>
         )}
       </section>
-      <section className="csv-import" aria-labelledby="import-title">
-        <h2 id="import-title">Import measurements</h2>
+      <section
+        className="csv-import tabpanel"
+        role="tabpanel"
+        id={`${ids}-csv`}
+        aria-labelledby={`${ids}-csv-tab`}
+        hidden={tab !== "csv"}
+      >
+        <h2>Import measurements</h2>
         <p>
           CSV columns: <code>{CSV_HEADER}</code>. New rows inherit the lot’s
           saved limits, U, k and release rule. Maximum 500 rows, 256 KiB.

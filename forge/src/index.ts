@@ -15,6 +15,7 @@ import { SetupSelfTest, type SetupResult } from "./setup.ts";
 import { parseMeasurement, parseRecord, type SiteSettings } from "./records.ts";
 import {
   eventIssueId,
+  labView,
   LabService,
   sampleRecords,
   SAMPLE_FAILURE_ID,
@@ -489,7 +490,11 @@ export function createLabResolver(dependencies: LabDependencies) {
               dependencies.service,
             );
           }
-          return await withAgentSync(value, site, dependencies.service);
+          return await withAgentSync(
+            name === "labSnapshot" ? labView(value) : value,
+            site,
+            dependencies.service,
+          );
         }
         const input = payloadObject(payload);
         if (
@@ -585,7 +590,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.rows,
               );
         await verifySnapshot(value);
-        return await withAgentSync(value, site, dependencies.service);
+        return await withAgentSync(labView(value), site, dependencies.service);
       } catch (error: unknown) {
         return {
           ok: false,

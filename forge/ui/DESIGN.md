@@ -6,28 +6,28 @@ This Operate surface extends the existing Jira admin page's Atlassian visual lan
 
 `src/theme.ts` maps `@atlaskit/tokens` to the CSS variables in `src/styles.css`. `view.theme.enable()` supplies the host theme; the checked fallback palettes cover local previews and a failed theme handshake.
 
-| Role | Atlassian token | Light fallback | Dark fallback |
-|---|---|---|---|
-| Surface | `elevation.surface` | `#ffffff` | `#1d2125` |
-| Sunken surface | `elevation.surface.sunken` | `#f7f8f9` | `#22272b` |
-| Text | `color.text` | `#172b4d` | `#dee4ea` |
-| Secondary text | `color.text.subtle` | `#44546f` | `#b6c2cf` |
-| Boundaries | `color.border.bold` | `#758195` | `#8590a2` |
-| Focus | `color.border.focused` | `#0c66e4` | `#85b8ff` |
-| Link/action | `color.link` | `#0052cc` | `#85b8ff` |
-| Selection | `color.background.selected` | `#e9f2ff` | `#092957` |
-| Conforms | `color.text.success` | `#216e4e` | `#7ee2b8` |
-| Indeterminate | `color.text.warning` | `#7f5f01` | `#f5cd47` |
-| Fails | `color.text.danger` | `#ae2e24` | `#ff9c8f` |
-| Not made worse | `color.text.information` | `#0052cc` | `#85b8ff` |
+| Role           | Atlassian token             | Light fallback | Dark fallback |
+| -------------- | --------------------------- | -------------- | ------------- |
+| Surface        | `elevation.surface`         | `#ffffff`      | `#1d2125`     |
+| Sunken surface | `elevation.surface.sunken`  | `#f7f8f9`      | `#22272b`     |
+| Text           | `color.text`                | `#172b4d`      | `#dee4ea`     |
+| Secondary text | `color.text.subtle`         | `#44546f`      | `#b6c2cf`     |
+| Boundaries     | `color.border.bold`         | `#758195`      | `#8590a2`     |
+| Focus          | `color.border.focused`      | `#0c66e4`      | `#85b8ff`     |
+| Link/action    | `color.link`                | `#0052cc`      | `#85b8ff`     |
+| Selection      | `color.background.selected` | `#e9f2ff`      | `#092957`     |
+| Conforms       | `color.text.success`        | `#216e4e`      | `#7ee2b8`     |
+| Indeterminate  | `color.text.warning`        | `#7f5f01`      | `#f5cd47`     |
+| Fails          | `color.text.danger`         | `#ae2e24`      | `#ff9c8f`     |
+| Not made worse | `color.text.information`    | `#0052cc`      | `#85b8ff`     |
 
 ## Composition and behavior
 
 System UI text uses 24/18/14 px hierarchy, tabular figures and a 16 px phone body. Controls have 3 px corners. Desktop puts the chain beside the timeline; at 820 px they stack. Each timeline target is 44 × 44 px. A width-aware packing algorithm preserves chronological x positions while separating overlapping targets into lanes. Counts include descendants once. Native radios and buttons provide keyboard access; visible text, accessible names and circle/square/diamond shapes accompany verdict colours.
 
-The saved policy badge stays on its model while users explore the other full engine reports. Selecting a result keeps its arithmetic below the chart. Overall verdicts retain bounded-coverage/original-release semantics; the arithmetic table separately names each model's verdict. The tables reflow into labelled rows on narrow screens. All input/release values and assumptions remain visible.
+The look-back header names the saved policy and shows its overall counts; they never change while users explore. The "Explore onset" switch (Worst case, Gradual, Unknown timing for step, linear, bounded) recolours the dots with each row's model verdict and recounts the caption "Under this assumption alone"; exploring is not saved. Selecting a result keeps its arithmetic below the chart, with U′ shown to 2 significant figures (display only) and an interval-against-limits strip per onset model. The Lab project page opens on the same look-back; Record edit and CSV import are keyboard-operable tabs whose panels stay mounted so drafts survive switching. Overall verdicts retain bounded-coverage/original-release semantics; the arithmetic table separately names each model's verdict. The tables reflow into labelled rows on narrow screens. All input/release values and assumptions remain visible.
 
-The only authored motion is a 160 ms verdict-colour transition; reduced motion removes it. Loading reserves space, errors offer Retry, and an empty panel states that there is no failed Calibration. Pending file reads, edits and imports protect each other's drafts. Hold/Draft notice act on the saved policy evidence, independently of the exploratory onset switch. Held state, a separate person's signature and a draft work-item link appear in the existing disposition cell. Pending actions disable mutation controls; server errors preserve the displayed state. Signing permits a workflow transition and never claims the lot was released. The Lab editor accepts an explicit optional calibration expiry. The admin page configures the release status and installs the validator, with manual setup guidance.
+The only authored motion is a 160 ms verdict-colour transition (dots and strip bars); reduced motion removes it. Loading reserves space, errors offer Retry, and an empty panel states that there is no failed Calibration. Pending file reads, edits and imports protect each other's drafts. Hold/Draft notice act on the saved policy evidence, independently of the exploratory onset switch. Held state, a separate person's second-person approval and a draft work-item link appear in the existing disposition cell. Pending actions disable mutation controls; server errors preserve the displayed state. Approval permits a workflow transition and never claims the lot was released. The Lab editor accepts an explicit optional calibration expiry. The admin page configures the release status and installs the validator, with manual setup guidance.
 
 ## Verification and provenance
 

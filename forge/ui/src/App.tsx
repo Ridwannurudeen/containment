@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
-import type {
-  FullEvidence,
-  LabSnapshot,
-  PanelView,
-} from "../../src/service.ts";
+import type { FullEvidence, LabView, PanelView } from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
@@ -18,7 +14,7 @@ export function App({
   mode: "panel" | "lab";
   client: Client;
 }) {
-  const [data, setData] = useState<LabSnapshot | PanelData>();
+  const [data, setData] = useState<LabView | PanelData>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -41,7 +37,7 @@ export function App({
     setBusy(true);
     setError("");
     try {
-      const next = await client.request<LabSnapshot | PanelView>(
+      const next = await client.request<LabView | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
       if (!active.current || sequence !== requestId.current) return;
@@ -107,7 +103,7 @@ export function App({
     setBusy(true);
     setStatus("");
     try {
-      const next = await client.request<LabSnapshot>(name, {
+      const next = await client.request<LabView>(name, {
         revision: data.revision,
         ...payload,
       });
@@ -115,9 +111,7 @@ export function App({
       setData(next);
       markDirty(false);
       setEditorVersion((value) => value + 1);
-      setStatus(
-        "Saved. Open the failed calibration to inspect the updated look-back.",
-      );
+      setStatus("Saved. The Look-back tab shows the updated evidence.");
       try {
         await client.notify();
       } catch {
@@ -147,9 +141,9 @@ export function App({
       await client.request(action, { lotId, hash: report.hash });
       setStatus(
         action === "holdLot"
-          ? "Lot held. A second person must sign before release."
+          ? "Lot held. Release needs second-person approval."
           : action === "signRelease"
-            ? "Second signature recorded. The lot remains held until its release transition."
+            ? "Second-person approval recorded. The lot remains held until its release transition."
             : "Customer notice drafted for human review and sending.",
       );
       await load(true);
@@ -243,7 +237,7 @@ export function App({
         ) : (
           <Lab
             epoch={editorVersion}
-            data={data}
+            data={data as LabView}
             busy={busy}
             onDirty={markDirty}
             saveRecord={(record: LabRecord) => save("saveRecord", { record })}

@@ -192,6 +192,43 @@ footer {
 .failure-heading p {
   color: var(--muted);
 }
+.saved-policy {
+  font-weight: 600;
+}
+.explore-caption {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.tabs [role="tab"] {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 3px 3px 0 0;
+  background: none;
+  color: var(--muted);
+  font-weight: 500;
+}
+.tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: var(--link);
+  color: var(--ink);
+  font-weight: 600;
+}
+.tabs [role="tab"]:hover {
+  background: var(--sunken);
+}
+.tabpanel {
+  margin-top: 24px;
+}
+section.tabpanel {
+  padding-top: 0;
+  border-top: 0;
+}
 .onset {
   display: flex;
   flex-wrap: wrap;
@@ -403,8 +440,68 @@ thead th {
 tbody th {
   font-weight: 600;
 }
-.model-table tbody th {
-  text-transform: capitalize;
+.model-table tr.explored > * {
+  background: var(--selected);
+}
+.interval-strip {
+  display: grid;
+  gap: 4px;
+  max-width: 760px;
+  margin: 20px 0 0;
+}
+.interval-strip figcaption {
+  color: var(--muted);
+  margin-bottom: 8px;
+  max-width: 80ch;
+}
+.strip-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 104px;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 3px;
+}
+.strip-row.explored {
+  background: var(--selected);
+}
+.strip-label,
+.strip-verdict {
+  font-weight: 500;
+}
+.strip-track {
+  position: relative;
+  height: 28px;
+}
+.strip-zone {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+}
+.strip-limit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--line);
+}
+.strip-bar {
+  position: absolute;
+  top: 10px;
+  height: 8px;
+  min-width: 2px;
+  border-radius: 4px;
+  background: currentColor;
+  opacity: 0.5;
+  transition: color 160ms ease-out;
+}
+.strip-point {
+  position: absolute;
+  top: 6px;
+  height: 16px;
+  min-width: 3px;
+  border-inline: 2px solid var(--ink);
 }
 .lots-table .actions {
   gap: 6px;
@@ -682,9 +779,21 @@ footer {
   .timeline-axis {
     font-size: 12px;
   }
+  .tabs [role="tab"] {
+    padding-inline: 8px;
+  }
+  .strip-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+  }
+  .strip-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dot {
+  .dot,
+  .strip-bar {
     transition: none;
   }
 }

@@ -1190,3 +1190,79 @@ Fixes for `codex-runs/r/R9-B-opus-review2.md`.
   full run. The two earlier runs each failed only the 100 ms timing test in
   `request.test.ts` (123 ms), with about 50 other node processes running;
   that file passed 2 of 3 solo runs.
+
+## R9 lane C: Look-back first, explore onset switch, interval strip
+
+Design note: [r9-c.md](r9-c.md), committed before code. Commit subject:
+`R9 lane C: Look-back first, explore onset switch, interval strip; forge lint deferred`.
+
+- The Lab project page opens on the saved-policy Look-back; Record edit and
+  CSV import are keyboard tabs (arrows, Home, End) whose panels stay mounted.
+  The look-back header names the saved policy with its overall counts and
+  never changes while exploring. "Explore onset: Worst case / Gradual /
+  Unknown timing" recolours dots with `row.models[model].verdict` and recounts
+  the caption "Under this assumption alone: n conform, n fail, n undetermined".
+  Each selected result has an interval-against-limits strip per onset model.
+  U′ is shown to 2 significant figures, display only.
+- Backend (minimal): `labView` in `forge/src/service.ts` adds
+  `lookBacks` (one saved-policy report per failure; empty while a record is
+  unready) to the `labSnapshot`, `saveRecord` and `saveMeasurements` replies,
+  outside the revision hash. The panel reply is unchanged; its `reports` and
+  `lots` fields are no longer read by the UI (lane A may drop them).
+- Visible "sign"/"signature" copy in the UI is now "second-person approval";
+  the `signRelease` resolver name is unchanged.
+- Failing first: the new resolver test failed with `lookBacks` undefined; the
+  component module failed to load on the missing `ONSETS` export before the
+  UI existed. Tests: Forge/UI **433 → 439** (components 30 → 35, resolver +1),
+  remote **383 → 383**, 0 failures/skips/deletions. Existing Lab tests gained
+  one tab click; panel tests follow the renamed copy and model-verdict dots.
+- Gates: both suites, Forge build, `check:manifest` (16 linters, 42 transport
+  calls, 0 outbound), `check-notice`, Prettier 3.8.3 and `git diff --check`
+  pass. **forge lint deferred** (cloud, owner).
+- Visual: a production Vite build with a local mocked bridge and fictional
+  sample data, in a local browser. Overflow probe (document scroll width
+  against client width) on the Lab Look-back, Record edit and CSV import tabs
+  and the issue panel, at 320, 375, 768, 1024 and 1440 px in light and dark:
+  0 px overflow in all 40 cases. Keyboard tab movement with visible focus;
+  exploring changes only the caption, dots and explored row. At 320 px the
+  third tab wraps to a second row. Captures were not kept. Real Jira host
+  theme tokens and the live iframe remain site checks.
+
+### R9 lane C: review fixes
+
+- `labView` catches an engine error per failure and returns
+  `{ failureId, error }`, so data the engine rejects (for example a record
+  edited in Jira) no longer stops the Lab page, the only page that can repair
+  it. The Look-back tab shows the message as an alert and Record edit stays
+  usable. Two regressions ran red first: the resolver reply was `ok: false`;
+  the component found no alert. Tests: Forge/UI **439 → 441**.
+- `forge/ui/DESIGN.md` no longer says "signature"/"Signing".
+- For lane A and the orchestrator, outside lane C files: `forge/static/index.html`
+  ("Switch onset models", "Policy onset model"), `forge/src/containment.ts`
+  and `forge/src/index.ts:731` (signing/second signature messages, also shown
+  by the UI as errors), and `scripts/verify-site.md` sections 4 and 45 (onset
+  and sign wording) predate the renamed controls.
+
+### R9 lane C: review notes
+
+From the independent review (`codex-runs/r/R9-C-opus-review.md`), P3-1, P3-2
+and P3-4; P3-3 (reply size) and P3-5 (lane A wording) are left as instructed.
+
+- P3-1: the strip caption now says the verdict compares the corrected value
+  (dark ticks) with the dashed limits and the bar is its coverage interval;
+  the bar is drawn at half opacity so the ticks read as the decision. Each
+  row carries a screen-reader sentence with its corrected value and coverage
+  interval.
+- P3-2: the onset radios have no `aria-label`; the visible label, including
+  the "Saved policy" badge, names them ("Worst case Saved policy").
+- P3-4: the resolver test gives each call a distinct revision and covers two
+  failures in order; component tests cover the several-failure picker
+  (heading, policy badge and explore state switch with it) and its absence
+  for one failure.
+- Failing first: 4 component tests failed (radio name, caption and text
+  alternative, picker). Forge/UI **441 → 443**, all pass. Remote: two
+  wall-clock bounds in `request.test.ts` failed while a Forge build ran in
+  parallel on a loaded machine; `remote/` and `shared/` are unchanged, and
+  `request.test.js` alone passes **71/71**.
+- Forge build, `check:manifest`, `check-notice`, Prettier and
+  `git diff --check` pass. **forge lint deferred**.

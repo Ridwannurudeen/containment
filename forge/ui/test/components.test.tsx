@@ -16,6 +16,7 @@ import {
   Arithmetic,
   MODELS,
   number,
+  ONSETS,
   Panel,
   type PanelData,
 } from "../src/Panel.tsx";
@@ -105,6 +106,9 @@ function fixture() {
       ],
       report: flags.empty ? null : reports.step,
       reports: flags.empty ? null : reports,
+      lookBacks: flags.empty
+        ? []
+        : [{ failureId: SAMPLE_FAILURE_ID, report: reports.step }],
       lots: records.flatMap(({ record, issueId, issueKey }) =>
         record.kind === "lot"
           ? [{ id: record.data.id, issueId, issueKey }]
@@ -207,28 +211,58 @@ function fixture() {
   };
 }
 
-test("switching onset recolours the same measurement dots immediately without a resolver request", () => {
+test("exploring onset recolours dots to that model's verdict and recounts the caption, never the header", () => {
   const app = fixture();
   const data = app.snapshot();
+  const report = data.report!;
   const view = render(<Panel data={data} openIssue={() => {}} />);
-  const before = data.report!.results.find(
-    (row) => row.overall === "now fails",
-  )!;
-  const dot = view.getByRole("button", {
-    name: new RegExp(`^${before.measurementId},`),
-  });
-  assert.equal(dot.getAttribute("data-verdict"), "now fails");
-  fireEvent.click(view.getByRole("radio", { name: "Linear" }));
-  assert.equal(
-    dot.getAttribute("data-verdict"),
-    data.reports!.linear.results.find(
-      (row) => row.measurementId === before.measurementId,
-    )!.overall,
+  const header = () =>
+    view.container.querySelector(".failure-heading")!.textContent;
+  const before = header();
+  assert.match(before!, /Saved policy, Worst case:/);
+  for (const [verdict, count] of Object.entries(report.counts))
+    if (count > 0) assert(before!.includes(`${count} ${verdict}`), verdict);
+  const dots = report.results.map((row) => ({
+    row,
+    dot: view.getByRole("button", {
+      name: new RegExp(`^${row.measurementId},`),
+    }),
+  }));
+  const selected = view.container.querySelector(".arithmetic h2")!.textContent;
+  for (const [model, name] of [
+    ["linear", "Gradual"],
+    ["bounded", "Unknown timing"],
+    ["step", "Worst case Saved policy"],
+  ] as const) {
+    fireEvent.click(view.getByRole("radio", { name }));
+    for (const { row, dot } of dots)
+      assert.equal(
+        dot.getAttribute("data-verdict"),
+        row.models[model].verdict,
+        `${row.measurementId} ${model}`,
+      );
+    const tally = (verdict: string) =>
+      report.results.filter((row) => row.models[model].verdict === verdict)
+        .length;
+    assert.equal(
+      view.getByText(/^Under this assumption alone:/).textContent,
+      `Under this assumption alone: ${tally("conforms")} conform, ${tally("fails")} fail, ${tally("indeterminate")} undetermined`,
+    );
+    assert.equal(header(), before, model);
+    assert.equal(
+      view.container.querySelector(".arithmetic h2")!.textContent,
+      selected,
+    );
+  }
+  assert(
+    report.results.some(
+      (row) => row.models.step.verdict !== row.models.bounded.verdict,
+    ),
   );
-  assert(view.getByRole("radio", { name: "Step (policy)" }));
-  assert(view.getByRole("heading", { name: before.measurementId }));
-  fireEvent.click(view.getByRole("radio", { name: "Bounded" }));
-  assert.equal(dot.getAttribute("data-verdict"), "indeterminate");
+  assert.match(
+    view.getByText(/Exploring is not saved/).textContent!,
+    /saved policy/,
+  );
   assert.equal(app.calls.length, 0);
 });
 
@@ -237,32 +271,318 @@ test("measurement drill-down displays the exact engine arithmetic and retained r
   const row = data.report!.results.find(
     (entry) => entry.measurementId === "DOSE01-03",
   )!;
-  const view = render(<Arithmetic row={row} />);
+  const original = structuredClone(row);
+  const view = render(<Arithmetic row={row} model="step" />);
   assert(view.getByText("50,030 mg"));
   assert(view.getByText("Guarded, band 15 mg"));
   for (const model of MODELS) {
-    const tr = view.getByRole("rowheader", { name: model }).closest("tr")!;
+    const tr = view
+      .getByRole("rowheader", { name: `${ONSETS[model]} (${model})` })
+      .closest("tr")!;
     const cells = within(tr).getAllByRole("cell");
     const result = row.models[model];
-    const textRange = (values: [number, number]) =>
-      values[0] === values[1]
-        ? number(values[0])
-        : `${number(values[0])} to ${number(values[1])}`;
+    const textRange = (
+      values: [number, number],
+      format: (value: number) => string = number,
+    ) =>
+      format(values[0]) === format(values[1])
+        ? format(values[0])
+        : `${format(values[0])} to ${format(values[1])}`;
     assert.deepEqual(
       cells.map((cell) => cell.textContent),
       [
         textRange([-result.bias[1], -result.bias[0]]),
         textRange(result.corrected),
-        textRange(result.U),
+        textRange(result.U, (value) =>
+          value.toLocaleString("en-GB", { maximumSignificantDigits: 2 }),
+        ),
         textRange(result.interval),
         result.verdict,
       ],
     );
   }
+  assert.deepEqual(row, original);
   assert.match(
     view.getByText(/^Acceptance limits:/).textContent!,
     /49,965 to 50,035 mg.*49,935 to 50,065 mg/,
   );
+});
+
+test("U′ is displayed to two significant figures while stored values keep full precision", () => {
+  const data = fixture().snapshot();
+  const row = structuredClone(
+    data.report!.results.find((entry) => entry.measurementId === "DOSE01-03")!,
+  );
+  row.models.step.U = [0.0812345, 0.0812999];
+  row.models.linear.U = [12.3456, 12.9876];
+  row.models.step.corrected = [50_000.123456, 50_000.123456];
+  const original = structuredClone(row);
+  const view = render(<Arithmetic row={row} model="step" />);
+  const cell = (model: "step" | "linear", label: string) =>
+    within(
+      view
+        .getByRole("rowheader", { name: `${ONSETS[model]} (${model})` })
+        .closest("tr")!,
+    ).getAllByRole("cell")[
+      ["Correction −b", "Corrected v − b", "U′", "Coverage interval"].indexOf(
+        label,
+      )
+    ].textContent;
+  assert.equal(cell("step", "U′"), "0.081");
+  assert.equal(cell("linear", "U′"), "12 to 13");
+  assert.equal(cell("step", "Corrected v − b"), "50,000.123456");
+  assert.match(
+    view.getByRole("table").querySelector("caption")!.textContent!,
+    /U′ to 2 significant figures/,
+  );
+  assert.deepEqual(row, original);
+});
+
+test("each result shows its coverage interval against the limits for every onset model", () => {
+  const data = fixture().snapshot();
+  const row = data.report!.results.find(
+    (entry) => entry.measurementId === "DOSE01-03",
+  )!;
+  const view = render(<Arithmetic row={row} model="linear" />);
+  const strip = view.getByRole("figure", {
+    name: /Coverage interval against the limits/,
+  });
+  const rows = strip.querySelectorAll(".strip-row");
+  assert.equal(rows.length, MODELS.length);
+  MODELS.forEach((model, index) => {
+    const line = rows[index] as HTMLElement;
+    assert.match(line.textContent!, new RegExp(ONSETS[model]));
+    assert.match(line.textContent!, new RegExp(row.models[model].verdict));
+    const bar = line.querySelector<HTMLElement>(".strip-bar")!;
+    assert(bar.classList.contains(row.models[model].verdict));
+    const left = parseFloat(bar.style.left);
+    const width = parseFloat(bar.style.width);
+    assert(left >= 0 && width >= 0 && left + width <= 100.0001, model);
+    assert.equal(line.classList.contains("explored"), model === "linear");
+  });
+  const zone = strip.querySelector<HTMLElement>(".strip-zone")!;
+  const at = (value: number) => {
+    const low = Math.min(
+      row.lower - 15,
+      ...MODELS.map((model) => row.models[model].interval[0]),
+    );
+    const high = Math.max(
+      row.upper + 15,
+      ...MODELS.map((model) => row.models[model].interval[1]),
+    );
+    const pad = (high - low) * 0.08;
+    return ((value - low + pad) / (high - low + 2 * pad)) * 100;
+  };
+  assert(Math.abs(parseFloat(zone.style.left) - at(row.lower)) < 0.001);
+  for (const line of rows)
+    assert.equal(line.querySelectorAll(".strip-limit").length, 4);
+  assert(strip.querySelector(".strip-track")!.getAttribute("aria-hidden"));
+  assert.match(
+    strip.querySelector("figcaption")!.textContent!,
+    /The verdict compares the corrected value \(dark ticks\) with the dashed limits; the bar is its coverage interval\./,
+  );
+  MODELS.forEach((model, index) => {
+    const result = row.models[model];
+    const corrected =
+      number(result.corrected[0]) === number(result.corrected[1])
+        ? number(result.corrected[0])
+        : `${number(result.corrected[0])} to ${number(result.corrected[1])}`;
+    assert.equal(
+      rows[index].querySelector(".sr-only")!.textContent,
+      `Corrected value ${corrected} ${row.unit}; coverage interval ${number(result.interval[0])} to ${number(result.interval[1])} ${row.unit}.`,
+    );
+  });
+});
+
+test("the Lab page opens on its Look-back; Record edit and CSV import are keyboard tabs that keep drafts", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  const lookBack = await view.findByRole("tab", { name: "Look-back" });
+  assert.equal(lookBack.getAttribute("aria-selected"), "true");
+  const tabs = view.getAllByRole("tab");
+  assert.deepEqual(
+    tabs.map((tab) => tab.textContent),
+    ["Look-back", "Record edit", "CSV import"],
+  );
+  assert.deepEqual(
+    tabs.map((tab) => tab.tabIndex),
+    [0, -1, -1],
+  );
+  const panel = view.getByRole("tabpanel", { name: "Look-back" });
+  const report = app.snapshot().report!;
+  assert(within(panel).getByRole("heading", { name: "Look-back: REF-100G" }));
+  assert(within(panel).getByRole("radio", { name: "Worst case Saved policy" }));
+  assert.equal(
+    panel.querySelectorAll(".measurement-dot").length,
+    report.results.length,
+  );
+  assert.equal(within(panel).queryByRole("button", { name: "Hold" }), null);
+  assert.equal(
+    within(panel).queryByRole("columnheader", { name: "Disposition" }),
+    null,
+  );
+  assert.match(panel.textContent!, /second-person approval/);
+  assert.equal(view.queryByRole("region", { name: "Stored evidence" }), null);
+  assert.equal(view.queryByRole("button", { name: "Save changes" }), null);
+  fireEvent.keyDown(lookBack, { key: "ArrowRight" });
+  const edit = view.getByRole("tab", { name: "Record edit" });
+  assert.equal(edit.getAttribute("aria-selected"), "true");
+  assert.equal(document.activeElement, edit);
+  assert(view.getByRole("tabpanel", { name: "Record edit" }));
+  assert.equal(view.queryByRole("tabpanel", { name: "Look-back" }), null);
+  fireEvent.change(view.getByLabelText("Recorded value"), {
+    target: { value: "99977" },
+  });
+  fireEvent.keyDown(edit, { key: "End" });
+  assert.equal(
+    view.getByRole("tab", { name: "CSV import" }).getAttribute("aria-selected"),
+    "true",
+  );
+  fireEvent.keyDown(view.getByRole("tab", { name: "CSV import" }), {
+    key: "ArrowRight",
+  });
+  assert.equal(document.activeElement, lookBack);
+  fireEvent.keyDown(lookBack, { key: "ArrowLeft" });
+  assert.equal(
+    document.activeElement,
+    view.getByRole("tab", { name: "CSV import" }),
+  );
+  fireEvent.keyDown(document.activeElement!, { key: "Home" });
+  assert.equal(document.activeElement, lookBack);
+  fireEvent.click(edit);
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99977",
+  );
+  assert(view.getByRole("button", { name: "Discard record edits" }));
+});
+
+test("the Lab look-back header keeps the saved policy counts while exploring", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByRole("tab", { name: "Look-back" });
+  const header = () =>
+    view.container.querySelector(".failure-heading")!.textContent;
+  const before = header();
+  fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
+  assert.equal(header(), before);
+  assert.equal(
+    app.calls.filter((call) => call.name !== "labSnapshot").length,
+    0,
+  );
+});
+
+test("the Lab look-back states when there is no failed calibration", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    ({
+      ...(await request<PanelData>(name, payload)),
+      failures: [],
+      lookBacks: [],
+    }) as T;
+  const view = render(<App mode="lab" client={app.client} />);
+  const panel = await view.findByRole("tabpanel", { name: "Look-back" });
+  assert(
+    within(panel).getByRole("heading", {
+      name: "No failed calibration in this lab",
+    }),
+  );
+  assert.equal(panel.querySelectorAll(".measurement-dot").length, 0);
+  fireEvent.click(
+    within(panel).getByRole("button", { name: "Open Record edit" }),
+  );
+  assert.equal(
+    view
+      .getByRole("tab", { name: "Record edit" })
+      .getAttribute("aria-selected"),
+    "true",
+  );
+});
+
+test("the Lab look-back reports a failure it cannot compute and keeps Record edit available", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    ({
+      ...(await request<PanelData>(name, payload)),
+      lookBacks: [
+        {
+          failureId: SAMPLE_FAILURE_ID,
+          error:
+            "failure: invalid as-found, uncertainty, coverage factor or time",
+        },
+      ],
+    }) as T;
+  const view = render(<App mode="lab" client={app.client} />);
+  const panel = await view.findByRole("tabpanel", { name: "Look-back" });
+  assert.match(
+    within(panel).getByRole("alert").textContent!,
+    new RegExp(`${SAMPLE_FAILURE_ID}.*invalid as-found`),
+  );
+  assert.equal(panel.querySelectorAll(".measurement-dot").length, 0);
+  fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+  assert(view.getByRole("button", { name: "Save changes" }));
+});
+
+test("several failed calibrations get a picker that switches the whole look-back", async () => {
+  const app = fixture();
+  const base = app.snapshot().report!;
+  const other = structuredClone(base);
+  other.failure.instrumentId = "BAL-01";
+  other.policy = "linear";
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    ({
+      ...(await request<PanelData>(name, payload)),
+      lookBacks: [
+        { failureId: SAMPLE_FAILURE_ID, report: base },
+        { failureId: "CAL-BAL01-FAILED", report: other },
+      ],
+    }) as T;
+  const view = render(<App mode="lab" client={app.client} />);
+  const picker = (await view.findByLabelText(
+    "Failed calibration",
+  )) as HTMLSelectElement;
+  assert.deepEqual(
+    [...picker.options].map((option) => option.value),
+    [SAMPLE_FAILURE_ID, "CAL-BAL01-FAILED"],
+  );
+  assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+  fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
+  fireEvent.change(picker, { target: { value: "CAL-BAL01-FAILED" } });
+  assert(view.getByRole("heading", { name: "Look-back: BAL-01" }));
+  assert.equal(
+    view.queryByRole("heading", { name: "Look-back: REF-100G" }),
+    null,
+  );
+  assert(
+    (
+      view.getByRole("radio", {
+        name: "Gradual Saved policy",
+      }) as HTMLInputElement
+    ).checked,
+  );
+  assert.match(
+    view.container.querySelector(".failure-heading")!.textContent!,
+    /Saved policy, Gradual:/,
+  );
+});
+
+test("a single failed calibration shows no picker", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  assert.equal(view.queryByLabelText("Failed calibration"), null);
 });
 
 test("tree counts all affected descendants once and every timeline dot can select its result", () => {
@@ -612,15 +932,15 @@ test("containment controls fail closed without an action handler", () => {
   assert(view.getByText(/Notices are drafts for a human to send/));
 });
 
-test("Hold, second-person signing and draft navigation use the saved policy evidence", async () => {
+test("Hold, second-person approval and draft navigation use the saved policy evidence", async () => {
   const app = fixture();
   const view = render(<App mode="panel" client={app.client} />);
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  fireEvent.click(view.getByRole("radio", { name: "Linear" }));
+  fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
   fireEvent.click(within(lot).getByRole("button", { name: "Hold" }));
   await waitFor(() =>
-    assert.match(lot.textContent!, /awaiting second signature/),
+    assert.match(lot.textContent!, /awaiting second-person approval/),
   );
   assert.deepEqual(app.calls.find((call) => call.name === "holdLot")!.payload, {
     lotId: "2292",
@@ -628,14 +948,14 @@ test("Hold, second-person signing and draft navigation use the saved policy evid
   });
   assert(
     within(lot)
-      .getByRole("button", { name: "Sign release" })
+      .getByRole("button", { name: "Approve release" })
       .hasAttribute("disabled"),
   );
   app.flags.secondPerson = true;
   await act(async () => app.externalChange());
-  fireEvent.click(within(lot).getByRole("button", { name: "Sign release" }));
+  fireEvent.click(within(lot).getByRole("button", { name: "Approve release" }));
   await waitFor(() =>
-    assert.match(lot.textContent!, /second signature recorded/),
+    assert.match(lot.textContent!, /second-person approval recorded/),
   );
   fireEvent.click(within(lot).getByRole("button", { name: "Draft notice" }));
   fireEvent.click(
@@ -663,6 +983,7 @@ test("failed containment preserves the lot state and reports the rejection", asy
 test("Lab retains an explicit calibration expiry in the saved record", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   await view.findByLabelText("Recorded value");
   fireEvent.click(view.getByRole("button", { name: "Calibrations" }));
   fireEvent.change(
@@ -717,6 +1038,7 @@ test("resolver error has a working retry and never masquerades as an empty resul
 test("editing a measurement sends its current revision and retains its release evidence", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   const input = await view.findByLabelText("Recorded value");
   const original = app.snapshot().lab.measurements[0];
   fireEvent.change(input, { target: { value: "99970" } });
@@ -743,13 +1065,14 @@ test("a calibration edit refreshes another mounted panel through invalidation an
   await inspect.findByRole("heading", { name: "Look-back: REF-100G" });
   const row = app
     .snapshot()
-    .report!.results.find((entry) => entry.overall === "now fails")!;
+    .report!.results.find((entry) => entry.models.step.verdict === "fails")!;
   assert.equal(
     inspect
       .getByRole("button", { name: new RegExp(`^${row.measurementId},`) })
       .getAttribute("data-verdict"),
-    "now fails",
+    "fails",
   );
+  fireEvent.click(edit.getByRole("tab", { name: "Record edit" }));
   fireEvent.click(edit.getByRole("button", { name: "Calibrations" }));
   fireEvent.change(edit.getByLabelText("Record"), {
     target: { value: SAMPLE_FAILURE_ID },
@@ -763,7 +1086,7 @@ test("a calibration edit refreshes another mounted panel through invalidation an
       inspect
         .getByRole("button", { name: new RegExp(`^${row.measurementId},`) })
         .getAttribute("data-verdict"),
-      "still conforms",
+      "conforms",
     ),
   );
   assert.equal(
@@ -775,6 +1098,7 @@ test("a calibration edit refreshes another mounted panel through invalidation an
 test("dirty fields survive a realtime update and a stale save is rejected without replacing the input", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   fireEvent.change(await view.findByLabelText("Recorded value"), {
     target: { value: "99971" },
   });
@@ -824,6 +1148,7 @@ for (const interval of ["save response", "publication"]) {
         });
     };
     const view = render(<App mode="lab" client={app.client} />);
+    fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
     fireEvent.change(await view.findByLabelText("Recorded value"), {
       target: { value: "99971" },
     });
@@ -873,6 +1198,7 @@ test("an update during a failed save warns without replacing the unsaved draft",
         })
       : request<T>(name, payload);
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   fireEvent.change(await view.findByLabelText("Recorded value"), {
     target: { value: "99971" },
   });
@@ -895,6 +1221,7 @@ test("failed publication leaves the current editor value available for retry", a
   const app = fixture();
   app.flags.failSave = true;
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   fireEvent.change(await view.findByLabelText("Recorded value"), {
     target: { value: "99972" },
   });
@@ -917,6 +1244,7 @@ test("failed publication leaves the current editor value available for retry", a
 test("CSV preview never writes and import uses the original revision and inherited release fields", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   await view.findByLabelText("CSV contents");
   fireEvent.change(view.getByLabelText("CSV contents"), {
     target: {
@@ -950,6 +1278,7 @@ test("CSV preview never writes and import uses the original revision and inherit
 test("invalid CSV displays its row error and cannot import a partial batch", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   const input = await view.findByLabelText("CSV contents");
   fireEvent.change(input, {
     target: {
@@ -971,6 +1300,7 @@ test("unavailable realtime keeps a successful save and provides the manual refre
   app.flags.failNotify = true;
   app.flags.failWatch = true;
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   fireEvent.change(await view.findByLabelText("Recorded value"), {
     target: { value: "99973" },
   });
@@ -992,6 +1322,7 @@ test("unmount removes the realtime subscription", async () => {
 test("record edits and CSV drafts cannot silently discard each other", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
   fireEvent.change(await view.findByLabelText("Recorded value"), {
     target: { value: "99975" },
   });
@@ -1004,6 +1335,7 @@ test("record edits and CSV drafts cannot silently discard each other", async () 
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,
     String(app.snapshot().lab.measurements[0].value),
   );
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
   fireEvent.change(view.getByLabelText("CSV contents"), {
     target: { value: "draft" },
   });
@@ -1033,12 +1365,21 @@ test("a pending fallback mirror can be selected and resumed after a fresh Lab lo
       entry.issueKey = undefined;
       if (entry.record.kind === "calibration")
         entry.record.data.result = "fail";
+      Object.assign(snapshot, { lookBacks: [] });
     }
     return snapshot as T;
   };
   const view = render(<App mode="lab" client={app.client} />);
-  fireEvent.click(
-    await view.findByRole("button", { name: "Finish CAL-BAL01-JUN" }),
+  assert.match(
+    (await view.findByRole("tabpanel", { name: "Look-back" })).textContent!,
+    /Finish saving the pending record to see its look-back/,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Finish CAL-BAL01-JUN" }));
+  assert.equal(
+    view
+      .getByRole("tab", { name: "Record edit" })
+      .getAttribute("aria-selected"),
+    "true",
   );
   assert.equal(
     (view.getByLabelText("Record") as HTMLSelectElement).value,
@@ -1057,6 +1398,7 @@ test("a pending fallback mirror can be selected and resumed after a fresh Lab lo
 test("file reading protects the record draft until the CSV contents arrive", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   await view.findByLabelText("CSV file");
   let finish: ((text: string) => void) | undefined;
   const file = new dom.window.File([""], "measurements.csv", {

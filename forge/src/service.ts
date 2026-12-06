@@ -58,6 +58,58 @@ export interface LabSnapshot {
   failures: { id: string; issueId: string; issueKey?: string }[];
 }
 
+/**
+ * The Lab page reply: the saved-policy look-back of every failed calibration,
+ * or why it cannot be computed.
+ */
+export interface LabView extends LabSnapshot {
+  lookBacks: ({ failureId: string } & (
+    | { report: LookBackReport }
+    | { error: string }
+  ))[];
+}
+
+/**
+ * Empty while a record is unready, and an error per failure the engine
+ * rejects, so the Lab page still loads to repair the records.
+ */
+export function labView(snapshot: LabSnapshot): LabView {
+  const ready = snapshot.records.every((entry) => entry.ready);
+  return {
+    ...snapshot,
+    lookBacks: ready
+      ? snapshot.failures.flatMap<LabView["lookBacks"][number]>((failure) => {
+          const calibration = snapshot.lab.calibrations.find(
+            (entry) => entry.id === failure.id,
+          );
+          if (!calibration) return [];
+          try {
+            return [
+              {
+                failureId: failure.id,
+                report: reportForCalibration(
+                  snapshot.lab,
+                  calibration,
+                  snapshot.settings.policy,
+                ),
+              },
+            ];
+          } catch (error: unknown) {
+            return [
+              {
+                failureId: failure.id,
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : "The look-back could not be computed.",
+              },
+            ];
+          }
+        })
+      : [],
+  };
+}
+
 export interface PanelSnapshot extends LabSnapshot {
   report: LookBackReport | null;
   reports: Record<Model, LookBackReport> | null;
