@@ -1098,6 +1098,13 @@ export class AsFoundAgent implements AgentExecutor {
             );
         },
         projectId,
+        this.options.taskStore instanceof DurableTaskStore && session.namespace
+          ? (project) =>
+              (this.options.taskStore as DurableTaskStore).getNotebookAnchor(
+                session.namespace!,
+                project,
+              )
+          : undefined,
       );
       if (!notebook) return true;
       if (session.canceled) return false;
@@ -1331,10 +1338,12 @@ export class AsFoundAgent implements AgentExecutor {
       );
       if (!item) throw new Error("The calibration instrument is missing.");
       const marker = `asfound-agent ${report.hash} context ${digest(session.contextEvidence)}`;
+      const lookBackLine = `look-back ${report.hash}`;
       const proof = [
         evidence(report, item.unit),
         session.contextEvidence,
         marker,
+        lookBackLine,
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -1362,13 +1371,22 @@ export class AsFoundAgent implements AgentExecutor {
         await previous;
         try {
           if (await this.wasCanceled(session)) return;
-          const found = await findEvidenceComment(
-            this.options.fetchImpl,
-            session.apiBaseUrl,
-            session.systemToken,
-            session.issueKey,
-            marker,
-          );
+          // One evidence marker per hash: Forge's summary carries the same line.
+          const found =
+            (await findEvidenceComment(
+              this.options.fetchImpl,
+              session.apiBaseUrl,
+              session.systemToken,
+              session.issueKey,
+              lookBackLine,
+            )) ||
+            (await findEvidenceComment(
+              this.options.fetchImpl,
+              session.apiBaseUrl,
+              session.systemToken,
+              session.issueKey,
+              marker,
+            ));
           if (await this.wasCanceled(session)) return;
           if (
             this.options.taskStore instanceof DurableTaskStore &&

@@ -61,7 +61,7 @@ for (const [method, result, statusName] of [
       fetchImpl: fixture.fetchImpl,
     });
     try {
-      assert.equal((await pinNotebook(harness, fixture.revision)).status, 204);
+      assert.equal((await pinNotebook(harness, fixture)).status, 204);
       const response = await harness.rpc(
         assignmentRequest(method, "ISSUE_ASSIGNMENT", fixture.failure.issueKey),
       );

@@ -257,7 +257,7 @@ export interface HarnessOptions {
 
 export async function pinNotebook(
   harness: Harness,
-  revision: string | null,
+  target: string | null | { revision: string; anchorIssueId: string | null },
   moduleKey = "lab-resolver",
 ) {
   return fetch(`${harness.url}/notebook-trust`, {
@@ -266,7 +266,17 @@ export async function pinNotebook(
       "content-type": "application/json",
       authorization: `Bearer ${await signFit(harness.keys.privateKey, { moduleKey })}`,
     },
-    body: JSON.stringify({ projectId: "10", revision }),
+    body: JSON.stringify({
+      projectId: "10",
+      revision:
+        target === null || typeof target === "string"
+          ? target
+          : target.revision,
+      anchorIssueId:
+        target === null || typeof target === "string"
+          ? null
+          : target.anchorIssueId,
+    }),
   });
 }
 

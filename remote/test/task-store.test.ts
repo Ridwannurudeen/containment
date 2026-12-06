@@ -450,3 +450,67 @@ test("terminal task state and continuation removal commit together", async (t) =
     throw error;
   }
 });
+
+test("notebook anchor is stored with the pin, survives restart and holds only a numeric id", (t) => {
+  const file = fileFor(t);
+  let store = new DurableTaskStore(file, namespaceFor);
+  const revision = "c".repeat(64);
+  assert.equal(
+    store.getNotebookAnchor("scope", "private-project-sentinel"),
+    null,
+  );
+  store.setNotebookRevision(
+    "scope",
+    "private-project-sentinel",
+    revision,
+    "10042",
+  );
+  assert.equal(
+    store.getNotebookAnchor("scope", "private-project-sentinel"),
+    "10042",
+  );
+  assert.equal(
+    store.getNotebookAnchor("other", "private-project-sentinel"),
+    null,
+  );
+  store.setNotebookRevision("scope", "private-project-sentinel", null, "10042");
+  assert.equal(
+    store.getNotebookRevision("scope", "private-project-sentinel"),
+    null,
+  );
+  assert.equal(
+    store.getNotebookAnchor("scope", "private-project-sentinel"),
+    "10042",
+    "revocation keeps the anchor",
+  );
+  store.close();
+  store = new DurableTaskStore(file, namespaceFor);
+  try {
+    assert.equal(
+      store.getNotebookAnchor("scope", "private-project-sentinel"),
+      "10042",
+    );
+    store.setNotebookRevision(
+      "scope",
+      "private-project-sentinel",
+      revision,
+      null,
+    );
+    assert.equal(
+      store.getNotebookAnchor("scope", "private-project-sentinel"),
+      null,
+    );
+    for (const bad of ["abc", "1 or 1", "", "1".repeat(21), "-1"])
+      assert.throws(
+        () => store.setNotebookRevision("scope", "project", revision, bad),
+        /anchor/,
+        bad,
+      );
+    assert.equal(
+      readFileSync(file).includes(Buffer.from("private-project-sentinel")),
+      false,
+    );
+  } finally {
+    store.close();
+  }
+});

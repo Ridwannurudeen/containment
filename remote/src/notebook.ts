@@ -34,7 +34,11 @@ export type NotebookLoader = (
   issueKey?: string,
   verifyRevision?: (projectId: string, revision: string) => void,
   projectId?: string,
+  anchorFor?: (projectId: string) => string | null,
 ) => Promise<Notebook | undefined>;
+
+const UNAUTHENTICATED =
+  "The notebook revision has not been authenticated by Forge. Save the lab settings or finish Create sample lab and retry.";
 
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -49,6 +53,7 @@ export const readNotebook: NotebookLoader = async (
   issueKey,
   verifyRevision,
   projectId,
+  anchorFor,
 ) => {
   if (projectId !== undefined && !/^\d+$/.test(projectId))
     throw new Error("Invalid measurement task software space.");
@@ -82,7 +87,20 @@ export const readNotebook: NotebookLoader = async (
     }),
   );
   let issue: JiraIssue;
-  if (issueKey) {
+  let anchorId: string | undefined;
+  if (!issueKey && projectId && anchorFor) {
+    anchorId = anchorFor(projectId) ?? undefined;
+    if (!anchorId) throw new Error(UNAUTHENTICATED);
+    try {
+      issue = await jira.issue(anchorId);
+    } catch {
+      throw new Error(
+        "The pinned notebook anchor cannot be read. Save the lab settings or finish Create sample lab and retry.",
+      );
+    }
+    if (issue.fields.project.id !== projectId)
+      throw new Error("The pinned notebook anchor is in a different space.");
+  } else if (issueKey) {
     issue = await jira.issue(issueKey);
   } else {
     const result = object(
@@ -119,10 +137,27 @@ export const readNotebook: NotebookLoader = async (
       );
     issue = candidates[0];
   }
+  if (anchorFor && anchorId === undefined) {
+    anchorId = anchorFor(issue.fields.project.id) ?? undefined;
+    if (!anchorId) throw new Error(UNAUTHENTICATED);
+    if (anchorId !== issue.id) {
+      let pinned: JiraIssue;
+      try {
+        pinned = await jira.issue(anchorId);
+      } catch {
+        throw new Error(
+          "The pinned notebook anchor cannot be read. Save the lab settings or finish Create sample lab and retry.",
+        );
+      }
+      if (pinned.fields.project.id !== issue.fields.project.id)
+        throw new Error("The pinned notebook anchor is in a different space.");
+    }
+  }
+  const indexIssueId = anchorId ?? issue.id;
   const property = async (key: string) =>
     object(
       await json(
-        `/rest/api/3/issue/${encodeURIComponent(issue.id)}/properties/${encodeURIComponent(key)}`,
+        `/rest/api/3/issue/${encodeURIComponent(indexIssueId)}/properties/${encodeURIComponent(key)}`,
       ),
     ).value;
   const index = object(await property("asfound-notebook"));
@@ -196,6 +231,19 @@ export const readNotebook: NotebookLoader = async (
       return { record, issue: current };
     }),
   );
+  if (anchorId !== undefined) {
+    const lowest = items
+      .flatMap(({ record, issue: current }) =>
+        record.kind === "calibration" && current ? [current.id] : [],
+      )
+      .sort((a, b) =>
+        BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0,
+      )[0];
+    if (lowest !== anchorId)
+      throw new Error(
+        "The pinned notebook anchor is not the lowest-id Calibration work item. Save the lab settings and retry.",
+      );
+  }
   const identities = items.map(
     ({ record }) => `${record.kind}:${record.data.id}`,
   );

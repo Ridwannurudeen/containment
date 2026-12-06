@@ -138,7 +138,7 @@ async function assigned(
     dbFile,
   });
   try {
-    await pinNotebook(harness, source.fixture.revision);
+    await pinNotebook(harness, source.fixture);
     return {
       response: await call(
         harness,
@@ -361,7 +361,7 @@ test("concurrent measurement assignments post only one app refusal for the same 
     fetchImpl: source.fetchImpl,
   });
   try {
-    await pinNotebook(harness, source.fixture.revision);
+    await pinNotebook(harness, source.fixture);
     const results = await Promise.all(
       [1, 2].map(() =>
         call(
@@ -399,7 +399,7 @@ test("a lost refusal response is recovered from the app comment instead of posti
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pinNotebook(harness, source.fixture.revision);
+    await pinNotebook(harness, source.fixture);
     const first = await call(
       harness,
       assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
@@ -440,7 +440,7 @@ test("a measurement task cannot borrow a different space's lab", async () => {
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pinNotebook(harness, source.fixture.revision);
+    await pinNotebook(harness, source.fixture);
     const result = await call(
       harness,
       assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
@@ -468,7 +468,7 @@ test("measurement refusal honours read-only instructions and disabled site write
       fetchImpl: source.fetchImpl,
     });
     try {
-      await pinNotebook(harness, source.fixture.revision);
+      await pinNotebook(harness, source.fixture);
       const request = assignmentRequest(
         "SendMessage",
         "ISSUE_ASSIGNMENT",
@@ -520,7 +520,7 @@ test("a failed Calibration assignment still runs its look-back despite suspect i
     fetchImpl: source.fetchImpl,
   });
   try {
-    await pinNotebook(harness, source.fixture.revision);
+    await pinNotebook(harness, source.fixture);
     const result = await call(
       harness,
       assignmentRequest(

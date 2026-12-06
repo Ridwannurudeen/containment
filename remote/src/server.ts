@@ -358,7 +358,11 @@ export function createApp(options: AppOptions): {
         !("revision" in body) ||
         (body.revision !== null &&
           (typeof body.revision !== "string" ||
-            !/^[a-f0-9]{64}$/.test(body.revision)))
+            !/^[a-f0-9]{64}$/.test(body.revision))) ||
+        !("anchorIssueId" in body) ||
+        (body.anchorIssueId !== null &&
+          (typeof body.anchorIssueId !== "string" ||
+            !/^\d{1,20}$/.test(body.anchorIssueId)))
       ) {
         res.status(400).json({ error: "invalid notebook revision" });
         return;
@@ -368,6 +372,7 @@ export function createApp(options: AppOptions): {
         taskNamespace({ user, tenant: user.fit.context?.cloudId }),
         body.projectId,
         body.revision,
+        body.anchorIssueId,
       );
       res.status(204).end();
     },

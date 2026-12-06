@@ -394,11 +394,19 @@ export class DurableTaskStore implements TaskStore {
     namespace: string,
     projectId: string,
     revision: string | null,
+    anchorIssueId?: string | null,
   ): void {
     if (revision !== null && !/^[a-f0-9]{64}$/.test(revision))
       throw new Error("Invalid notebook revision hash");
+    if (
+      anchorIssueId !== undefined &&
+      anchorIssueId !== null &&
+      !/^\d{1,20}$/.test(anchorIssueId)
+    )
+      throw new Error("Invalid notebook anchor issue id");
     const scope = digest(namespace);
     const key = digest(`notebook:${projectId}`);
+    const anchorKey = digest(`notebook-anchor:${projectId}`);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db
@@ -412,6 +420,18 @@ export class DurableTaskStore implements TaskStore {
             "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
           )
           .run(scope, key, revision);
+      if (anchorIssueId !== undefined)
+        this.db
+          .prepare(
+            "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
+          )
+          .run(scope, anchorKey);
+      if (anchorIssueId)
+        this.db
+          .prepare(
+            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
+          )
+          .run(scope, anchorKey, anchorIssueId);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -425,6 +445,17 @@ export class DurableTaskStore implements TaskStore {
         "SELECT hash FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
       )
       .get(digest(namespace), digest(`notebook:${projectId}`)) as
+      | { hash: string }
+      | undefined;
+    return row?.hash ?? null;
+  }
+
+  getNotebookAnchor(namespace: string, projectId: string): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT hash FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
+      )
+      .get(digest(namespace), digest(`notebook-anchor:${projectId}`)) as
       | { hash: string }
       | undefined;
     return row?.hash ?? null;

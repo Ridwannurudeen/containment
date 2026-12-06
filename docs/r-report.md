@@ -303,3 +303,31 @@ tenant/VPS request or Marketplace action occurred. Baseline simulation used
 fictional local APIs with `SIM_TARGET` removed and an isolated ignored log;
 the log was deleted. Protected documents and pre-existing untracked folders
 remain untouched.
+
+## R8 lane D: remote anchor contract and comment de-duplication
+
+Design: [r8-d.md](r8-d.md), committed before code. Matches lane A's contract
+`{projectId, revision: string | null, anchorIssueId: string | null}`.
+
+- `POST /notebook-trust` requires `anchorIssueId` (null or a numeric id of at most
+  20 digits); other values get 400. The anchor is stored with the revision pin in
+  the existing `lookback_hashes` table under a hashed key, so the privacy table
+  whitelist test is unchanged. It survives restart.
+- With a durable task store, `readNotebook` reads the index and chunks only from
+  the pinned anchor, refuses a missing anchor, an unreadable or other-space
+  anchor, and an anchor that is not the lowest-id Calibration with an issue id.
+  An unready index and an unregistered revision are still refused.
+- Evidence comments carry a `look-back <hash>` line. Before posting, the agent
+  skips if an app comment already has that line (Forge's summary) or its own
+  marker. Lane A's `findLookBackComment` finds the agent's comment the same way.
+  One consequence: a repeat with a different Space Instructions context and the
+  same hash adds no second comment. The measurement-refusal comment is unchanged.
+- Tests: remote 326 to 332 (anchor store round trip, endpoint validation,
+  anchor-only reads and wrong/missing anchor refusal, de-duplication both ways).
+  `pinNotebook` takes the fixture (revision and anchor); the fixture exposes
+  `anchorIssueId` and comment ids. No test skipped, deleted or weakened.
+- Gates (two shards each, parallel): remote 332 pass; Forge/UI 140 + 202 = 342
+  pass; simulation all checks passed; both TypeScript checks, Forge build,
+  manifest/linters (16, 36 transport calls, 0 outbound) and NOTICE pass.
+- Cloud forge lint deferred. No deploy, login, live test, VPS or Marketplace
+  access. Runtime behaviour against a real site is an owner check at G1.

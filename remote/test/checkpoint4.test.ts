@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { reportForCalibration } from "../../forge/src/core.ts";
 import { canonical } from "../../shared/engine.ts";
+import { Jira } from "../../forge/src/jira.ts";
 import { readNotebook } from "../src/notebook.js";
 import {
   assignmentRequest,
@@ -46,7 +47,7 @@ test("structured assignment without text computes the current linked Jira notebo
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    assert.equal((await pin(harness, fixture.revision)).status, 204);
+    assert.equal((await pin(harness, fixture)).status, 204);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -115,10 +116,7 @@ test("export authenticity is checked before any exported record or chunk is foll
         /properties\/asfound-notebook-[a-f0-9]/.test(entry.path),
       ),
     );
-    assert.equal(
-      (await pin(harness, fixture.revision, "a2a-json-rpc")).status,
-      403,
-    );
+    assert.equal((await pin(harness, fixture, "a2a-json-rpc")).status, 403);
   } finally {
     await harness.close();
   }
@@ -226,7 +224,7 @@ test("Space Instructions pause for review, Relevant Context is cited, and the co
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -272,7 +270,7 @@ test("follow-up context preserves earlier Space Instructions and citations", asy
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -322,7 +320,7 @@ for (const depth of [2, 3])
       fetchImpl: fixture.fetchImpl,
     });
     try {
-      await pin(harness, fixture.revision);
+      await pin(harness, fixture);
       const request = assignmentRequest(
         "SendMessage",
         "ISSUE_ASSIGNMENT",
@@ -361,7 +359,7 @@ for (const method of ["SendMessage", "SendStreamingMessage"] as const)
       loadNotebook: readNotebook,
       fetchImpl: fixture.fetchImpl,
     });
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -414,7 +412,7 @@ test("a nested Relevant Context heading does not end its enclosing Space Instruc
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -450,7 +448,7 @@ test("a paused structured task survives restart without storing its instructions
     loadNotebook: readNotebook,
     fetchImpl: fixture.fetchImpl,
   });
-  await pin(harness, fixture.revision);
+  await pin(harness, fixture);
   const instructions =
     "## Space Instructions\nDo not post comments. private-procedure-sentinel\n## Relevant Context for This Task\nhttps://example.invalid/private-certificate";
   const request = assignmentRequest(
@@ -535,7 +533,7 @@ for (const method of ["GetTask", "SendMessage", "SubscribeToTask"] as const)
       loadNotebook: readNotebook,
       fetchImpl: fixture.fetchImpl,
     });
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -616,7 +614,7 @@ test("reset in chat directs the caller to the admin page without mutating Jira",
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const result = await call(
       harness,
       chatReply("SendMessage", undefined, "reset lab"),
@@ -638,7 +636,7 @@ test("chat fallback computes the requested instrument rather than the calibratio
     fetchImpl: fixture.fetchImpl,
   });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const first = await call(
       harness,
       chatReply(
@@ -709,7 +707,7 @@ test("a lost comment response is recovered from Jira without duplicate evidence"
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -740,7 +738,7 @@ test("a paused chat task survives restart and re-enters its request under the sa
     loadNotebook: readNotebook,
     fetchImpl: fixture.fetchImpl,
   });
-  await pin(harness, fixture.revision);
+  await pin(harness, fixture);
   const request =
     "BAL-02 failed calibration on 2026-11-18, as-found +0.5 mg ± 0.1 mg";
   const first = await call(
@@ -790,7 +788,7 @@ test("concurrent structured assignments publish one remote evidence comment", as
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const responses = await Promise.all(
       [1, 2].map(() =>
         call(
@@ -838,7 +836,7 @@ test("canceling a structured task during comment recovery prevents a later write
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const response = await harness.rpc(
       assignmentRequest(
         "SendStreamingMessage",
@@ -889,7 +887,7 @@ test("two simultaneous confirmations complete one task without duplicate work", 
   };
   const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -928,7 +926,7 @@ test("canceling GetTask recovery preserves the canceled state and prevents write
     loadNotebook: readNotebook,
     fetchImpl: fixture.fetchImpl,
   });
-  await pin(harness, fixture.revision);
+  await pin(harness, fixture);
   const request = assignmentRequest(
     "SendMessage",
     "ISSUE_ASSIGNMENT",
@@ -1012,7 +1010,7 @@ test("a context reply waits for in-flight GetTask recovery of the same task", as
     loadNotebook: readNotebook,
     fetchImpl: fixture.fetchImpl,
   });
-  await pin(harness, fixture.revision);
+  await pin(harness, fixture);
   const request = assignmentRequest(
     "SendMessage",
     "ISSUE_ASSIGNMENT",
@@ -1108,7 +1106,7 @@ async function restartFixture(
   let taskId: string;
   let contextId: string;
   try {
-    await pin(harness, fixture.revision);
+    await pin(harness, fixture);
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -1373,3 +1371,162 @@ for (const method of ["GetTask", "SubscribeToTask"] as const)
       await harness.close();
     }
   });
+
+test("the notebook index is read only from the pinned anchor and the anchor must be the lowest-id Calibration", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    assert.equal((await pin(harness, fixture)).status, 204);
+    const done = await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(done),
+    );
+    const reads = fixture.requests.filter((entry) =>
+      /properties\/asfound-notebook/.test(entry.path),
+    );
+    assert.ok(reads.length >= 3);
+    assert.ok(
+      reads.every((entry) =>
+        entry.path.startsWith(
+          `/rest/api/3/issue/${fixture.anchorIssueId}/properties/`,
+        ),
+      ),
+      JSON.stringify(reads.map((entry) => entry.path)),
+    );
+    const other = fixture.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.issueId !== fixture.anchorIssueId,
+    )!;
+    for (const anchorIssueId of [other.issueId, null, "999999"]) {
+      assert.equal(
+        (await pin(harness, { revision: fixture.revision, anchorIssueId }))
+          .status,
+        204,
+      );
+      const refused = await call(
+        harness,
+        assignmentRequest(
+          "SendMessage",
+          "ISSUE_ASSIGNMENT",
+          fixture.failure.issueKey,
+        ),
+      );
+      assert.equal(refused.result?.task.status.state, "TASK_STATE_FAILED");
+      assert.match(
+        text(refused),
+        /not been authenticated by Forge|anchor/,
+        String(anchorIssueId),
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a Forge summary with the shared look-back line suppresses the agent comment", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture);
+    const notebook = await readNotebook(
+      fixture.fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+      fixture.failure.issueKey,
+    );
+    const hash = reportForCalibration(
+      notebook!.lab,
+      notebook!.calibration!.data,
+      "step",
+    ).hash;
+    fixture.comments.push({
+      body: {
+        type: "doc",
+        version: 1,
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Computed evidence." },
+              { type: "hardBreak" },
+              { type: "text", text: `look-back ${hash}` },
+            ],
+          },
+        ],
+      },
+    });
+    const done = await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(done),
+    );
+    assert.equal(fixture.comments.length, 1);
+    assert.match(text(done), /Already posted/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("the agent comment carries the look-back line so Forge reuses it", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  try {
+    await pin(harness, fixture);
+    await call(
+      harness,
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    assert.equal(fixture.comments.length, 1);
+    const jira = new Jira(async (path, options) =>
+      fixture.fetchImpl(`https://jira.invalid${path}`, options),
+    );
+    const notebook = await readNotebook(
+      fixture.fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+      fixture.failure.issueKey,
+    );
+    const hash = reportForCalibration(
+      notebook!.lab,
+      notebook!.calibration!.data,
+      "step",
+    ).hash;
+    assert.equal(
+      await jira.findLookBackComment(fixture.failure.issueId, hash),
+      "1",
+    );
+  } finally {
+    await harness.close();
+  }
+});

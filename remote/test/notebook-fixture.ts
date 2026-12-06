@@ -90,6 +90,10 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     });
     return revision;
   }
+  const anchorIssueId = records
+    .filter((entry) => entry.record.kind === "calibration")
+    .map((entry) => entry.issueId)
+    .sort((a, b) => Number(a) - Number(b))[0]!;
   let revision = publish();
   const fetchImpl: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
@@ -125,7 +129,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         );
       }
       return Response.json({
-        comments: comments.map((value) => ({
+        comments: comments.map((value, position) => ({
+          id: String(position + 1),
           ...(value as object),
           author: { accountType: "app" },
         })),
@@ -144,6 +149,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     comments,
     requests,
     fetchImpl,
+    anchorIssueId,
     get revision() {
       return revision;
     },

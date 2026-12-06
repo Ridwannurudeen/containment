@@ -13,13 +13,13 @@ dependency change.
 - `server.ts` requires `anchorIssueId` to be present, either `null` or a decimal
   Jira id of at most 20 digits; anything else is a 400. The existing Forge
   function module check, FIT verification and 1 kb body limit are unchanged.
-- `task-store.ts` keeps the revision rows in `lookback_hashes` and adds a
-  `notebook_anchors` table keyed by the same hashed namespace and project key.
+- `task-store.ts` stores the anchor in the existing `lookback_hashes` table under a
+  hashed `notebook-anchor:<project>` key, so the table whitelist is unchanged.
   The only stored value is the validated numeric id: no free text, no project
   id, no site data. `setNotebookRevision(namespace, projectId, revision,
-  anchorIssueId?)` writes both rows in one transaction; a null anchor removes
-  the anchor row. `getNotebookAnchor` reads it. Omitting the anchor argument
-  keeps the old two-argument behaviour for existing callers.
+  anchorIssueId?)` writes both in one transaction; a null anchor removes it,
+  an omitted argument leaves it as it was, and revocation keeps a supplied
+  anchor. `getNotebookAnchor` reads it.
 - `notebook.ts`: `readNotebook` gains an optional trailing `anchorFor(projectId)`
   callback. When supplied, the index and chunks are read only from that anchor
   issue; a missing anchor fails closed with the existing "not authenticated"

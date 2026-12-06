@@ -318,3 +318,42 @@ describe("JSON-RPC endpoint authentication (T3)", () => {
     );
   });
 });
+
+describe("notebook trust anchor contract", () => {
+  let harness: Harness;
+  before(async () => {
+    harness = await startHarness();
+  });
+  after(() => harness.close());
+
+  const send = async (body: object) =>
+    fetch(`${harness.url}/notebook-trust`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${await signFit(harness.keys.privateKey, { moduleKey: "lab-resolver" })}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+  test("accepts a numeric anchor or null alongside a revision or null", async () => {
+    for (const body of [
+      { projectId: "10", revision: "a".repeat(64), anchorIssueId: "10042" },
+      { projectId: "10", revision: null, anchorIssueId: "10042" },
+      { projectId: "10", revision: "a".repeat(64), anchorIssueId: null },
+      { projectId: "10", revision: null, anchorIssueId: null },
+    ])
+      assert.equal((await send(body)).status, 204, JSON.stringify(body));
+  });
+
+  test("refuses a missing, non-numeric or oversized anchor", async () => {
+    for (const body of [
+      { projectId: "10", revision: null },
+      { projectId: "10", revision: null, anchorIssueId: 42 },
+      { projectId: "10", revision: null, anchorIssueId: "LAB-1" },
+      { projectId: "10", revision: null, anchorIssueId: "" },
+      { projectId: "10", revision: null, anchorIssueId: "1".repeat(21) },
+    ])
+      assert.equal((await send(body)).status, 400, JSON.stringify(body));
+  });
+});
