@@ -428,19 +428,13 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
-      const records = sampleRecords(this.sample);
-      const target = new Set(records.map(identity));
-      const known = sampleIdentities();
-      if (
-        existing.some(
-          (entry) =>
-            known.has(identity(entry.record)) &&
-            !target.has(identity(entry.record)),
-        )
-      )
+      if (this.holdsAnotherSample(existing)) {
+        await this.recoverLostCreates(site, settings, existing, false);
         throw new Error(
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
+      }
+      const records = sampleRecords(this.sample);
       const anchor = notebookAnchor(existing);
       await this.registerNotebook(site, settings.projectId, null, anchor);
       await this.jira.invalidateNotebook(anchor);
@@ -472,20 +466,8 @@ export class LabService {
           issueKey = recovered.issueKey;
         }
         if (mirror && !issueId) {
-          const found = await this.jira.findSample(
-            settings.projectId,
-            identityLabel(next),
-          );
+          const found = await this.findSampleItem(settings, next);
           if (found) {
-            const recovered = parseRecord(found.properties?.asfound);
-            if (
-              identity(recovered) !== identity(next) ||
-              found.fields.project.id !== settings.projectId ||
-              !found.fields.labels.includes(SAMPLE_LABEL)
-            )
-              throw new Error(
-                "A sample identity is already used by another work item. Resolve it before retrying setup.",
-              );
             issueId = found.id;
             issueKey = found.key;
           } else {
@@ -587,11 +569,18 @@ export class LabService {
       throw new Error("Sample setup or reset is already running.");
     try {
       const settings = await this.settings(site);
-      const existing = await this.db.listRecords(site);
+      let existing = await this.db.listRecords(site);
       const expected = sampleIdentities();
       if (existing.some((entry) => !expected.has(identity(entry.record))))
         throw new Error(
           "Reset stopped: the notebook contains records outside the app's samples.",
+        );
+      if (this.holdsAnotherSample(existing))
+        existing = await this.recoverLostCreates(
+          site,
+          settings,
+          existing,
+          true,
         );
       if (existing.some((entry) => !entry.issueId && !entry.ready))
         throw new Error(
@@ -618,6 +607,68 @@ export class LabService {
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
+  }
+
+  /** The notebook holds records of a registered sample other than this one. */
+  private holdsAnotherSample(existing: MappedRecord[]): boolean {
+    const target = new Set(sampleRecords(this.sample).map(identity));
+    const known = sampleIdentities();
+    return existing.some(
+      (entry) =>
+        known.has(identity(entry.record)) &&
+        !target.has(identity(entry.record)),
+    );
+  }
+
+  /** The sample work item carrying this record's identity label, if Jira search finds it. */
+  private async findSampleItem(settings: SiteSettings, record: LabRecord) {
+    const found = await this.jira.findSample(
+      settings.projectId,
+      identityLabel(record),
+    );
+    if (
+      found &&
+      (identity(parseRecord(found.properties?.asfound)) !== identity(record) ||
+        found.fields.project.id !== settings.projectId ||
+        !found.fields.labels.includes(SAMPLE_LABEL))
+    )
+      throw new Error(
+        "A sample identity is already used by another work item. Resolve it before retrying setup.",
+      );
+    return found;
+  }
+
+  /**
+   * After the app switches sample, Create can no longer finish a create whose
+   * response was lost. Recover each such record's issue id by its identity
+   * label so Reset can delete the item; with `drop`, forget a record whose
+   * item search does not find (a stale search can leave that item behind).
+   */
+  private async recoverLostCreates(
+    site: string,
+    settings: SiteSettings,
+    existing: MappedRecord[],
+    drop: boolean,
+  ): Promise<MappedRecord[]> {
+    const recovered: MappedRecord[] = [];
+    for (const entry of existing) {
+      if (entry.issueId || entry.ready) {
+        recovered.push(entry);
+        continue;
+      }
+      const found = await this.findSampleItem(settings, entry.record);
+      if (found) {
+        await this.db.putRecord(site, entry.record, found.id, found.key);
+        recovered.push({ ...entry, issueId: found.id, issueKey: found.key });
+      } else if (drop)
+        await this.db.deleteRecord(
+          site,
+          entry.record.kind,
+          entry.record.data.id,
+        );
+      else recovered.push(entry);
+    }
+    return recovered;
   }
 
   private async publishNotebook(

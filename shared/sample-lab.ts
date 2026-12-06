@@ -240,7 +240,9 @@ export interface SampleEvent {
  * the weight itself; its scheduled calibration on 18 November found it +80 mg
  * heavy with the label still attached. Routine balance checks use each
  * balance's built-in weight, whose value is set at the external adjustment,
- * so they track drift since that adjustment and cannot test REF-100G.
+ * so they track drift since that adjustment and cannot test REF-100G. The
+ * commissioning procedure adjusts a new balance directly against REF-100G,
+ * with no internal adjustment first.
  * Rows are absolute masses from quarterly gravimetric preparation lots:
  * 100 g solutions (±100 mg) and 50 g dosed aliquots (±50 mg). Records whose
  * content differs from sampleLab() carry new ids. See docs/r9-b.md.

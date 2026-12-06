@@ -63,7 +63,9 @@ depends on the balance model **[unverified]**). They are therefore not
 interim checks of REF-100G and are not recorded as checks. BAL-01 and
 BAL-02 were adjusted while the weight was clean, so their as-founds agree
 with the truth; their built-in-weight checks would read normally whether or
-not REF-100G was later labelled. BAL-03 and DOSE-01 are new equipment. A commissioning as-found has no prior state of use, so
+not REF-100G was later labelled. BAL-03 and DOSE-01 are new equipment, and
+the lab's commissioning procedure adjusts a new balance directly against
+REF-100G, with no internal adjustment first. A commissioning as-found has no prior state of use, so
 it is not an out-of-tolerance finding. BAL-03's as-received span error,
 +57.2 mg at 100 g, mixes the factory-to-site gravity difference with the
 label, and a balance must be adjusted at its place of use anyway. Gravity
@@ -192,11 +194,24 @@ content.
 
 **Create and Reset.** `LabService` takes the target sample (default
 `DEFAULT_SAMPLE`). Reset accepts records of every registered sample, so it
-works on a site seeded with any of them. Create refuses, before any write,
-when the notebook holds another sample's records: "The notebook holds
-records of another sample. Reset sample lab, then create it again." Tests
-seed the old sample, refuse Create for V3, Reset, Create V3 and get V3's
-counts, and the reverse.
+works on a site seeded with any of them. Create refuses when the notebook
+holds another sample's records: "The notebook holds records of another
+sample. Reset sample lab, then create it again." Before refusing it writes
+nothing to Jira or the notebook export; its only write is the recovery
+below. Tests seed the old sample, refuse Create for V3, Reset, Create V3 and
+get V3's counts, and the reverse.
+
+**Lost creates across the switch (review fix P2-A).** A create whose
+response was lost leaves a record with no issue id. Before the switch,
+Create recovers it by its identity label. After the switch, Create can no
+longer reach that record, so both Create (before it refuses) and Reset look
+each such record up with `findSample` and save the issue id they find; Reset
+then deletes the item as usual. If search finds nothing and the notebook
+holds another sample, Reset drops the record, since retrying Create is no
+longer a route. Limit: if Jira search is merely stale, the dropped record's
+item stays in the space as an orphan sample item (a test pins this). Within
+one sample nothing changes: Reset still refuses and points to Create, which
+recovers once search catches up.
 
 **Operational step.** Reset is covered by the code above, so no manual reset
 is needed before deploying the flip build. After the flip, an already seeded

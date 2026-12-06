@@ -4776,3 +4776,86 @@ test("R9 an id shared between samples always names identical content", () => {
     3,
   );
 });
+
+/** The old build's Create is interrupted by a lost create response on its seventh item. */
+async function interruptedV2(fake: FakeJira, db: MemoryNotebook) {
+  db.settings.set(SITE, SETTINGS);
+  const old = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    undefined,
+    SAMPLES["mass-v2"],
+  );
+  for (let i = 0; i < 6; i++) await old.createSample(SITE);
+  fake.ambiguousCreate = true;
+  await assert.rejects(old.createSample(SITE), /response interrupted/);
+  const pending = (await db.listRecords(SITE)).filter(
+    (entry) => !entry.issueId && !entry.ready,
+  );
+  assert.equal(pending.length, 1);
+  return new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    undefined,
+    SAMPLES["mass-v3"],
+  );
+}
+
+async function assertV3Created(service: LabService, db: MemoryNotebook) {
+  await untilDone(() => service.createSample(SITE));
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const report = (await service.run(SITE, failure.issueId!))!;
+  assert.deepEqual(
+    [
+      report.counts["still conforms"],
+      report.counts["now fails"],
+      report.counts.indeterminate,
+    ],
+    STEP_COUNTS["mass-v3"],
+  );
+}
+
+test("R9 after the flip, Create and Reset recover an old-sample create whose response was lost", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = await interruptedV2(fake, db);
+  await assert.rejects(
+    service.createSample(SITE),
+    /records of another sample\. Reset sample lab/,
+  );
+  assert.ok((await db.listRecords(SITE)).every((entry) => entry.issueId));
+  await untilDone(() => service.resetSample(SITE));
+  assert.equal(fake.issues.size, 0);
+  await assertV3Created(service, db);
+  assert.equal(fake.issues.size, 18);
+});
+
+test("R9 after the flip, Reset drops an old-sample create that left no Jira item", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = await interruptedV2(fake, db);
+  const mapped = new Set(
+    (await db.listRecords(SITE)).map((entry) => entry.issueId),
+  );
+  for (const id of [...fake.issues.keys()])
+    if (!mapped.has(id)) fake.issues.delete(id);
+  await untilDone(() => service.resetSample(SITE));
+  assert.equal(fake.issues.size, 0);
+  assert.deepEqual(await db.listRecords(SITE), []);
+  await assertV3Created(service, db);
+  assert.equal(fake.issues.size, 18);
+});
+
+test("R9 limit: with Jira search stale, Reset drops another sample's lost create and its item stays", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = await interruptedV2(fake, db);
+  fake.hiddenSearch = true;
+  await untilDone(() => service.resetSample(SITE));
+  assert.deepEqual(await db.listRecords(SITE), []);
+  assert.equal(fake.issues.size, 1);
+});

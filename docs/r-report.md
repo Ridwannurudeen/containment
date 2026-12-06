@@ -1153,3 +1153,40 @@ Fixes for `codex-runs/r/R9-B-opus-review.md`; details in `docs/r9-b.md`.
   399/399. Forge `npm test` went **433 → 437**, 0 failures. Forge build,
   `check:manifest`, `check-notice`, remote `simulate`, Prettier and
   `git diff --check` pass.
+
+## R9 lane B: review fixes (pending-record recovery)
+
+Fixes for `codex-runs/r/R9-B-opus-review2.md`.
+
+- **P2-A.** A create of an old-sample record whose response was lost no
+  longer deadlocks Create and Reset after the flip.
+  - `LabService` looks each such record up by its identity label
+    (`findSample`, with the existing ownership checks) and saves the issue
+    id. Create does this before it refuses, and Reset before it deletes.
+  - If search finds nothing and the notebook holds another sample, Reset
+    drops the record.
+  - Within one sample, the existing refusal stands. "Reset retains an
+    unknown create intent" and "ambiguous create is never blindly repeated"
+    pass unmodified.
+  - Deviation from the brief: a not-found record is dropped only after a
+    switch of sample, not always. An unconditional drop would break those
+    two tests under stale search: Create would then repeat the Jira create,
+    or Reset would orphan the item. Making it unconditional is a one-line
+    change, `this.holdsAnotherSample(existing)` to `true` in `resetSample`,
+    plus updating those tests.
+  - Limit, pinned by a test: when search is stale after a switch, the
+    dropped record's item stays in the space.
+  - Failing first: the three new tests (found, absent, stale) failed before
+    `service.ts` changed.
+- **P3-A.** The dataset docblock and `docs/r9-b.md` state that commissioning
+  adjusts new balances directly against REF-100G, with no internal
+  adjustment first.
+- **P3-B, noted for R12.** `bootstrap` in `index.ts`, `setup.ts` and
+  `SAMPLE_FAILURE_ID` describe `DEFAULT_SAMPLE`. A sample selectable at
+  Create must make them read the chosen sample.
+- **Local gates.** Forge `npm test` went **437 → 440**, 0 failures. Forge
+  build, `check:manifest`, `check-notice`, remote `simulate`, Prettier and
+  `git diff --check` pass. Remote `npm test` passed **399/399** on its third
+  full run. The two earlier runs each failed only the 100 ms timing test in
+  `request.test.ts` (123 ms), with about 50 other node processes running;
+  that file passed 2 of 3 solo runs.
