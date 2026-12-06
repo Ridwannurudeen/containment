@@ -1040,3 +1040,45 @@ Atlassian documentation is off-limits for this run). Per-run metadata is not
 budgeted, and the panel still reads every stored input from SQL to size it.
 No cloud lint, login, deploy, push, tenant or VPS call. **forge lint
 deferred.**
+
+## LINT and R8-D follow-up: review fixes
+
+Independent review of 12a8437 and 1fc0818 (verdict FIX). Earlier sections
+and commit subjects that say cloud lint is deferred are history: the owner
+ran cloud `forge lint` from `forge/` as the app owner on 6 Dec after
+`npm run build` and got 0 errors, 0 warnings and 1 approval
+(`SYSTEM_USER_CHANGE_RULE`).
+
+1. **P2, handler exports.** `check-manifest.mjs` now fails on lint warnings
+   as well as errors and approvals, and self-checks that the installed
+   linters report each of the five manifest handlers when its export is
+   renamed in a copy of the generated `index.js`. Failing first: with
+   `releaseValidator` renamed in the built output, the old script printed the
+   warning and exited 0; the new one exits 1. Its closing message now states
+   the owner's cloud result.
+2. **P3, whole evidence budget.** The 262,144-byte budget now covers every
+   run's computed evidence as well as remote inputs. The current run's
+   computed evidence is allocated first (whole when it fits); older runs'
+   computed text shares the rest with the inputs, marked
+   `computedShortened: { characters }` and fetched whole through
+   `storedEvidence` without a receipt (`LabService.storedComputed`, from the
+   stored run, same access checks). Failing first: 200 older runs made the
+   total exceed the budget. `docs/r8-d.md` states exactly what is and is not
+   bounded.
+3. **P3, per-text loading.** `StoredEvidenceList` tracks in-flight loads per
+   text (a ref set plus state), so a second expand neither re-enables another
+   button early nor sends a duplicate request. A mutation back to one shared
+   loading key fails the new test.
+4. **P3, wording.** Counts are characters (code points), so an emoji counts
+   once; a cut headline reads "showing H of T headline characters and N of M
+   evidence characters." Adapted, not weakened: the earlier bound test now
+   expects code-point counts and `headlineCharacters`, and the UI tests use
+   the new intro wording.
+
+Local gates: Forge `npm test` **431 → 433**, remote `npm test` **383 → 383**,
+0 failures, skips or todo. Forge build, `check:manifest` (with the export
+self-check), `check-notice`, remote `simulate`, Prettier and
+`git diff --check` pass. No dependency, scope or manifest change.
+
+Still unverified: Forge's resolver response limit; the panel UI outside
+jsdom. Not budgeted: per-run metadata and the panel's lab and reports.

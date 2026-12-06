@@ -107,24 +107,34 @@ survive sample reset.
   the reset never deleted stay, and the hash-only `asfound_evidence_posts`
   claims and `asfound_evidence_sources` receipts stay as duplicate-post guards
   (no text, no account ids).
-- **Panel size.** `PANEL_EVIDENCE_BYTES` = 262,144 bytes (the size of one
-  complete remote handoff) bounds the serialized UTF-8 size of the evidence
-  text in one panel response, measured as `JSON.stringify` output, so escapes
-  and multi-byte characters count at their real size. Forge's computed
-  evidence is never shortened (every assumption stays in the panel); remote
-  inputs share the remaining budget, smallest first, so small inputs stay
-  complete and large ones get equal prefixes. A shortened input carries
-  `shortened: { receipt, characters }`, its headline then its evidence are cut
-  on a code-point boundary, and the panel says "Shortened for the panel:
-  showing N of M characters" with a "Show complete evidence" button. Inputs
-  that fit keep their exact earlier shape. SQL keeps every input complete.
-- **On-demand input.** The lab resolver's `storedEvidence` operation takes
-  `{ hash, receipt }` (64 lowercase hex characters each). It runs the same
-  checks as `panelSnapshot`: the issue id comes only from the trusted
-  `context.extension.issue`, the invoking user must read that issue in the
-  configured software space and hold `BROWSE_PROJECTS`, and every mapped lab
-  item is re-read as the user. It returns one complete input from a prepared
-  `SELECT` keyed by site, issue, hash and receipt.
+- **Panel size (review fix).** `PANEL_EVIDENCE_BYTES` = 262,144 bytes (the
+  size of one complete remote handoff) bounds all evidence text in one panel
+  response: every run's computed evidence plus every remote input's headline
+  and evidence, measured as `JSON.stringify` output in UTF-8 (without the
+  quotes), so escapes and multi-byte characters count at their real size. The
+  current run's computed evidence (the hash of the panel's current report) is
+  allocated first and stays whole when it fits the budget; every other text
+  (older runs' computed evidence and all remote inputs) shares the rest,
+  smallest first, so small texts stay complete and large ones get equal
+  prefixes. Cuts fall on code-point boundaries; an input's headline is cut
+  before its evidence. A shortened computed text carries
+  `computedShortened: { characters }`; a shortened input carries
+  `shortened: { receipt, characters, headlineCharacters? }`
+  (`headlineCharacters` only when the headline is cut). Counts are characters
+  (code points). The panel says "Shortened for the panel: showing N of M
+  characters." (or "showing H of T headline characters and N of M evidence
+  characters." for a cut headline) with a "Show complete evidence" button;
+  each text loads independently and only once at a time. Texts that fit keep
+  their exact earlier shape. SQL keeps every run and input complete.
+- **On-demand text.** The lab resolver's `storedEvidence` operation takes
+  `{ hash, receipt? }` (64 lowercase hex characters each). Without a receipt
+  it returns `{ computed }`, the run's complete computed evidence rebuilt
+  from the stored report (`getRun`, keyed by site, issue and hash); with one,
+  it returns one complete input from a prepared `SELECT` keyed by site,
+  issue, hash and receipt. It runs the same checks as `panelSnapshot`: the
+  issue id comes only from the trusted `context.extension.issue`, the
+  invoking user must read that issue in the configured software space and
+  hold `BROWSE_PROJECTS`, and every mapped lab item is re-read as the user.
 - **Limit source.** Forge's resolver response limit is not stated in the
   installed `@forge/bridge`, `@forge/resolver`, `@forge/api` or the global
   `@forge/cli` packages (the only size found is the local tunnel's 6 MB
@@ -132,9 +142,11 @@ survive sample reset.
   documentation could not be consulted offline. The limit is unverified; the
   budget is chosen so that one panel response carries no more evidence text
   than one complete handoff, which the on-demand reply already carries.
-- **Not bounded.** Per-run metadata (hashes, confirmer ids, headlines that fit)
-  grows with the number of stored runs, and the panel still reads every
-  stored input from SQL to size it.
+- **Not bounded.** Only the evidence text above is budgeted. Per-run
+  metadata (hashes, confirmer ids, the shortening markers) grows with the
+  number of stored runs and inputs, the panel's own lab and three reports
+  grow with the lab, and the panel still reads every stored run and input
+  from SQL to size them.
 
 ## Round-eight correction: lock-free legacy backfill and SQL endpoint parity
 

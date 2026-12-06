@@ -210,13 +210,40 @@ for (const result of results) {
 const count = problemCount(results);
 assert.equal(outbound, 0, "Local validation attempted an outbound request");
 assert.equal(
-  count.errors + count.approvals,
+  count.errors + count.warnings + count.approvals,
   0,
-  `${count.errors} local lint errors and ${count.approvals} approvals required`,
+  `${count.errors} local lint errors, ${count.warnings} warnings and ${count.approvals} approvals required`,
+);
+// Self-check: a missing handler export is only a lint warning, so prove each one is reported.
+const handlerFile = "src/generated/forge/src/index.js";
+const methods = manifest.modules.function.map(
+  (entry) => entry.handler.split(".")[1],
+);
+let renamed = await readFile(handlerFile, "utf8");
+for (const method of methods) {
+  const declaration = new RegExp(
+    `^(export (?:const|async function|function) )${method}\\b`,
+    "m",
+  );
+  assert.match(renamed, declaration, `No export for handler ${method}`);
+  renamed = renamed.replace(declaration, `$1${method}Renamed`);
+}
+const renamedInput = {
+  filepath: handlerFile,
+  ast: await tsParser(renamed, handlerFile),
+};
+const missing = [];
+for (const linter of linters)
+  for (const result of await linter.batchExecuteImpl([renamedInput]))
+    missing.push(...result.errors, ...result.warnings);
+for (const method of methods)
+  assert(
+    missing.some((entry) => entry.message.includes(`"${method}"`)),
+    `Forge lint did not report a missing ${method} export`,
+  );
+console.log(
+  `YAML/schema and ${linters.length} client-side Forge linters passed; ${transportCalls.length} transport calls checked against official public permission metadata; ${outbound} outbound requests; ${methods.length} missing handler exports detected by the self-check.`,
 );
 console.log(
-  `YAML/schema and ${linters.length} client-side Forge linters passed; ${transportCalls.length} transport calls checked against official public permission metadata; ${outbound} outbound requests.`,
-);
-console.log(
-  "Cloud account/contributor checks, server-side lint and deprecated-runtime feature flags remain unverified. Full forge lint is deferred by the owner.",
+  "Cloud account/contributor checks, server-side lint and deprecated-runtime feature flags are not checked here. The owner ran cloud forge lint on 6 Dec after npm run build: 0 errors, 0 warnings, 1 approval (SYSTEM_USER_CHANGE_RULE).",
 );

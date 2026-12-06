@@ -5,15 +5,19 @@ import type {
   Model,
   Overall,
 } from "../../../shared/engine.ts";
-import type { PanelView, StoredEvidence } from "../../src/service.ts";
+import type {
+  FullEvidence,
+  PanelView,
+  StoredEvidence,
+} from "../../src/service.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
-import type { EvidenceText } from "../../src/evidence-comment.ts";
 
 export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+/** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
   hash: string,
-  receipt: string,
-) => Promise<EvidenceText>;
+  receipt?: string,
+) => Promise<FullEvidence>;
 export type PanelData = PanelView & {
   containment?: { holds: LotContainmentView[] };
 };
@@ -302,6 +306,8 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
   );
 }
 
+const characters = (text: string) => number([...text].length);
+
 function StoredEvidenceList({
   evidence,
   currentHash,
@@ -311,16 +317,19 @@ function StoredEvidenceList({
   currentHash?: string;
   loadEvidence?: EvidenceLoader;
 }) {
-  const [complete, setComplete] = useState<Record<string, EvidenceText>>({});
-  const [loading, setLoading] = useState<string>();
+  const [complete, setComplete] = useState<Record<string, FullEvidence>>({});
+  const inFlight = useRef(new Set<string>());
+  const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
   const [failed, setFailed] = useState<Record<string, string>>({});
-  async function expand(hash: string, receipt: string) {
-    const key = `${hash}:${receipt}`;
-    setLoading(key);
+  async function expand(hash: string, receipt?: string) {
+    const key = `${hash}:${receipt ?? "computed"}`;
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setLoading(new Set(inFlight.current));
     setFailed(({ [key]: _, ...rest }) => rest);
     try {
-      const input = await loadEvidence!(hash, receipt);
-      setComplete((current) => ({ ...current, [key]: input }));
+      const value = await loadEvidence!(hash, receipt);
+      setComplete((current) => ({ ...current, [key]: value }));
     } catch (problem: unknown) {
       setFailed((current) => ({
         ...current,
@@ -330,8 +339,27 @@ function StoredEvidenceList({
             : "The complete evidence could not be loaded. Retry.",
       }));
     } finally {
-      setLoading(undefined);
+      inFlight.current.delete(key);
+      setLoading(new Set(inFlight.current));
     }
+  }
+  function shortenedNote(note: string, hash: string, receipt?: string) {
+    const key = `${hash}:${receipt ?? "computed"}`;
+    return (
+      <>
+        <p className="muted">
+          <span>Shortened for the panel: {note}</span>{" "}
+          <button
+            type="button"
+            disabled={!loadEvidence || loading.has(key)}
+            onClick={() => void expand(hash, receipt)}
+          >
+            Show complete evidence
+          </button>
+        </p>
+        {failed[key] && <p role="alert">{failed[key]}</p>}
+      </>
+    );
   }
   if (evidence.length === 0) return null;
   return (
@@ -343,65 +371,71 @@ function StoredEvidenceList({
       <p className="muted">
         The evidence behind the look-back comments on this work item, with every
         confirmer and every context and procedure citation.
-        {evidence.some((entry) => entry.inputs.some((input) => input.shortened))
-          ? " Long remote evidence is shortened here and opens in full on request."
+        {evidence.some(
+          (entry) =>
+            entry.computedShortened ||
+            entry.inputs.some((input) => input.shortened),
+        )
+          ? " Long evidence is shortened here and opens in full on request."
           : ""}
       </p>
-      {evidence.map((entry) => (
-        <details key={entry.hash} open={entry.hash === currentHash}>
-          <summary>
-            Run {entry.hash.slice(0, 12)}
-            {entry.hash === currentHash ? " (current policy)" : ""} ·{" "}
-            {entry.confirmers.length} confirmer
-            {entry.confirmers.length === 1 ? "" : "s"}
-          </summary>
-          <p className="hash">Evidence hash: {entry.hash}</p>
-          {entry.computed && (
-            <pre className="evidence-text">{entry.computed}</pre>
-          )}
-          {entry.inputs.map((input, index) => {
-            const key =
-              input.shortened && `${entry.hash}:${input.shortened.receipt}`;
-            const full = key ? complete[key] : undefined;
-            const shown = full ?? input;
-            return (
-              <figure key={index}>
-                <figcaption>{shown.headline}</figcaption>
-                <pre className="evidence-text">{shown.evidence}</pre>
-                {input.shortened && !full && (
-                  <p className="muted">
-                    <span>
-                      Shortened for the panel: showing{" "}
-                      {number(input.evidence.length)} of{" "}
-                      {number(input.shortened.characters)} characters.
-                    </span>{" "}
-                    <button
-                      type="button"
-                      disabled={!loadEvidence || loading === key}
-                      onClick={() =>
-                        void expand(entry.hash, input.shortened!.receipt)
-                      }
-                    >
-                      Show complete evidence
-                    </button>
-                  </p>
-                )}
-                {key && failed[key] && <p role="alert">{failed[key]}</p>}
-              </figure>
-            );
-          })}
-          {entry.confirmers.length > 0 && (
-            <>
-              <h3>Confirmed by (Atlassian account ids)</h3>
-              <ul>
-                {entry.confirmers.map((id) => (
-                  <li key={id}>{id}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </details>
-      ))}
+      {evidence.map((entry) => {
+        const computed = complete[`${entry.hash}:computed`];
+        return (
+          <details key={entry.hash} open={entry.hash === currentHash}>
+            <summary>
+              Run {entry.hash.slice(0, 12)}
+              {entry.hash === currentHash ? " (current policy)" : ""} ·{" "}
+              {entry.confirmers.length} confirmer
+              {entry.confirmers.length === 1 ? "" : "s"}
+            </summary>
+            <p className="hash">Evidence hash: {entry.hash}</p>
+            {entry.computed !== undefined && (
+              <pre className="evidence-text">
+                {computed && "computed" in computed
+                  ? computed.computed
+                  : entry.computed}
+              </pre>
+            )}
+            {entry.computedShortened &&
+              !computed &&
+              shortenedNote(
+                `showing ${characters(entry.computed ?? "")} of ${number(entry.computedShortened.characters)} characters.`,
+                entry.hash,
+              )}
+            {entry.inputs.map((input, index) => {
+              const cut = input.shortened;
+              const full = cut && complete[`${entry.hash}:${cut.receipt}`];
+              const shown = full && !("computed" in full) ? full : input;
+              return (
+                <figure key={index}>
+                  <figcaption>{shown.headline}</figcaption>
+                  <pre className="evidence-text">{shown.evidence}</pre>
+                  {cut &&
+                    !full &&
+                    shortenedNote(
+                      cut.headlineCharacters === undefined
+                        ? `showing ${characters(input.evidence)} of ${number(cut.characters)} characters.`
+                        : `showing ${characters(input.headline)} of ${number(cut.headlineCharacters)} headline characters and ${characters(input.evidence)} of ${number(cut.characters)} evidence characters.`,
+                      entry.hash,
+                      cut.receipt,
+                    )}
+                </figure>
+              );
+            })}
+            {entry.confirmers.length > 0 && (
+              <>
+                <h3>Confirmed by (Atlassian account ids)</h3>
+                <ul>
+                  {entry.confirmers.map((id) => (
+                    <li key={id}>{id}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </details>
+        );
+      })}
     </section>
   );
 }

@@ -1796,7 +1796,13 @@ test("R8-D follow-up: the panel bounds stored remote evidence, marks each shorte
     const input = shown.get(full.headline.slice(0, 5))!;
     assert.deepEqual(
       input.shortened,
-      { receipt: full.receipt, characters: full.evidence.length },
+      {
+        receipt: full.receipt,
+        characters: [...full.evidence].length,
+        ...(full.headline.length > 100
+          ? { headlineCharacters: full.headline.length }
+          : {}),
+      },
       full.headline.slice(0, 5),
     );
     assert.ok(full.headline.startsWith(input.headline));
@@ -1805,6 +1811,7 @@ test("R8-D follow-up: the panel bounds stored remote evidence, marks each shorte
   }
   assert.ok(shown.get("Escap")!.evidence.length > 20_000);
   assert.ok(shown.get("Emoji")!.evidence.length > 20_000);
+  assert.equal(shown.get("Emoji")!.shortened!.characters, 180_000);
   assert.equal(shown.get("HHHHH")!.evidence, "");
   assert.deepEqual(await db.listEvidenceInputs(SITE, issueId), [
     small,
@@ -1821,6 +1828,58 @@ test("R8-D follow-up: the panel bounds stored remote evidence, marks each shorte
   );
   await assert.rejects(
     service.storedInput("other-site", issueId, hash, large[0].receipt),
+    /no longer available/,
+  );
+});
+
+test("R8-D review fix: older runs' computed evidence shares the panel budget and loads in full on request", async () => {
+  const { service, db, issueId } = await fixture();
+  const report = (await service.run(SITE, issueId))!;
+  const current = (await service.panel(SITE, issueId)).evidence[0].computed!;
+  const older = Array.from({ length: 200 }, (_, i) =>
+    i.toString(16).padStart(64, "0"),
+  );
+  for (const hash of older)
+    await db.saveRun(SITE, issueId, { ...report, hash });
+  await db.saveEvidenceInput(SITE, issueId, {
+    hash: report.hash,
+    receipt: "1".repeat(64),
+    headline: "Remote",
+    evidence: "r".repeat(100_000),
+  });
+  const panel = await service.panel(SITE, issueId);
+  const bytes = (text: string) =>
+    Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+  assert.ok(
+    older.length * bytes(current) > 262_144,
+    "computed evidence alone exceeds the budget",
+  );
+  assert.ok(
+    panel.evidence.reduce(
+      (total, value) =>
+        total +
+        bytes(value.computed ?? "") +
+        value.inputs.reduce(
+          (sum, input) => sum + bytes(input.headline) + bytes(input.evidence),
+          0,
+        ),
+      0,
+    ) <= 262_144,
+  );
+  const entry = panel.evidence.find((value) => value.hash === report.hash)!;
+  assert.equal(entry.computed, current);
+  assert.ok(entry.inputs[0].evidence.length > 0);
+  const old = panel.evidence.filter((value) => value.hash !== report.hash);
+  assert.equal(old.length, older.length);
+  for (const value of old) {
+    const full = await service.storedComputed(SITE, issueId, value.hash);
+    assert.ok(full.startsWith(value.computed!));
+    assert.deepEqual(value.computedShortened, {
+      characters: [...full].length,
+    });
+  }
+  await assert.rejects(
+    service.storedComputed(SITE, "99997", older[0]),
     /no longer available/,
   );
 });

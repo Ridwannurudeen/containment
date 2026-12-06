@@ -18,6 +18,7 @@ import {
   LabService,
   sampleRecords,
   SAMPLE_FAILURE_ID,
+  type FullEvidence,
   type LabSnapshot,
 } from "./service.ts";
 
@@ -232,6 +233,7 @@ interface LabDependencies {
     | "snapshot"
     | "panel"
     | "storedInput"
+    | "storedComputed"
     | "saveRecord"
     | "saveMeasurements"
     | "agentSync"
@@ -436,20 +438,27 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (
             typeof input.hash !== "string" ||
             !/^[a-f0-9]{64}$/.test(input.hash) ||
-            typeof input.receipt !== "string" ||
-            !/^[a-f0-9]{64}$/.test(input.receipt)
+            (input.receipt !== undefined &&
+              (typeof input.receipt !== "string" ||
+                !/^[a-f0-9]{64}$/.test(input.receipt)))
           )
             throw new Error("Choose stored evidence from the current panel.");
-          return await withAgentSync(
-            await dependencies.service.storedInput(
-              site,
-              panelIssueId!,
-              input.hash,
-              input.receipt,
-            ),
-            site,
-            dependencies.service,
-          );
+          const value: FullEvidence =
+            input.receipt === undefined
+              ? {
+                  computed: await dependencies.service.storedComputed(
+                    site,
+                    panelIssueId!,
+                    input.hash,
+                  ),
+                }
+              : await dependencies.service.storedInput(
+                  site,
+                  panelIssueId!,
+                  input.hash,
+                  input.receipt,
+                );
+          return await withAgentSync(value, site, dependencies.service);
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =

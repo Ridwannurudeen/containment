@@ -19,6 +19,7 @@ import {
   Panel,
   type PanelData,
 } from "../src/Panel.tsx";
+import type { FullEvidence } from "../../src/service.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
@@ -343,7 +344,7 @@ test("a shortened stored input is marked and its complete text loads on request"
     evidence: `${"x".repeat(9_000)}
 look-back ${hash}`,
   };
-  const requests: string[][] = [];
+  const requests: (string | undefined)[][] = [];
   let fail = true;
   const view = render(
     <Panel
@@ -380,7 +381,7 @@ look-back ${hash}`,
     />,
   );
   const section = within(view.getByRole("region", { name: "Stored evidence" }));
-  assert(section.getByText(/Long remote evidence is shortened here/));
+  assert(section.getByText(/Long evidence is shortened here/));
   assert(
     section.getByText(
       "Shortened for the panel: showing 4,000 of 9,075 characters.",
@@ -451,6 +452,97 @@ test("without a loader the shortened input keeps its notice and a disabled butto
   );
 });
 
+test("each shortened text loads once, independently, with code-point counts and a headline note", async () => {
+  const data = fixture().snapshot();
+  const hash = "a".repeat(64);
+  const pending = new Map<string, (value: FullEvidence) => void>();
+  const requests: (string | undefined)[] = [];
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [
+          {
+            hash,
+            computed: "Computed",
+            computedShortened: { characters: 12 },
+            inputs: [
+              {
+                headline: "Emoji",
+                evidence: "😀😀",
+                shortened: { receipt: "c".repeat(64), characters: 5 },
+              },
+              {
+                headline: "HHHH",
+                evidence: "",
+                shortened: {
+                  receipt: "d".repeat(64),
+                  characters: 4,
+                  headlineCharacters: 300_000,
+                },
+              },
+            ],
+            confirmers: [],
+          },
+        ],
+      }}
+      openIssue={() => {}}
+      loadEvidence={(_hash, receipt) => {
+        requests.push(receipt);
+        return new Promise((resolve) =>
+          pending.set(receipt ?? "computed", resolve),
+        );
+      }}
+    />,
+  );
+  assert(
+    view.getByText("Shortened for the panel: showing 8 of 12 characters."),
+  );
+  assert(view.getByText("Shortened for the panel: showing 2 of 5 characters."));
+  assert(
+    view.getByText(
+      "Shortened for the panel: showing 4 of 300,000 headline characters and 0 of 4 evidence characters.",
+    ),
+  );
+  const buttons = () =>
+    view.getAllByRole("button", { name: "Show complete evidence" });
+  fireEvent.click(buttons()[1]);
+  fireEvent.click(buttons()[2]);
+  assert.deepEqual(
+    buttons().map((button) => button.hasAttribute("disabled")),
+    [false, true, true],
+  );
+  await act(async () =>
+    pending.get("d".repeat(64))!({
+      headline: "H".repeat(10),
+      evidence: "tail",
+    }),
+  );
+  assert.equal(buttons().length, 2);
+  assert.deepEqual(
+    buttons().map((button) => button.hasAttribute("disabled")),
+    [false, true],
+  );
+  fireEvent.click(buttons()[1]);
+  assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64)]);
+  fireEvent.click(buttons()[0]);
+  await act(async () =>
+    pending.get("computed")!({ computed: "Computed text" }),
+  );
+  await act(async () =>
+    pending.get("c".repeat(64))!({ headline: "Emoji", evidence: "😀😀😀😀😀" }),
+  );
+  assert.equal(
+    view.queryAllByRole("button", { name: "Show complete evidence" }).length,
+    0,
+  );
+  assert(view.getByText("Computed text"));
+  assert(view.getByText("😀😀😀😀😀"));
+  assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
+});
+
 test("the panel app loads a complete stored input through the storedEvidence resolver", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
@@ -462,7 +554,11 @@ test("the panel app loads a complete stored input through the storedEvidence res
   ): Promise<T> => {
     if (name === "storedEvidence") {
       app.calls.push({ name, payload });
-      return { headline: "Remote", evidence: "Complete remote evidence" } as T;
+      return (
+        payload?.receipt
+          ? { headline: "Remote", evidence: "Complete remote evidence" }
+          : { computed: "Complete computed evidence" }
+      ) as T;
     }
     const value = await request<T>(name, payload);
     return (
@@ -472,6 +568,8 @@ test("the panel app loads a complete stored input through the storedEvidence res
             evidence: [
               {
                 hash,
+                computed: "Comp",
+                computedShortened: { characters: 26 },
                 inputs: [
                   {
                     headline: "Remote",
@@ -487,9 +585,16 @@ test("the panel app loads a complete stored input through the storedEvidence res
     ) as T;
   };
   const view = render(<App mode="panel" client={app.client} />);
-  fireEvent.click(
-    await view.findByRole("button", { name: "Show complete evidence" }),
-  );
+  const [computed, input] = await view.findAllByRole("button", {
+    name: "Show complete evidence",
+  });
+  fireEvent.click(computed);
+  assert(await view.findByText("Complete computed evidence"));
+  assert.deepEqual(app.calls.at(-1), {
+    name: "storedEvidence",
+    payload: { hash },
+  });
+  fireEvent.click(input);
   assert(await view.findByText("Complete remote evidence"));
   assert.deepEqual(app.calls.at(-1), {
     name: "storedEvidence",

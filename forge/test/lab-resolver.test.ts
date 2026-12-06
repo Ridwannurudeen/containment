@@ -142,6 +142,10 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         });
         return { headline: "Remote", evidence: "complete evidence" };
       },
+      async storedComputed(site, issueId, hash) {
+        calls.push({ name: "stored-computed", site, issueId, value: { hash } });
+        return "complete computed evidence";
+      },
       async saveRecord(site, revision, value, authorize) {
         await onSave?.(authorize);
         calls.push({ name: "save-record", site, value: { revision, value } });
@@ -388,8 +392,23 @@ test("storedEvidence returns one complete input for the verified panel item only
     ),
   );
   assert.ok(app.calls.some((call) => call.name === "BROWSE_PROJECTS"));
+  assert.deepEqual(
+    await app.invoke(
+      "storedEvidence",
+      { hash: request.hash, issueId: "99999" },
+      extension,
+    ),
+    { ok: true, value: { computed: "complete computed evidence" } },
+  );
+  assert.deepEqual(app.calls.at(-1), {
+    name: "stored-computed",
+    site: "site-a",
+    issueId: app.failure.issueId,
+    value: { hash: request.hash },
+  });
   for (const payload of [
     {},
+    { ...request, receipt: null },
     { ...request, hash: "B".repeat(64) },
     { ...request, receipt: "c".repeat(63) },
     { ...request, receipt: 1 },
@@ -403,31 +422,33 @@ test("storedEvidence returns one complete input for the verified panel item only
     if (reason === "browse") other.browse(false);
     if (reason === "hidden") other.hide(other.failure.issueId!);
     if (reason === "moved") other.move(other.failure.issueId!);
+    for (const payload of [request, { hash: request.hash }])
+      assert.equal(
+        (
+          (await other.invoke("storedEvidence", payload, {
+            issue: { id: other.failure.issueId },
+          })) as { ok: boolean }
+        ).ok,
+        false,
+      );
     assert.equal(
-      (
-        (await other.invoke("storedEvidence", request, {
-          issue: { id: other.failure.issueId },
-        })) as { ok: boolean }
-      ).ok,
-      false,
-    );
-    assert.equal(
-      other.calls.filter((call) => call.name === "stored-input").length,
+      other.calls.filter((call) => call.name.startsWith("stored-")).length,
       0,
     );
   }
   for (const context of [{}, { project: { id: SETTINGS.projectId } }])
-    assert.equal(
-      (
-        (await app.invoke("storedEvidence", request, context)) as {
-          ok: boolean;
-        }
-      ).ok,
-      false,
-    );
+    for (const payload of [request, { hash: request.hash }])
+      assert.equal(
+        (
+          (await app.invoke("storedEvidence", payload, context)) as {
+            ok: boolean;
+          }
+        ).ok,
+        false,
+      );
   assert.equal(
-    app.calls.filter((call) => call.name === "stored-input").length,
-    1,
+    app.calls.filter((call) => call.name.startsWith("stored-")).length,
+    2,
   );
 });
 

@@ -110,8 +110,18 @@ using parserOptions.project: <tsconfigRootDir>/tsconfig.json` (abort);
 
 `npm run check:manifest` passes with the new CLI-equivalent selection.
 
-## Unverified
+## Cloud result
 
-Cloud `forge lint` and its server-side part (the expected
-`SYSTEM_USER_CHANGE_RULE` approval) must be run by the owner from `forge/`
-after `npm run build`.
+The owner ran cloud `forge lint` from `forge/` as the app owner on 6 Dec after
+`npm run build`: 0 errors, 0 warnings, 1 approval (`SYSTEM_USER_CHANGE_RULE`,
+expected).
+
+## Review fix: handler exports fail the local check
+
+The handler linter reports a missing handler export as a warning, and the
+CLI on Windows does not run that check at all (backslash paths). So
+`check-manifest.mjs` now fails on any warning, as well as on errors and
+approvals, and it self-checks: it renames every manifest handler export in a
+copy of the generated `index.js` and asserts that the installed linters
+report each one. Before this fix, renaming `releaseValidator` in the built
+output printed the warning and still exited 0; now it exits 1.

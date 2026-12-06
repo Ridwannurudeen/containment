@@ -53,27 +53,39 @@ export interface PanelSnapshot extends LabSnapshot {
 }
 
 /**
- * Serialized UTF-8 bytes of stored evidence text one panel response carries,
- * the size of one complete remote handoff. Computed evidence is always whole;
- * remote inputs share what it leaves.
+ * Serialized UTF-8 bytes of evidence text (computed and remote) that one panel
+ * response carries: the size of one complete remote handoff.
  */
 export const PANEL_EVIDENCE_BYTES = 262_144;
 
 /** A stored remote input as the panel carries it. */
 export interface PanelEvidenceInput extends EvidenceText {
-  /** Present when only a prefix is carried; the `storedEvidence` resolver returns the complete input. */
-  shortened?: { receipt: string; characters: number };
+  /**
+   * Present when only a prefix is carried; the `storedEvidence` resolver
+   * returns the complete input. Counts are in characters (code points);
+   * `headlineCharacters` is present when the headline is cut too.
+   */
+  shortened?: {
+    receipt: string;
+    characters: number;
+    headlineCharacters?: number;
+  };
 }
 
 /** The stored evidence for one run hash of a work item, as the panel carries it. */
 export interface StoredEvidence {
   hash: string;
-  /** Forge's computed evidence for its saved run, always complete. */
+  /** Forge's computed evidence for its saved run; whole for the current run when it fits. */
   computed?: string;
+  /** Present when `computed` is a prefix; the `storedEvidence` resolver without a receipt returns it whole. */
+  computedShortened?: { characters: number };
   /** Authenticated remote evidence with its context and citations, verbatim or marked as shortened. */
   inputs: PanelEvidenceInput[];
   confirmers: string[];
 }
+
+/** One complete stored text fetched on demand: a remote input, or a run's computed evidence. */
+export type FullEvidence = EvidenceText | { computed: string };
 
 const serializedBytes = (text: string) =>
   Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
@@ -801,16 +813,17 @@ export class LabService {
   }
 
   async panel(site: string, issueId: string): Promise<PanelView> {
-    const snapshot = await this.snapshot(site);
+    const view = this.panelSnapshot(await this.snapshot(site), issueId);
     return {
-      ...this.panelSnapshot(snapshot, issueId),
-      evidence: await this.storedEvidence(site, issueId),
+      ...view,
+      evidence: await this.storedEvidence(site, issueId, view.report?.hash),
     };
   }
 
   private async storedEvidence(
     site: string,
     issueId: string,
+    currentHash: string | undefined,
   ): Promise<StoredEvidence[]> {
     const [runs, inputs, confirmers] = await Promise.all([
       this.db.listRuns(site, issueId),
@@ -824,52 +837,88 @@ export class LabService {
         ...confirmers.map((entry) => entry.hash),
       ]),
     ].sort();
-    const computed = new Map(
-      runs.map((report) => [report.hash, summary(report)]),
-    );
-    // Computed evidence stays whole; the rest of the budget is shared so that
-    // smaller inputs stay complete and larger ones get equal prefixes.
-    let remaining = Math.max(
-      0,
-      PANEL_EVIDENCE_BYTES -
-        [...computed.values()].reduce(
-          (total, text) => total + serializedBytes(text),
-          0,
-        ),
-    );
-    const sizes = inputs.map(
+    const computed = runs.map((report) => ({
+      hash: report.hash,
+      text: summary(report),
+    }));
+    const texts = [
+      ...computed.map(({ hash, text }) => ({
+        hash,
+        headline: "",
+        evidence: text,
+      })),
+      ...inputs,
+    ];
+    const sizes = texts.map(
       ({ headline, evidence }) =>
         serializedBytes(headline) + serializedBytes(evidence),
     );
+    // The current run's computed evidence comes first, whole if it fits; every
+    // other text shares the rest, so smaller ones stay complete and larger ones
+    // get equal prefixes.
+    const first = computed.findIndex((entry) => entry.hash === currentHash);
     const allowances: number[] = [];
-    let left = inputs.length;
-    for (const index of inputs
+    let remaining = PANEL_EVIDENCE_BYTES;
+    if (first >= 0) {
+      allowances[first] = Math.min(sizes[first], remaining);
+      remaining -= allowances[first];
+    }
+    const rest = sizes
       .map((_, i) => i)
-      .sort((a, b) => sizes[a] - sizes[b])) {
+      .filter((i) => i !== first)
+      .sort((a, b) => sizes[a] - sizes[b]);
+    let left = rest.length;
+    for (const index of rest) {
       allowances[index] = Math.min(sizes[index], Math.floor(remaining / left));
       remaining -= allowances[index];
       left--;
     }
-    const carried = inputs.map(
-      ({ receipt, headline, evidence }, index): PanelEvidenceInput => {
-        if (allowances[index] === sizes[index]) return { headline, evidence };
-        const shown = prefixWithin(headline, allowances[index]);
-        return {
-          headline: shown,
-          evidence: prefixWithin(
-            evidence,
-            allowances[index] - serializedBytes(shown),
-          ),
-          shortened: { receipt, characters: evidence.length },
-        };
-      },
-    );
+    const characters = (text: string) => [...text].length;
+    const shown = texts.map(({ headline, evidence }, index) => {
+      if (allowances[index] === sizes[index]) return undefined;
+      const title = prefixWithin(headline, allowances[index]);
+      return {
+        headline: title,
+        evidence: prefixWithin(
+          evidence,
+          allowances[index] - serializedBytes(title),
+        ),
+      };
+    });
     return hashes.map((hash) => {
-      const text = computed.get(hash);
+      const run = computed.findIndex((entry) => entry.hash === hash);
+      const cut = shown[run];
       return {
         hash,
-        ...(text === undefined ? {} : { computed: text }),
-        inputs: carried.filter((_, index) => inputs[index].hash === hash),
+        ...(run < 0
+          ? {}
+          : cut
+            ? {
+                computed: cut.evidence,
+                computedShortened: {
+                  characters: characters(computed[run].text),
+                },
+              }
+            : { computed: computed[run].text }),
+        inputs: inputs.flatMap(
+          ({ hash: inputHash, receipt, headline, evidence }, i) => {
+            if (inputHash !== hash) return [];
+            const part = shown[computed.length + i];
+            if (!part) return [{ headline, evidence }];
+            return [
+              {
+                ...part,
+                shortened: {
+                  receipt,
+                  characters: characters(evidence),
+                  ...(part.headline === headline
+                    ? {}
+                    : { headlineCharacters: characters(headline) }),
+                },
+              },
+            ];
+          },
+        ),
         confirmers: confirmers
           .filter((entry) => entry.hash === hash)
           .map((entry) => entry.accountId),
@@ -889,6 +938,19 @@ export class LabService {
         "This stored evidence is no longer available. Refresh the panel.",
       );
     return input;
+  }
+
+  async storedComputed(
+    site: string,
+    issueId: string,
+    hash: string,
+  ): Promise<string> {
+    const run = await this.db.getRun(site, issueId, hash);
+    if (!run)
+      throw new Error(
+        "This stored evidence is no longer available. Refresh the panel.",
+      );
+    return summary(run.report);
   }
 
   async panelUnderLease(site: string, issueId: string): Promise<PanelSnapshot> {
