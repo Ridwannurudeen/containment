@@ -902,3 +902,22 @@ test("lab and save replies carry the saved-policy look-back of every failure out
   assert.equal(unready.ok, true);
   assert.deepEqual(unready.value.lookBacks, []);
 });
+
+test("a failure whose look-back cannot be computed still lets the Lab page load", async () => {
+  const app = fixture();
+  const calibration = {
+    ...(app.failure.record.data as Calibration),
+    asFoundU: -1,
+  };
+  app.snapshot.lab.calibrations.push(calibration);
+  const response = (await app.invoke("labSnapshot")) as {
+    ok: boolean;
+    value: LabView;
+  };
+  assert.equal(response.ok, true);
+  assert.equal(response.value.lookBacks.length, 1);
+  const [entry] = response.value.lookBacks;
+  assert.equal(entry.failureId, SAMPLE_FAILURE_ID);
+  assert(!("report" in entry));
+  assert.match(entry.error, /invalid/);
+});

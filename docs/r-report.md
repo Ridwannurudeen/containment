@@ -1112,8 +1112,25 @@ Design note: [r9-c.md](r9-c.md), committed before code. Commit subject:
   calls, 0 outbound), `check-notice`, Prettier 3.8.3 and `git diff --check`
   pass. **forge lint deferred** (cloud, owner).
 - Visual: a production Vite build with a local mocked bridge and fictional
-  sample data, in a local browser at 320, 375, 768, 1024 and 1440 px, light
-  and dark: no horizontal overflow; keyboard tab movement with visible focus;
-  exploring changes only the caption and dots. At 320 px the third tab wraps
-  to a second row. Captures were not kept. Real Jira host theme tokens and the
-  live iframe remain site checks.
+  sample data, in a local browser. Overflow probe (document scroll width
+  against client width) on the Lab Look-back, Record edit and CSV import tabs
+  and the issue panel, at 320, 375, 768, 1024 and 1440 px in light and dark:
+  0 px overflow in all 40 cases. Keyboard tab movement with visible focus;
+  exploring changes only the caption, dots and explored row. At 320 px the
+  third tab wraps to a second row. Captures were not kept. Real Jira host
+  theme tokens and the live iframe remain site checks.
+
+### R9 lane C: review fixes
+
+- `labView` catches an engine error per failure and returns
+  `{ failureId, error }`, so data the engine rejects (for example a record
+  edited in Jira) no longer stops the Lab page, the only page that can repair
+  it. The Look-back tab shows the message as an alert and Record edit stays
+  usable. Two regressions ran red first: the resolver reply was `ok: false`;
+  the component found no alert. Tests: Forge/UI **439 → 441**.
+- `forge/ui/DESIGN.md` no longer says "signature"/"Signing".
+- For lane A and the orchestrator, outside lane C files: `forge/static/index.html`
+  ("Switch onset models", "Policy onset model"), `forge/src/containment.ts`
+  and `forge/src/index.ts:731` (signing/second signature messages, also shown
+  by the UI as errors), and `scripts/verify-site.md` sections 4 and 45 (onset
+  and sign wording) predate the renamed controls.

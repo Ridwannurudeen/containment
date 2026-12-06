@@ -333,20 +333,28 @@ export function Lab({
                 </select>
               </label>
             )}
-            <LookBack
-              key={lookBack.failureId}
-              report={lookBack.report}
-              lab={data.lab}
-              records={data.records}
-              heading="h2"
-              openIssue={openIssue}
-              lotsNote={
-                <p className="muted">
-                  Holds, customer notices and second-person approval are on the
-                  failed calibration's work item; open it with the button above.
-                </p>
-              }
-            />
+            {"report" in lookBack ? (
+              <LookBack
+                key={lookBack.failureId}
+                report={lookBack.report}
+                lab={data.lab}
+                records={data.records}
+                heading="h2"
+                openIssue={openIssue}
+                lotsNote={
+                  <p className="muted">
+                    Holds, customer notices and second-person approval are on
+                    the failed calibration's work item; open it with the button
+                    above.
+                  </p>
+                }
+              />
+            ) : (
+              <p className="problem" role="alert">
+                The look-back for {lookBack.failureId} cannot be computed:{" "}
+                {lookBack.error} Correct the records in Record edit.
+              </p>
+            )}
           </>
         ) : (
           <p className="muted">

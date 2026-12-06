@@ -18,8 +18,10 @@ may only import engine types. The page therefore needs a server field.
   `labView(snapshot)`: one saved-policy report per entry of
   `snapshot.failures`, through the existing `reportForCalibration`. When any
   record is unready it returns `lookBacks: []` and never throws, so the
-  existing "Finish CAL-..." recovery still loads (the issue panel refuses in
-  that state; the Lab page must not).
+  existing "Finish CAL-..." recovery still loads. A failure the engine
+  rejects gives `{ failureId, error }` instead of a report, so the page still
+  loads to repair it. The issue panel refuses in both states; the Lab page
+  must not.
 - `index.ts` returns `labView(value)` for `labSnapshot`, `saveRecord` and
   `saveMeasurements`, because `App.save` replaces its data with the save
   reply. It is added after `verifySnapshot`, so it is outside the `revision`

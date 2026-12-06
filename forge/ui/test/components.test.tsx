@@ -488,6 +488,34 @@ test("the Lab look-back states when there is no failed calibration", async () =>
   );
 });
 
+test("the Lab look-back reports a failure it cannot compute and keeps Record edit available", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    ({
+      ...(await request<PanelData>(name, payload)),
+      lookBacks: [
+        {
+          failureId: SAMPLE_FAILURE_ID,
+          error:
+            "failure: invalid as-found, uncertainty, coverage factor or time",
+        },
+      ],
+    }) as T;
+  const view = render(<App mode="lab" client={app.client} />);
+  const panel = await view.findByRole("tabpanel", { name: "Look-back" });
+  assert.match(
+    within(panel).getByRole("alert").textContent!,
+    new RegExp(`${SAMPLE_FAILURE_ID}.*invalid as-found`),
+  );
+  assert.equal(panel.querySelectorAll(".measurement-dot").length, 0);
+  fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+  assert(view.getByRole("button", { name: "Save changes" }));
+});
+
 test("tree counts all affected descendants once and every timeline dot can select its result", () => {
   const data = fixture().snapshot();
   const view = render(<Panel data={data} openIssue={() => {}} />);
