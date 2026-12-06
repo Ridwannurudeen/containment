@@ -450,7 +450,7 @@ export class Jira {
         comments: {
           id: string;
           body: AdfNode;
-          author?: { accountType: string };
+          author?: { accountType: string; accountId?: string };
         }[];
         total: number;
       }>(
@@ -461,7 +461,11 @@ export class Jira {
           comment.author?.accountType === "app" &&
           evidenceHash(comment.body) !== undefined
         )
-          found.push({ id: comment.id, body: comment.body });
+          found.push({
+            id: comment.id,
+            body: comment.body,
+            authorId: comment.author.accountId ?? "",
+          });
       startAt += page.comments.length;
       if (startAt >= page.total || page.comments.length === 0)
         return found.sort((a, b) =>

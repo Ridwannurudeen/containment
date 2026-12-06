@@ -249,7 +249,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 12);
+    assert.equal(adapter.migrations.size, 13);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -269,7 +269,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 12);
+    assert.equal(adapter.migrations.size, 13);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -1196,4 +1196,26 @@ test("R8-D review: saved run comments are listed and only an unacknowledged owne
   await database.acknowledgeEvidencePost("site-a", "100", report.hash, "c-1");
   await database.releaseEvidencePost("site-a", "100", report.hash, "owner-c");
   assert.equal((await database.listEvidenceClaims("site-a", "100")).length, 1);
+});
+
+test("R8-D review: upgrade turns a pre-upgrade run with no comment id into a pending claim", async () => {
+  const { adapter, database } = fixture();
+  await database.ensureSchema();
+  adapter.db.exec(
+    "DELETE FROM asfound_schema; DROP TABLE asfound_evidence_posts",
+  );
+  adapter.migrations.delete("asfound_011_evidence_posts");
+  adapter.migrations.delete("asfound_013_legacy_evidence_claims");
+  await database.saveRun("site-a", "100", report);
+  await database.saveRun("site-a", "101", report, "comment-1");
+  const upgraded = new Database(adapter);
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
+    false,
+  );
+  assert.equal((await upgraded.listEvidenceClaims("site-a", "100")).length, 1);
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "102", report.hash, "owner"),
+    true,
+  );
 });

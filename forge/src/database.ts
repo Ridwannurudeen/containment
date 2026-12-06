@@ -177,6 +177,18 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, issue_id, run_hash, receipt)
     )`,
   },
+  {
+    // Earlier versions saved the report before posting, so a run without a
+    // comment id may be an accepted POST whose response was lost. It becomes a
+    // pending claim once, at upgrade, and never authorizes another POST.
+    name: "asfound_013_legacy_evidence_claims",
+    statement: `INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
+      SELECT r.site_id, r.issue_id, r.run_hash, 'legacy' FROM asfound_runs r
+      WHERE r.comment_id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM asfound_evidence_posts p
+        WHERE p.site_id = r.site_id AND p.issue_id = r.issue_id AND p.run_hash = r.run_hash
+      )`,
+  },
 ];
 
 const forgeSql: SqlAdapter = {

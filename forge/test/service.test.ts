@@ -319,7 +319,11 @@ class FakeJira {
   failNotebookIndex = false;
   comments = new Map<
     string,
-    { id: string; body: unknown; author: { accountType: string } }[]
+    {
+      id: string;
+      body: unknown;
+      author: { accountType: string; accountId?: string };
+    }[]
   >();
   creates = 0;
   writes = 0;
@@ -503,7 +507,7 @@ class FakeJira {
           const value = {
             id: String(30000 + this.commentSeq++),
             body: body?.body,
-            author: { accountType: "app" },
+            author: { accountType: "app", accountId: "self-app" },
           };
           comments.push(value);
           this.comments.set(issue.id, comments);
@@ -3699,4 +3703,48 @@ test("R8-D review: a 154-measurement handoff over one property is stored in chun
   const comments = fake.comments.get(issueId) ?? [];
   assert.equal(comments.length, 1);
   assert.ok(JSON.stringify(comments[0].body).includes("M-153 reading"));
+});
+
+test("R8-D review: recovery never rewrites or deletes another app's marker comment", async () => {
+  const { service, fake, issueId } = await fixture();
+  await service.run(SITE, issueId);
+  const own = fake.comments.get(issueId)![0];
+  assert.equal(own.author.accountId, "self-app");
+  const foreign = {
+    id: "1",
+    author: { accountType: "app", accountId: "other-app" },
+    body: renderEvidenceComment({
+      headline: "Other app",
+      evidence: `look-back ${(await service.panel(SITE, issueId)).report!.hash}`,
+    }),
+  };
+  fake.comments.get(issueId)!.unshift(foreign);
+  const before = structuredClone(fake.comments.get(issueId)!);
+  fake.requests.length = 0;
+  await service.run(SITE, issueId);
+  assert.deepEqual(fake.comments.get(issueId), before);
+  assert.deepEqual(
+    fake.requests.filter(
+      (request) =>
+        request.path.includes("/comment/") && request.method !== "GET",
+    ),
+    [],
+  );
+});
+
+test("R8-D review: markers from two app identities with no known own comment are refused untouched", async () => {
+  const { service, fake, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  const make = (id: string, accountId: string) => ({
+    id,
+    author: { accountType: "app", accountId },
+    body: renderEvidenceComment({
+      headline: accountId,
+      evidence: `look-back ${hash}`,
+    }),
+  });
+  fake.comments.set(issueId, [make("1", "other-app"), make("2", "self-app")]);
+  const before = structuredClone(fake.comments.get(issueId)!);
+  await assert.rejects(service.run(SITE, issueId), /author|identity/i);
+  assert.deepEqual(fake.comments.get(issueId), before);
 });

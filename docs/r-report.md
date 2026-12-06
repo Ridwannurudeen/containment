@@ -546,3 +546,28 @@ log bytes. Pre-existing untracked verification folders were left untouched.
 or Marketplace action. Protected documents were not edited. Actual Jira runtime
 acceptance remains an owner G1 check. Commit subject:
 `R8-D: review fixes (ADF block marks); forge lint deferred`.
+
+
+## R8-D: review fixes (post-review)
+
+Two findings, both real, fixed test first.
+
+1. **Upgrade could post duplicate evidence.** Earlier versions saved the run
+   before posting, so a run with no comment id can be an accepted POST whose
+   response was lost. New migration `asfound_013_legacy_evidence_claims` turns
+   those runs into pending claims once, at upgrade. It runs once per install, so
+   later in-flight runs of the current version are not affected. Regression:
+   `database.test.ts` upgrade test (claim refused for the legacy run, allowed
+   for another issue). Migration-count assertions went from 12 to 13.
+2. **Recovery targeted other apps' comments.** Comments are now filtered by
+   author identity before merging, rewriting or deleting. `/myself` would need
+   the new `read:jira-user` scope, which the scope rule says to avoid, so the
+   app identity is taken from the author of a comment this app is known to own
+   (acknowledged claim or saved run comment id). With no known own comment, one
+   author is trusted and several distinct app authors are refused with nothing
+   changed. Tests: foreign marker comment left untouched with no write calls;
+   two identities without an anchor rejected untouched. The fake Jira now sets
+   `accountId` on posted comments. No scope or manifest change.
+
+Gates: Forge/UI 383/383, `node scripts/check-notice.mjs` passes. **forge lint
+deferred.** No tests were removed or skipped.
