@@ -1868,7 +1868,10 @@ test("notebook chunks fit the serialized UTF8 property limit with multibyte and 
   const rows = await db.listMeasurements(SITE);
   db.measurements.set(
     SITE,
-    rows.map((row) => ({ ...row, customer: 'æ¸¬å®šðŸ§ª"\\\n'.repeat(100) })),
+    rows.map((row) => ({
+      ...row,
+      customer: 'Ã¦Â¸Â¬Ã¥Â®Å¡Ã°Å¸Â§Âª"\\\n'.repeat(100),
+    })),
   );
   await service.configure(
     SITE,
@@ -3229,6 +3232,42 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
   assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
 });
 
+test("R8-D review: a duplicate with a horizontal rule reconciles into one valid comment", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const report = (await service.panel(SITE, issueId)).report!;
+  const line = `look-back ${report.hash}`;
+  for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
+  await db.saveRun(SITE, issueId, report, "30000");
+  fake.comments.set(issueId, [
+    {
+      id: "30000",
+      body: commentBody(`Forge summary\n${line}`),
+      author: { accountType: "app", accountId: "self-app" },
+    },
+    {
+      id: "30001",
+      body: {
+        type: "doc",
+        version: 1,
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Agent" }] },
+          { type: "rule" },
+          {
+            type: "codeBlock",
+            content: [{ type: "text", text: `Rich evidence\n${line}` }],
+          },
+        ],
+      },
+      author: { accountType: "app", accountId: "self-app" },
+    },
+  ]);
+  await service.reconcile(SITE);
+  const comments = fake.comments.get(issueId) ?? [];
+  assert.equal(comments.length, 1);
+  assert.match(JSON.stringify(comments[0].body), /"type":"rule"/);
+  assert.match(JSON.stringify(comments[0].body), /Rich evidence/);
+  assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
+});
 test("R8 redesign recovers an accepted POST with a lost response after policy change", async () => {
   const { db, fake, issueId } = await fixture();
   let loseResponse = true;

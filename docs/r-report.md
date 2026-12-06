@@ -656,3 +656,25 @@ or submission occurred. Protected documents and pre-existing untracked folders
 were left untouched; this run's temporary verification files were removed.
 Commit subject:
 `R8-D: review fixes (ownership by app account, idempotent migrations); forge lint deferred`.
+
+## R8-D review fixes (fifth round)
+
+Finding 1 (P2, valid Jira formatting blocks duplicate recovery) was real.
+`mergeEvidenceBodies` wrapped every donor block in one `blockquote`, but the
+installed Atlassian schema allows only paragraphs, lists, code blocks, media
+and extensions inside a quote. A donor holding a `rule` (or a panel, table)
+produced a merged document that failed validation, so reconcile threw twice and
+left both comments in place.
+
+Fix (`forge/src/evidence-comment.ts`): donor blocks stay in order, consecutive
+quote-permitted blocks share a `blockquote`, and other blocks sit top-level
+between quotes. The primary block and its terminal marker are untouched, and
+re-merging is still idempotent.
+
+Failing tests first, both confirmed red without the fix and green with it:
+`evidence-comment.test.ts` (rule and panel donor, schema-valid, hash kept,
+idempotent) and `service.test.ts` (duplicate with a rule reconciles to exactly
+one comment that keeps the rule and one `look-back` line).
+
+Gates: Forge/UI 137 + 264 in two shards, remote 381, build, `check:manifest`
+and `node scripts/check-notice.mjs` pass; 0 failed. **forge lint deferred.**

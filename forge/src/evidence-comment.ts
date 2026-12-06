@@ -170,6 +170,39 @@ export function assertValidEvidenceBody(body: AdfNode): void {
     throw new Error("Evidence merge would produce an invalid Jira document.");
 }
 
+/** Block types the Atlassian schema allows directly inside a blockquote. */
+const QUOTABLE = new Set([
+  "paragraph",
+  "orderedList",
+  "bulletList",
+  "codeBlock",
+  "mediaSingle",
+  "mediaGroup",
+  "extension",
+]);
+
+/**
+ * Isolates donor blocks in blockquotes, in order. Blocks a quote cannot hold
+ * (rule, panel, table, ...) stay top-level between the quotes.
+ */
+function quoteWhereAllowed(blocks: AdfNode[]): AdfNode[] {
+  const out: AdfNode[] = [];
+  let run: AdfNode[] = [];
+  const flush = () => {
+    if (run.length) out.push({ type: "blockquote", content: run });
+    run = [];
+  };
+  for (const block of blocks) {
+    if (QUOTABLE.has(block.type ?? "")) run.push(block);
+    else {
+      flush();
+      out.push(block);
+    }
+  }
+  flush();
+  return out;
+}
+
 export function mergeEvidenceBodies(
   primary: AdfNode,
   donors: AdfNode[],
@@ -189,8 +222,7 @@ export function mergeEvidenceBodies(
       additions.push(block);
       remember(block);
     }
-    if (additions.length)
-      supplements.push({ type: "blockquote", content: additions });
+    if (additions.length) supplements.push(...quoteWhereAllowed(additions));
   }
   if (!supplements.length) {
     assertValidEvidenceBody(primary);

@@ -373,6 +373,29 @@ test("R8-D: merged formatted comments validate against the installed Atlassian J
   }
 });
 
+test("R8-D review: donor blocks a quote cannot hold (rule, panel) merge validly and keep their formatting", () => {
+  const primary = confirmed("Alpha.", "https://example.invalid/a", "alice");
+  const donor: AdfNode = confirmed("Beta.", "https://example.invalid/b", "bob");
+  const panel: AdfNode = {
+    type: "panel",
+    attrs: { panelType: "info" },
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "Panel note." }] },
+    ],
+  };
+  donor.content!.splice(1, 0, { type: "rule" }, panel);
+  assert.equal(validateAdf(donor), true);
+  const merged = mergeEvidenceBodies(primary, [donor]);
+  assert.equal(validateAdf(merged), true, JSON.stringify(validateAdf.errors));
+  assert.equal(evidenceHash(merged), STEP);
+  const types = merged.content!.map((node) => node.type);
+  assert.ok(types.includes("rule"));
+  assert.ok(types.includes("panel"));
+  assert.ok(types.includes("blockquote"));
+  assert.match(JSON.stringify(merged), /"id":"bob"/);
+  assert.deepEqual(mergeEvidenceBodies(merged, [donor]), merged);
+});
+
 test("R8-D: the local validator rejects schema-invalid documents, including unchanged merges", () => {
   const centred = {
     type: "paragraph",
