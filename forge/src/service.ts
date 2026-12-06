@@ -17,12 +17,13 @@ import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
   evidenceHash,
-  mergeEvidenceBodies,
+  evidenceConfirmers,
+  evidenceInput,
   renderEvidenceComment,
-  type AdfNode,
+  type EvidenceCommentInput,
   type EvidenceCommentRef,
 } from "./evidence-comment.ts";
-import { handoffReceipt, type EvidenceHandoff } from "./evidence-handoff.ts";
+import { handoffReceipt } from "./evidence-handoff.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -139,6 +140,8 @@ type Notebook = Pick<
   | "listEvidenceClaims"
   | "addEvidenceSource"
   | "listEvidenceSources"
+  | "saveEvidenceInput"
+  | "listEvidenceInputs"
   | "putResults"
   | "acquireLease"
   | "releaseLease"
@@ -1244,7 +1247,7 @@ export class LabService {
       const hash = evidenceHash(comment.body)!;
       groups.set(hash, [...(groups.get(hash) ?? []), comment]);
     }
-    const sources = new Map<string, AdfNode[]>();
+    const sources = new Map<string, string[]>();
     const registered = await this.db.listEvidenceSources(site, issueId);
     const receipts = new Set([
       ...registered.map((source) => source.receipt),
@@ -1267,29 +1270,20 @@ export class LabService {
       )
         throw new Error("Evidence handoff identity or receipt does not match.");
       await this.db.addEvidenceSource(site, issueId, payload.hash, receipt);
+      if (payload.revision !== "0".repeat(64)) {
+        const input = evidenceInput(payload.body);
+        await this.db.saveEvidenceInput(site, issueId, {
+          hash: payload.hash,
+          receipt,
+          ...input,
+        });
+      }
       sources.set(payload.hash, [
         ...(sources.get(payload.hash) ?? []),
-        payload.body,
+        ...evidenceConfirmers(payload.body),
       ]);
     }
-    // Archive complete legacy bodies before the first destructive operation.
-    // SQL holds only digests; the original text and mentions remain in Jira.
-    for (const [hash, entries] of groups) {
-      if (entries.length < 2) continue;
-      for (const entry of entries) {
-        const payload: EvidenceHandoff = {
-          version: 1,
-          issueId,
-          hash,
-          revision: "0".repeat(64),
-          body: entry.body!,
-        };
-        const receipt = handoffReceipt(payload);
-        await this.jira.storeEvidenceHandoff(issueId, receipt, payload);
-        await this.db.addEvidenceSource(site, issueId, hash, receipt);
-        sources.set(hash, [...(sources.get(hash) ?? []), payload.body]);
-      }
-    }
+    const savedInputs = await this.db.listEvidenceInputs(site, issueId);
     // Comment ids saved by earlier versions become acknowledged claims, so an
     // invisible comment is pending rather than a licence to post again.
     const acknowledged = await this.db.listEvidenceClaims(site, issueId);
@@ -1309,6 +1303,7 @@ export class LabService {
     const hashes = new Set([
       ...groups.keys(),
       ...sources.keys(),
+      ...savedInputs.map((input) => input.hash),
       ...claims.map((claim) => claim.hash),
       ...(report ? [report.hash] : []),
     ]);
@@ -1316,50 +1311,59 @@ export class LabService {
     let activePending = false;
     for (const hash of hashes) {
       const entries = groups.get(hash) ?? [];
-      const donors = sources.get(hash) ?? [];
+      const inputs = savedInputs.filter((input) => input.hash === hash);
+      const confirmers = [
+        ...new Set([
+          ...entries.flatMap((entry) => evidenceConfirmers(entry.body)),
+          ...(sources.get(hash) ?? []),
+        ]),
+      ];
+      let body: ReturnType<typeof renderEvidenceComment> | undefined;
+      if (entries.length !== 1 || inputs.length || sources.has(hash)) {
+        const saved = await this.db.getRun(site, issueId, hash);
+        let base:
+          | Pick<EvidenceCommentInput, "headline" | "evidence">
+          | undefined;
+        if (saved) {
+          const [headline, ...rest] = summary(saved.report).split("\n");
+          base = { headline, evidence: rest.join("\n") };
+        } else base = inputs[0];
+        if (base)
+          body = renderEvidenceComment({
+            ...base,
+            confirmedByIds: confirmers,
+            supplements: inputs.filter((input) => input !== base),
+          });
+        else if (entries.length > 1)
+          throw new Error(
+            "Stored evidence records are missing. Restore them before duplicate recovery.",
+          );
+      }
       let commentId: string | undefined;
       if (entries.length) {
         const primary = entries[0];
-        const body = mergeEvidenceBodies(primary.body!, [
-          ...entries.slice(1).map((entry) => entry.body!),
-          ...donors,
-        ]);
-        if (canonical(body) !== canonical(primary.body))
+        if (body && canonical(body) !== canonical(primary.body))
           await this.jira.updateEvidenceComment(issueId, primary.id, body);
-        for (const donor of entries.slice(1))
-          await this.jira.removeEvidenceComment(issueId, donor.id);
+        for (const duplicate of entries.slice(1))
+          await this.jira.removeEvidenceComment(issueId, duplicate.id);
         commentId = primary.id;
         await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
       } else {
         const claim = claims.find((entry) => entry.hash === hash);
-        // Even an acknowledged id can be temporarily invisible. Neither an
-        // empty search nor a changed policy authorizes a second create.
+        // Invisible acknowledged comments and unknown POSTs never permit a create.
         if (claim) {
           if (hash === report?.hash) activePending = true;
           continue;
         }
-        let primary = donors[0];
-        if (report && hash === report.hash) {
-          const [headline, ...rest] = summary(report).split("\n");
-          primary = renderEvidenceComment({
-            headline,
-            evidence: rest.join("\n"),
-          });
-        }
-        if (!primary) continue;
+        if (!body) continue;
         const owner = randomUUID();
         if (!(await this.db.claimEvidencePost(site, issueId, hash, owner))) {
           if (hash === report?.hash) activePending = true;
           continue;
         }
         try {
-          commentId = await this.jira.postEvidenceBody(
-            issueId,
-            mergeEvidenceBodies(primary, donors),
-          );
+          commentId = await this.jira.postEvidenceBody(issueId, body);
         } catch (error: unknown) {
-          // A definitive rejection proves nothing was posted; anything else
-          // is an unknown outcome and keeps the claim.
           if (
             error instanceof JiraError &&
             error.status >= 400 &&

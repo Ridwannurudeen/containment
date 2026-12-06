@@ -12,7 +12,10 @@ import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
-import { renderEvidenceComment } from "../src/evidence-comment.ts";
+import {
+  assertValidEvidenceBody,
+  renderEvidenceComment,
+} from "../src/evidence-comment.ts";
 import {
   ContainmentService,
   type ContainmentRecord,
@@ -22,10 +25,12 @@ import type {
   MappedRecord,
   EvidencePostClaim,
   EvidenceSource,
+  EvidenceRendererInput,
 } from "../src/database.ts";
 import {
   handoffReceipt,
   handoffProperty,
+  handoffProperties,
   type EvidenceHandoff,
 } from "../src/evidence-handoff.ts";
 import {
@@ -146,6 +151,25 @@ class MemoryNotebook {
     return structuredClone(
       this.evidenceSources.get(`${site}:${issueId}`) ?? [],
     );
+  }
+  evidenceInputs = new Map<string, EvidenceRendererInput[]>();
+  async saveEvidenceInput(
+    site: string,
+    issueId: string,
+    input: EvidenceRendererInput,
+  ) {
+    const key = `${site}:${issueId}`;
+    const values = this.evidenceInputs.get(key) ?? [];
+    if (
+      !values.some(
+        (value) => value.hash === input.hash && value.receipt === input.receipt,
+      )
+    )
+      values.push(structuredClone(input));
+    this.evidenceInputs.set(key, values);
+  }
+  async listEvidenceInputs(site: string, issueId: string) {
+    return structuredClone(this.evidenceInputs.get(`${site}:${issueId}`) ?? []);
   }
   notebookSync = new Map<
     string,
@@ -3220,6 +3244,22 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
       author: { accountType: "app", accountId: "self-app" },
     },
   ]);
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash: report.hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Stored remote context",
+      evidence: `Stored links\nhttps://example.invalid/procedure\nhttps://example.invalid/certificate\n${line}`,
+    }),
+  };
+  const receipt = handoffReceipt(payload);
+  fake.evidenceProperties.set(
+    `${issueId}:${handoffProperty(receipt)}`,
+    payload,
+  );
+  await db.addEvidenceSource(SITE, issueId, report.hash, receipt);
   await service.reconcile(SITE);
   await service.run(SITE, issueId);
   const comments = fake.comments.get(issueId) ?? [];
@@ -3232,42 +3272,117 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
   assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
 });
 
-test("R8-D review: a duplicate with a horizontal rule reconciles into one valid comment", async () => {
+test("R8-D stored recovery ignores rule, wide code and centred donor formatting but retains every exact confirmer", async () => {
   const { db, fake, service, issueId } = await fixture();
   const report = (await service.panel(SITE, issueId)).report!;
   const line = `look-back ${report.hash}`;
-  for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
   await db.saveRun(SITE, issueId, report, "30000");
+  const confirm = (id: string) => ({
+    type: "paragraph",
+    content: [
+      { type: "text", text: "Confirmed by " },
+      { type: "mention", attrs: { id } },
+    ],
+  });
+  const donor = {
+    type: "doc",
+    version: 1,
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Discard donor headline" }],
+      },
+      { type: "rule" },
+      {
+        type: "codeBlock",
+        marks: [{ type: "breakout", attrs: { mode: "wide" } }],
+        content: [{ type: "text", text: `Discard donor evidence\n${line}` }],
+      },
+      {
+        type: "paragraph",
+        marks: [{ type: "alignment", attrs: { align: "center" } }],
+        content: [{ type: "text", text: "Discard centred paragraph" }],
+      },
+      confirm("fictional-bob"),
+      confirm("fictional-carol"),
+      { type: "blockquote", content: [confirm("fictional-quoted")] },
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Not Confirmed by " },
+          { type: "mention", attrs: { id: "fictional-substring" } },
+        ],
+      },
+    ],
+  };
+  assertValidEvidenceBody(donor);
   fake.comments.set(issueId, [
     {
       id: "30000",
-      body: commentBody(`Forge summary\n${line}`),
+      body: renderEvidenceComment({
+        headline: "Discard primary",
+        evidence: line,
+        confirmedBy: "fictional-alice",
+      }),
       author: { accountType: "app", accountId: "self-app" },
     },
     {
       id: "30001",
-      body: {
-        type: "doc",
-        version: 1,
-        content: [
-          { type: "paragraph", content: [{ type: "text", text: "Agent" }] },
-          { type: "rule" },
-          {
-            type: "codeBlock",
-            content: [{ type: "text", text: `Rich evidence\n${line}` }],
-          },
-        ],
-      },
+      body: donor,
       author: { accountType: "app", accountId: "self-app" },
     },
   ]);
   await service.reconcile(SITE);
-  const comments = fake.comments.get(issueId) ?? [];
+  const comments = fake.comments.get(issueId)!;
   assert.equal(comments.length, 1);
-  assert.match(JSON.stringify(comments[0].body), /"type":"rule"/);
-  assert.match(JSON.stringify(comments[0].body), /Rich evidence/);
-  assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
+  assertValidEvidenceBody(
+    comments[0].body as Parameters<typeof assertValidEvidenceBody>[0],
+  );
+  const body = JSON.stringify(comments[0].body);
+  for (const id of ["alice", "bob", "carol"])
+    assert.match(body, new RegExp(`fictional-${id}`));
+  assert.doesNotMatch(
+    body,
+    /Discard|fictional-quoted|fictional-substring|"type":"rule"|breakout|alignment|blockquote/,
+  );
+  assert.match(body, /Computed evidence; disposition by a qualified person/);
+  assert.equal(body.split(line).length - 1, 1);
+  assert.equal(fake.evidenceProperties.size, 0, "no donor archive created");
+  await service.reconcile(SITE);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
 });
+
+test("R8 missing own historical records refuses duplicate deletion without reading donor evidence as source", async () => {
+  const { fake, service, issueId } = await fixture();
+  const hash = "d".repeat(64);
+  fake.comments.set(
+    issueId,
+    ["alice", "bob"].map((person, i) => ({
+      id: String(i + 1),
+      author: { accountType: "app", accountId: "self-app" },
+      body: renderEvidenceComment({
+        headline: "Missing stored history",
+        evidence: `Donor is not a source\nlook-back ${hash}`,
+        confirmedBy: `fictional-${person}`,
+      }),
+    })),
+  );
+  const before = structuredClone(fake.comments.get(issueId));
+  fake.requests.length = 0;
+  await assert.rejects(
+    service.run(SITE, issueId),
+    /Stored evidence records are missing/,
+  );
+  assert.deepEqual(fake.comments.get(issueId), before);
+  assert.deepEqual(
+    fake.requests.filter(
+      (r) => r.path.includes("/comment") && r.method !== "GET",
+    ),
+    [],
+  );
+  assert.equal(fake.evidenceProperties.size, 0);
+});
+
 test("R8 redesign recovers an accepted POST with a lost response after policy change", async () => {
   const { db, fake, issueId } = await fixture();
   let loseResponse = true;
@@ -3373,43 +3488,70 @@ test("R8 redesign isolates a linear report quoting a step marker during issue-wi
   );
 });
 
-test("R8 redesign preserves every confirmer, instruction and complete citation before deleting legacy donors", async () => {
-  const { service, fake, issueId } = await fixture();
+test("R8 stored authenticated inputs retain every instruction and distinct complete citation while donors contribute only confirmers", async () => {
+  const { db, service, fake, issueId } = await fixture();
   const hash = (await service.panel(SITE, issueId)).report!.hash;
-  fake.comments.set(issueId, [
-    {
-      id: "1",
+  const receipts: string[] = [];
+  fake.comments.set(
+    issueId,
+    ["alice", "bob"].map((person, index) => ({
+      id: String(index + 1),
       author: { accountType: "app", accountId: "self-app" },
       body: renderEvidenceComment({
-        headline: "Step",
-        evidence: `First instruction\nhttps://example.invalid/procedure\nlook-back ${hash}`,
-        confirmedBy: "fictional-alice",
+        headline: "Untrusted duplicate",
+        evidence: `Untrusted duplicate instruction\nlook-back ${hash}`,
+        confirmedBy: `fictional-${person}`,
       }),
-    },
-    {
-      id: "2",
-      author: { accountType: "app", accountId: "self-app" },
+    })),
+  );
+  for (const [person, link] of [
+    ["alice", "procedure"],
+    ["bob", "procedure-v2"],
+  ]) {
+    const payload: EvidenceHandoff = {
+      version: 1,
+      issueId,
+      hash,
+      revision: "a".repeat(64),
       body: renderEvidenceComment({
-        headline: "Step",
-        evidence: `Second instruction\nhttps://example.invalid/procedure-v2\nlook-back ${hash}`,
-        confirmedBy: "fictional-bob",
+        headline: `Stored ${person}`,
+        evidence: `${person} instruction\nhttps://example.invalid/${link}\nlook-back ${hash}`,
       }),
-    },
-  ]);
-  await service.reconcile(SITE);
+    };
+    const receipt = handoffReceipt(payload);
+    receipts.push(receipt);
+    fake.evidenceProperties.set(
+      `${issueId}:${handoffProperty(receipt)}`,
+      payload,
+    );
+  }
+  await new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    async () => receipts,
+  ).reconcile(SITE);
   assert.equal(fake.comments.get(issueId)!.length, 1);
   const body = JSON.stringify(fake.comments.get(issueId)![0].body);
-  for (const value of [
+  for (const expected of [
     "fictional-alice",
     "fictional-bob",
-    "First instruction",
-    "Second instruction",
+    "alice instruction",
+    "bob instruction",
   ])
-    assert.ok(body.includes(value), value);
-  const links: string[] =
-    body.match(/https:\/\/example\.invalid\/procedure(?:-v2)?/g) ?? [];
-  assert.ok(links.includes("https://example.invalid/procedure"));
-  assert.ok(links.includes("https://example.invalid/procedure-v2"));
+    assert.ok(body.includes(expected), expected);
+  const lines = (
+    fake.comments.get(issueId)![0].body as Parameters<
+      typeof assertValidEvidenceBody
+    >[0]
+  ).content!.flatMap(
+    (block) =>
+      block.content?.flatMap((leaf) => leaf.text?.split("\n") ?? []) ?? [],
+  );
+  assert.ok(lines.includes("https://example.invalid/procedure"));
+  assert.ok(lines.includes("https://example.invalid/procedure-v2"));
+  assert.doesNotMatch(body, /Untrusted duplicate/);
+  assert.equal((await db.listEvidenceInputs(SITE, issueId)).length, 2);
 });
 
 test("R8 handoffs retain distinct confirmed context across policies and reject altered receipts", async () => {
@@ -3513,91 +3655,133 @@ test("R8 a permanently pending Calibration cannot starve another Calibration's l
       body: renderEvidenceComment({
         headline: "Step",
         evidence: `Evidence ${id}\nlook-back ${otherHash}`,
+        confirmedBy: `fictional-${id}`,
       }),
     })),
   );
   await assert.rejects(service.reconcile(SITE), /unknown outcome|pending/i);
   assert.equal(fake.comments.get(issueId)!.length, 1);
-  assert.match(JSON.stringify(fake.comments.get(issueId)), /Evidence 1/);
-  assert.match(JSON.stringify(fake.comments.get(issueId)), /Evidence 2/);
+  assert.match(JSON.stringify(fake.comments.get(issueId)), /fictional-1/);
+  assert.match(JSON.stringify(fake.comments.get(issueId)), /fictional-2/);
 });
 
-for (const failure of ["archive", "source registration"] as const) {
-  test(`R8 failed ${failure} preserves every legacy donor before deletion`, async () => {
+for (const failure of [
+  "input persistence",
+  "canonical update",
+  "duplicate deletion",
+] as const) {
+  test(`R8 interrupted ${failure} retains all confirmers and retries reconstruction without copying`, async () => {
     const { db, fake, service, issueId } = await fixture();
     const hash = (await service.panel(SITE, issueId)).report!.hash;
     fake.comments.set(
       issueId,
-      ["alice", "bob"].map((person, index) => ({
-        id: String(index + 1),
+      ["alice", "bob"].map((person, i) => ({
+        id: String(i + 1),
         author: { accountType: "app", accountId: "self-app" },
         body: renderEvidenceComment({
-          headline: "Step",
-          evidence: `${person} instruction\nlook-back ${hash}`,
+          headline: "Discard donor",
+          evidence: `Discard donor instruction\nlook-back ${hash}`,
           confirmedBy: `fictional-${person}`,
         }),
       })),
     );
-    const original = structuredClone(fake.comments.get(issueId));
-    const add = db.addEvidenceSource.bind(db);
-    if (failure === "source registration")
-      db.addEvidenceSource = async () => {
-        throw new Error("source registration interrupted");
+    const payload: EvidenceHandoff = {
+      version: 1,
+      issueId,
+      hash,
+      revision: "a".repeat(64),
+      body: renderEvidenceComment({
+        headline: "Stored remote",
+        evidence: `Stored instruction\nlook-back ${hash}`,
+      }),
+    };
+    const receipt = handoffReceipt(payload);
+    fake.evidenceProperties.set(
+      `${issueId}:${handoffProperty(receipt)}`,
+      payload,
+    );
+    const save = db.saveEvidenceInput.bind(db);
+    if (failure === "input persistence")
+      db.saveEvidenceInput = async () => {
+        throw new Error("input persistence interrupted");
       };
+    let interrupted = false;
     const writer = new LabService(
       db,
       new Jira(async (path, options) => {
         if (
-          failure === "archive" &&
-          options.method === "PUT" &&
-          path.includes("/properties/asfound-evidence-")
-        )
-          throw new Error("archive interrupted");
+          !interrupted &&
+          path.includes("/comment/") &&
+          options.method ===
+            (failure === "duplicate deletion" ? "DELETE" : "PUT") &&
+          failure !== "input persistence"
+        ) {
+          interrupted = true;
+          throw new Error(`${failure} interrupted`);
+        }
         return fake.transport(path, options);
       }),
+      undefined,
+      async () => [receipt],
     );
     await assert.rejects(writer.run(SITE, issueId), /interrupted/);
-    assert.deepEqual(fake.comments.get(issueId), original);
+    assert.equal(fake.comments.get(issueId)!.length, 2);
     assert.equal(
       fake.requests.filter((entry) => entry.method === "DELETE").length,
       0,
     );
-    db.addEvidenceSource = add;
-    await service.run(SITE, issueId);
+    db.saveEvidenceInput = save;
+    await new LabService(db, new Jira(fake.transport), undefined, async () => [
+      receipt,
+    ]).run(SITE, issueId);
     assert.equal(fake.comments.get(issueId)!.length, 1);
     const body = JSON.stringify(fake.comments.get(issueId));
     assert.match(body, /fictional-alice/);
     assert.match(body, /fictional-bob/);
+    assert.match(body, /Stored instruction/);
+    assert.doesNotMatch(body, /Discard donor/);
   });
 }
 
-test("R8 saved sources restore confirmed evidence after an interrupted legacy merge is overwritten", async () => {
+test("R8 legacy archived bodies restore exact confirmers after stale overwrite but never donor evidence", async () => {
   const { db, fake, service, issueId } = await fixture();
-  const hash = (await service.panel(SITE, issueId)).report!.hash;
-  fake.comments.set(
-    issueId,
-    ["alice", "bob"].map((person, index) => ({
-      id: String(index + 1),
-      author: { accountType: "app", accountId: "self-app" },
-      body: renderEvidenceComment({
-        headline: "Step",
-        evidence: `${person} instruction\nlook-back ${hash}`,
-        confirmedBy: `fictional-${person}`,
-      }),
-    })),
-  );
-  const staleBody = structuredClone(fake.comments.get(issueId)![0].body);
+  const report = (await service.panel(SITE, issueId)).report!;
+  await db.saveRun(SITE, issueId, report);
+  const entries = ["alice", "bob"].map((person, i) => ({
+    id: String(i + 1),
+    author: { accountType: "app", accountId: "self-app" },
+    body: renderEvidenceComment({
+      headline: "Discard legacy archive",
+      evidence: `Discard ${person} instruction\nlook-back ${report.hash}`,
+      confirmedBy: `fictional-${person}`,
+    }),
+  }));
+  fake.comments.set(issueId, structuredClone(entries));
+  for (const entry of entries) {
+    const payload: EvidenceHandoff = {
+      version: 1,
+      issueId,
+      hash: report.hash,
+      revision: "0".repeat(64),
+      body: entry.body,
+    };
+    const receipt = handoffReceipt(payload);
+    fake.evidenceProperties.set(
+      `${issueId}:${handoffProperty(receipt)}`,
+      payload,
+    );
+    await db.addEvidenceSource(SITE, issueId, report.hash, receipt);
+  }
   await service.run(SITE, issueId);
   assert.equal(fake.comments.get(issueId)!.length, 1);
-  assert.equal((await db.listEvidenceSources(SITE, issueId)).length, 2);
-  // Model a late stale PUT from a process interrupted during the old rollout.
-  fake.comments.get(issueId)![0].body = staleBody;
+  fake.comments.get(issueId)![0].body = entries[0].body;
   await new LabService(db, new Jira(fake.transport)).run(SITE, issueId);
-  const restored = JSON.stringify(fake.comments.get(issueId)![0].body);
-  assert.match(restored, /fictional-alice/);
-  assert.match(restored, /fictional-bob/);
-  assert.match(restored, /alice instruction/);
-  assert.match(restored, /bob instruction/);
+  const body = JSON.stringify(fake.comments.get(issueId)![0].body);
+  assert.match(body, /fictional-alice/);
+  assert.match(body, /fictional-bob/);
+  assert.doesNotMatch(body, /Discard/);
+  assert.deepEqual(await db.listEvidenceInputs(SITE, issueId), []);
+  assert.equal(fake.evidenceProperties.size, 2, "no new donor archives");
 });
 
 test("R8-D review: saved comment ids become acknowledged claims, so an invisible comment is never reposted", async () => {
@@ -3715,9 +3899,12 @@ test("R8-D review: pre-R8 remote comments take part in recovery and merging", as
   const comments = fake.comments.get(issueId)!;
   assert.equal(comments.length, 1);
   const body = JSON.stringify(comments[0].body);
-  assert.match(body, /First legacy evidence/);
-  assert.match(body, /Second legacy evidence/);
-  assert.equal(body.split("asfound-agent").length - 1, 1);
+  assert.doesNotMatch(
+    body,
+    /First legacy evidence|Second legacy evidence|asfound-agent/,
+  );
+  assert.match(body, /Computed evidence; disposition by a qualified person/);
+  assert.equal(body.split(`look-back ${report.hash}`).length - 1, 1);
 });
 
 test("R8-D review: a 154-measurement handoff over one property is stored in chunks and merged by Forge", async () => {
@@ -3741,11 +3928,8 @@ test("R8-D review: a 154-measurement handoff over one property is stored in chun
     }),
   };
   const receipt = handoffReceipt(payload);
-  await new Jira(fake.transport).storeEvidenceHandoff(
-    issueId,
-    receipt,
-    payload,
-  );
+  for (const property of handoffProperties(payload))
+    fake.evidenceProperties.set(`${issueId}:${property.key}`, property.value);
   assert.deepEqual(
     await new Jira(fake.transport).evidenceHandoff(issueId, receipt),
     payload,
@@ -3866,7 +4050,7 @@ for (const identity of [
   });
 }
 
-test("R8-D root cause: an unavailable identity is cached and never authorizes an empty-search POST", async () => {
+test("R8-D root cause: an unavailable identity retries and never authorizes an empty-search POST", async () => {
   const { service, fake, issueId } = await fixture();
   fake.identityStatus = 403;
   for (let i = 0; i < 2; i++)
@@ -3874,7 +4058,7 @@ test("R8-D root cause: an unavailable identity is cached and never authorizes an
   assert.equal(fake.commentSeq, 0);
   assert.equal(
     fake.requests.filter((r) => r.path === "/rest/api/3/myself").length,
-    1,
+    2,
   );
 });
 

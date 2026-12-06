@@ -4,6 +4,7 @@ import { Jira } from "../../forge/src/jira.ts";
 import { LabService } from "../../forge/src/service.ts";
 import type {
   EvidencePostClaim,
+  EvidenceRendererInput,
   EvidenceSource,
 } from "../../forge/src/database.ts";
 import type { LookBackReport } from "../../shared/engine.ts";
@@ -22,6 +23,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
   const notebook = notebookFixture();
   const claims = new Map<string, EvidencePostClaim>();
   const sources: EvidenceSource[] = [];
+  const evidenceInputs = new Map<string, EvidenceRendererInput[]>();
   const runs = new Map<
     string,
     { report: LookBackReport; commentId?: string }
@@ -70,6 +72,24 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
         sources.push({ hash, receipt });
     },
     listEvidenceSources: async () => sources,
+    saveEvidenceInput: async (site, issueId, input) => {
+      const key = `${site}:${issueId}`;
+      const inputs = evidenceInputs.get(key) ?? [];
+      if (
+        !inputs.some(
+          (stored) =>
+            stored.hash === input.hash && stored.receipt === input.receipt,
+        )
+      )
+        inputs.push(structuredClone(input));
+      evidenceInputs.set(key, inputs);
+    },
+    listEvidenceInputs: async (site, issueId) =>
+      structuredClone(evidenceInputs.get(`${site}:${issueId}`) ?? []).sort(
+        (left, right) =>
+          left.hash.localeCompare(right.hash) ||
+          left.receipt.localeCompare(right.receipt),
+      ),
     pendingNotebookSync: async () => [],
     saveSettings: unexpected,
     setResetting: unexpected,
@@ -155,6 +175,10 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     assert.equal(notebook.comments.length, 1);
     await service.reconcile(SITE);
     assert.equal(notebook.comments.length, 1);
+    assert.equal(
+      (await db.listEvidenceInputs(SITE, notebook.failure.issueId)).length,
+      1,
+    );
     assert.match(
       JSON.stringify(notebook.comments),
       /report hash \(sha256 of lab and result\)/,

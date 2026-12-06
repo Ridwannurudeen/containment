@@ -203,7 +203,10 @@ export function createEvidenceCommentFinder(
           "Jira app identity is unavailable. Retry with a fresh system token.",
         );
       return self.accountId;
-    })();
+    })().catch((error: unknown) => {
+      identity = undefined;
+      throw error;
+    });
     const ownAccountId = await identity;
     const hash = /^look-back ([a-f0-9]{64})$/.exec(marker)?.[1];
     let startAt = 0;

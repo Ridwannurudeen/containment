@@ -524,7 +524,7 @@ test("R8 remote recovery does not accept missing comment author identity or a ma
 });
 
 for (const failure of ["401", "503", "network", "json"])
-  test(`R8 remote recovery caches a failed identity resolution without reading comments (${failure})`, async () => {
+  test(`R8 remote recovery retries a failed identity resolution without reading comments (${failure})`, async () => {
     let identityReads = 0;
     let commentReads = 0;
     const fetchImpl: typeof fetch = async (input) => {
@@ -548,7 +548,7 @@ for (const failure of ["401", "503", "network", "json"])
     await assert.rejects(
       findEvidenceComment("LAB-101", `look-back ${"7".repeat(64)}`),
     );
-    assert.equal(identityReads, 1);
+    assert.equal(identityReads, 2);
     assert.equal(commentReads, 0);
   });
 

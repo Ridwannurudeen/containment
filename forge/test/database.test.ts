@@ -235,7 +235,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 13);
+    assert.equal(adapter.executedMigrations.length, 14);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -253,7 +253,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 13);
+    assert.equal(adapter.migrations.size, 14);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -273,7 +273,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 13);
+    assert.equal(adapter.migrations.size, 14);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -1256,9 +1256,9 @@ test("R8-D review: schema four upgrades a legacy NULL-comment run without deleti
     true,
   );
   assert.equal(adapter.migrationCalls, 2);
-  assert.equal(adapter.migrations.size, 13);
+  assert.equal(adapter.migrations.size, 14);
   await new Database(adapter).ensureSchema();
-  assert.equal(adapter.executedMigrations.length, 13);
+  assert.equal(adapter.executedMigrations.length, 14);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
@@ -1309,7 +1309,7 @@ test("R8-D review: schema four retries an interrupted legacy backfill checkpoint
   assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
     { hash: report.hash, owner: "legacy" },
   ]);
-  assert.equal(adapter.migrations.size, 13);
+  assert.equal(adapter.migrations.size, 14);
   assert.equal(
     adapter.executedMigrations.filter(
       (name) => name === "asfound_013_legacy_evidence_claims",
@@ -1338,8 +1338,8 @@ for (const [version, migrationCount] of [
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 13);
-    assert.equal(adapter.executedMigrations.length, 13);
+    assert.equal(adapter.migrations.size, 14);
+    assert.equal(adapter.executedMigrations.length, 14);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -1356,6 +1356,7 @@ for (const [version, migrationCount] of [
     ]);
     assert.deepEqual(await upgraded.pendingNotebookSync("site-a"), []);
     assert.deepEqual(await upgraded.listEvidenceSources("site-a", "200"), []);
+    assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "200"), []);
     assert.equal(await upgraded.getContainment("site-a", "300"), undefined);
     assert.equal(
       adapter.db
@@ -1365,3 +1366,61 @@ for (const [version, migrationCount] of [
     );
   });
 }
+
+test("R8 stored renderer inputs survive cold reads, reset and lost acknowledgements without confirmer ids", async () => {
+  const { adapter, database } = fixture();
+  const input = {
+    hash: report.hash,
+    receipt: "b".repeat(64),
+    headline: "Stored context",
+    evidence: `https://example.invalid/procedure\nlook-back ${report.hash}`,
+  };
+  adapter.failAfterQuery = "INSERT IGNORE INTO asfound_evidence_inputs";
+  await assert.rejects(
+    database.saveEvidenceInput("site-a", "100", input),
+    /acknowledgement interrupted/,
+  );
+  await new Database(adapter).saveEvidenceInput("site-a", "100", input);
+  assert.deepEqual(
+    await new Database(adapter).listEvidenceInputs("site-a", "100"),
+    [input],
+  );
+  assert.deepEqual(await database.listEvidenceInputs("site-b", "100"), []);
+  assert.deepEqual(await database.listEvidenceInputs("site-a", "101"), []);
+  await database.reset("site-a");
+  assert.deepEqual(await database.listEvidenceInputs("site-a", "100"), [input]);
+  const columns = adapter.db
+    .prepare("PRAGMA table_info(asfound_evidence_inputs)")
+    .all()
+    .map((row) => row.name);
+  assert.deepEqual(columns, [
+    "site_id",
+    "issue_id",
+    "run_hash",
+    "receipt",
+    "headline",
+    "evidence",
+  ]);
+});
+
+test("R8 renderer input migration retries safely after its acknowledgement is lost", async () => {
+  const { adapter, database } = fixture();
+  adapter.migrationLimit = 13;
+  await database.ensureSchema();
+  adapter.migrationLimit = undefined;
+  adapter.failMigration = "asfound_014_evidence_inputs";
+  const upgraded = new Database(adapter);
+  await assert.rejects(
+    upgraded.ensureSchema(),
+    /Migration acknowledgement interrupted/,
+  );
+  await upgraded.ensureSchema();
+  assert.equal(adapter.migrations.size, 14);
+  assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "100"), []);
+  assert.equal(
+    adapter.executedMigrations.filter(
+      (name) => name === "asfound_014_evidence_inputs",
+    ).length,
+    2,
+  );
+});

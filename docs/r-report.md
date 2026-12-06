@@ -433,17 +433,17 @@ overwritten merge from retained sources.
 
 Node **24.22.3**, TypeScript **5.9.3**, unchanged exact dependency pins.
 
-| Gate | Result |
-| --- | --- |
-| Remote `npm test` | **344 passed**, 20 suites |
-| Forge `npm test`, including UI | **366 passed**, 12 suites |
-| Failed / cancelled / skipped / todo | **0 / 0 / 0 / 0** in both suites |
-| Both TypeScript checks | Passed through the full test commands |
-| Forge production build | NodeBundler **7.3.0**, Vite **8.4.1**, admin and shared-source hashes passed |
-| Local simulation | All checks passed; `SIM_TARGET` removed, temporary log deleted |
-| NOTICE | **67 + 142 + 3** runtime/helper entries; **124** retained texts |
+| Gate                                   | Result                                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Remote `npm test`                      | **344 passed**, 20 suites                                                                  |
+| Forge `npm test`, including UI         | **366 passed**, 12 suites                                                                  |
+| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0** in both suites                                                           |
+| Both TypeScript checks                 | Passed through the full test commands                                                      |
+| Forge production build                 | NodeBundler **7.3.0**, Vite **8.4.1**, admin and shared-source hashes passed               |
+| Local simulation                       | All checks passed; `SIM_TARGET` removed, temporary log deleted                             |
+| NOTICE                                 | **67 + 142 + 3** runtime/helper entries; **124** retained texts                            |
 | Offline manifest/schema/client linters | **16** linters, **41** transport calls, current source-map hashes, **0** outbound requests |
-| Independent review | Passed after the recovery-starvation fix |
+| Independent review                     | Passed after the recovery-starvation fix                                                   |
 
 Prettier **3.8.3** and `git diff --check` pass. No tests were skipped or deleted.
 
@@ -546,7 +546,6 @@ log bytes. Pre-existing untracked verification folders were left untouched.
 or Marketplace action. Protected documents were not edited. Actual Jira runtime
 acceptance remains an owner G1 check. Commit subject:
 `R8-D: review fixes (ADF block marks); forge lint deferred`.
-
 
 ## R8-D: review fixes (post-review)
 
@@ -678,3 +677,87 @@ one comment that keeps the rule and one `look-back` line).
 
 Gates: Forge/UI 137 + 264 in two shards, remote 381, build, `check:manifest`
 and `node scripts/check-notice.mjs` pass; 0 failed. **forge lint deferred.**
+
+## R8-D: owner-approved stored-data reconstruction (round seven)
+
+Accepted both `R8-D-review-round7.md` and `R8-D-review2-round7.md`. Updated
+[r8-d.md](r8-d.md) before implementation. The owner approved replacing donor
+formatting preservation with reconstruction from our own stored evidence.
+
+- Deleted `mergeEvidenceBodies`, donor normalization/quoting/marker-stripping
+  helpers, duplicate-body archival and the unused Forge archive writer.
+  Recovery renders a fresh canonical body from the hash's saved SQL report and
+  authenticated remote text inputs saved in SQL. Duplicate comments contribute
+  only exact top-level `Confirmed by ` mention entries, including multiple
+  confirmers in one entry. Quoted entries, bare mentions and prefix/suffix text
+  contribute nothing. Rebuild and update precede duplicate deletion.
+- Named migration `asfound_014_evidence_inputs` stores only renderer headline
+  and evidence text, keyed by site, issue, hash and receipt. It stores no
+  confirmer field or ADF. Inputs remain alongside durable posting claims and
+  source receipts through reset for historical recovery. Earlier schema 1–4
+  upgrades and interrupted migrations remain idempotent. Revision-zero archives
+  created by earlier versions contribute only exact confirmer data; their text
+  never enters the SQL inputs or canonical evidence. Missing own historical
+  records stop duplicate recovery without deleting comments.
+- The renderer preserves complete trusted context records and distinct
+  `/procedure` and `/procedure-v2` citations. It emits its own paragraphs, code
+  blocks and mention nodes; every return validates against installed
+  `@atlaskit/adf-schema` **56.7.3** using **ajv-draft-04 1.0.0**. Evidence POST/PUT
+  boundaries and the existing plain-text comment/notice renderer validate too.
+  The remote structured path still computes its own evidence and hands it to
+  the sole Forge writer; it never copies duplicate comment bodies. The remote
+  persistence privacy whitelist is unchanged.
+- Both identity adapters evict rejected lookup promises. The same adapter
+  retries after failure, shares pending requests and retains successful
+  installation/session-scoped results. Exact platform app-account ownership
+  remains mandatory and unresolved identity still fails closed.
+
+### Failing-first evidence and test changes
+
+The same-hash service regression containing a valid horizontal rule, wide code
+block and centred paragraph failed before implementation with
+`Evidence merge would produce an invalid Jira document.` It now produces one
+schema-valid canonical comment retaining Alice, Bob and Carol, with no donor
+content and no quoted/substr confirmer injection. Three renderer regressions
+first failed on lost additional confirmers, lost trusted citations and missing
+schema validation. The invalid-ADF write-boundary regression first failed with
+`Missing expected rejection.` Both Forge and remote 503-then-200 identity tests
+first failed by reusing the cached 503, then passed after eviction.
+
+Copying-only tests were replaced with stored-data, complete-citation and
+confirmer-retention coverage, including interrupted input persistence, canonical
+PUT and duplicate DELETE, stale legacy overwrite, missing historical records,
+SQL isolation, reset retention and lost migration acknowledgement. Existing
+marker, receipt-authentication, foreign-ownership, posting-claim and migration
+assertions remain. Only superseded failed-cache expectations changed to require
+a fresh lookup. The remote writer's typed notebook mock now implements the two
+SQL-input methods and asserts persistence; its original assertions remain.
+
+### Local verification
+
+- Literal remote `npm test`: **382/382 passed**, 20 suites; literal Forge/UI
+  `npm test`: **405/405 passed**, 12 suites. Both have zero failures,
+  cancellations, skips or todo tests. Both TypeScript compiles pass. The first
+  remote compile exposed its typed writer mock's missing SQL-input methods;
+  the corrected mock passed focused and complete runs. Unrelated parser timing
+  limits and assertions were unchanged; this full remote run passes them.
+- Forge production build passes with NodeBundler **7.3.0**, Vite **8.4.1**,
+  admin build and generated/shared-source hashes. Three-policy SQL-backed
+  Forge/remote parity passes in the complete suite.
+- Offline manifest/schema and **16** client linters pass: **42** transport
+  calls, **0** outbound requests. Removing the archive writer removes one
+  transport call. NOTICE verifies **132 remote + 143 Forge + 3 helper** entries
+  and **125** retained texts.
+- Local simulation passes all **12** checks with `SIM_TARGET` unset and an
+  isolated ignored log, removed afterwards. Prettier **3.8.3** and
+  `git diff --check` pass.
+- Independent final diff review passes, including **184/184** independently
+  rerun database, service, renderer and Forge Jira tests. The later remote
+  notebook-mock adjustment preserves its original assertions and adds the
+  stored-input check.
+
+No dependency, scope, manifest, engine or UI change. Protected documents and
+pre-existing untracked verification folders remain untouched. Cloud lint, login,
+deploy, push, tenant/VPS calls and submission remain unrun. **forge lint deferred.**
+Commit subject:
+`R8-D: rebuild duplicate evidence from stored data; forge lint deferred`.

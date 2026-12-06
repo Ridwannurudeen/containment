@@ -9,13 +9,13 @@ import { parseRecord } from "./records.ts";
 import {
   type AdfNode,
   type EvidenceCommentRef,
+  assertValidEvidenceBody,
   evidenceHash,
 } from "./evidence-comment.ts";
 import {
   assembleHandoff,
   handoffChunkCount,
   handoffChunkProperty,
-  handoffProperties,
   handoffProperty,
   parseHandoff,
   type EvidenceHandoff,
@@ -86,22 +86,27 @@ export class Jira {
     const scope = this.identityScope();
     const cached = this.ownAccountIds.get(scope);
     if (cached) return cached;
-    const identity = this.json<unknown>("/rest/api/3/myself").then((value) => {
-      if (
-        !value ||
-        typeof value !== "object" ||
-        !("accountType" in value) ||
-        value.accountType !== "app" ||
-        !("accountId" in value) ||
-        typeof value.accountId !== "string" ||
-        !value.accountId.trim() ||
-        value.accountId === "unknown"
-      )
-        throw new Error(
-          "The app account identity could not be resolved. No comments were changed or posted.",
-        );
-      return value.accountId;
-    });
+    const identity = this.json<unknown>("/rest/api/3/myself")
+      .then((value) => {
+        if (
+          !value ||
+          typeof value !== "object" ||
+          !("accountType" in value) ||
+          value.accountType !== "app" ||
+          !("accountId" in value) ||
+          typeof value.accountId !== "string" ||
+          !value.accountId.trim() ||
+          value.accountId === "unknown"
+        )
+          throw new Error(
+            "The app account identity could not be resolved. No comments were changed or posted.",
+          );
+        return value.accountId;
+      })
+      .catch((error: unknown) => {
+        this.ownAccountIds.delete(scope);
+        throw error;
+      });
     this.ownAccountIds.set(scope, identity);
     return identity;
   }
@@ -515,6 +520,7 @@ export class Jira {
     id: string,
     body: AdfNode,
   ): Promise<void> {
+    assertValidEvidenceBody(body);
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
       "PUT",
@@ -562,23 +568,8 @@ export class Jira {
     );
   }
 
-  async storeEvidenceHandoff(
-    issueId: string,
-    receipt: string,
-    payload: EvidenceHandoff,
-  ): Promise<void> {
-    const properties = handoffProperties(payload);
-    if (properties.at(-1)?.key !== handoffProperty(receipt))
-      throw new Error("Evidence handoff receipt does not match.");
-    for (const { key, value } of properties)
-      await this.json(
-        `/rest/api/3/issue/${segment(issueId)}/properties/${segment(key)}`,
-        "PUT",
-        value,
-      );
-  }
-
   async postEvidenceBody(issueId: string, body: AdfNode): Promise<string> {
+    assertValidEvidenceBody(body);
     const result = await this.json<{ id: string }>(
       `/rest/api/3/issue/${segment(issueId)}/comment`,
       "POST",
@@ -604,7 +595,7 @@ export class Jira {
 }
 
 export function commentBody(text: string, actor?: string) {
-  return {
+  const body = {
     type: "doc",
     version: 1,
     content: [
@@ -625,4 +616,6 @@ export function commentBody(text: string, actor?: string) {
         : []),
     ],
   };
+  assertValidEvidenceBody(body);
+  return body;
 }

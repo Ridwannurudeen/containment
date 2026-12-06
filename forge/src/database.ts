@@ -50,6 +50,13 @@ export interface EvidencePostClaim {
   commentId?: string;
 }
 
+export interface EvidenceRendererInput {
+  hash: string;
+  receipt: string;
+  headline: string;
+  evidence: string;
+}
+
 export interface EvidenceSource {
   hash: string;
   receipt: string;
@@ -188,6 +195,18 @@ const MIGRATIONS: readonly SqlMigration[] = [
         SELECT 1 FROM asfound_evidence_posts p
         WHERE p.site_id = r.site_id AND p.issue_id = r.issue_id AND p.run_hash = r.run_hash
       )`,
+  },
+  {
+    name: "asfound_014_evidence_inputs",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_inputs (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      receipt CHAR(64) NOT NULL,
+      headline LONGTEXT NOT NULL,
+      evidence LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, receipt)
+    )`,
   },
 ];
 
@@ -650,6 +669,46 @@ export class Database {
       [site, issueId],
     );
     return rows.map((row) => ({ hash: row.run_hash, receipt: row.receipt }));
+  }
+
+  async saveEvidenceInput(
+    site: string,
+    issueId: string,
+    input: EvidenceRendererInput,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_evidence_inputs (site_id, issue_id, run_hash, receipt, headline, evidence) VALUES (?, ?, ?, ?, ?, ?)",
+      [
+        site,
+        issueId,
+        input.hash,
+        input.receipt,
+        input.headline,
+        input.evidence,
+      ],
+    );
+  }
+
+  async listEvidenceInputs(
+    site: string,
+    issueId: string,
+  ): Promise<EvidenceRendererInput[]> {
+    const rows = await this.rows<{
+      run_hash: string;
+      receipt: string;
+      headline: string;
+      evidence: string;
+    }>(
+      "SELECT run_hash, receipt, headline, evidence FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, receipt",
+      [site, issueId],
+    );
+    return rows.map((row) => ({
+      hash: row.run_hash,
+      receipt: row.receipt,
+      headline: row.headline,
+      evidence: row.evidence,
+    }));
   }
 
   async acquireLease(

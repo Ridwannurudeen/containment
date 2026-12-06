@@ -1,11 +1,57 @@
 # R8 lane D: single evidence writer and durable posting claims
 
+## Owner-approved round-seven redesign: render stored data, never donor ADF
+
+This section supersedes all donor-body copying, quoting and archival designs
+below. Duplicate comments supply only exact, top-level `Confirmed by ` entries
+with mention ids; quoted text, quoted mentions and marker-like substrings are
+never parsed as confirmations. Every distinct confirmer survives recovery.
+
+- `forge/src/evidence-comment.ts` removes the donor-block merger and renders
+  canonical evidence from plain stored inputs plus parsed confirmer data. Every
+  rendered document is checked with the installed Atlassian ADF JSON schema.
+  Trusted remote inputs retain separate complete evidence/citation strings;
+  prefix URLs and different context records never cover one another.
+- `forge/src/service.ts` reconstructs each hash from its saved SQL report and
+  trusted remote evidence records, never from a duplicate's report text or
+  formatting. Store authenticated handoff text inputs in Forge SQL before
+  updating the survivor; delete duplicates only after a valid canonical update.
+  Earlier archived donor bodies provide confirmations only. Missing own records
+  fail closed without deleting evidence. Preserve durable posting claims,
+  all-hash recovery and exact app-account ownership.
+- Named migration `asfound_014_evidence_inputs` stores renderer headline/evidence
+  text by site, issue, hash and receipt. Inputs survive reset alongside durable
+  posting claims and source receipts so historical recovery remains possible.
+  It is idempotent; earlier
+  schema prefixes still run all pending migrations by name. No confirmer account
+  id is stored in SQL or on the VPS. Remote evidence continues to be rendered
+  from its own computed/stored report and context, with Forge as sole structured
+  comment writer.
+- `forge/src/jira.ts` and the remote identity finder evict failed identity
+  promises, while concurrent callers still share a pending lookup and successful
+  lookups stay scoped to their installation/session.
+
+Jira's evidence POST/PUT boundaries also validate against the installed schema;
+the existing plain-text comment/notice renderer validates every return. The
+unused donor-archive writer is removed. A lone comment without a new trusted
+source needs no rewrite; duplicate reconstruction requires its own saved report
+or authenticated stored renderer input. Confirmations remain only in Jira.
+
+First run failing regressions for same-hash donors containing a horizontal rule,
+a wide code block and a centred paragraph: recovery must leave one valid comment
+with all exact confirmers and none of the donor content. Replace copying-only
+tests with stored-data reconstruction tests; preserve unrelated assertions.
+Run 503-then-200 identity regressions, both complete `npm test` commands, local
+build/manifest/NOTICE gates and independent diff review. Record results in
+`docs/r-report.md`. Cloud lint, login, deployment and protected-file edits remain
+out of scope. Commit with the owner's exact subject and leave tracked files clean.
+
 ## Final root-cause fix: platform ownership and migration history
 
 This section supersedes every earlier ownership inference. A comment is ours
 only when its `author.accountId` equals the app account returned by the
 system-token `GET /rest/api/3/myself`. Forge resolves once per trusted
-installation and caches the promise, including failures. Remote recovery keeps
+installation and caches successful/pending promises, evicting failures. Remote recovery keeps
 the same cache within its task session and discards it when the system token
 changes. Missing, blank, `unknown`, non-app, unreadable or malformed platform
 identity fails closed before comment recovery, archival, update, deletion or

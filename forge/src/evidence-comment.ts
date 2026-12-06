@@ -1,8 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import Ajv from "ajv-draft-04";
 
-/** Shared evidence rendering, identity and lossless merging. Pure functions, no I/O. */
+/** Shared evidence rendering, identity and confirmation parsing. Pure functions, no I/O. */
 
 export interface AdfNode {
   type?: string;
@@ -13,27 +12,44 @@ export interface AdfNode {
   content?: AdfNode[];
 }
 
-export interface EvidenceCommentInput {
+export interface EvidenceText {
   headline: string;
-  /** Plain text: the computed evidence, any cited context links and the `look-back <hash>` line. */
+  /** Plain computed evidence and complete context/citation text, ending in the report marker. */
   evidence: string;
-  /** Account id of the person who confirmed the run, named in the comment. */
+}
+
+export interface EvidenceCommentInput extends EvidenceText {
+  /** Account id of the person who confirmed the run, named only in Jira. */
   confirmedBy?: string;
+  confirmedByIds?: string[];
+  supplements?: EvidenceText[];
 }
 
 export function renderEvidenceComment(input: EvidenceCommentInput) {
-  return {
-    type: "doc",
-    version: 1,
-    content: [
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: input.headline }],
-      },
-      { type: "codeBlock", content: [{ type: "text", text: input.evidence }] },
-      ...(input.confirmedBy ? [confirmerParagraph(input.confirmedBy)] : []),
-    ],
-  };
+  const content: AdfNode[] = [];
+  const known = new Set<string>();
+  for (const record of [input, ...(input.supplements ?? [])]) {
+    const key = JSON.stringify([record.headline, record.evidence]);
+    if (known.has(key)) continue;
+    known.add(key);
+    const evidence = content.length
+      ? withoutTerminalMarker(record.evidence)
+      : record.evidence;
+    content.push(
+      { type: "paragraph", content: [{ type: "text", text: record.headline }] },
+      ...(evidence
+        ? [{ type: "codeBlock", content: [{ type: "text", text: evidence }] }]
+        : []),
+    );
+  }
+  const confirmers = new Set([
+    ...(input.confirmedBy ? [input.confirmedBy] : []),
+    ...(input.confirmedByIds ?? []),
+  ]);
+  content.push(...[...confirmers].map(confirmerParagraph));
+  const body = { type: "doc", version: 1, content };
+  assertValidEvidenceBody(body);
+  return body;
 }
 
 function confirmerParagraph(accountId: string): AdfNode {
@@ -75,9 +91,9 @@ const MARKERS = [
   /^asfound-agent ([a-f0-9]{64}) context [a-f0-9]{64}$/,
 ];
 
-function terminalMarker(
+export function evidenceHash(
   body: AdfNode | undefined | null,
-): { hash: string; marker: string } | undefined {
+): string | undefined {
   const block = primaryBlock(body);
   if (
     block?.content?.some(
@@ -90,50 +106,82 @@ function terminalMarker(
   const marker = lines.at(-1) ?? "";
   for (const pattern of MARKERS) {
     const hash = pattern.exec(marker)?.[1];
-    if (hash) return { hash, marker };
+    if (hash) return hash;
   }
   return undefined;
 }
 
-export function evidenceHash(
-  body: AdfNode | undefined | null,
-): string | undefined {
-  return terminalMarker(body)?.hash;
+function withoutTerminalMarker(evidence: string): string {
+  const lines = evidence.split(/\r?\n/);
+  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
+  if (MARKERS.some((pattern) => pattern.test(lines.at(-1) ?? ""))) lines.pop();
+  return lines.join("\n").trimEnd();
 }
 
-function withoutMarker(block: AdfNode, marker: string): AdfNode {
-  const text = commentText(block);
-  const markerStart = text.lastIndexOf(marker);
-  const end = markerStart + marker.length;
-  const before = text.slice(0, markerStart);
-  const start =
-    markerStart - (before.endsWith("\r\n") ? 2 : before.endsWith("\n") ? 1 : 0);
-  let offset = 0;
-  const strip = (node: AdfNode): AdfNode | undefined => {
-    if (node.type === "hardBreak") {
-      const at = offset++;
-      return at >= start && at < end ? undefined : node;
+/** Only a complete, top-level confirmation paragraph is a confirmation entry. */
+export function evidenceConfirmers(body: AdfNode | undefined | null): string[] {
+  const confirmers = new Set<string>();
+  for (const node of body?.content ?? []) {
+    if (node.type !== "paragraph") continue;
+    const content = node.content ?? [];
+    if (content.length < 2 || content.length % 2 !== 0) continue;
+    const ids: string[] = [];
+    for (let index = 0; index < content.length; index += 2) {
+      const label = content[index];
+      const mention = content[index + 1];
+      if (
+        label.type !== "text" ||
+        label.text !== (index === 0 ? "Confirmed by " : " and ") ||
+        label.marks?.length ||
+        label.content ||
+        mention.type !== "mention" ||
+        typeof mention.attrs?.id !== "string" ||
+        !mention.attrs.id.trim() ||
+        mention.content
+      )
+        break;
+      ids.push(mention.attrs.id);
     }
-    const own = node.text;
-    const remaining =
-      own === undefined
-        ? undefined
-        : own.slice(0, Math.max(0, start - offset)) +
-          own.slice(Math.max(0, end - offset));
-    offset += own?.length ?? 0;
-    const content = node.content?.flatMap((child) => {
-      const retained = strip(child);
-      return retained ? [retained] : [];
-    });
-    if (BLOCKS.has(node.type ?? "")) offset += 1;
-    if (node.type === "text" && remaining === "") return undefined;
-    return {
-      ...node,
-      ...(remaining === undefined ? {} : { text: remaining }),
-      ...(content === undefined ? {} : { content }),
-    };
+    if (ids.length * 2 === content.length)
+      for (const id of ids) confirmers.add(id);
+  }
+  return [...confirmers];
+}
+
+/** Reads data only from the exact document shape emitted for a remote handoff. */
+export function evidenceInput(body: AdfNode): EvidenceText {
+  assertValidEvidenceBody(body);
+  const [headline, evidence, ...confirmations] = body.content ?? [];
+  const text = (
+    node: AdfNode | undefined,
+    type: string,
+  ): string | undefined => {
+    if (
+      node?.type !== type ||
+      Object.keys(node).some((key) => key !== "type" && key !== "content") ||
+      node.content?.length !== 1
+    )
+      return undefined;
+    const leaf = node.content[0];
+    return leaf.type === "text" &&
+      Object.keys(leaf).every((key) => key === "type" || key === "text")
+      ? leaf.text
+      : undefined;
   };
-  return strip(block)!;
+  const title = text(headline, "paragraph");
+  const proof = text(evidence, "codeBlock");
+  if (
+    Object.keys(body).some(
+      (key) => !["type", "version", "content"].includes(key),
+    ) ||
+    title === undefined ||
+    proof === undefined ||
+    confirmations.some(
+      (node) => evidenceConfirmers({ content: [node] }).length === 0,
+    )
+  )
+    throw new Error("Invalid stored evidence input.");
+  return { headline: title, evidence: proof };
 }
 
 const validateAdf = new Ajv.default({ strict: false }).compile(
@@ -142,98 +190,10 @@ const validateAdf = new Ajv.default({ strict: false }).compile(
   ),
 );
 
-function flatten(nodes: AdfNode[]): AdfNode[] {
-  return nodes.flatMap((node) =>
-    node.type === "blockquote" ? flatten(node.content ?? []) : [node],
-  );
-}
-
-function supplementalBlocks(body: AdfNode): AdfNode[] {
-  const found = terminalMarker(body);
-  const block = primaryBlock(body);
-  return flatten(
-    (body.content ?? []).map((node) =>
-      found && node === block ? withoutMarker(node, found.marker) : node,
-    ),
-  ).map((node) => {
-    if (node.type !== "heading" && node.type !== "paragraph") return node;
-    const paragraph = { ...node, type: "paragraph" };
-    delete paragraph.marks;
-    if (node.type === "heading") delete paragraph.attrs;
-    return paragraph;
-  });
-}
-
-/** Rejects a document the Atlassian schema would refuse, before it is written. */
+/** Rejects a document the installed Atlassian schema would refuse before it is written. */
 export function assertValidEvidenceBody(body: AdfNode): void {
   if (!validateAdf(body))
-    throw new Error("Evidence merge would produce an invalid Jira document.");
-}
-
-/** Block types the Atlassian schema allows directly inside a blockquote. */
-const QUOTABLE = new Set([
-  "paragraph",
-  "orderedList",
-  "bulletList",
-  "codeBlock",
-  "mediaSingle",
-  "mediaGroup",
-  "extension",
-]);
-
-/**
- * Isolates donor blocks in blockquotes, in order. Blocks a quote cannot hold
- * (rule, panel, table, ...) stay top-level between the quotes.
- */
-function quoteWhereAllowed(blocks: AdfNode[]): AdfNode[] {
-  const out: AdfNode[] = [];
-  let run: AdfNode[] = [];
-  const flush = () => {
-    if (run.length) out.push({ type: "blockquote", content: run });
-    run = [];
-  };
-  for (const block of blocks) {
-    if (QUOTABLE.has(block.type ?? "")) run.push(block);
-    else {
-      flush();
-      out.push(block);
-    }
-  }
-  flush();
-  return out;
-}
-
-export function mergeEvidenceBodies(
-  primary: AdfNode,
-  donors: AdfNode[],
-): AdfNode {
-  const known: AdfNode[] = [];
-  const remember = (node: AdfNode) => {
-    known.push(node);
-    for (const child of node.content ?? []) remember(child);
-  };
-  for (const block of supplementalBlocks(primary)) remember(block);
-  const supplements: AdfNode[] = [];
-  for (const donor of donors) {
-    const additions: AdfNode[] = [];
-    for (const block of supplementalBlocks(donor)) {
-      if (known.some((existing) => isDeepStrictEqual(existing, block)))
-        continue;
-      additions.push(block);
-      remember(block);
-    }
-    if (additions.length) supplements.push(...quoteWhereAllowed(additions));
-  }
-  if (!supplements.length) {
-    assertValidEvidenceBody(primary);
-    return primary;
-  }
-  const content = [...(primary.content ?? [])];
-  const block = primaryBlock(primary);
-  const insert =
-    block?.type === "paragraph" ? content.indexOf(block) : content.length;
-  content.splice(insert, 0, ...supplements);
-  const merged = { ...primary, content };
-  assertValidEvidenceBody(merged);
-  return merged;
+    throw new Error(
+      "Evidence renderer would produce an invalid Jira document.",
+    );
 }
