@@ -1,5 +1,46 @@
 # R8 lane D: single evidence writer and durable posting claims
 
+## Round-eight correction: lock-free legacy backfill and SQL endpoint parity
+
+This section supersedes the migration lease and the insert/select backfill in
+migration 013. Remove the global lease, its bootstrap DDL, wait loop and cleanup
+from `forge/src/database.ts`. Retire 013 from the active migration list; retain
+all other historical names and add an idempotent named migration for a nullable
+run posting-state column, including installations that already completed 013.
+Migration 015 uses `ADD COLUMN IF NOT EXISTS`, verified against the official
+[TiDB grammar](https://docs.pingcap.com/tidb/stable/sql-statement-add-column/)
+and [Forge schema guidance](https://developer.atlassian.com/platform/forge/storage-reference/sql-api-schema/).
+
+After supported migrations, perform one idempotent `UPDATE` of runs whose
+posting state is NULL. Mark unacknowledged historical runs as legacy uncertain
+outcomes. `saveRun` explicitly inserts a non-NULL state for every new run and
+never resets an existing legacy state on upsert. Claim acquisition and claim
+inventory must honor legacy runs without an insert/select backfill. A delayed
+or repeated backfill therefore cannot suppress a new run's first POST. Existing
+durable claims, acknowledgements and definitive-rejection recovery remain.
+Before reset deletes reports, persist guards for explicitly legacy runs into
+the durable claim table; failure stops reset and a lost acknowledgement retries
+safely. This transfer cannot match an upgraded run's explicit `unposted` state.
+
+The installed `@forge/sql` 4.0.11 routes prepared execution to `/api/v1/execute`
+and named migrations through `executeDDL` to `/api/v1/execute/ddl`. Its runner
+also uses DDL execution to read history and ordinary execution to insert
+checkpoints. The official [SQL endpoint contract](https://developer.atlassian.com/platform/forge/rest/v2/api-group-forge-sql/)
+limits ordinary execution to SELECT, INSERT, UPDATE and DELETE; the DDL endpoint
+has schema-wide permissions. All application DDL must use named migrations.
+
+First add failing tests for delayed backfill after an upgraded worker inserts
+a run (including the first actual comment), and for DDL rejection on the DML
+path. Make both SQLite adapters in `forge/test/database.test.ts` and
+`forge/test/setup.test.ts` enforce the real endpoint's verb restriction and
+translate the supported TiDB column syntax only on the migration path.
+Cover actual schema 1–4 prefixes, completed 013/014 histories, lost migration
+and backfill acknowledgements, concurrent migrations, and repeated cold starts.
+Preserve stored-data reconstruction, no donor ADF, exact app-account ownership,
+fail-closed identity and identity lookup retries. Run both literal `npm test`
+commands and required offline gates; record evidence in `docs/r-report.md`.
+No cloud lint, login, deployment, protected-file edits, scope or dependency change.
+
 ## Owner-approved round-seven redesign: render stored data, never donor ADF
 
 This section supersedes all donor-body copying, quoting and archival designs

@@ -33,6 +33,7 @@ class MemorySql implements SqlAdapter {
   readonly calls: { statement: string; parameters: SqlValue[] }[] = [];
   readonly migrations = new Set<string>();
   readonly executedMigrations: string[] = [];
+  readonly migrationStatements: SqlMigration[] = [];
   migrationCalls = 0;
   migrationLimit?: number;
   overlapMigrations = false;
@@ -41,12 +42,14 @@ class MemorySql implements SqlAdapter {
   failBeforeQuery?: string;
   failAfterQuery?: string;
   probeError?: Error;
+  beforeQuery?: (statement: string) => Promise<void>;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
   }
 
   async migrate(migrations: readonly SqlMigration[]): Promise<void> {
+    this.migrationStatements.push(...migrations);
     this.migrationCalls++;
     const call = this.migrationCalls;
     const history = new Set(this.migrations);
@@ -54,15 +57,29 @@ class MemorySql implements SqlAdapter {
       if (this.overlapMigrations)
         for (let i = 0; i < call * call * 10; i++)
           await new Promise((r) => setImmediate(r));
-      if ((this.overlapMigrations ? history : this.migrations).has(migration.name))
+      if (
+        (this.overlapMigrations ? history : this.migrations).has(migration.name)
+      )
         continue;
       assert.doesNotMatch(
         migration.statement,
         /FOREIGN KEY|\bBEGIN\b|\bCOMMIT\b/,
       );
-      this.db.exec(
-        migration.statement.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE ("),
+      const column = /^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) /.exec(
+        migration.statement,
       );
+      if (
+        !column ||
+        !this.db
+          .prepare(`PRAGMA table_info(${column[1]})`)
+          .all()
+          .some((row) => row.name === column[2])
+      )
+        this.db.exec(
+          migration.statement
+            .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
+            .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
+        );
       this.executedMigrations.push(migration.name);
       if (this.failMigration === migration.name) {
         this.failMigration = undefined;
@@ -70,6 +87,8 @@ class MemorySql implements SqlAdapter {
       }
       this.migrations.add(migration.name);
     }
+    if (this.migrationLimit !== undefined)
+      throw new Error("Historical schema prefix installed");
   }
 
   async execute(
@@ -77,6 +96,11 @@ class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.calls.push({ statement, parameters: [...parameters] });
+    if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
+      throw new Error(
+        "DML endpoint accepts only SELECT, INSERT, UPDATE and DELETE",
+      );
+    await this.beforeQuery?.(statement);
     if (statement.includes("FROM asfound_schema")) {
       if (this.probeError) throw this.probeError;
       if (
@@ -125,6 +149,31 @@ function fixture() {
   return { adapter, database: new Database(adapter) };
 }
 
+async function earlierSchema(count: number) {
+  const { adapter, database } = fixture();
+  adapter.migrationLimit = count;
+  await assert.rejects(
+    database.ensureSchema(),
+    /Historical schema prefix installed/,
+  );
+  adapter.migrationLimit = undefined;
+  adapter.db.prepare("INSERT INTO asfound_schema (version) VALUES (?)").run(4);
+  return adapter;
+}
+
+function legacyRun(
+  adapter: MemorySql,
+  site: string,
+  issueId: string,
+  commentId?: string,
+) {
+  adapter.db
+    .prepare(
+      "INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, comment_id) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(site, issueId, report.hash, JSON.stringify(report), commentId ?? null);
+}
+
 afterEach(() => {
   for (const adapter of stores.splice(0)) adapter.db.close();
 });
@@ -149,6 +198,183 @@ const measurements = lab.measurements.map((row) => ({
   lotIssueId: `LOT-${row.lot}`,
   row,
 }));
+
+test("R8-D: the DML adapter rejects DDL before SQLite executes it", async () => {
+  const { adapter, database } = fixture();
+  for (const statement of [
+    "CREATE TABLE forbidden (id INTEGER)",
+    "ALTER TABLE forbidden ADD COLUMN value INTEGER",
+    "DROP TABLE forbidden",
+  ])
+    await assert.rejects(adapter.execute(statement, []), /DML endpoint/);
+  assert.equal(
+    adapter.db
+      .prepare("SELECT name FROM sqlite_master WHERE name = 'forbidden'")
+      .all().length,
+    0,
+  );
+  await database.ensureSchema();
+  assert.ok(
+    adapter.migrationStatements.every(({ statement }) =>
+      /^(CREATE|ALTER)\b/.test(statement),
+    ),
+  );
+  assert.ok(
+    adapter.calls.every(
+      ({ statement }) =>
+        /^\s*(SELECT|INSERT|UPDATE|DELETE)\b/.test(statement) ||
+        /forbidden/.test(statement),
+    ),
+  );
+  assert.ok(
+    adapter.calls.every(
+      ({ statement }) => !statement.includes("asfound_leases"),
+    ),
+  );
+});
+
+test("R8-D: a delayed legacy backfill cannot claim a new upgraded run", async () => {
+  const { adapter, database } = fixture();
+  await database.ensureSchema();
+  const backfill = adapter.calls.find(({ statement }) =>
+    /^UPDATE asfound_runs SET posting_state/.test(statement),
+  )?.statement;
+  assert.ok(backfill);
+  await database.saveRun("site-a", "100", report);
+  assert.equal(
+    adapter.db.prepare("SELECT posting_state FROM asfound_runs").get()
+      ?.posting_state,
+    "unposted",
+  );
+  await adapter.execute(backfill, []);
+  assert.deepEqual(await database.listEvidenceClaims("site-a", "100"), []);
+  assert.equal(
+    await database.claimEvidencePost("site-a", "100", report.hash, "owner"),
+    true,
+  );
+});
+
+test("R8-D: a completed 013/014 history and stale migration lease cannot block upgrade", async () => {
+  const adapter = await earlierSchema(13);
+  adapter.migrations.add("asfound_013_legacy_evidence_claims");
+  legacyRun(adapter, "site-a", "100");
+  adapter.db
+    .prepare(
+      "INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner) VALUES (?, ?, ?, ?)",
+    )
+    .run("site-a", "100", report.hash, "legacy");
+  adapter.db
+    .prepare(
+      "INSERT INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, ?)",
+    )
+    .run("", "schema-migration", "dead-worker", adapter.now + 120);
+  const upgraded = new Database(adapter);
+  await upgraded.ensureSchema();
+  assert.equal(adapter.migrations.size, 15);
+  assert.equal(
+    adapter.executedMigrations.at(-1),
+    "asfound_015_run_posting_state",
+  );
+  assert.ok(
+    !adapter.executedMigrations.includes("asfound_013_legacy_evidence_claims"),
+  );
+  assert.ok(
+    adapter.calls.every(
+      ({ statement }) => !statement.includes("asfound_leases"),
+    ),
+  );
+  await upgraded.saveRun("site-a", "100", report);
+  await new Database(adapter).ensureSchema();
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
+    false,
+  );
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "legacy" },
+  ]);
+  await upgraded.saveRun("site-a", "200", report);
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "200", report.hash, "owner"),
+    true,
+  );
+});
+
+test("R8-D: posting-state DDL replays after a lost checkpoint without changing run states", async () => {
+  const adapter = await earlierSchema(13);
+  legacyRun(adapter, "site-a", "100");
+  adapter.failMigration = "asfound_015_run_posting_state";
+  const upgraded = new Database(adapter);
+  await assert.rejects(
+    upgraded.ensureSchema(),
+    /Migration acknowledgement interrupted/,
+  );
+  assert.equal(adapter.migrations.size, 13);
+  assert.equal(
+    adapter.db.prepare("SELECT posting_state FROM asfound_runs").get()
+      ?.posting_state,
+    null,
+  );
+  await upgraded.ensureSchema();
+  await upgraded.saveRun("site-a", "100", report);
+  await upgraded.saveRun("site-a", "200", report);
+  await new Database(adapter).ensureSchema();
+  assert.deepEqual(
+    adapter.db
+      .prepare("SELECT posting_state FROM asfound_runs ORDER BY issue_id")
+      .all()
+      .map((row) => row.posting_state),
+    ["legacy", "unposted"],
+  );
+  assert.equal(
+    adapter.executedMigrations.filter(
+      (name) => name === "asfound_015_run_posting_state",
+    ).length,
+    2,
+  );
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
+    false,
+  );
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "200", report.hash, "owner"),
+    true,
+  );
+});
+
+for (const interruption of ["before", "after"] as const) {
+  test(`R8-D: reset preserves legacy guards when claim persistence fails ${interruption} execution`, async () => {
+    const adapter = await earlierSchema(12);
+    legacyRun(adapter, "site-a", "100");
+    legacyRun(adapter, "site-b", "100");
+    const upgraded = new Database(adapter);
+    await upgraded.ensureSchema();
+    await upgraded.saveRun("site-a", "200", report);
+    if (interruption === "before")
+      adapter.failBeforeQuery = "INSERT IGNORE INTO asfound_evidence_posts";
+    else adapter.failAfterQuery = "INSERT IGNORE INTO asfound_evidence_posts";
+    await assert.rejects(upgraded.reset("site-a"), /SQL .* interrupted/);
+    assert.ok(await upgraded.getRun("site-a", "100", report.hash));
+    await new Database(adapter).reset("site-a");
+    assert.equal(
+      await upgraded.getRun("site-a", "100", report.hash),
+      undefined,
+    );
+    assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
+      { hash: report.hash, owner: "legacy" },
+    ]);
+    assert.deepEqual(await upgraded.listEvidenceClaims("site-b", "100"), [
+      { hash: report.hash, owner: "legacy" },
+    ]);
+    assert.equal(
+      await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
+      false,
+    );
+    assert.equal(
+      await upgraded.claimEvidencePost("site-a", "200", report.hash, "owner"),
+      true,
+    );
+  });
+}
 
 test("R8 durable evidence claims grant one POST across owners, restarts, sites and reset", async () => {
   const { adapter, database } = fixture();
@@ -422,9 +648,11 @@ describe("Forge SQL schema and bound queries", () => {
     for (const call of adapter.calls) {
       assert.doesNotMatch(call.statement, /site-a'|OR 1=1/);
       if (call.statement.includes("asfound_schema")) continue;
-      // The schema upgrade lock is global, not site data.
-      if (call.parameters.includes("schema-migration")) continue;
-      if (/^CREATE TABLE/.test(call.statement)) continue;
+      if (/^UPDATE asfound_runs SET posting_state/.test(call.statement)) {
+        assert.match(call.statement, /WHERE posting_state IS NULL$/);
+        assert.deepEqual(call.parameters, []);
+        continue;
+      }
       assert.match(call.statement, /site_id/);
       assert.ok(
         call.parameters.includes(site) || call.parameters.includes("site-b"),
@@ -1062,7 +1290,7 @@ describe("leases and reset recovery", () => {
 });
 
 for (const policy of ["step", "linear", "bounded"] as const) {
-  test(`real SQL notebook and LabService match remote ${policy} evidence regardless of record ordering`, async () => {
+  test(`real SQL notebook and LabService post first ${policy} evidence despite delayed legacy backfill`, async () => {
     const { adapter, database } = fixture();
     const site = "parity-site";
     const records = sampleRecords();
@@ -1167,6 +1395,19 @@ for (const policy of ["step", "linear", "bounded"] as const) {
     const issueId = issueIds.get(`calibration:${SAMPLE_FAILURE_ID}`)!;
     const remote = new LabStore(":memory:");
     try {
+      const backfill = adapter.calls.find(({ statement }) =>
+        /^UPDATE asfound_runs SET posting_state/.test(statement),
+      )?.statement;
+      assert.ok(backfill);
+      let delayed = false;
+      adapter.beforeQuery = async (statement) => {
+        if (statement.startsWith("INSERT IGNORE INTO asfound_evidence_posts")) {
+          adapter.beforeQuery = undefined;
+          assert.ok(await database.getRun(site, issueId, expected.hash));
+          await adapter.execute(backfill, []);
+          delayed = true;
+        }
+      };
       const expected = remote.recordFailure(
         site,
         "LAB-1",
@@ -1174,6 +1415,7 @@ for (const policy of ["step", "linear", "bounded"] as const) {
         policy,
       ).report;
       const actual = await service.run(site, issueId);
+      assert.equal(delayed, true);
       assert.ok(actual);
       assert.equal(actual.hash, expected.hash);
       assert.deepEqual(actual.results, expected.results);
@@ -1225,10 +1467,7 @@ test("R8-D review: saved run comments are listed and only an unacknowledged owne
 });
 
 test("R8-D review: schema four upgrades a legacy NULL-comment run without deleting its schema marker", async () => {
-  const { adapter, database } = fixture();
-  adapter.migrationLimit = 12;
-  await database.ensureSchema();
-  adapter.migrationLimit = undefined;
+  const adapter = await earlierSchema(12);
   assert.equal(adapter.migrations.size, 12);
   assert.deepEqual(
     adapter.db
@@ -1237,11 +1476,15 @@ test("R8-D review: schema four upgrades a legacy NULL-comment run without deleti
       .map((row) => row.version),
     [4],
   );
-  await database.saveRun("site-a", "100", report);
-  await database.saveRun("site-a", "101", report, "comment-1");
-  await database.saveRun("site-b", "100", report);
-  await database.saveRun("site-a", "103", report);
-  await database.claimEvidencePost("site-a", "103", report.hash, "existing");
+  legacyRun(adapter, "site-a", "100");
+  legacyRun(adapter, "site-a", "101", "comment-1");
+  legacyRun(adapter, "site-b", "100");
+  legacyRun(adapter, "site-a", "103");
+  adapter.db
+    .prepare(
+      "INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner) VALUES (?, ?, ?, ?)",
+    )
+    .run("site-a", "103", report.hash, "existing");
   const upgraded = new Database(adapter);
   assert.equal(
     await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
@@ -1278,22 +1521,22 @@ test("R8-D review: schema four upgrades a legacy NULL-comment run without deleti
   );
 });
 
-test("R8-D review: schema four retries an interrupted legacy backfill checkpoint without duplicating claims", async () => {
-  const { adapter, database } = fixture();
-  adapter.migrationLimit = 12;
-  await database.ensureSchema();
-  adapter.migrationLimit = undefined;
-  await database.saveRun("site-a", "100", report);
-  adapter.failMigration = "asfound_013_legacy_evidence_claims";
+test("R8-D review: schema four retries an interrupted legacy backfill acknowledgement without duplicating claims", async () => {
+  const adapter = await earlierSchema(12);
+  legacyRun(adapter, "site-a", "100");
+  adapter.failAfterQuery = "UPDATE asfound_runs SET posting_state";
   const upgraded = new Database(adapter);
   await assert.rejects(
     upgraded.ensureSchema(),
-    /Migration acknowledgement interrupted/,
+    /SQL acknowledgement interrupted/,
   );
-  assert.equal(adapter.migrations.size, 12);
+  assert.equal(adapter.migrations.size, 14);
   assert.equal(
-    adapter.db.prepare("SELECT run_hash FROM asfound_evidence_posts").all()
-      .length,
+    adapter.db
+      .prepare(
+        "SELECT run_hash FROM asfound_runs WHERE posting_state = 'legacy'",
+      )
+      .all().length,
     1,
   );
   assert.deepEqual(
@@ -1321,10 +1564,10 @@ test("R8-D review: schema four retries an interrupted legacy backfill checkpoint
   ]);
   assert.equal(adapter.migrations.size, 14);
   assert.equal(
-    adapter.executedMigrations.filter(
-      (name) => name === "asfound_013_legacy_evidence_claims",
+    adapter.calls.filter(({ statement }) =>
+      statement.startsWith("UPDATE asfound_runs SET posting_state"),
     ).length,
-    2,
+    3,
   );
 });
 
@@ -1335,16 +1578,29 @@ for (const [version, migrationCount] of [
   [4, 12],
 ] as const) {
   test(`R8-D review: actual schema ${version} upgrades every missing migration and preserves existing lab state`, async () => {
-    const { adapter, database } = fixture();
-    adapter.migrationLimit = migrationCount;
-    await database.ensureSchema();
-    adapter.migrationLimit = undefined;
+    const adapter = await earlierSchema(migrationCount);
     if (version !== 4)
       adapter.db.prepare("UPDATE asfound_schema SET version = ?").run(version);
     assert.equal(adapter.migrations.size, migrationCount);
-    await database.saveSettings("site-a", settings);
-    await database.putRecord("site-a", record, "100", "LAB-1", true);
-    await database.saveRun("site-a", "200", report);
+    adapter.db
+      .prepare(
+        "INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)",
+      )
+      .run("site-a", JSON.stringify(settings));
+    adapter.db
+      .prepare(
+        "INSERT INTO asfound_records (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        "site-a",
+        record.kind,
+        record.data.id,
+        JSON.stringify(record),
+        "100",
+        "LAB-1",
+        1,
+      );
+    legacyRun(adapter, "site-a", "200");
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
@@ -1414,10 +1670,7 @@ test("R8 stored renderer inputs survive cold reads, reset and lost acknowledgeme
 });
 
 test("R8 renderer input migration retries safely after its acknowledgement is lost", async () => {
-  const { adapter, database } = fixture();
-  adapter.migrationLimit = 13;
-  await database.ensureSchema();
-  adapter.migrationLimit = undefined;
+  const adapter = await earlierSchema(12);
   adapter.failMigration = "asfound_014_evidence_inputs";
   const upgraded = new Database(adapter);
   await assert.rejects(
@@ -1436,11 +1689,8 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
 });
 
 test("R8-D review: overlapping cold upgrades never give a new run a legacy claim", async () => {
-  const { adapter, database } = fixture();
-  adapter.migrationLimit = 12;
-  await database.ensureSchema();
-  adapter.migrationLimit = undefined;
-  await database.saveRun("site-a", "100", report);
+  const adapter = await earlierSchema(12);
+  legacyRun(adapter, "site-a", "100");
   adapter.overlapMigrations = true;
   const first = new Database(adapter);
   const second = new Database(adapter);

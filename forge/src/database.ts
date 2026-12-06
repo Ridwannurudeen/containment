@@ -185,18 +185,6 @@ const MIGRATIONS: readonly SqlMigration[] = [
     )`,
   },
   {
-    // Earlier versions saved the report before posting, so a run without a
-    // comment id may be an accepted POST whose response was lost. It becomes a
-    // pending claim once, at upgrade, and never authorizes another POST.
-    name: "asfound_013_legacy_evidence_claims",
-    statement: `INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
-      SELECT r.site_id, r.issue_id, r.run_hash, 'legacy' FROM asfound_runs r
-      WHERE r.comment_id IS NULL AND NOT EXISTS (
-        SELECT 1 FROM asfound_evidence_posts p
-        WHERE p.site_id = r.site_id AND p.issue_id = r.issue_id AND p.run_hash = r.run_hash
-      )`,
-  },
-  {
     name: "asfound_014_evidence_inputs",
     statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_inputs (
       site_id VARCHAR(128) NOT NULL,
@@ -208,12 +196,11 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, issue_id, run_hash, receipt)
     )`,
   },
+  {
+    name: "asfound_015_run_posting_state",
+    statement: `ALTER TABLE asfound_runs ADD COLUMN IF NOT EXISTS posting_state VARCHAR(16) NULL`,
+  },
 ];
-
-const MIGRATION_LOCK_SITE = "";
-const MIGRATION_LOCK_NAME = "schema-migration";
-const MIGRATION_LOCK_TTL = 120;
-const MIGRATION_LOCK_WAIT_MS = 60_000;
 
 const forgeSql: SqlAdapter = {
   async migrate(migrations) {
@@ -275,56 +262,19 @@ export class Database {
       )
         throw error;
     }
-    // A schema marker can predate later migrations; the runner tracks each name.
-    // Cold workers share one migration history, so the runner reads it, the
-    // legacy backfill runs and the marker is written under a shared lease. A
-    // waiting worker reads the history only after the holder has finished.
-    const owner = randomUUID();
-    await this.lockMigrations(owner);
-    try {
-      await this.adapter.migrate(MIGRATIONS);
-      await this.adapter.execute(
-        "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-        [4],
-      );
-    } finally {
-      await this.adapter.execute(
-        "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
-        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner],
-      );
-    }
-  }
-
-  private async lockMigrations(owner: string): Promise<void> {
-    const lease = MIGRATIONS.find((m) => m.name === "asfound_007_leases");
-    if (lease === undefined) throw new Error("Lease migration is missing");
-    await this.adapter.execute(lease.statement, []);
-    const deadline = Date.now() + MIGRATION_LOCK_WAIT_MS;
-    for (;;) {
-      await this.adapter.execute(
-        "INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() + ?)",
-        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner, MIGRATION_LOCK_TTL],
-      );
-      await this.adapter.execute(
-        `UPDATE asfound_leases SET owner = ?, expires_at = UNIX_TIMESTAMP() + ?
-         WHERE site_id = ? AND lease_name = ? AND (expires_at <= UNIX_TIMESTAMP() OR owner = ?)`,
-        [
-          owner,
-          MIGRATION_LOCK_TTL,
-          MIGRATION_LOCK_SITE,
-          MIGRATION_LOCK_NAME,
-          owner,
-        ],
-      );
-      const { rows } = await this.adapter.execute(
-        "SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at > UNIX_TIMESTAMP()",
-        [MIGRATION_LOCK_SITE, MIGRATION_LOCK_NAME, owner],
-      );
-      if (Array.isArray(rows) && rows.length === 1) return;
-      if (Date.now() > deadline)
-        throw new Error("Timed out waiting for the schema upgrade lock");
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
+    // New inserts always have a state, so replaying this UPDATE is harmless.
+    await this.adapter.migrate(MIGRATIONS);
+    await this.adapter.execute(
+      `UPDATE asfound_runs SET posting_state = CASE
+         WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
+       WHERE posting_state IS NULL`,
+      [],
+    );
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
+      [4],
+    );
   }
 
   private async rows<T>(
@@ -586,9 +536,16 @@ export class Database {
   ): Promise<void> {
     await this.ensureSchema();
     await this.adapter.execute(
-      `INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, comment_id) VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, comment_id, posting_state) VALUES (?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE report_json = VALUES(report_json), comment_id = COALESCE(VALUES(comment_id), comment_id)`,
-      [site, issueId, report.hash, JSON.stringify(report), commentId ?? null],
+      [
+        site,
+        issueId,
+        report.hash,
+        JSON.stringify(report),
+        commentId ?? null,
+        commentId === undefined ? "unposted" : "posted",
+      ],
     );
   }
 
@@ -621,8 +578,12 @@ export class Database {
   ): Promise<boolean> {
     await this.ensureSchema();
     await this.adapter.execute(
-      "INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner) VALUES (?, ?, ?, ?)",
-      [site, issueId, hash, owner],
+      `INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+         SELECT 1 FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash = ?
+         AND posting_state = 'legacy' AND comment_id IS NULL
+       )`,
+      [site, issueId, hash, owner, site, issueId, hash],
     );
     const [claim] = await this.rows<{
       owner: string;
@@ -686,8 +647,14 @@ export class Database {
       owner: string;
       comment_id: string | null;
     }>(
-      "SELECT run_hash, owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? ORDER BY run_hash",
-      [site, issueId],
+      `SELECT run_hash, owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ?
+       UNION ALL
+       SELECT r.run_hash, 'legacy' AS owner, r.comment_id FROM asfound_runs r
+       WHERE r.site_id = ? AND r.issue_id = ? AND r.posting_state = 'legacy' AND r.comment_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM asfound_evidence_posts p
+         WHERE p.site_id = r.site_id AND p.issue_id = r.issue_id AND p.run_hash = r.run_hash)
+       ORDER BY run_hash`,
+      [site, issueId, site, issueId],
     );
     return rows.map((row) => ({
       hash: row.run_hash,
@@ -813,6 +780,13 @@ export class Database {
 
   async reset(site: string): Promise<void> {
     await this.ensureSchema();
+    // Keep uncertain legacy outcomes after their report rows are removed.
+    await this.adapter.execute(
+      `INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
+       SELECT site_id, issue_id, run_hash, 'legacy' FROM asfound_runs
+       WHERE site_id = ? AND posting_state = 'legacy' AND comment_id IS NULL`,
+      [site],
+    );
     for (const table of [
       "asfound_containment",
       "asfound_results",

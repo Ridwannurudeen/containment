@@ -544,13 +544,31 @@ describe("Forge SQL diagnostic round trip", () => {
     const calls: { statement: string; parameters: SqlValue[] }[] = [];
     const adapter: SqlAdapter = {
       async migrate(migrations) {
-        for (const migration of migrations)
-          sqlite.exec(
-            migration.statement.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE ("),
-          );
+        for (const migration of migrations) {
+          const column =
+            /^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) /.exec(
+              migration.statement,
+            );
+          if (
+            !column ||
+            !sqlite
+              .prepare(`PRAGMA table_info(${column[1]})`)
+              .all()
+              .some((row) => row.name === column[2])
+          )
+            sqlite.exec(
+              migration.statement
+                .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
+                .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
+            );
+        }
       },
       async execute(statement, parameters) {
         calls.push({ statement, parameters });
+        if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
+          throw new Error(
+            "DML endpoint accepts only SELECT, INSERT, UPDATE and DELETE",
+          );
         if (
           statement.includes("FROM asfound_schema") &&
           !sqlite

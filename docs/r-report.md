@@ -762,7 +762,6 @@ deploy, push, tenant/VPS calls and submission remain unrun. **forge lint deferre
 Commit subject:
 `R8-D: rebuild duplicate evidence from stored data; forge lint deferred`.
 
-
 ## R8-D: review fixes (concurrent upgrade backfill)
 
 Finding (P2) was real: two cold workers could both see migration 013 pending, and
@@ -776,3 +775,85 @@ Regression: "overlapping cold upgrades never give a new run a legacy claim"
 (the fake runner now snapshots history at call start like the real one; it failed
 before the fix). The site-parameter query test exempts the global lock and
 `CREATE TABLE` statements. `forge lint` deferred.
+
+## R8-D round eight: lock-free legacy backfill, supported DDL only
+
+Both round-eight reviews are accepted. The lease fix above is superseded.
+Updated [r8-d.md](r8-d.md) before implementation.
+
+- Removed the migration lease, bootstrap CREATE, timeout/retry loop and cleanup.
+  Existing stale lease rows are ignored; initialization never accesses them.
+- Retired active migration 013 without deleting existing history. Retained
+  001–012 and 014, and appended `asfound_015_run_posting_state`, an idempotent
+  nullable-column ALTER. The original schema markers remain advisory.
+- Every new `saveRun` INSERT supplies `unposted` or `posted`; its upsert cannot
+  overwrite an existing legacy state. After migrations, one DML UPDATE assigns
+  legacy/posted states only where `posting_state IS NULL`. Concurrent, delayed
+  and repeated updates cannot touch new runs. Legacy uncertain rows appear in
+  claim inventory and atomically prevent a fresh posting claim. Existing
+  durable owners and acknowledgements take precedence.
+- Before reset removes report rows, an idempotent insert preserves only
+  explicitly legacy uncertain guards in the durable claim table. This is a
+  reset transfer, not an initialization backfill; it cannot match `unposted`
+  rows. A failed or lost acknowledgement stops deletion, and retry is safe.
+- Both SQLite adapters enforce the DML endpoint's four allowed verbs. TiDB's
+  idempotent ADD COLUMN syntax is translated only inside their migration path.
+  Historical-schema fixtures insert actual old rows without the new column;
+  they no longer call upgraded `saveRun` against an incomplete schema.
+
+### Endpoint verification and failing-first evidence
+
+Installed and lockfile-pinned `@forge/sql` **4.0.11** was read directly:
+`out/sql-statement.js` forwards the statement and bound parameters;
+`out/sql.js` routes default `prepare().execute()` to `/api/v1/execute` and
+`executeDDL()` to `/api/v1/execute/ddl`. `out/migration.js` runs each named
+statement through `executeDDL`, reads history through that endpoint and records
+checkpoints with a prepared INSERT. Application migration statements are now
+only CREATE/ALTER; application ordinary execution uses only SELECT, INSERT,
+UPDATE or DELETE, including the backfill and schema marker.
+This matches the official [endpoint permissions](https://developer.atlassian.com/platform/forge/rest/v2/api-group-forge-sql/).
+The ALTER's `IF NOT EXISTS` is supported by the official
+[TiDB ADD COLUMN grammar](https://docs.pingcap.com/tidb/stable/sql-statement-add-column/),
+which [Forge's schema guidance](https://developer.atlassian.com/platform/forge/storage-reference/sql-api-schema/)
+references for its supported dialect. No live tenant execution is claimed.
+
+Before production changes, DDL rejection failed with `Missing expected rejection`.
+Replaying the old backfill after a new insert produced an unwanted `legacy`
+claim. The SQL-backed service regressions for all three policies failed with
+`The evidence POST has an unknown outcome or is pending visibility. Retry recovery later.`
+After enabling the adapter restriction, initialization failed at the lease
+bootstrap with `DML endpoint accepts only SELECT, INSERT, UPDATE and DELETE`.
+All these regressions now pass; the service checks require one actual first
+comment, its saved id, unchanged report/results parity and no duplicate on retry.
+
+Additional passing coverage: schema 1–4 prefixes; already-completed 013/014;
+stale migration lease; overlapping cold workers; interrupted 014/015 checkpoints;
+lost UPDATE acknowledgement; legacy-state preservation on upsert; reset guard
+persistence failures both before and after execution; and site isolation.
+No test was deleted or skipped. The old checkpoint-specific backfill test now
+interrupts the separate DML UPDATE acknowledgement instead.
+
+### Local verification
+
+- Literal remote `npm test`: **382/382 passed**, 20 suites.
+- Literal Forge/UI `npm test`: **412/412 passed**, 12 suites.
+  Both have zero failures, cancellations, skips or todo tests; both compile.
+  The first Forge run exposed the second SQLite adapter's unsupported raw ALTER
+  syntax; updating its dialect translation restored all diagnostic tests.
+- Forge build passes: NodeBundler **7.3.0**, Vite **8.4.1**, admin bundle and
+  generated/shared-source hashes. Three-policy SQL-backed engine parity passes.
+- Offline manifest/schema and **16** client linters pass: **42** transport
+  operations, **0** outbound requests. NOTICE: **132 remote + 143 Forge + 3
+  helper** entries, **125** retained texts. Local simulation passes all **12**
+  checks with `SIM_TARGET` unset; its isolated synthetic log was removed.
+- Independent final review: **PASS**, including independently rerun database
+  **47/47** and service/Jira/evidence-comment suites. Main database/setup run:
+  **112/112** passed. Prettier **3.8.3** and `git diff --check` pass.
+
+Stored-data reconstruction, no donor ADF, exact platform app-account ownership,
+fail-closed identity and retryable identity lookups remain covered by the full
+suites. No dependency, scope, manifest, engine or UI change. Protected documents
+and pre-existing untracked folders remain untouched. No cloud lint, login,
+deploy, push, tenant/VPS call or submission. **forge lint deferred.** Owner G1
+and paired-version rollout checks remain. Commit subject:
+`R8-D: lock-free legacy backfill, DDL only via migrations; forge lint deferred`.
