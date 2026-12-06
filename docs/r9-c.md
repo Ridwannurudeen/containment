@@ -55,7 +55,7 @@ may only import engine types. The page therefore needs a server field.
    value and coverage interval keep full precision. The caption says so.
 6. **Interval-against-limits strip,** per selected result: one row per onset
    model, the coverage interval as a bar coloured by that model's verdict,
-   the corrected range as a mark, over the shaded specification zone, with
+   the corrected range between two dark ticks, over the shaded specification zone, with
    acceptance and failure limits marked when a guard band applies. The scale
    spans every limit and interval with a margin. The track is decorative
    (`aria-hidden`); each row's onset name and verdict are text, and the exact
@@ -87,6 +87,8 @@ assert them); removing them to shrink the panel payload is a lane A follow-up.
   calibration" picker. No failure: an empty state that points to Record edit.
   Unready records: a message to finish the pending save first (the problem
   block above has the button).
+- The Lab error alert moves above the tabs, so a CSV or record error is
+  visible from any tab.
 - Save status becomes "Saved. The Look-back tab shows the updated evidence."
 
 ## Wording (section 5 and 7.7)

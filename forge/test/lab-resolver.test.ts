@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sampleLab } from "../../shared/sample-lab.ts";
 import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
-import { lookBack } from "../../shared/engine.ts";
+import { lookBack, type Calibration } from "../../shared/engine.ts";
+import { reportForCalibration } from "../src/core.ts";
 import { createLabResolver } from "../src/index.ts";
 import { Jira, type JiraIssue } from "../src/jira.ts";
 import type { MappedRecord } from "../src/database.ts";
@@ -11,6 +12,7 @@ import {
   sampleRecords,
   SAMPLE_FAILURE_ID,
   type LabSnapshot,
+  type LabView,
   type StoredEvidence,
 } from "../src/service.ts";
 
@@ -859,4 +861,44 @@ test("panel checks notice issue security before returning its link", async () =>
     ((await app.invoke("panelSnapshot")) as { error: string }).error,
     /hidden/,
   );
+});
+
+test("lab and save replies carry the saved-policy look-back of every failure outside the revision", async () => {
+  const app = fixture();
+  const calibration = app.failure.record.data as Calibration;
+  app.snapshot.lab.calibrations.push(calibration);
+  const expected = JSON.parse(
+    JSON.stringify([
+      {
+        failureId: SAMPLE_FAILURE_ID,
+        report: reportForCalibration(app.snapshot.lab, calibration, "step"),
+      },
+    ]),
+  );
+  for (const [name, payload] of [
+    ["labSnapshot", {}],
+    [
+      "saveRecord",
+      { revision: app.snapshot.revision, record: app.failure.record },
+    ],
+    [
+      "saveMeasurements",
+      { revision: app.snapshot.revision, rows: sampleLab().measurements },
+    ],
+  ] as const) {
+    const response = (await app.invoke(name, payload)) as {
+      ok: boolean;
+      value: LabView;
+    };
+    assert.equal(response.ok, true, name);
+    assert.equal(response.value.revision, app.snapshot.revision, name);
+    assert.deepEqual(response.value.lookBacks, expected, name);
+  }
+  app.records[0].ready = false;
+  const unready = (await app.invoke("labSnapshot")) as {
+    ok: boolean;
+    value: LabView;
+  };
+  assert.equal(unready.ok, true);
+  assert.deepEqual(unready.value.lookBacks, []);
 });

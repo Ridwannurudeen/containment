@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
+  Lab,
   LookBackReport,
   MeasurementResult,
   Model,
   Overall,
+  Verdict,
 } from "../../../shared/engine.ts";
+import type { MappedRecord } from "../../src/database.ts";
 import type {
   FullEvidence,
   PanelView,
@@ -23,6 +26,12 @@ export type PanelData = PanelView & {
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
+/** Plain names for the onset models, shown with the engine name where both matter. */
+export const ONSETS: Record<Model, string> = {
+  step: "Worst case",
+  linear: "Gradual",
+  bounded: "Unknown timing",
+};
 const VERDICTS: Overall[] = [
   "still conforms",
   "now fails",
@@ -39,6 +48,9 @@ const classes: Record<Overall, string> = {
 };
 export const number = (value: number) =>
   value.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
+/** Display only: U′ to 2 significant figures; computed values are unchanged. */
+const significant = (value: number) =>
+  value.toLocaleString("en-GB", { maximumSignificantDigits: 2 });
 const date = (value: string) =>
   new Date(value).toLocaleDateString("en-GB", {
     day: "numeric",
@@ -46,10 +58,10 @@ const date = (value: string) =>
     year: "numeric",
     timeZone: "UTC",
   });
-const range = (values: [number, number]) =>
-  values[0] === values[1]
-    ? number(values[0])
-    : `${number(values[0])} to ${number(values[1])}`;
+const range = (values: [number, number], format = number) =>
+  format(values[0]) === format(values[1])
+    ? format(values[0])
+    : `${format(values[0])} to ${format(values[1])}`;
 
 function Chain({ report }: { report: LookBackReport }) {
   function branch(path: string[]) {
@@ -92,10 +104,12 @@ function Chain({ report }: { report: LookBackReport }) {
 
 function Timeline({
   report,
+  model,
   selectedId,
   onSelect,
 }: {
   report: LookBackReport;
+  model: Model;
   selectedId: string;
   onSelect(id: string): void;
 }) {
@@ -125,16 +139,6 @@ function Timeline({
   return (
     <section className="timeline" aria-labelledby="timeline-title">
       <h2 id="timeline-title">Measurement timeline</h2>
-      <div className="verdict-counts" aria-live="polite">
-        {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map(
-          (verdict) => (
-            <span className={classes[verdict]} key={verdict}>
-              <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
-              {report.counts[verdict]} {verdict}
-            </span>
-          ),
-        )}
-      </div>
       <div className="timeline-axis">
         <time dateTime={new Date(from).toISOString()}>
           {date(new Date(from).toISOString())}
@@ -175,24 +179,24 @@ function Timeline({
                   aria-hidden="true"
                   style={{ left: position(Date.parse(report.failure.at)) + 22 }}
                 />
-                {points.map(({ row, x, lane }) => (
-                  <button
-                    key={row.measurementId}
-                    type="button"
-                    className="measurement-dot"
-                    style={{ left: x, top: lane * 44 }}
-                    aria-label={`${row.measurementId}, ${date(row.at)}, ${row.overall} under ${report.policy} policy`}
-                    aria-pressed={row.measurementId === selectedId}
-                    data-verdict={row.overall}
-                    onClick={() => onSelect(row.measurementId)}
-                    title={`${row.measurementId}: ${row.overall}`}
-                  >
-                    <i
-                      aria-hidden="true"
-                      className={`dot ${classes[row.overall]}`}
-                    />
-                  </button>
-                ))}
+                {points.map(({ row, x, lane }) => {
+                  const verdict = row.models[model].verdict;
+                  return (
+                    <button
+                      key={row.measurementId}
+                      type="button"
+                      className="measurement-dot"
+                      style={{ left: x, top: lane * 44 }}
+                      aria-label={`${row.measurementId}, ${date(row.at)}, ${verdict} under ${ONSETS[model]}`}
+                      aria-pressed={row.measurementId === selectedId}
+                      data-verdict={verdict}
+                      onClick={() => onSelect(row.measurementId)}
+                      title={`${row.measurementId}: ${verdict}`}
+                    >
+                      <i aria-hidden="true" className={`dot ${verdict}`} />
+                    </button>
+                  );
+                })}
                 {rows.length === 0 && (
                   <span className="no-measurements">
                     No direct measurements
@@ -211,7 +215,7 @@ function Timeline({
         >
           {report.results.map((row) => (
             <option key={row.measurementId} value={row.measurementId}>
-              {row.measurementId} · {date(row.at)} · {row.overall}
+              {row.measurementId} · {date(row.at)} · {row.models[model].verdict}
             </option>
           ))}
         </select>
@@ -220,7 +224,83 @@ function Timeline({
   );
 }
 
-export function Arithmetic({ row }: { row: MeasurementResult }) {
+function IntervalStrip({
+  row,
+  model,
+  band,
+}: {
+  row: MeasurementResult;
+  model: Model;
+  band: number;
+}) {
+  const caption = useId();
+  const limits =
+    band > 0
+      ? [row.lower - band, row.lower + band, row.upper - band, row.upper + band]
+      : [row.lower, row.upper];
+  const ends = MODELS.flatMap((entry) => row.models[entry].interval);
+  const low = Math.min(...limits, ...ends);
+  const high = Math.max(...limits, ...ends);
+  const pad = (high - low) * 0.08 || 1;
+  const at = (value: number) =>
+    ((value - low + pad) / (high - low + 2 * pad)) * 100;
+  const span = (values: [number, number]) => ({
+    left: `${at(values[0])}%`,
+    width: `${at(values[1]) - at(values[0])}%`,
+  });
+  return (
+    <figure className="interval-strip" aria-labelledby={caption}>
+      <figcaption id={caption}>
+        Coverage interval against the limits, in {row.unit}. Shaded:
+        specification {number(row.lower)} to {number(row.upper)}
+        {band > 0
+          ? "; dashed: acceptance and failure limits with the guard band"
+          : "; dashed: the specification limits"}
+        . Dark ticks bound the corrected value.
+      </figcaption>
+      {MODELS.map((entry) => {
+        const result = row.models[entry];
+        return (
+          <div
+            key={entry}
+            className={`strip-row${entry === model ? " explored" : ""}`}
+          >
+            <span className="strip-label">{ONSETS[entry]}</span>
+            <div className="strip-track" aria-hidden="true">
+              <div
+                className="strip-zone"
+                style={span([row.lower, row.upper])}
+              />
+              {limits.map((value, index) => (
+                <div
+                  key={index}
+                  className="strip-limit"
+                  style={{ left: `${at(value)}%` }}
+                />
+              ))}
+              <div
+                className={`strip-bar ${result.verdict}`}
+                style={span(result.interval)}
+              />
+              <div className="strip-point" style={span(result.corrected)} />
+            </div>
+            <span className={`strip-verdict ${result.verdict}`}>
+              {result.verdict}
+            </span>
+          </div>
+        );
+      })}
+    </figure>
+  );
+}
+
+export function Arithmetic({
+  row,
+  model,
+}: {
+  row: MeasurementResult;
+  model: Model;
+}) {
   const rule = row.decisionRule;
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
   return (
@@ -263,7 +343,7 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
       <table className="model-table">
         <caption>
           Engine arithmetic in {row.unit}; expanded coverage uses k ={" "}
-          {number(row.k)}.
+          {number(row.k)}; U′ to 2 significant figures.
         </caption>
         <thead>
           <tr>
@@ -276,16 +356,21 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
           </tr>
         </thead>
         <tbody>
-          {MODELS.map((model) => {
-            const result = row.models[model];
+          {MODELS.map((entry) => {
+            const result = row.models[entry];
             return (
-              <tr key={model}>
-                <th scope="row">{model}</th>
+              <tr
+                key={entry}
+                className={entry === model ? "explored" : undefined}
+              >
+                <th scope="row">
+                  {ONSETS[entry]} ({entry})
+                </th>
                 <td data-label="Correction −b">
                   {range([-result.bias[1], -result.bias[0]])}
                 </td>
                 <td data-label="Corrected v − b">{range(result.corrected)}</td>
-                <td data-label="U′">{range(result.U)}</td>
+                <td data-label="U′">{range(result.U, significant)}</td>
                 <td data-label="Coverage interval">{range(result.interval)}</td>
                 <td data-label="Model verdict" className={result.verdict}>
                   {result.verdict}
@@ -302,6 +387,7 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
         Overall verdict also considers bounded coverage and the original release
         decision.
       </p>
+      <IntervalStrip row={row} model={model} band={band} />
     </section>
   );
 }
@@ -440,96 +526,112 @@ function StoredEvidenceList({
   );
 }
 
-export function Panel({
-  data,
+/**
+ * The look-back of one failed calibration under the saved policy. Exploring an
+ * onset recolours the dots and the caption only; the header counts, lots and
+ * evidence stay the saved policy's.
+ */
+export function LookBack({
+  report,
+  lab,
+  records,
+  heading: Heading,
   openIssue,
-  busy = false,
-  onContainment,
-  loadEvidence,
+  disposition,
+  lotsNote,
 }: {
-  data: PanelData;
+  report: LookBackReport;
+  lab: Lab;
+  records: MappedRecord[];
+  heading: "h1" | "h2";
   openIssue(key: string): void;
-  busy?: boolean;
-  onContainment?(action: ContainmentAction, lotId: string): void;
-  loadEvidence?: EvidenceLoader;
+  /** Disposition cell content per lot; the column is omitted without it. */
+  disposition?(lotId: string): ReactNode;
+  lotsNote: ReactNode;
 }) {
-  const [selectedModel, setSelectedModel] = useState<Model>(
-    data.settings.policy,
-  );
+  const group = useId();
+  const [model, setModel] = useState<Model>(report.policy);
   const [selectedId, setSelectedId] = useState(
-    data.report?.results.find((row) => row.overall === "now fails")
-      ?.measurementId ??
-      data.report?.results[0]?.measurementId ??
+    report.results.find((row) => row.overall === "now fails")?.measurementId ??
+      report.results[0]?.measurementId ??
       "",
   );
-  if (!data.report || !data.reports)
-    return (
-      <>
-        <div className="empty">
-          <h1>No failed calibration on this item</h1>
-          <p>Open a Calibration item marked failed in the configured lab.</p>
-        </div>
-        <StoredEvidenceList
-          evidence={data.evidence}
-          loadEvidence={loadEvidence}
-        />
-      </>
-    );
-  const report = data.reports[selectedModel];
   const selected =
     report.results.find((row) => row.measurementId === selectedId) ??
     report.results.find((row) => row.overall === "now fails") ??
     report.results[0];
-  const instrument = data.lab.instruments.find(
+  const instrument = lab.instruments.find(
     (item) => item.id === report.failure.instrumentId,
   )!;
+  const tally = (verdict: Verdict) =>
+    report.results.filter((row) => row.models[model].verdict === verdict)
+      .length;
   return (
     <>
       <header className="failure-heading">
-        <h1>Look-back: {report.failure.instrumentId}</h1>
+        <Heading>Look-back: {report.failure.instrumentId}</Heading>
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
           {number(report.failure.asFound)} ± {number(report.failure.asFoundU)}{" "}
           {instrument.unit} · k = {report.failure.k ?? 2}
         </p>
+        <p className="verdict-counts">
+          <span className="saved-policy">
+            Saved policy, {ONSETS[report.policy]}:
+          </span>
+          {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map(
+            (verdict) => (
+              <span className={classes[verdict]} key={verdict}>
+                <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
+                {report.counts[verdict]} {verdict}
+              </span>
+            ),
+          )}
+        </p>
       </header>
       <fieldset className="onset">
-        <legend>Onset model</legend>
-        {MODELS.map((model) => (
-          <label
-            key={model}
-            className={model === selectedModel ? "selected" : ""}
-          >
+        <legend>Explore onset</legend>
+        {MODELS.map((entry) => (
+          <label key={entry} className={entry === model ? "selected" : ""}>
             <input
               type="radio"
-              name="onset"
-              value={model}
-              checked={selectedModel === model}
-              aria-label={`${model[0].toUpperCase() + model.slice(1)}${model === data.settings.policy ? " (policy)" : ""}`}
-              onChange={() => setSelectedModel(model)}
+              name={group}
+              value={entry}
+              checked={model === entry}
+              aria-label={`${ONSETS[entry]}${entry === report.policy ? " (policy)" : ""}`}
+              onChange={() => setModel(entry)}
             />
-            {model[0].toUpperCase() + model.slice(1)}
-            {model === data.settings.policy && (
-              <span className="policy">Policy</span>
+            {ONSETS[entry]}
+            {entry === report.policy && (
+              <span className="policy">Saved policy</span>
             )}
           </label>
         ))}
       </fieldset>
+      <p className="explore-caption" aria-live="polite">
+        Under this assumption alone: {tally("conforms")} conform,{" "}
+        {tally("fails")} fail, {tally("indeterminate")} undetermined
+      </p>
+      <p className="muted">
+        Exploring is not saved; the counts above, holds and notices use the
+        saved policy.
+      </p>
       <div className="lookback-grid">
         <Chain report={report} />
         <Timeline
           report={report}
+          model={model}
           selectedId={selected?.measurementId ?? ""}
           onSelect={setSelectedId}
         />
       </div>
       {selected ? (
-        <Arithmetic row={selected} />
+        <Arithmetic row={selected} model={model} />
       ) : (
         <p>No measurements fall in this look-back window.</p>
       )}
-      <section aria-labelledby="lots-title">
-        <h2 id="lots-title">Lots and customers</h2>
+      <section aria-labelledby={`${group}-lots`}>
+        <h2 id={`${group}-lots`}>Lots and customers</h2>
         <table className="lots-table">
           <thead>
             <tr>
@@ -537,20 +639,17 @@ export function Panel({
               <th scope="col">Customer</th>
               <th scope="col">Measurements</th>
               <th scope="col">Verdict</th>
-              <th scope="col">Disposition</th>
+              {disposition && <th scope="col">Disposition</th>}
             </tr>
           </thead>
           <tbody>
             {report.lots.map((lot) => {
-              const mapped = data.lots.find((entry) => entry.id === lot.lot);
-              const state = data.containment?.holds.find(
-                (entry) => entry.lotId === lot.lot,
-              );
-              const record = data.records.find(
+              const mapped = records.find(
                 (entry) =>
                   entry.record.kind === "lot" &&
                   entry.record.data.id === lot.lot,
-              )?.record;
+              );
+              const record = mapped?.record;
               return (
                 <tr key={lot.lot}>
                   <th scope="row">
@@ -574,61 +673,15 @@ export function Panel({
                   <td data-label="Verdict" className={classes[lot.verdict]}>
                     {lot.verdict}
                   </td>
-                  <td data-label="Disposition">
-                    {state?.held && (
-                      <p>
-                        {state.approved
-                          ? "Held · second signature recorded"
-                          : "Held · awaiting second signature"}
-                      </p>
-                    )}
-                    <div className="actions">
-                      <button
-                        type="button"
-                        disabled={busy || !onContainment || !state}
-                        onClick={() => onContainment?.("holdLot", lot.lot)}
-                      >
-                        {state?.held ? "Repair hold" : "Hold"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || !onContainment || !state}
-                        onClick={() => onContainment?.("draftNotice", lot.lot)}
-                      >
-                        Draft notice
-                      </button>
-                      {state?.held && (
-                        <button
-                          type="button"
-                          disabled={busy || !onContainment || !state.maySign}
-                          onClick={() =>
-                            onContainment?.("signRelease", lot.lot)
-                          }
-                        >
-                          Sign release
-                        </button>
-                      )}
-                      {state?.noticeIssueKey && (
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => openIssue(state.noticeIssueKey!)}
-                        >
-                          Open draft {state.noticeIssueKey}
-                        </button>
-                      )}
-                    </div>
-                  </td>
+                  {disposition && (
+                    <td data-label="Disposition">{disposition(lot.lot)}</td>
+                  )}
                 </tr>
               );
             })}
           </tbody>
         </table>
-        <p className="muted">
-          Holds and notices use the saved {data.settings.policy} policy. Release
-          requires a second person's signature. Notices are drafts for a human
-          to send.
-        </p>
+        {lotsNote}
       </section>
       <details className="assumptions">
         <summary>Evidence and assumptions</summary>
@@ -639,6 +692,102 @@ export function Panel({
         </ul>
         <p className="hash">Evidence hash: {report.hash}</p>
       </details>
+    </>
+  );
+}
+
+export function Panel({
+  data,
+  openIssue,
+  busy = false,
+  onContainment,
+  loadEvidence,
+}: {
+  data: PanelData;
+  openIssue(key: string): void;
+  busy?: boolean;
+  onContainment?(action: ContainmentAction, lotId: string): void;
+  loadEvidence?: EvidenceLoader;
+}) {
+  if (!data.report)
+    return (
+      <>
+        <div className="empty">
+          <h1>No failed calibration on this item</h1>
+          <p>Open a Calibration item marked failed in the configured lab.</p>
+        </div>
+        <StoredEvidenceList
+          evidence={data.evidence}
+          loadEvidence={loadEvidence}
+        />
+      </>
+    );
+  return (
+    <>
+      <LookBack
+        report={data.report}
+        lab={data.lab}
+        records={data.records}
+        heading="h1"
+        openIssue={openIssue}
+        disposition={(lotId) => {
+          const state = data.containment?.holds.find(
+            (entry) => entry.lotId === lotId,
+          );
+          return (
+            <>
+              {state?.held && (
+                <p>
+                  {state.approved
+                    ? "Held · second-person approval recorded"
+                    : "Held · awaiting second-person approval"}
+                </p>
+              )}
+              <div className="actions">
+                <button
+                  type="button"
+                  disabled={busy || !onContainment || !state}
+                  onClick={() => onContainment?.("holdLot", lotId)}
+                >
+                  {state?.held ? "Repair hold" : "Hold"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !onContainment || !state}
+                  onClick={() => onContainment?.("draftNotice", lotId)}
+                >
+                  Draft notice
+                </button>
+                {state?.held && (
+                  <button
+                    type="button"
+                    disabled={busy || !onContainment || !state.maySign}
+                    onClick={() => onContainment?.("signRelease", lotId)}
+                  >
+                    Approve release
+                  </button>
+                )}
+                {state?.noticeIssueKey && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => openIssue(state.noticeIssueKey!)}
+                  >
+                    Open draft {state.noticeIssueKey}
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        }}
+        lotsNote={
+          <p className="muted">
+            Holds and notices use the saved policy, {ONSETS[data.report.policy]}
+            . Release requires second-person approval. Notices are drafts for a
+            human to send.
+          </p>
+        }
+      />
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}

@@ -1082,3 +1082,38 @@ self-check), `check-notice`, remote `simulate`, Prettier and
 
 Still unverified: Forge's resolver response limit; the panel UI outside
 jsdom. Not budgeted: per-run metadata and the panel's lab and reports.
+
+## R9 lane C: Look-back first, explore onset switch, interval strip
+
+Design note: [r9-c.md](r9-c.md), committed before code. Commit subject:
+`R9 lane C: Look-back first, explore onset switch, interval strip; forge lint deferred`.
+
+- The Lab project page opens on the saved-policy Look-back; Record edit and
+  CSV import are keyboard tabs (arrows, Home, End) whose panels stay mounted.
+  The look-back header names the saved policy with its overall counts and
+  never changes while exploring. "Explore onset: Worst case / Gradual /
+  Unknown timing" recolours dots with `row.models[model].verdict` and recounts
+  the caption "Under this assumption alone: n conform, n fail, n undetermined".
+  Each selected result has an interval-against-limits strip per onset model.
+  U′ is shown to 2 significant figures, display only.
+- Backend (minimal): `labView` in `forge/src/service.ts` adds
+  `lookBacks` (one saved-policy report per failure; empty while a record is
+  unready) to the `labSnapshot`, `saveRecord` and `saveMeasurements` replies,
+  outside the revision hash. The panel reply is unchanged; its `reports` and
+  `lots` fields are no longer read by the UI (lane A may drop them).
+- Visible "sign"/"signature" copy in the UI is now "second-person approval";
+  the `signRelease` resolver name is unchanged.
+- Failing first: the new resolver test failed with `lookBacks` undefined; the
+  component module failed to load on the missing `ONSETS` export before the
+  UI existed. Tests: Forge/UI **433 → 439** (components 30 → 35, resolver +1),
+  remote **383 → 383**, 0 failures/skips/deletions. Existing Lab tests gained
+  one tab click; panel tests follow the renamed copy and model-verdict dots.
+- Gates: both suites, Forge build, `check:manifest` (16 linters, 42 transport
+  calls, 0 outbound), `check-notice`, Prettier 3.8.3 and `git diff --check`
+  pass. **forge lint deferred** (cloud, owner).
+- Visual: a production Vite build with a local mocked bridge and fictional
+  sample data, in a local browser at 320, 375, 768, 1024 and 1440 px, light
+  and dark: no horizontal overflow; keyboard tab movement with visible focus;
+  exploring changes only the caption and dots. At 320 px the third tab wraps
+  to a second row. Captures were not kept. Real Jira host theme tokens and the
+  live iframe remain site checks.

@@ -46,6 +46,38 @@ export interface LabSnapshot {
   failures: { id: string; issueId: string; issueKey?: string }[];
 }
 
+/** The Lab page reply: the saved-policy look-back of every failed calibration. */
+export interface LabView extends LabSnapshot {
+  lookBacks: { failureId: string; report: LookBackReport }[];
+}
+
+/** Empty while a record is unready, so the Lab page can still finish it. */
+export function labView(snapshot: LabSnapshot): LabView {
+  const ready = snapshot.records.every((entry) => entry.ready);
+  return {
+    ...snapshot,
+    lookBacks: ready
+      ? snapshot.failures.flatMap((failure) => {
+          const calibration = snapshot.lab.calibrations.find(
+            (entry) => entry.id === failure.id,
+          );
+          return calibration
+            ? [
+                {
+                  failureId: failure.id,
+                  report: reportForCalibration(
+                    snapshot.lab,
+                    calibration,
+                    snapshot.settings.policy,
+                  ),
+                },
+              ]
+            : [];
+        })
+      : [],
+  };
+}
+
 export interface PanelSnapshot extends LabSnapshot {
   report: LookBackReport | null;
   reports: Record<Model, LookBackReport> | null;
