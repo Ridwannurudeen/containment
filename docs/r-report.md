@@ -493,3 +493,56 @@ Gates: remote 344 and Forge 377 passed, 0 failed/skipped; Forge build, manifest
 linters (42 transport calls, was 41: the chunk read), `check-notice` (67 + 142 +
 3, 124 texts), Prettier and `git diff --check` passed. **forge lint deferred.**
 No deploy, login, cloud lint, live test, VPS or Marketplace action.
+
+## R8-D: final review fix (ADF block marks)
+
+Accepted the sole finding in `../codex-runs/r/R8-D-review2-round4.md`.
+Supplemental paragraphs and headings converted to paragraphs now lose their
+block marks before entering a blockquote. Inline marks, links, mentions and
+text remain intact; primary formatting and evidence identity are preserved.
+The normalization also participates in duplicate detection, keeping retries
+idempotent without mutating either input.
+
+`assertValidEvidenceBody` now compiles the installed
+`@atlaskit/adf-schema/json-schema/v1/full.json` with its draft-04 validator,
+replacing the handwritten block allow-list. Both merge return paths validate,
+including an unchanged primary. Other schema-invalid content fails before a
+comment update. Remote source inspection found no separate merge implementation:
+it imports the shared renderer/identity module, and its compiled imports were
+checked with the same dependencies installed locally.
+
+Three new tests ran **0 passed / 3 failed** before the production change: a
+centred donor retained alignment, its merged output failed the installed schema,
+and the local validator accepted schema-invalid documents. All now pass.
+Coverage checks centred paragraphs and headings against the installed schema,
+inline preservation, confirmer retention, immutability, hash identity and retry
+idempotence. Invalid quoted alignment, missing document version, empty text and
+top-level inline nodes are rejected, including unchanged merges. Legacy merge
+fixtures now include the schema-required `version: 1`; the nested-quote rejection
+fixture also includes it so that assertion specifically exercises nesting.
+No tests or assertions were removed.
+
+Direct dependencies pinned in both packages: **@atlaskit/adf-schema 56.7.3
+(Apache-2.0)**, **ajv 8.20.0 (MIT)** and **ajv-draft-04 1.0.0 (MIT)**. The schema
+and Ajv were already in Forge's installed dependency tree. Remote needs the same
+runtime dependencies because its emitted shared module also loads validation.
+Remote mirrors Forge's existing **prosemirror-view 1.42.3** override to resolve
+the dependency's reported paste-handling advisory. `NOTICE` was regenerated:
+**132 remote + 143 Forge + 3 helper entries; 125 retained texts**. Its large diff
+includes deterministic notice-reference renumbering after the new remote entries.
+Both npm installations report zero vulnerabilities. No scope or manifest change.
+
+Gates: remote **344/344** (20 suites), Forge/UI **380/380** (12 suites), zero
+failed/cancelled/skipped/todo; both TypeScript checks, actual Forge build
+(NodeBundler **7.3.0**, Vite **8.4.1**, generated shared-source hashes), local
+simulation, offline manifest/schema and **16** client linters (**42** transport
+calls, **0** outbound requests), NOTICE, Prettier **3.8.3** and diff checks pass.
+Independent read-only review approved and reran all **14** evidence-comment
+tests, also verifying remote dependency resolution and bundled schema inclusion.
+The simulation's appended synthetic log entries were removed, preserving prior
+log bytes. Pre-existing untracked verification folders were left untouched.
+
+**forge lint deferred.** No cloud lint, login, deploy, push, live Jira/VPS call
+or Marketplace action. Protected documents were not edited. Actual Jira runtime
+acceptance remains an owner G1 check. Commit subject:
+`R8-D: review fixes (ADF block marks); forge lint deferred`.

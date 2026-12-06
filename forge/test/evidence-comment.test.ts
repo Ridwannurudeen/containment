@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { test } from "node:test";
+import Ajv from "ajv-draft-04";
 import {
   assertValidEvidenceBody,
   type AdfNode,
@@ -11,6 +13,11 @@ import {
 
 const STEP = "a".repeat(64);
 const LINEAR = "b".repeat(64);
+const validateAdf = new Ajv.default({ strict: false }).compile(
+  createRequire(import.meta.url)(
+    "@atlaskit/adf-schema/json-schema/v1/full.json",
+  ),
+);
 
 function confirmed(instruction: string, url: string, account: string) {
   return renderEvidenceComment({
@@ -159,6 +166,7 @@ test("nested quotations and later blocks cannot replace the primary code block i
 test("legacy markers must be terminal top-level paragraphs and survive supplemental merges", () => {
   const primary: AdfNode = {
     type: "doc",
+    version: 1,
     content: [
       {
         type: "paragraph",
@@ -221,6 +229,7 @@ test("donor links and confirmer nodes retain their structure without mutating ei
   });
   const donor: AdfNode = {
     type: "doc",
+    version: 1,
     content: [
       {
         type: "paragraph",
@@ -302,6 +311,7 @@ test("R8-D review: re-merging an already merged source never nests blockquotes",
     () =>
       assertValidEvidenceBody({
         type: "doc",
+        version: 1,
         content: [
           {
             type: "blockquote",
@@ -313,9 +323,90 @@ test("R8-D review: re-merging an already merged source never nests blockquotes",
   );
 });
 
+test("R8-D: centred donor paragraphs lose block marks inside quotes, preserving inline content", () => {
+  const primary = confirmed("Alpha.", "https://example.invalid/a", "alice");
+  const donor: AdfNode = confirmed("Beta.", "https://example.invalid/b", "bob");
+  donor.content![0].marks = [{ type: "alignment", attrs: { align: "center" } }];
+  donor.content![0].content![0].marks = [
+    { type: "strong" },
+    { type: "link", attrs: { href: "https://example.invalid/b" } },
+  ];
+  const before = structuredClone({ primary, donor });
+  assert.equal(validateAdf(primary), true);
+  assert.equal(validateAdf(donor), true);
+  const merged = mergeEvidenceBodies(primary, [donor]);
+  const quoted = merged.content!.at(-1)!.content![0];
+  assert.equal(quoted.marks, undefined);
+  assert.deepEqual(quoted.content, donor.content![0].content);
+  assert.deepEqual({ primary, donor }, before);
+  assert.equal(evidenceHash(merged), STEP);
+  assert.match(JSON.stringify(merged), /"id":"bob"/);
+  assert.deepEqual(mergeEvidenceBodies(merged, [donor]), merged);
+});
+
+test("R8-D: merged formatted comments validate against the installed Atlassian JSON schema", () => {
+  const primary: AdfNode = confirmed(
+    "Alpha.",
+    "https://example.invalid/a",
+    "alice",
+  );
+  primary.content![0].marks = [
+    { type: "alignment", attrs: { align: "center" } },
+  ];
+  for (const type of ["paragraph", "heading"]) {
+    const donor: AdfNode = confirmed(
+      "Beta.",
+      "https://example.invalid/b",
+      "bob",
+    );
+    donor.content![0] = {
+      type,
+      ...(type === "heading" ? { attrs: { level: 2 } } : {}),
+      marks: [{ type: "alignment", attrs: { align: "center" } }],
+      content: [{ type: "text", text: "Review this centred evidence." }],
+    };
+    assert.equal(validateAdf(donor), true);
+    const merged = mergeEvidenceBodies(primary, [donor]);
+    assert.equal(validateAdf(merged), true, JSON.stringify(validateAdf.errors));
+    assert.deepEqual(merged.content![0], primary.content![0]);
+    assert.doesNotThrow(() => assertValidEvidenceBody(merged));
+  }
+});
+
+test("R8-D: the local validator rejects schema-invalid documents, including unchanged merges", () => {
+  const centred = {
+    type: "paragraph",
+    marks: [{ type: "alignment", attrs: { align: "center" } }],
+    content: [{ type: "text", text: "Centred evidence." }],
+  };
+  for (const body of [
+    {
+      type: "doc",
+      version: 1,
+      content: [{ type: "blockquote", content: [centred] }],
+    },
+    { type: "doc", content: [{ type: "paragraph" }] },
+    {
+      type: "doc",
+      version: 1,
+      content: [{ type: "paragraph", content: [{ type: "text", text: "" }] }],
+    },
+    {
+      type: "doc",
+      version: 1,
+      content: [{ type: "mention", attrs: { id: "bob" } }],
+    },
+  ]) {
+    assert.equal(validateAdf(body), false);
+    assert.throws(() => assertValidEvidenceBody(body), /invalid/i);
+    assert.throws(() => mergeEvidenceBodies(body, []), /invalid/i);
+  }
+});
+
 test("the retired remote terminal marker identifies a comment and is stripped from supplements", () => {
   const legacy = (text: string, digest: string): AdfNode => ({
     type: "doc",
+    version: 1,
     content: [
       {
         type: "codeBlock",

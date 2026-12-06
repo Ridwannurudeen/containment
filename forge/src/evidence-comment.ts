@@ -1,9 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
+import { createRequire } from "node:module";
+import Ajv from "ajv-draft-04";
 
 /** Shared evidence rendering, identity and lossless merging. Pure functions, no I/O. */
 
 export interface AdfNode {
   type?: string;
+  version?: number;
   text?: string;
   attrs?: Record<string, unknown>;
   marks?: { type?: string; attrs?: Record<string, unknown> }[];
@@ -133,15 +136,11 @@ function withoutMarker(block: AdfNode, marker: string): AdfNode {
   return strip(block)!;
 }
 
-const QUOTABLE = new Set([
-  "paragraph",
-  "codeBlock",
-  "bulletList",
-  "orderedList",
-  "mediaSingle",
-  "mediaGroup",
-  "extension",
-]);
+const validateAdf = new Ajv.default({ strict: false }).compile(
+  createRequire(import.meta.url)(
+    "@atlaskit/adf-schema/json-schema/v1/full.json",
+  ),
+);
 
 function flatten(nodes: AdfNode[]): AdfNode[] {
   return nodes.flatMap((node) =>
@@ -157,28 +156,18 @@ function supplementalBlocks(body: AdfNode): AdfNode[] {
       found && node === block ? withoutMarker(node, found.marker) : node,
     ),
   ).map((node) => {
-    if (node.type !== "heading") return node;
-    const { attrs: _attrs, ...rest } = node;
-    return { ...rest, type: "paragraph" };
+    if (node.type !== "heading" && node.type !== "paragraph") return node;
+    const paragraph = { ...node, type: "paragraph" };
+    delete paragraph.marks;
+    if (node.type === "heading") delete paragraph.attrs;
+    return paragraph;
   });
 }
 
 /** Rejects a document the Atlassian schema would refuse, before it is written. */
 export function assertValidEvidenceBody(body: AdfNode): void {
-  const fail = (): never => {
+  if (!validateAdf(body))
     throw new Error("Evidence merge would produce an invalid Jira document.");
-  };
-  if (body.type !== "doc" || !body.content?.length) fail();
-  const walk = (node: AdfNode, inQuote: boolean) => {
-    if (node.type === "blockquote") {
-      if (inQuote || !node.content?.length) fail();
-      for (const child of node.content ?? [])
-        if (!QUOTABLE.has(child.type ?? "")) fail();
-    }
-    for (const child of node.content ?? [])
-      walk(child, inQuote || node.type === "blockquote");
-  };
-  for (const node of body.content ?? []) walk(node, false);
 }
 
 export function mergeEvidenceBodies(
@@ -203,7 +192,10 @@ export function mergeEvidenceBodies(
     if (additions.length)
       supplements.push({ type: "blockquote", content: additions });
   }
-  if (!supplements.length) return primary;
+  if (!supplements.length) {
+    assertValidEvidenceBody(primary);
+    return primary;
+  }
   const content = [...(primary.content ?? [])];
   const block = primaryBlock(primary);
   const insert =
