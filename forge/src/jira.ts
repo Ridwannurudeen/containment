@@ -9,10 +9,13 @@ import { parseRecord } from "./records.ts";
 import {
   type AdfNode,
   type EvidenceCommentRef,
-  commentLines,
-  planReconcile,
-  renderEvidenceComment,
+  evidenceHash,
 } from "./evidence-comment.ts";
+import {
+  handoffProperty,
+  parseHandoff,
+  type EvidenceHandoff,
+} from "./evidence-handoff.ts";
 
 export interface JiraResponse {
   status: number;
@@ -435,49 +438,8 @@ export class Jira {
     }
   }
 
-  /**
-   * Converges every app comment carrying this hash's look-back line to one:
-   * the lowest id survives, completed with any confirmer or links a duplicate
-   * had, and only then are the others deleted. Returns the survivor's id.
-   */
-  async reconcileLookBackComments(
-    issueId: string,
-    hash: string,
-  ): Promise<string | undefined> {
-    const plan = planReconcile(await this.lookBackComments(issueId, hash));
-    if (!plan) return undefined;
-    if (plan.update)
-      await this.json(
-        `/rest/api/3/issue/${segment(issueId)}/comment/${segment(plan.keep)}`,
-        "PUT",
-        { body: plan.update },
-      );
-    for (const id of plan.remove) {
-      try {
-        await this.json(
-          `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
-          "DELETE",
-        );
-      } catch (error: unknown) {
-        if (!(error instanceof JiraError && error.status === 404)) throw error;
-      }
-    }
-    return plan.keep;
-  }
-
-  async findLookBackComment(
-    issueId: string,
-    hash: string,
-  ): Promise<string | undefined> {
-    return planReconcile(await this.lookBackComments(issueId, hash))?.keep;
-  }
-
-  private async lookBackComments(
-    issueId: string,
-    hash: string,
-  ): Promise<EvidenceCommentRef[]> {
+  async evidenceComments(issueId: string): Promise<EvidenceCommentRef[]> {
     const found: EvidenceCommentRef[] = [];
-    const marker = `look-back ${hash}`;
     let startAt = 0;
     for (;;) {
       const page = await this.json<{
@@ -493,27 +455,79 @@ export class Jira {
       for (const comment of page.comments)
         if (
           comment.author?.accountType === "app" &&
-          commentLines(comment.body).includes(marker)
+          evidenceHash(comment.body) !== undefined
         )
           found.push({ id: comment.id, body: comment.body });
       startAt += page.comments.length;
-      if (startAt >= page.total || page.comments.length === 0) return found;
+      if (startAt >= page.total || page.comments.length === 0)
+        return found.sort((a, b) =>
+          /^\d+$/.test(a.id) && /^\d+$/.test(b.id)
+            ? BigInt(a.id) < BigInt(b.id)
+              ? -1
+              : BigInt(a.id) > BigInt(b.id)
+                ? 1
+                : 0
+            : a.id.localeCompare(b.id),
+        );
     }
   }
 
-  /** Posts the evidence comment through the renderer the remote agent also uses. */
-  async postEvidenceComment(
+  async updateEvidenceComment(
     issueId: string,
-    headline: string,
-    evidence: string,
-  ): Promise<string> {
+    id: string,
+    body: AdfNode,
+  ): Promise<void> {
+    await this.json(
+      `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
+      "PUT",
+      { body },
+    );
+  }
+
+  async removeEvidenceComment(issueId: string, id: string): Promise<void> {
+    try {
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
+        "DELETE",
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof JiraError && error.status === 404)) throw error;
+    }
+  }
+
+  async evidenceHandoff(
+    issueId: string,
+    receipt: string,
+  ): Promise<EvidenceHandoff | undefined> {
+    const key = handoffProperty(receipt);
+    const issue = await this.json<{ properties?: Record<string, unknown> }>(
+      `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${segment(key)}`,
+    );
+    const value = issue.properties?.[key];
+    return value === undefined ? undefined : parseHandoff(value);
+  }
+
+  async storeEvidenceHandoff(
+    issueId: string,
+    receipt: string,
+    payload: EvidenceHandoff,
+  ): Promise<void> {
+    await this.json(
+      `/rest/api/3/issue/${segment(issueId)}/properties/${segment(handoffProperty(receipt))}`,
+      "PUT",
+      parseHandoff(payload),
+    );
+  }
+
+  async postEvidenceBody(issueId: string, body: AdfNode): Promise<string> {
     const result = await this.json<{ id: string }>(
       `/rest/api/3/issue/${segment(issueId)}/comment`,
       "POST",
-      { body: renderEvidenceComment({ headline, evidence }) },
+      { body },
     );
     return result.id;
   }
+
   async comment(
     issueId: string,
     text: string,

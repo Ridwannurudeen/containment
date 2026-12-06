@@ -44,6 +44,17 @@ export type NotebookRegistration = {
   generation: string;
 };
 
+export interface EvidencePostClaim {
+  hash: string;
+  owner: string;
+  commentId?: string;
+}
+
+export interface EvidenceSource {
+  hash: string;
+  receipt: string;
+}
+
 const MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_001_settings",
@@ -145,6 +156,27 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, project_id)
     )`,
   },
+  {
+    name: "asfound_011_evidence_posts",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_posts (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      owner VARCHAR(128) NOT NULL,
+      comment_id VARCHAR(128),
+      PRIMARY KEY (site_id, issue_id, run_hash)
+    )`,
+  },
+  {
+    name: "asfound_012_evidence_sources",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_sources (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      receipt CHAR(64) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, receipt)
+    )`,
+  },
 ];
 
 const forgeSql: SqlAdapter = {
@@ -186,7 +218,7 @@ export class Database {
     try {
       const { rows } = await this.adapter.execute(
         "SELECT version FROM asfound_schema WHERE version = ?",
-        [3],
+        [4],
       );
       if (!Array.isArray(rows))
         throw new Error("SQL schema probe did not return rows");
@@ -211,7 +243,7 @@ export class Database {
     await this.adapter.migrate(MIGRATIONS);
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [3],
+      [4],
     );
   }
 
@@ -499,6 +531,84 @@ export class Database {
         JSON.stringify(row),
       ]),
     );
+  }
+
+  async claimEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    owner: string,
+  ): Promise<boolean> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner) VALUES (?, ?, ?, ?)",
+      [site, issueId, hash, owner],
+    );
+    const [claim] = await this.rows<{
+      owner: string;
+      comment_id: string | null;
+    }>(
+      "SELECT owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? AND run_hash = ?",
+      [site, issueId, hash],
+    );
+    return claim?.owner === owner && claim.comment_id === null;
+  }
+
+  async acknowledgeEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    commentId: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner, comment_id) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE comment_id = VALUES(comment_id)`,
+      [site, issueId, hash, "recovered", commentId],
+    );
+  }
+
+  async listEvidenceClaims(
+    site: string,
+    issueId: string,
+  ): Promise<EvidencePostClaim[]> {
+    const rows = await this.rows<{
+      run_hash: string;
+      owner: string;
+      comment_id: string | null;
+    }>(
+      "SELECT run_hash, owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? ORDER BY run_hash",
+      [site, issueId],
+    );
+    return rows.map((row) => ({
+      hash: row.run_hash,
+      owner: row.owner,
+      ...(row.comment_id === null ? {} : { commentId: row.comment_id }),
+    }));
+  }
+
+  async addEvidenceSource(
+    site: string,
+    issueId: string,
+    hash: string,
+    receipt: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_evidence_sources (site_id, issue_id, run_hash, receipt) VALUES (?, ?, ?, ?)",
+      [site, issueId, hash, receipt],
+    );
+  }
+
+  async listEvidenceSources(
+    site: string,
+    issueId: string,
+  ): Promise<EvidenceSource[]> {
+    const rows = await this.rows<{ run_hash: string; receipt: string }>(
+      "SELECT run_hash, receipt FROM asfound_evidence_sources WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, receipt",
+      [site, issueId],
+    );
+    return rows.map((row) => ({ hash: row.run_hash, receipt: row.receipt }));
   }
 
   async acquireLease(

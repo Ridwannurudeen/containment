@@ -16,6 +16,14 @@ import type {
 import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
+  evidenceHash,
+  mergeEvidenceBodies,
+  renderEvidenceComment,
+  type AdfNode,
+  type EvidenceCommentRef,
+} from "./evidence-comment.ts";
+import { handoffReceipt, type EvidenceHandoff } from "./evidence-handoff.ts";
+import {
   parseRecord,
   parseMeasurement,
   parseSettings,
@@ -124,6 +132,11 @@ type Notebook = Pick<
   | "putChecks"
   | "getRun"
   | "saveRun"
+  | "claimEvidencePost"
+  | "acknowledgeEvidencePost"
+  | "listEvidenceClaims"
+  | "addEvidenceSource"
+  | "listEvidenceSources"
   | "putResults"
   | "acquireLease"
   | "releaseLease"
@@ -163,6 +176,10 @@ export class LabService {
       revision: string | null,
       anchorIssueId: string | null,
     ) => Promise<void>,
+    private readonly remoteEvidence?: (
+      site: string,
+      issueId: string,
+    ) => Promise<string[]>,
   ) {}
 
   private async attemptNotebookSync(
@@ -1170,25 +1187,7 @@ export class LabService {
       )
         await this.jira.setEvidence(issueId, evidence);
       if (settings.writeBack === "system") {
-        // Every run scans for this hash's comments, so duplicates left by an
-        // overlapping or interrupted writer converge whether or not an id is saved.
-        let commentId = await this.jira.reconcileLookBackComments(
-          issueId,
-          report.hash,
-        );
-        if (!commentId && !previous?.commentId) {
-          const [headline, ...rest] = summary(report).split("\n");
-          const posted = await this.jira.postEvidenceComment(
-            issueId,
-            headline,
-            rest.join("\n"),
-          );
-          // The remote agent may post the same hash at the same time.
-          commentId =
-            (await this.jira.reconcileLookBackComments(issueId, report.hash)) ??
-            posted;
-        }
-        commentId ??= previous?.commentId;
+        const commentId = await this.writeEvidence(site, issueId, report);
         if (commentId && commentId !== previous?.commentId)
           await this.db.saveRun(site, issueId, report, commentId);
       }
@@ -1196,6 +1195,145 @@ export class LabService {
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
+  }
+
+  private async evidenceReceipts(
+    site: string,
+    issueId: string,
+  ): Promise<string[]> {
+    if (!this.remoteEvidence) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // An unavailable remote leaves its receipts pending, without blocking
+      // Forge's own summary. A missing reply never grants POST permission.
+      return await Promise.race([
+        this.remoteEvidence(site, issueId).catch(() => []),
+        new Promise<string[]>((resolve) => {
+          timer = setTimeout(() => resolve([]), 3000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async writeEvidence(
+    site: string,
+    issueId: string,
+    report: LookBackReport,
+  ): Promise<string | undefined> {
+    const comments = await this.jira.evidenceComments(issueId);
+    const groups = new Map<string, EvidenceCommentRef[]>();
+    for (const comment of comments) {
+      const hash = evidenceHash(comment.body)!;
+      groups.set(hash, [...(groups.get(hash) ?? []), comment]);
+    }
+    const sources = new Map<string, AdfNode[]>();
+    const registered = await this.db.listEvidenceSources(site, issueId);
+    const receipts = new Set([
+      ...registered.map((source) => source.receipt),
+      ...(await this.evidenceReceipts(site, issueId)),
+    ]);
+    for (const receipt of receipts) {
+      const payload = await this.jira.evidenceHandoff(issueId, receipt);
+      const stored = registered.find((source) => source.receipt === receipt);
+      if (!payload) {
+        if (stored)
+          throw new Error(
+            "A saved evidence source is missing from Jira. Restore it before merging evidence.",
+          );
+        continue; // The remote registered the digest before its property PUT.
+      }
+      if (
+        payload.issueId !== issueId ||
+        handoffReceipt(payload) !== receipt ||
+        (stored && payload.hash !== stored.hash)
+      )
+        throw new Error("Evidence handoff identity or receipt does not match.");
+      await this.db.addEvidenceSource(site, issueId, payload.hash, receipt);
+      sources.set(payload.hash, [
+        ...(sources.get(payload.hash) ?? []),
+        payload.body,
+      ]);
+    }
+    // Archive complete legacy bodies before the first destructive operation.
+    // SQL holds only digests; the original text and mentions remain in Jira.
+    for (const [hash, entries] of groups) {
+      if (entries.length < 2) continue;
+      for (const entry of entries) {
+        const payload: EvidenceHandoff = {
+          version: 1,
+          issueId,
+          hash,
+          revision: "0".repeat(64),
+          body: entry.body!,
+        };
+        const receipt = handoffReceipt(payload);
+        await this.jira.storeEvidenceHandoff(issueId, receipt, payload);
+        await this.db.addEvidenceSource(site, issueId, hash, receipt);
+        sources.set(hash, [...(sources.get(hash) ?? []), payload.body]);
+      }
+    }
+    const claims = await this.db.listEvidenceClaims(site, issueId);
+    const hashes = new Set([
+      ...groups.keys(),
+      ...sources.keys(),
+      ...claims.map((claim) => claim.hash),
+      report.hash,
+    ]);
+    let activeId: string | undefined;
+    let activePending = false;
+    for (const hash of hashes) {
+      const entries = groups.get(hash) ?? [];
+      const donors = sources.get(hash) ?? [];
+      let commentId: string | undefined;
+      if (entries.length) {
+        const primary = entries[0];
+        const body = mergeEvidenceBodies(primary.body!, [
+          ...entries.slice(1).map((entry) => entry.body!),
+          ...donors,
+        ]);
+        if (canonical(body) !== canonical(primary.body))
+          await this.jira.updateEvidenceComment(issueId, primary.id, body);
+        for (const donor of entries.slice(1))
+          await this.jira.removeEvidenceComment(issueId, donor.id);
+        commentId = primary.id;
+        await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
+      } else {
+        const claim = claims.find((entry) => entry.hash === hash);
+        // Even an acknowledged id can be temporarily invisible. Neither an
+        // empty search nor a changed policy authorizes a second create.
+        if (claim) {
+          if (hash === report.hash) activePending = true;
+          continue;
+        }
+        let primary = donors[0];
+        if (hash === report.hash) {
+          const [headline, ...rest] = summary(report).split("\n");
+          primary = renderEvidenceComment({
+            headline,
+            evidence: rest.join("\n"),
+          });
+        }
+        if (!primary) continue;
+        const owner = randomUUID();
+        if (!(await this.db.claimEvidencePost(site, issueId, hash, owner))) {
+          if (hash === report.hash) activePending = true;
+          continue;
+        }
+        commentId = await this.jira.postEvidenceBody(
+          issueId,
+          mergeEvidenceBodies(primary, donors),
+        );
+        await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
+      }
+      if (hash === report.hash) activeId = commentId;
+    }
+    if (activePending)
+      throw new Error(
+        "The evidence POST has an unknown outcome or is pending visibility. Retry recovery later.",
+      );
+    return activeId;
   }
 
   async reconcile(site: string): Promise<void> {
@@ -1210,10 +1348,17 @@ export class LabService {
       await this.db.releaseLease(site, "sample", owner);
     }
     const records = await this.db.listRecords(site);
+    const failures: unknown[] = [];
     for (const entry of records) {
-      if (entry.record.kind === "calibration" && entry.issueId)
-        await this.run(site, entry.issueId);
+      if (entry.record.kind === "calibration" && entry.issueId) {
+        try {
+          await this.run(site, entry.issueId);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
     }
+    if (failures.length) throw failures[0];
   }
 }
 

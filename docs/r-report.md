@@ -357,3 +357,111 @@ to remain; it expects the lowest id to hold the full evidence. Gates (parallel):
 remote 336 pass, Forge/UI 345 pass, both type checks, Forge build, manifest and
 client linters (0 outbound), NOTICE pass. Cloud forge lint deferred. No deploy,
 login, live test, VPS or Marketplace access.
+
+## R8-D third review fix: single writer and durable claims
+
+Both review files are accepted in full. The prior post-then-dedupe design is
+superseded. The third-round design was written in [r8-d.md](r8-d.md) before the
+new regression tests and implementation.
+
+### Changes
+
+- Forge is the sole structured look-back comment creator. The remote sends its
+  complete evidence, context, citations and confirmer in a content-addressed
+  Jira issue property. It reports evidence as queued for Forge. Concurrent
+  distinct confirmations have distinct properties; retries reuse one property.
+- A FIT-authenticated `/evidence-receipts` inventory binds each handoff digest
+  to its verified app, installation, environment, cloud and numeric issue id.
+  The VPS stores only digests in the existing privacy-whitelisted hash table.
+  Forge validates the entire payload against its authenticated digest before
+  accepting any confirmer. User-edited properties alone cannot forge a receipt.
+- Forge SQL schema **4** adds non-expiring posting claims, keyed by site, issue
+  and hash. An atomic claim grants one invocation permission to issue one POST;
+  lease expiry, restart, a policy change and an empty comment search cannot
+  grant that permission again. Accepted POSTs whose responses are lost recover
+  from the app comment's anchored hash. Claims survive reset.
+- Recovery scans all evidence hashes on the issue, including old policies.
+  Legacy donors are archived in Jira and registered by digest in SQL before
+  any donor is deleted. SQL stores no evidence text or confirmer ids. Retained
+  sources repair interrupted merges and survive unavailable remote inventory.
+  Every hash and every mapped Calibration is attempted before a pending-current
+  failure is reported, so one uncertain create cannot starve other recovery.
+- Both Jira adapters match only an exact terminal hash in the primary top-level
+  evidence block, with terminal-paragraph support for legacy comments. Quoted,
+  nested, prefixed, suffixed and earlier context markers do not identify a report.
+- The shared merge retains all distinct instructions, confirmer nodes and full
+  URLs. `/procedure` and `/procedure-v2` remain separate citations. Supplemental
+  evidence is nested and never changes the primary report's hash or policy.
+- Removed the remote structured comment writer, its post-then-dedupe helper,
+  structured writer lock/search, the old reconciliation planner, obsolete Forge
+  search/post wrappers and the unused `asfound-agent` marker. Refusal and chat
+  behavior, anchor trust, read-only instructions and cancellation remain covered.
+
+No dependency, scope, manifest, engine, UI or workflow change. Protected
+documents were not edited. Existing tests were retained; assertions for direct
+remote comments now require a complete handoff and zero remote comment writes.
+Legacy embedded-but-nonterminal marker tests now require a new correctly
+identified report. A hidden/non-app comment after an uncertain POST now remains
+pending rather than authorizing another POST. The SQL parity fixture now models
+Jira's actual app author and unwrapped ADF body.
+
+### Failing-first evidence
+
+Before production fixes, all **four** new service regressions failed: a lost
+accepted POST followed by policy change left **3 instead of 2** comments;
+an expired lease allowed a second writer instead of a pending rejection;
+a linear report quoting a step hash left **1 instead of 2** distinct reports;
+and merging dropped the second confirmer. Four focused marker/merge regressions
+also failed against the prior implementations, including loss of the exact
+`/procedure` URL. The initial actual-remote no-comment regression failed before
+the handoff implementation. SQL claim tests failed because no claim API existed.
+
+Independent review found scheduled recovery starvation after a permanent pending
+claim. A two-Calibration regression failed with **2 instead of 1** legacy comments
+on the later Calibration; it passes after all Calibrations are attempted before
+rethrowing. The same-issue loop likewise processes historical hashes before
+reporting the current pending claim.
+
+Additional coverage passes for actual remote/Forge overlap with Forge's POST
+delayed, accepted POST response loss, invisible in-flight POST past lease expiry,
+handoff response loss and restart, receipt tampering and app isolation, privacy
+bytes on disk, both marker adapters, all confirmer/context unions, idempotent
+merges, archive and SQL-source failures before deletion, and restoring a stale
+overwritten merge from retained sources.
+
+### Final local gates
+
+Node **24.22.3**, TypeScript **5.9.3**, unchanged exact dependency pins.
+
+| Gate | Result |
+| --- | --- |
+| Remote `npm test` | **344 passed**, 20 suites |
+| Forge `npm test`, including UI | **366 passed**, 12 suites |
+| Failed / cancelled / skipped / todo | **0 / 0 / 0 / 0** in both suites |
+| Both TypeScript checks | Passed through the full test commands |
+| Forge production build | NodeBundler **7.3.0**, Vite **8.4.1**, admin and shared-source hashes passed |
+| Local simulation | All checks passed; `SIM_TARGET` removed, temporary log deleted |
+| NOTICE | **67 + 142 + 3** runtime/helper entries; **124** retained texts |
+| Offline manifest/schema/client linters | **16** linters, **41** transport calls, current source-map hashes, **0** outbound requests |
+| Independent review | Passed after the recovery-starvation fix |
+
+Prettier **3.8.3** and `git diff --check` pass. No tests were skipped or deleted.
+
+### Limits and owner follow-up
+
+An uncertain POST is never automatically reissued. If a process stops after
+claiming but before it sends, the claim remains pending: absence in Jira cannot
+prove the original request will never arrive. If Jira accepted it, visibility
+allows automatic recovery without another POST. The task/error text exposes
+this pending state. Historical reports retain one comment per evidence hash.
+
+Remote evidence reaches the comment on the next Forge run or scheduled pass;
+an unavailable inventory leaves it pending while Forge's autonomous summary
+continues. The paired Forge and remote versions must be used together; the
+retired remote writer must be stopped before enabling the new writer during
+the owner's later rollout. Actual runtime behavior remains an owner G1 check.
+
+**forge lint deferred**. No deploy, login, cloud lint, live test, push, tenant/VPS
+request or Marketplace action occurred. Pre-existing untracked verification
+folders were left untouched. Commit subject:
+`R8-D: review fixes (redesign); forge lint deferred`.

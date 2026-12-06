@@ -140,6 +140,91 @@ const measurements = lab.measurements.map((row) => ({
   row,
 }));
 
+test("R8 durable evidence claims grant one POST across owners, restarts, sites and reset", async () => {
+  const { adapter, database } = fixture();
+  type Claims = {
+    claimEvidencePost(
+      site: string,
+      issue: string,
+      hash: string,
+      owner: string,
+    ): Promise<boolean>;
+    acknowledgeEvidencePost(
+      site: string,
+      issue: string,
+      hash: string,
+      comment: string,
+    ): Promise<void>;
+    listEvidenceClaims(
+      site: string,
+      issue: string,
+    ): Promise<{ hash: string; owner: string; commentId?: string }[]>;
+  };
+  const claims = database as Database & Claims;
+  assert.deepEqual(
+    await Promise.all([
+      claims.claimEvidencePost("site-a", "100", report.hash, "owner-a"),
+      claims.claimEvidencePost("site-a", "100", report.hash, "owner-b"),
+    ]),
+    [true, false],
+  );
+  adapter.now += 10000;
+  const restarted = new Database(adapter) as Database & Claims;
+  assert.equal(
+    await restarted.claimEvidencePost("site-a", "100", report.hash, "owner-c"),
+    false,
+  );
+  assert.equal(
+    await restarted.claimEvidencePost("site-b", "100", report.hash, "owner-c"),
+    true,
+  );
+  assert.equal(
+    await restarted.claimEvidencePost("site-a", "101", report.hash, "owner-c"),
+    true,
+  );
+  await restarted.acknowledgeEvidencePost(
+    "site-a",
+    "100",
+    report.hash,
+    "comment-1",
+  );
+  await restarted.reset("site-a");
+  assert.deepEqual(await restarted.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "owner-a", commentId: "comment-1" },
+  ]);
+  assert.equal(
+    await restarted.claimEvidencePost("site-a", "100", report.hash, "owner-d"),
+    false,
+  );
+});
+
+test("R8 an interrupted atomic claim never grants a new owner permission to retry POST", async () => {
+  const { adapter, database } = fixture();
+  type Claims = {
+    claimEvidencePost(
+      site: string,
+      issue: string,
+      hash: string,
+      owner: string,
+    ): Promise<boolean>;
+  };
+  const claims = database as Database & Claims;
+  adapter.failAfterQuery = "INSERT IGNORE INTO asfound_evidence_posts";
+  await assert.rejects(
+    claims.claimEvidencePost("site-a", "100", report.hash, "owner-a"),
+    /acknowledgement interrupted/,
+  );
+  assert.equal(
+    await (new Database(adapter) as Database & Claims).claimEvidencePost(
+      "site-a",
+      "100",
+      report.hash,
+      "owner-b",
+    ),
+    false,
+  );
+});
+
 describe("Forge SQL schema and bound queries", () => {
   test("cold database instances reuse the completed schema without running DDL again", async () => {
     const { adapter, database } = fixture();
@@ -164,7 +249,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 10);
+    assert.equal(adapter.migrations.size, 12);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -172,19 +257,19 @@ describe("Forge SQL schema and bound queries", () => {
 
   test("does not mark schema ready when the final migration acknowledgement is interrupted", async () => {
     const { adapter, database } = fixture();
-    adapter.failMigration = "asfound_010_notebook_sync";
+    adapter.failMigration = "asfound_012_evidence_sources";
     await assert.rejects(
       database.ensureSchema(),
       /Migration acknowledgement interrupted/,
     );
-    assert.equal(adapter.migrations.size, 9);
+    assert.equal(adapter.migrations.size, 11);
     assert.deepEqual(
       adapter.db.prepare("SELECT version FROM asfound_schema").all(),
       [],
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 10);
+    assert.equal(adapter.migrations.size, 12);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -609,7 +694,7 @@ describe("durable notebook registration outbox", () => {
     ]);
     assert.equal(
       adapter.db
-        .prepare("SELECT version FROM asfound_schema WHERE version = 3")
+        .prepare("SELECT version FROM asfound_schema WHERE version = 4")
         .all().length,
       1,
     );
@@ -680,7 +765,7 @@ describe("durable observations and results", () => {
     );
     assert.equal(
       adapter.db
-        .prepare("SELECT version FROM asfound_schema WHERE version = 3")
+        .prepare("SELECT version FROM asfound_schema WHERE version = 4")
         .all().length,
       1,
     );
@@ -1010,7 +1095,11 @@ for (const policy of ["step", "linear", "bounded"] as const) {
       })),
     );
     await database.putChecks(site, lab.checks!);
-    const comments: { id: string; body: unknown }[] = [];
+    const comments: {
+      id: string;
+      body: unknown;
+      author: { accountType: string };
+    }[] = [];
     const transport: JiraTransport = async (path, options) => {
       const url = new URL(path, "https://fictional.invalid");
       const match = /^\/rest\/api\/3\/issue\/(\d+)(.*)$/.exec(url.pathname);
@@ -1030,7 +1119,11 @@ for (const policy of ["step", "linear", "bounded"] as const) {
       else if (match[2] === "/comment" && options.method === "GET")
         value = { comments, total: comments.length };
       else if (match[2] === "/comment" && options.method === "POST") {
-        const comment = { id: `comment-${comments.length + 1}`, body };
+        const comment = {
+          id: `comment-${comments.length + 1}`,
+          body: (body as { body: unknown }).body,
+          author: { accountType: "app" },
+        };
         comments.push(comment);
         value = comment;
       } else {

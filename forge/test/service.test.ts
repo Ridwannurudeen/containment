@@ -12,12 +12,22 @@ import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
+import { renderEvidenceComment } from "../src/evidence-comment.ts";
 import {
   ContainmentService,
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { notebookAnchor, notebookExport } from "../src/notebook.ts";
-import type { MappedRecord } from "../src/database.ts";
+import type {
+  MappedRecord,
+  EvidencePostClaim,
+  EvidenceSource,
+} from "../src/database.ts";
+import {
+  handoffReceipt,
+  handoffProperty,
+  type EvidenceHandoff,
+} from "../src/evidence-handoff.ts";
 import {
   Jira,
   SAMPLE_LABEL,
@@ -58,6 +68,60 @@ class MemoryNotebook {
   results = new Map<string, LookBackReport["results"]>();
   containment = new Map<string, ContainmentRecord>();
   failCommentAck = false;
+  evidenceClaims = new Map<string, EvidencePostClaim>();
+  evidenceSources = new Map<string, EvidenceSource[]>();
+  async claimEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    owner: string,
+  ) {
+    const key = `${site}:${issueId}:${hash}`;
+    if (this.evidenceClaims.has(key)) return false;
+    this.evidenceClaims.set(key, { hash, owner });
+    return true;
+  }
+  async acknowledgeEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    commentId: string,
+  ) {
+    const key = `${site}:${issueId}:${hash}`;
+    this.evidenceClaims.set(key, {
+      hash,
+      owner: this.evidenceClaims.get(key)?.owner ?? "recovered",
+      commentId,
+    });
+  }
+  async listEvidenceClaims(site: string, issueId: string) {
+    return structuredClone(
+      [...this.evidenceClaims.entries()]
+        .filter(([key]) => key.startsWith(`${site}:${issueId}:`))
+        .map(([, value]) => value),
+    );
+  }
+  async addEvidenceSource(
+    site: string,
+    issueId: string,
+    hash: string,
+    receipt: string,
+  ) {
+    const key = `${site}:${issueId}`;
+    const values = this.evidenceSources.get(key) ?? [];
+    if (
+      !values.some(
+        (source) => source.receipt === receipt && source.hash === hash,
+      )
+    )
+      values.push({ hash, receipt });
+    this.evidenceSources.set(key, values);
+  }
+  async listEvidenceSources(site: string, issueId: string) {
+    return structuredClone(
+      this.evidenceSources.get(`${site}:${issueId}`) ?? [],
+    );
+  }
   notebookSync = new Map<
     string,
     {
@@ -225,6 +289,7 @@ class MemoryNotebook {
 class FakeJira {
   issues = new Map<string, JiraIssue>();
   notebookProperties = new Map<string, unknown>();
+  evidenceProperties = new Map<string, EvidenceHandoff>();
   failNotebookChunk = false;
   failNotebookIndex = false;
   comments = new Map<
@@ -324,6 +389,25 @@ class FakeJira {
     if (match) {
       const issue = this.issues.get(match[1]);
       if (!issue) return response(undefined, 404);
+      if (
+        match[2].startsWith("/properties/asfound-evidence-") &&
+        options.method === "PUT"
+      ) {
+        this.evidenceProperties.set(
+          `${issue.id}:${decodeURIComponent(match[2].slice(12))}`,
+          body as unknown as EvidenceHandoff,
+        );
+        return response(undefined, 201);
+      }
+      if (
+        match[2] === "" &&
+        options.method === "GET" &&
+        url.searchParams.get("properties")?.startsWith("asfound-evidence-")
+      ) {
+        const key = url.searchParams.get("properties")!;
+        const value = this.evidenceProperties.get(`${issue.id}:${key}`);
+        return response({ properties: value ? { [key]: value } : {} });
+      }
       if (match[2].startsWith("/properties/asfound-notebook")) {
         const key = `${issue.id}:${decodeURIComponent(match[2].slice(12))}`;
         if (
@@ -1129,12 +1213,7 @@ for (const marker of [
     fake.comments.set(issueId, comments);
     const count = comments.length;
     await service.run(SITE, issueId);
-    const matches = [
-      "later-page",
-      "code-block",
-      "split-nodes",
-      "hard-break",
-    ].includes(marker);
+    const matches = ["later-page", "split-nodes"].includes(marker);
     assert.equal(fake.comments.get(issueId)?.length, count + (matches ? 0 : 1));
     const saved = await db.getRun(SITE, issueId, report.hash);
     if (matches) {
@@ -1263,8 +1342,8 @@ test("a quoted user summary cannot replace the app's summary after an interrupte
     /acknowledgement interrupted/,
   );
   fake.comments.get(issueId)![0].author.accountType = "atlassian";
-  await service.run(SITE, issueId);
-  assert.equal(fake.comments.get(issueId)?.length, 2);
+  await assert.rejects(service.run(SITE, issueId), /unknown outcome|pending/i);
+  assert.equal(fake.comments.get(issueId)?.length, 1);
 });
 
 test("look-back uses the loaded calibration snapshot without overwriting a concurrent Jira edit", async () => {
@@ -3005,32 +3084,51 @@ test("notebook export capacity and revision do not depend on database row order"
   assert.equal(results[0], results[1]);
 });
 
-for (const [name, remoteId, kept] of [
-  ["earlier", "29999", "29999"],
-  ["later", "99999", "30000"],
+for (const [name, remoteId] of [
+  ["earlier", "29999"],
+  ["later", "99999"],
 ] as const) {
-  test(`R8 remote and Forge posting at once leave one evidence comment (${name} remote id)`, async () => {
-    const { db, fake, service, issueId } = await fixture();
+  test(`R8 remote handoff and Forge posting at once leave one evidence comment (${name} receipt)`, async () => {
+    const { db, fake, issueId } = await fixture();
+    const receipts: string[] = [];
+    const service = new LabService(
+      db,
+      new Jira(fake.transport),
+      undefined,
+      async () => receipts,
+    );
     const report = (await service.panel(SITE, issueId)).report!;
     const line = `look-back ${report.hash}`;
     for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
     await db.saveRun(SITE, issueId, report);
     fake.beforeCommentPost = async (id) => {
-      const comments = fake.comments.get(id) ?? [];
-      comments.push({
-        id: remoteId,
-        body: commentBody(`Remote evidence\n${line}`),
-        author: { accountType: "app" },
-      });
-      fake.comments.set(id, comments);
+      const payload: EvidenceHandoff = {
+        version: 1,
+        issueId: id,
+        hash: report.hash,
+        revision: "a".repeat(64),
+        body: renderEvidenceComment({
+          headline: "Remote",
+          evidence: `Remote evidence ${remoteId}\n${line}`,
+        }),
+      };
+      const receipt = handoffReceipt(payload);
+      receipts.push(receipt);
+      fake.evidenceProperties.set(`${id}:${handoffProperty(receipt)}`, payload);
     };
+    await service.run(SITE, issueId);
+    assert.equal(fake.comments.get(issueId)?.length, 1);
     await service.run(SITE, issueId);
     const comments = fake.comments.get(issueId) ?? [];
     assert.equal(comments.length, 1);
-    assert.equal(comments[0].id, kept);
+    assert.equal(comments[0].id, "30000");
+    assert.match(
+      JSON.stringify(comments[0].body),
+      new RegExp(`Remote evidence ${remoteId}`),
+    );
     assert.equal(
       (await db.getRun(SITE, issueId, report.hash))?.commentId,
-      kept,
+      "30000",
     );
   });
 }
@@ -3087,4 +3185,332 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
   assert.match(body, /example.invalid\/procedure/);
   assert.match(body, /example.invalid\/certificate/);
   assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
+});
+
+test("R8 redesign recovers an accepted POST with a lost response after policy change", async () => {
+  const { db, fake, issueId } = await fixture();
+  let loseResponse = true;
+  const jira = new Jira(async (path, options) => {
+    const response = await fake.transport(path, options);
+    if (
+      loseResponse &&
+      options.method === "POST" &&
+      path.endsWith("/comment")
+    ) {
+      loseResponse = false;
+      throw new Error("accepted POST response lost");
+    }
+    return response;
+  });
+  await assert.rejects(
+    new LabService(db, jira).run(SITE, issueId),
+    /response lost/,
+  );
+  const old = structuredClone(fake.comments.get(issueId)![0]);
+  // A duplicate left by the retired two-writer version must also be recovered.
+  fake.comments.get(issueId)!.push({ ...old, id: "99999" });
+  db.settings.set(SITE, { ...SETTINGS, policy: "linear" });
+  await new LabService(db, jira).reconcile(SITE);
+  assert.equal(
+    fake.comments.get(issueId)!.length,
+    2,
+    "one historical step and one linear report",
+  );
+  assert.equal(
+    fake.comments
+      .get(issueId)!
+      .filter(
+        (entry) => JSON.stringify(entry.body) === JSON.stringify(old.body),
+      ).length,
+    1,
+  );
+});
+
+test("R8 redesign never retries an invisible in-flight POST after the sample lease expires", async () => {
+  const { db, fake, issueId } = await fixture();
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.beforeCommentPost = async () => {
+    enter();
+    await blocked;
+  };
+  const first = new LabService(db, new Jira(fake.transport)).run(SITE, issueId);
+  await entered;
+  db.leases.clear(); // Model a function still in flight after the SQL lease expires.
+  const second = new LabService(db, new Jira(fake.transport)).run(
+    SITE,
+    issueId,
+  );
+  try {
+    await assert.rejects(second, /unknown outcome|pending/i);
+  } finally {
+    release();
+  }
+  await first;
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.equal(
+    fake.requests.filter(
+      (request) =>
+        request.method === "POST" && request.path.endsWith("/comment"),
+    ).length,
+    1,
+  );
+});
+
+test("R8 redesign isolates a linear report quoting a step marker during issue-wide recovery", async () => {
+  const { service, fake, issueId } = await fixture();
+  const panel = await service.panel(SITE, issueId);
+  const step = panel.reports!.step.hash;
+  const linear = panel.reports!.linear.hash;
+  const linearBody = renderEvidenceComment({
+    headline: "Linear",
+    evidence: `Policy: linear\nRelevant Context\nlook-back ${step}\nQuoted report ends here\nlook-back ${linear}`,
+  });
+  fake.comments.set(issueId, [
+    { id: "1", author: { accountType: "app" }, body: linearBody },
+  ]);
+  await service.run(SITE, issueId);
+  const comments = fake.comments.get(issueId)!;
+  assert.equal(comments.length, 2);
+  assert.deepEqual(
+    comments.find((entry) => entry.id === "1")!.body,
+    linearBody,
+  );
+  assert.match(
+    JSON.stringify(comments.find((entry) => entry.id !== "1")!.body),
+    /Policy: step/,
+  );
+});
+
+test("R8 redesign preserves every confirmer, instruction and complete citation before deleting legacy donors", async () => {
+  const { service, fake, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  fake.comments.set(issueId, [
+    {
+      id: "1",
+      author: { accountType: "app" },
+      body: renderEvidenceComment({
+        headline: "Step",
+        evidence: `First instruction\nhttps://example.invalid/procedure\nlook-back ${hash}`,
+        confirmedBy: "fictional-alice",
+      }),
+    },
+    {
+      id: "2",
+      author: { accountType: "app" },
+      body: renderEvidenceComment({
+        headline: "Step",
+        evidence: `Second instruction\nhttps://example.invalid/procedure-v2\nlook-back ${hash}`,
+        confirmedBy: "fictional-bob",
+      }),
+    },
+  ]);
+  await service.reconcile(SITE);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  const body = JSON.stringify(fake.comments.get(issueId)![0].body);
+  for (const value of [
+    "fictional-alice",
+    "fictional-bob",
+    "First instruction",
+    "Second instruction",
+  ])
+    assert.ok(body.includes(value), value);
+  const links: string[] =
+    body.match(/https:\/\/example\.invalid\/procedure(?:-v2)?/g) ?? [];
+  assert.ok(links.includes("https://example.invalid/procedure"));
+  assert.ok(links.includes("https://example.invalid/procedure-v2"));
+});
+
+test("R8 handoffs retain distinct confirmed context across policies and reject altered receipts", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  const payloads: EvidenceHandoff[] = ["alice", "bob"].map((person) => ({
+    version: 1,
+    issueId,
+    hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Policy: step",
+      evidence: `${person} instruction\nhttps://example.invalid/${person === "alice" ? "procedure" : "procedure-v2"}\nlook-back ${hash}`,
+      confirmedBy: `fictional-${person}`,
+    }),
+  }));
+  const receipts = payloads.map((payload) => handoffReceipt(payload));
+  payloads.forEach((payload, i) =>
+    fake.evidenceProperties.set(
+      `${issueId}:${handoffProperty(receipts[i])}`,
+      payload,
+    ),
+  );
+  db.settings.set(SITE, { ...SETTINGS, policy: "linear" });
+  const writer = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    async () => receipts,
+  );
+  await writer.run(SITE, issueId);
+  const comments = fake.comments.get(issueId)!;
+  assert.equal(comments.length, 2);
+  const body = JSON.stringify(
+    comments.find((entry) =>
+      JSON.stringify(entry.body).includes("fictional-alice"),
+    )!.body,
+  );
+  for (const expected of [
+    "alice instruction",
+    "bob instruction",
+    "fictional-alice",
+    "fictional-bob",
+    "https://example.invalid/procedure\\n",
+    "https://example.invalid/procedure-v2",
+  ])
+    assert.ok(body.includes(expected), expected);
+  const snapshot = structuredClone(comments);
+  payloads[0].body = renderEvidenceComment({
+    headline: "Forged",
+    evidence: `wrong context\nlook-back ${hash}`,
+    confirmedBy: "fictional-forged",
+  });
+  await assert.rejects(writer.run(SITE, issueId), /receipt does not match/);
+  assert.deepEqual(comments, snapshot);
+});
+
+test("R8 arbitrary Jira properties cannot inject an unregistered confirmer", async () => {
+  const { fake, service, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Forged",
+      evidence: `look-back ${hash}`,
+      confirmedBy: "fictional-unregistered",
+    }),
+  };
+  fake.evidenceProperties.set(
+    `${issueId}:${handoffProperty(handoffReceipt(payload))}`,
+    payload,
+  );
+  await service.run(SITE, issueId);
+  assert.doesNotMatch(
+    JSON.stringify(fake.comments.get(issueId)),
+    /fictional-unregistered/,
+  );
+});
+
+test("R8 a permanently pending Calibration cannot starve another Calibration's legacy recovery", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const earlier = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.kind === "calibration" && entry.issueId !== issueId,
+  )!;
+  fake.issues.get(earlier.issueId!)!.fields.status.name = "Failed";
+  const pendingHash = (await service.panel(SITE, earlier.issueId!)).report!
+    .hash;
+  db.evidenceClaims.set(`${SITE}:${earlier.issueId}:${pendingHash}`, {
+    hash: pendingHash,
+    owner: "interrupted-owner",
+  });
+  const otherHash = (await service.panel(SITE, issueId)).report!.hash;
+  fake.comments.set(
+    issueId,
+    ["1", "2"].map((id) => ({
+      id,
+      author: { accountType: "app" },
+      body: renderEvidenceComment({
+        headline: "Step",
+        evidence: `Evidence ${id}\nlook-back ${otherHash}`,
+      }),
+    })),
+  );
+  await assert.rejects(service.reconcile(SITE), /unknown outcome|pending/i);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.match(JSON.stringify(fake.comments.get(issueId)), /Evidence 1/);
+  assert.match(JSON.stringify(fake.comments.get(issueId)), /Evidence 2/);
+});
+
+for (const failure of ["archive", "source registration"] as const) {
+  test(`R8 failed ${failure} preserves every legacy donor before deletion`, async () => {
+    const { db, fake, service, issueId } = await fixture();
+    const hash = (await service.panel(SITE, issueId)).report!.hash;
+    fake.comments.set(
+      issueId,
+      ["alice", "bob"].map((person, index) => ({
+        id: String(index + 1),
+        author: { accountType: "app" },
+        body: renderEvidenceComment({
+          headline: "Step",
+          evidence: `${person} instruction\nlook-back ${hash}`,
+          confirmedBy: `fictional-${person}`,
+        }),
+      })),
+    );
+    const original = structuredClone(fake.comments.get(issueId));
+    const add = db.addEvidenceSource.bind(db);
+    if (failure === "source registration")
+      db.addEvidenceSource = async () => {
+        throw new Error("source registration interrupted");
+      };
+    const writer = new LabService(
+      db,
+      new Jira(async (path, options) => {
+        if (
+          failure === "archive" &&
+          options.method === "PUT" &&
+          path.includes("/properties/asfound-evidence-")
+        )
+          throw new Error("archive interrupted");
+        return fake.transport(path, options);
+      }),
+    );
+    await assert.rejects(writer.run(SITE, issueId), /interrupted/);
+    assert.deepEqual(fake.comments.get(issueId), original);
+    assert.equal(
+      fake.requests.filter((entry) => entry.method === "DELETE").length,
+      0,
+    );
+    db.addEvidenceSource = add;
+    await service.run(SITE, issueId);
+    assert.equal(fake.comments.get(issueId)!.length, 1);
+    const body = JSON.stringify(fake.comments.get(issueId));
+    assert.match(body, /fictional-alice/);
+    assert.match(body, /fictional-bob/);
+  });
+}
+
+test("R8 saved sources restore confirmed evidence after an interrupted legacy merge is overwritten", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  fake.comments.set(
+    issueId,
+    ["alice", "bob"].map((person, index) => ({
+      id: String(index + 1),
+      author: { accountType: "app" },
+      body: renderEvidenceComment({
+        headline: "Step",
+        evidence: `${person} instruction\nlook-back ${hash}`,
+        confirmedBy: `fictional-${person}`,
+      }),
+    })),
+  );
+  const staleBody = structuredClone(fake.comments.get(issueId)![0].body);
+  await service.run(SITE, issueId);
+  assert.equal(fake.comments.get(issueId)!.length, 1);
+  assert.equal((await db.listEvidenceSources(SITE, issueId)).length, 2);
+  // Model a late stale PUT from a process interrupted during the old rollout.
+  fake.comments.get(issueId)![0].body = staleBody;
+  await new LabService(db, new Jira(fake.transport)).run(SITE, issueId);
+  const restored = JSON.stringify(fake.comments.get(issueId)![0].body);
+  assert.match(restored, /fictional-alice/);
+  assert.match(restored, /fictional-bob/);
+  assert.match(restored, /alice instruction/);
+  assert.match(restored, /bob instruction/);
 });

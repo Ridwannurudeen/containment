@@ -514,3 +514,35 @@ test("notebook anchor is stored with the pin, survives restart and holds only a 
     store.close();
   }
 });
+
+test("evidence receipt inventories survive restart and isolate issue and installation without new stored data", (t) => {
+  const file = fileFor(t);
+  let store = new DurableTaskStore(file, namespaceFor);
+  const key = "evidence-receipts:10042";
+  const first = "a".repeat(64);
+  const second = "b".repeat(64);
+  store.saveHash("private-installation-sentinel", key, second);
+  store.saveHash("private-installation-sentinel", key, first);
+  store.saveHash("private-installation-sentinel", key, first);
+  store.close();
+  store = new DurableTaskStore(file, namespaceFor);
+  try {
+    assert.deepEqual(store.listHashes("private-installation-sentinel", key), [
+      first,
+      second,
+    ]);
+    assert.deepEqual(store.listHashes("other-installation", key), []);
+    assert.deepEqual(
+      store.listHashes(
+        "private-installation-sentinel",
+        "evidence-receipts:10043",
+      ),
+      [],
+    );
+    const bytes = readFileSync(file).toString("utf8");
+    assert.equal(bytes.includes("private-installation-sentinel"), false);
+    assert.equal(bytes.includes(key), false);
+  } finally {
+    store.close();
+  }
+});

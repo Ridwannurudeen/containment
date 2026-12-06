@@ -381,6 +381,15 @@ export class DurableTaskStore implements TaskStore {
     );
   }
 
+  listHashes(namespace: string, key: string): string[] {
+    return this.db
+      .prepare(
+        "SELECT hash FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ? ORDER BY hash",
+      )
+      .all(digest(namespace), digest(key))
+      .map((row) => row.hash as string);
+  }
+
   saveHash(namespace: string, key: string, hash: string): void {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid look-back hash");
     this.db

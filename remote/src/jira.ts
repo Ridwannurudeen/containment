@@ -1,9 +1,13 @@
 import {
-  commentLines,
-  planReconcile,
+  evidenceHash,
   renderEvidenceComment,
-  type EvidenceCommentRef,
 } from "../../forge/src/evidence-comment.ts";
+import {
+  handoffProperty,
+  handoffReceipt,
+  parseHandoff,
+  type EvidenceHandoff,
+} from "../../forge/src/evidence-handoff.ts";
 export type TokenKind = "user" | "system";
 
 export interface CommentResult {
@@ -172,6 +176,7 @@ export async function findEvidenceComment(
   issueKey: string,
   marker: string,
 ): Promise<boolean> {
+  const hash = /^look-back ([a-f0-9]{64})$/.exec(marker)?.[1];
   let startAt = 0;
   for (;;) {
     const response = await fetchImpl(
@@ -197,7 +202,9 @@ export async function findEvidenceComment(
       page.comments.some(
         (comment) =>
           comment.author?.accountType === "app" &&
-          adfText(comment.body).split("\n").includes(marker),
+          (hash
+            ? evidenceHash(comment.body) === hash
+            : adfText(comment.body).split("\n").includes(marker)),
       )
     )
       return true;
@@ -206,85 +213,28 @@ export async function findEvidenceComment(
   }
 }
 
-/**
- * Jira offers no compare-and-set for comments, so two writers (Forge and this
- * agent) can both post before either sees the other. Every writer calls this
- * after posting or finding, and Forge calls its twin on every run: all app
- * comments carrying the exact evidence line are listed, the lowest id stays,
- * is completed with any confirmer or links a duplicate held (shared rule in
- * forge/src/evidence-comment.ts), and only then are the rest deleted. It is
- * idempotent, so an interrupted run is repaired by the next one.
- */
-export async function reconcileEvidenceComments(
+export async function putEvidenceHandoff(
   fetchImpl: typeof fetch,
   apiBaseUrl: string,
   token: string,
-  issueKey: string,
-  line: string,
-): Promise<string | undefined> {
-  const base = `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
-  const matches: EvidenceCommentRef[] = [];
-  let startAt = 0;
-  for (;;) {
-    const response = await fetchImpl(
-      `${base}?startAt=${startAt}&maxResults=100`,
-      {
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-      },
-    );
-    if (!response.ok)
-      throw new Error(
-        `Jira comment recovery returned HTTP ${response.status}.`,
-      );
-    const page = (await response.json()) as {
-      comments: {
-        id?: string;
-        author?: { accountType?: string };
-        body?: AdfNode;
-      }[];
-      total: number;
-    };
-    if (!Array.isArray(page.comments) || !Number.isInteger(page.total))
-      throw new Error("Invalid Jira comment page.");
-    for (const comment of page.comments)
-      if (
-        typeof comment.id === "string" &&
-        comment.author?.accountType === "app" &&
-        commentLines(comment.body).includes(line)
-      )
-        matches.push({ id: comment.id, body: comment.body });
-    startAt += page.comments.length;
-    if (startAt >= page.total || page.comments.length === 0) break;
-  }
-  const plan = planReconcile(matches);
-  if (!plan) return undefined;
-  if (plan.update) {
-    const response = await fetchImpl(`${base}/${encodeURIComponent(plan.keep)}`, {
+  payload: EvidenceHandoff,
+): Promise<void> {
+  const value = parseHandoff(payload);
+  const property = handoffProperty(handoffReceipt(value));
+  const response = await fetchImpl(
+    `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(value.issueId)}/properties/${property}`,
+    {
       method: "PUT",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ body: plan.update }),
-    });
-    if (!response.ok)
-      throw new Error(
-        `Jira evidence comment update returned HTTP ${response.status}.`,
-      );
-  }
-  for (const id of plan.remove) {
-    const response = await fetchImpl(`${base}/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok && response.status !== 404)
-      throw new Error(
-        `Jira duplicate comment removal returned HTTP ${response.status}.`,
-      );
-  }
-  return plan.keep;
+      body: JSON.stringify(value),
+    },
+  );
+  if (!response.ok)
+    throw new Error(
+      `Jira evidence handoff returned HTTP ${response.status}. Retry with a fresh system token.`,
+    );
 }

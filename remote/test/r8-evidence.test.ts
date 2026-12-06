@@ -1,0 +1,378 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  handoffProperty,
+  handoffReceipt,
+  parseHandoff,
+} from "../../forge/src/evidence-handoff.ts";
+import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
+import { findEvidenceComment } from "../src/jira.js";
+import { readNotebook } from "../src/notebook.js";
+import {
+  APP_ARI,
+  assignmentRequest,
+  chatReply,
+  pinNotebook,
+  signFit,
+  startHarness,
+  type JsonRpcEnvelope,
+} from "./helpers.js";
+import { notebookFixture } from "./notebook-fixture.js";
+
+test("R8 structured evidence hands off to Forge without any remote comment mutation", async () => {
+  const fixture = notebookFixture();
+  const harness = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: async (input, init) => {
+      if (
+        init?.method &&
+        init.method !== "GET" &&
+        String(input).includes("/comment")
+      )
+        throw new Error("Remote comment mutation is forbidden");
+      return fixture.fetchImpl(input, init);
+    },
+  });
+  try {
+    assert.equal((await pinNotebook(harness, fixture)).status, 204);
+    const response = await harness.rpc(
+      assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      ),
+    );
+    const result = await response.json();
+    assert.equal(
+      result.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      JSON.stringify(result),
+    );
+    assert.match(
+      result.result.task.status.message.parts[0].text,
+      /queued for Forge/,
+    );
+    assert.equal(fixture.comments.length, 0);
+    assert.equal(
+      [...fixture.properties.keys()].filter((key) =>
+        key.startsWith("asfound-evidence-"),
+      ).length,
+      1,
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("R8 authenticated receipt inventory retains every confirmed proof across restart and policy invalidation", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".r8-evidence-test-"));
+  const file = join(directory, "state.db");
+  t.after(() => {
+    rmSync(file, { force: true });
+    rmdirSync(directory);
+  });
+  const fixture = notebookFixture();
+  const twin = "ari:cloud:ecosystem::app/99999999-2222-4333-8444-555555555555";
+  let harness = await startHarness({
+    dbFile: file,
+    appAris: [APP_ARI, twin],
+    loadNotebook: readNotebook,
+    fetchImpl: fixture.fetchImpl,
+  });
+  const keys = harness.keys;
+  try {
+    await pinNotebook(harness, fixture);
+    for (const name of ["first", "second"]) {
+      const request = assignmentRequest(
+        "SendMessage",
+        "ISSUE_ASSIGNMENT",
+        fixture.failure.issueKey,
+      );
+      request.params.message.parts[0].text = `## Space Instructions\n${name}-instruction-sentinel\n## Relevant Context for This Task\nhttps://example.invalid/${name}-procedure`;
+      const started = (await (
+        await harness.rpc(request)
+      ).json()) as JsonRpcEnvelope;
+      const reply = chatReply(
+        "SendMessage",
+        started.result?.task.contextId,
+        "yes",
+      );
+      const done = (await (
+        await harness.rpc({
+          ...reply,
+          params: {
+            message: {
+              ...reply.params.message,
+              parts: [
+                ...reply.params.message.parts,
+                { data: { userAccountId: `${name}-confirmer-sentinel` } },
+              ],
+            },
+          },
+        })
+      ).json()) as JsonRpcEnvelope;
+      assert.equal(
+        done.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        JSON.stringify(done),
+      );
+    }
+    const handoffs = [...fixture.properties.entries()].filter(([key]) =>
+      key.startsWith("asfound-evidence-"),
+    );
+    assert.equal(handoffs.length, 2);
+    const expected = handoffs
+      .map(([key, input]) => {
+        const payload = parseHandoff(input);
+        const receipt = handoffReceipt(payload);
+        assert.equal(handoffProperty(receipt), key);
+        assert.equal(payload.issueId, fixture.failure.issueId);
+        return receipt;
+      })
+      .sort();
+    await pinNotebook(harness, null);
+    await harness.close();
+    const bytes = readFileSync(file).toString("utf8");
+    for (const value of [
+      "first-instruction-sentinel",
+      "second-instruction-sentinel",
+      "first-confirmer-sentinel",
+      "second-confirmer-sentinel",
+      "example.invalid",
+      "system-token",
+    ])
+      assert.equal(bytes.includes(value), false, value);
+    harness = await startHarness({
+      keys,
+      dbFile: file,
+      appAris: [APP_ARI, twin],
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    const inventory = async (issueId: string, appId = APP_ARI) =>
+      fetch(`${harness.url}/evidence-receipts`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${await signFit(keys.privateKey, { moduleKey: "lab-reconcile", appId, audience: appId })}`,
+        },
+        body: JSON.stringify({ issueId }),
+      });
+    assert.deepEqual(await (await inventory(fixture.failure.issueId)).json(), {
+      receipts: expected,
+    });
+    assert.deepEqual(await (await inventory("99999")).json(), { receipts: [] });
+    assert.deepEqual(
+      await (await inventory(fixture.failure.issueId, twin)).json(),
+      { receipts: [] },
+    );
+    const tampered = structuredClone(parseHandoff(handoffs[0][1]));
+    tampered.body.content!.push({
+      type: "paragraph",
+      content: [{ type: "text", text: "forged-confirmation" }],
+    });
+    assert.equal(expected.includes(handoffReceipt(tampered)), false);
+    assert.equal(fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("R8 receipt inventory rejects unsigned, connector, malformed and oversized requests", async () => {
+  const harness = await startHarness();
+  try {
+    const request = async (body: unknown, token?: string) =>
+      fetch(`${harness.url}/evidence-receipts`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await request({ issueId: "100" })).status, 401);
+    assert.equal(
+      (await request({ issueId: "100" }, await harness.token())).status,
+      403,
+    );
+    const token = await signFit(harness.keys.privateKey, {
+      moduleKey: "lab-reconcile",
+    });
+    for (const input of [
+      null,
+      [],
+      {},
+      { issueId: null },
+      { issueId: "" },
+      { issueId: "1 OR 1" },
+      { issueId: "1".repeat(21) },
+      { issueId: "1", extra: true },
+    ])
+      assert.equal(
+        (await request(input, token)).status,
+        400,
+        JSON.stringify(input),
+      );
+    assert.equal(
+      (await request({ issueId: "100", padding: "x".repeat(2000) }, token))
+        .status,
+      413,
+    );
+    assert.deepEqual(await (await request({ issueId: "100" }, token)).json(), {
+      receipts: [],
+    });
+  } finally {
+    await harness.close();
+  }
+});
+
+test("R8 handoff parsing rejects forged hash, issue identity, body shape and oversized evidence", () => {
+  const hash = "a".repeat(64);
+  const payload = {
+    version: 1,
+    issueId: "100",
+    hash,
+    revision: "b".repeat(64),
+    body: {
+      type: "doc",
+      version: 1,
+      content: [
+        {
+          type: "codeBlock",
+          content: [{ type: "text", text: `look-back ${hash}` }],
+        },
+      ],
+    },
+  };
+  assert.equal(parseHandoff(payload).hash, hash);
+  for (const invalid of [
+    { ...payload, hash: "c".repeat(64) },
+    { ...payload, issueId: "LAB-100" },
+    { ...payload, issueKey: "LAB-100" },
+    { ...payload, body: { type: "doc", content: [] } },
+    {
+      ...payload,
+      body: {
+        ...payload.body,
+        content: [
+          {
+            type: "codeBlock",
+            content: [
+              { type: "text", text: `${"x".repeat(32768)}\nlook-back ${hash}` },
+            ],
+          },
+        ],
+      },
+    },
+  ])
+    assert.throws(() => parseHandoff(invalid), /Invalid evidence handoff/);
+});
+
+test("R8 an accepted handoff whose response is lost retries the same property after restart", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".r8-evidence-test-"));
+  const file = join(directory, "state.db");
+  t.after(() => {
+    rmSync(file, { force: true });
+    rmdirSync(directory);
+  });
+  const fixture = notebookFixture();
+  let lose = true;
+  let harness = await startHarness({
+    dbFile: file,
+    loadNotebook: readNotebook,
+    fetchImpl: async (input, init) => {
+      const response = await fixture.fetchImpl(input, init);
+      if (
+        lose &&
+        init?.method === "PUT" &&
+        String(input).includes("/properties/asfound-evidence-")
+      ) {
+        lose = false;
+        throw new Error("accepted handoff response lost");
+      }
+      return response;
+    },
+  });
+  const keys = harness.keys;
+  try {
+    await pinNotebook(harness, fixture);
+    const first = (await (
+      await harness.rpc(
+        assignmentRequest(
+          "SendMessage",
+          "ISSUE_ASSIGNMENT",
+          fixture.failure.issueKey,
+        ),
+      )
+    ).json()) as JsonRpcEnvelope;
+    assert.equal(first.result?.task.status.state, "TASK_STATE_FAILED");
+    const properties = [...fixture.properties.keys()].filter((key) =>
+      key.startsWith("asfound-evidence-"),
+    );
+    assert.equal(properties.length, 1);
+    await harness.close();
+    harness = await startHarness({
+      keys,
+      dbFile: file,
+      loadNotebook: readNotebook,
+      fetchImpl: fixture.fetchImpl,
+    });
+    const retry = (await (
+      await harness.rpc(
+        assignmentRequest(
+          "SendMessage",
+          "ISSUE_ASSIGNMENT",
+          fixture.failure.issueKey,
+        ),
+      )
+    ).json()) as JsonRpcEnvelope;
+    assert.equal(
+      retry.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      JSON.stringify(retry),
+    );
+    assert.deepEqual(
+      [...fixture.properties.keys()].filter((key) =>
+        key.startsWith("asfound-evidence-"),
+      ),
+      properties,
+    );
+    assert.equal(fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("R8 remote comment recovery ignores a quoted hash in a different report", async () => {
+  const fixture = notebookFixture();
+  const step = "a".repeat(64);
+  const linear = "b".repeat(64);
+  fixture.comments.push({
+    body: renderEvidenceComment({
+      headline: "Linear evidence",
+      evidence: `Policy: linear.\nRelevant Context quotes earlier evidence:\nlook-back ${step}\nCurrent evidence:\nlook-back ${linear}`,
+    }),
+  });
+  assert.equal(
+    await findEvidenceComment(
+      fixture.fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+      fixture.failure.issueKey,
+      `look-back ${step}`,
+    ),
+    false,
+  );
+  assert.equal(
+    await findEvidenceComment(
+      fixture.fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+      fixture.failure.issueKey,
+      `look-back ${linear}`,
+    ),
+    true,
+  );
+});

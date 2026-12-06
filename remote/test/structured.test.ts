@@ -87,7 +87,15 @@ for (const [method, result, statusName] of [
           (read) => read.token === "Bearer system-token-for-test",
         ),
       );
-      assert.equal(fixture.comments.length, 1);
+      assert.equal(fixture.comments.length, 0);
+      const handoffs = [...fixture.properties.entries()].filter(([key]) =>
+        key.startsWith("asfound-evidence-"),
+      );
+      assert.equal(handoffs.length, 1);
+      assert.match(
+        JSON.stringify(handoffs[0][1]),
+        /computed evidence; disposition by a qualified person/,
+      );
     } finally {
       await harness.close();
     }

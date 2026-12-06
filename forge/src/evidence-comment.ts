@@ -1,9 +1,6 @@
-/**
- * The one renderer and reconciliation rule for the look-back evidence comment.
- * Forge and the remote agent both write this comment and both import this file,
- * so the layout, the line a reader can match, and the rule that decides which
- * duplicate survives are identical in both writers. Pure functions, no I/O.
- */
+import { isDeepStrictEqual } from "node:util";
+
+/** Shared evidence rendering, identity and lossless merging. Pure functions, no I/O. */
 
 export interface AdfNode {
   type?: string;
@@ -56,112 +53,105 @@ export function commentText(node: AdfNode | undefined | null): string {
   return BLOCKS.has(node.type ?? "") ? `${own}${inner}\n` : `${own}${inner}`;
 }
 
-export function commentLines(node: AdfNode | undefined | null): string[] {
-  return commentText(node).split("\n");
-}
-
-function mentions(node: AdfNode | undefined | null): AdfNode[] {
-  if (!node) return [];
-  return [
-    ...(node.type === "mention" ? [node] : []),
-    ...(node.content ?? []).flatMap(mentions),
-  ];
-}
-
-function urls(node: AdfNode | undefined | null): string[] {
-  const found = new Set<string>();
-  const walk = (entry: AdfNode | undefined) => {
-    if (!entry) return;
-    for (const mark of entry.marks ?? []) {
-      const href = mark.attrs?.href;
-      if (mark.type === "link" && typeof href === "string") found.add(href);
-    }
-    for (const child of entry.content ?? []) walk(child);
-  };
-  walk(node ?? undefined);
-  for (const match of commentText(node).matchAll(/https?:\/\/[^\s)>\]"']+/g))
-    found.add(match[0]);
-  return [...found];
-}
-
 export interface EvidenceCommentRef {
   id: string;
   body: AdfNode | undefined;
 }
 
-export interface ReconcilePlan {
-  keep: string;
-  /** Complete body to write to the survivor before any duplicate is deleted. */
-  update?: unknown;
-  remove: string[];
+function primaryBlock(body: AdfNode | undefined | null): AdfNode | undefined {
+  const blocks = body?.content ?? [];
+  const code = blocks.find((node) => node.type === "codeBlock");
+  if (code) return code;
+  const last = blocks.at(-1);
+  return last?.type === "paragraph" ? last : undefined;
 }
 
-function earlier(a: string, b: string): boolean {
-  return /^\d+$/.test(a) && /^\d+$/.test(b) ? BigInt(a) < BigInt(b) : a < b;
+export function evidenceHash(
+  body: AdfNode | undefined | null,
+): string | undefined {
+  const block = primaryBlock(body);
+  if (
+    block?.content?.some(
+      (node) => node.type !== "text" && node.type !== "hardBreak",
+    )
+  )
+    return undefined;
+  const lines = commentText(block).split(/\r?\n/);
+  while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
+  return /^look-back ([a-f0-9]{64})$/.exec(lines.at(-1) ?? "")?.[1];
 }
 
-function richness(comment: EvidenceCommentRef): number[] {
-  return [
-    mentions(comment.body).length ? 1 : 0,
-    urls(comment.body).length,
-    commentLines(comment.body).length,
-  ];
-}
-
-function richer(a: number[], b: number[]): boolean {
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
-
-/**
- * Lowest id survives. If any duplicate carries a confirmer or links the
- * survivor lacks, the survivor's body is replaced by the most complete body
- * with every missing confirmer and link added, so deleting the duplicates
- * never loses evidence. Idempotent: a lone comment yields no update.
- */
-export function planReconcile(
-  comments: EvidenceCommentRef[],
-): ReconcilePlan | undefined {
-  if (!comments.length) return undefined;
-  const sorted = [...comments].sort((a, b) =>
-    earlier(a.id, b.id) ? -1 : earlier(b.id, a.id) ? 1 : 0,
-  );
-  const survivor = sorted[0];
-  const remove = sorted.slice(1).map((entry) => entry.id);
-  if (!remove.length) return { keep: survivor.id, remove };
-  const best = sorted.reduce((a, b) =>
-    richer(richness(b), richness(a)) ? b : a,
-  );
-  const base = best.body as AdfNode;
-  const content = [...(base?.content ?? [])];
-  const text = commentText(base);
-  const hasMention = mentions(base).length > 0;
-  let changed = best !== survivor;
-  if (!hasMention) {
-    const donor = sorted.find((entry) => mentions(entry.body).length);
-    const mention = donor ? mentions(donor.body)[0] : undefined;
-    if (mention) {
-      content.push({
-        type: "paragraph",
-        content: [{ type: "text", text: "Confirmed by " }, mention],
-      });
-      changed = true;
+function withoutMarker(block: AdfNode, hash: string): AdfNode {
+  const text = commentText(block);
+  const marker = `look-back ${hash}`;
+  const markerStart = text.lastIndexOf(marker);
+  const end = markerStart + marker.length;
+  const before = text.slice(0, markerStart);
+  const start =
+    markerStart - (before.endsWith("\r\n") ? 2 : before.endsWith("\n") ? 1 : 0);
+  let offset = 0;
+  const strip = (node: AdfNode): AdfNode | undefined => {
+    if (node.type === "hardBreak") {
+      const at = offset++;
+      return at >= start && at < end ? undefined : node;
     }
-  }
-  const have = new Set(urls(base));
-  const missing = [
-    ...new Set(sorted.flatMap((entry) => urls(entry.body))),
-  ].filter((url) => !have.has(url) && !text.includes(url));
-  if (missing.length) {
-    content.push({
-      type: "paragraph",
-      content: [{ type: "text", text: `Links: ${missing.join(" ")}` }],
+    const own = node.text;
+    const remaining =
+      own === undefined
+        ? undefined
+        : own.slice(0, Math.max(0, start - offset)) +
+          own.slice(Math.max(0, end - offset));
+    offset += own?.length ?? 0;
+    const content = node.content?.flatMap((child) => {
+      const retained = strip(child);
+      return retained ? [retained] : [];
     });
-    changed = true;
-  }
-  return {
-    keep: survivor.id,
-    remove,
-    ...(changed ? { update: { ...base, content } } : {}),
+    if (BLOCKS.has(node.type ?? "")) offset += 1;
+    if (node.type === "text" && remaining === "") return undefined;
+    return {
+      ...node,
+      ...(remaining === undefined ? {} : { text: remaining }),
+      ...(content === undefined ? {} : { content }),
+    };
   };
+  return strip(block)!;
+}
+
+function supplementalBlocks(body: AdfNode): AdfNode[] {
+  const hash = evidenceHash(body);
+  const block = primaryBlock(body);
+  return (body.content ?? []).map((node) =>
+    hash && node === block ? withoutMarker(node, hash) : node,
+  );
+}
+
+export function mergeEvidenceBodies(
+  primary: AdfNode,
+  donors: AdfNode[],
+): AdfNode {
+  const known: AdfNode[] = [];
+  const remember = (node: AdfNode) => {
+    known.push(node);
+    for (const child of node.content ?? []) remember(child);
+  };
+  for (const block of supplementalBlocks(primary)) remember(block);
+  const supplements: AdfNode[] = [];
+  for (const donor of donors) {
+    const additions: AdfNode[] = [];
+    for (const block of supplementalBlocks(donor)) {
+      if (known.some((existing) => isDeepStrictEqual(existing, block)))
+        continue;
+      additions.push(block);
+      remember(block);
+    }
+    if (additions.length)
+      supplements.push({ type: "blockquote", content: additions });
+  }
+  if (!supplements.length) return primary;
+  const content = [...(primary.content ?? [])];
+  const block = primaryBlock(primary);
+  const insert =
+    block?.type === "paragraph" ? content.indexOf(block) : content.length;
+  content.splice(insert, 0, ...supplements);
+  return { ...primary, content };
 }

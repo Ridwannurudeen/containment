@@ -530,7 +530,12 @@ test("a failed Calibration assignment still runs its look-back despite suspect i
       ),
     );
     assert.match(taskText(result), /^REF-100G look-back:/);
-    assert.equal(source.fixture.comments.length, 1);
+    assert.equal(source.fixture.comments.length, 0);
+    const handoffs = [...source.fixture.properties.entries()].filter(([key]) =>
+      key.startsWith("asfound-evidence-"),
+    );
+    assert.equal(handoffs.length, 1);
+    assert.match(JSON.stringify(handoffs[0][1]), /REF-100G look-back:/);
   } finally {
     await harness.close();
   }

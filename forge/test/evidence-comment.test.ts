@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  type AdfNode,
+  commentText,
+  evidenceHash,
+  mergeEvidenceBodies,
+  renderEvidenceComment,
+} from "../src/evidence-comment.ts";
+
+const STEP = "a".repeat(64);
+const LINEAR = "b".repeat(64);
+
+function confirmed(instruction: string, url: string, account: string) {
+  return renderEvidenceComment({
+    headline: "Computed evidence",
+    evidence: `Policy: step.\n## Space Instructions\n${instruction}\n## Relevant Context for This Task\n${url}\nlook-back ${STEP}`,
+    confirmedBy: account,
+  });
+}
+
+test("quoted earlier report markers do not identify the primary evidence", () => {
+  const body = renderEvidenceComment({
+    headline: "Linear evidence",
+    evidence: `Policy: linear.\n## Relevant Context for This Task\nEarlier report:\nlook-back ${STEP}\nEnd earlier report.\nlook-back ${LINEAR}`,
+  });
+  assert.equal(evidenceHash(body), LINEAR);
+});
+
+test("merging retains distinct confirmers, instructions and complete citation URLs", () => {
+  const primary = confirmed(
+    "Review the first procedure.",
+    "https://example.invalid/procedure",
+    "alice",
+  );
+  const donor = confirmed(
+    "Review the second procedure, and record its approval.",
+    "https://example.invalid/procedure-v2",
+    "bob",
+  );
+  const result = mergeEvidenceBodies(primary, [donor]);
+  const serialized = JSON.stringify(result);
+  const text = commentText(result);
+  assert.match(serialized, /"id":"alice"/);
+  assert.match(serialized, /"id":"bob"/);
+  assert.match(text, /Review the first procedure\./);
+  assert.match(text, /Review the second procedure, and record its approval\./);
+  assert.deepEqual(
+    [...text.matchAll(/https?:\/\/[^\s]+/g)].map((match) => match[0]).sort(),
+    [
+      "https://example.invalid/procedure",
+      "https://example.invalid/procedure-v2",
+    ],
+  );
+  assert.equal(text.split(`look-back ${STEP}`).length - 1, 1);
+});
+
+test("repeating a merge after an interrupted donor deletion is idempotent", () => {
+  const primary = confirmed(
+    "Review the first procedure.",
+    "https://example.invalid/procedure",
+    "alice",
+  );
+  const donor = confirmed(
+    "Review the second procedure.",
+    "https://example.invalid/procedure-v2",
+    "bob",
+  );
+  const once = mergeEvidenceBodies(primary, [donor]);
+  assert.deepEqual(mergeEvidenceBodies(once, [primary, donor, donor]), once);
+  assert.equal(evidenceHash(once), STEP);
+  assert.match(JSON.stringify(once), /"id":"alice"/);
+  assert.match(JSON.stringify(once), /"id":"bob"/);
+});
+
+test("a citation URL is not covered by a longer URL with the same prefix", () => {
+  const result = mergeEvidenceBodies(
+    confirmed(
+      "Review the procedure.",
+      "https://example.invalid/procedure-v2",
+      "alice",
+    ),
+    [
+      confirmed(
+        "Review the procedure.",
+        "https://example.invalid/procedure",
+        "alice",
+      ),
+    ],
+  );
+  assert.deepEqual(
+    [...commentText(result).matchAll(/https?:\/\/[^\s]+/g)]
+      .map((match) => match[0])
+      .sort(),
+    [
+      "https://example.invalid/procedure",
+      "https://example.invalid/procedure-v2",
+    ],
+  );
+});
+
+test("only an exact full terminal lowercase hash identifies a code block", () => {
+  for (const marker of [
+    `quoted look-back ${STEP}`,
+    `look-back ${STEP} suffix`,
+    `look-back ${STEP} `,
+    ` look-back ${STEP}`,
+    `look-back ${STEP.toUpperCase()}`,
+    `look-back ${STEP.slice(1)}`,
+    `look-back ${STEP}a`,
+    `look-back ${STEP}\nFurther context.`,
+  ]) {
+    assert.equal(
+      evidenceHash(
+        renderEvidenceComment({ headline: "Evidence", evidence: marker }),
+      ),
+      undefined,
+      marker,
+    );
+  }
+  assert.equal(
+    evidenceHash(
+      renderEvidenceComment({
+        headline: "Evidence",
+        evidence: `Evidence.\r\nlook-back ${STEP}\r\n\r\n`,
+        confirmedBy: "alice",
+      }),
+    ),
+    STEP,
+  );
+});
+
+test("nested quotations and later blocks cannot replace the primary code block identity", () => {
+  const quoted = renderEvidenceComment({
+    headline: "Quoted evidence",
+    evidence: `look-back ${STEP}`,
+  });
+  assert.equal(
+    evidenceHash({
+      type: "doc",
+      content: [{ type: "blockquote", content: quoted.content }],
+    }),
+    undefined,
+  );
+  const primary = renderEvidenceComment({
+    headline: "Linear evidence",
+    evidence: `look-back ${LINEAR}`,
+  });
+  primary.content.push(...quoted.content);
+  assert.equal(evidenceHash(primary), LINEAR);
+  primary.content[1] = {
+    type: "codeBlock",
+    content: [{ type: "text", text: "No terminal marker." }],
+  };
+  assert.equal(evidenceHash(primary), undefined);
+});
+
+test("legacy markers must be terminal top-level paragraphs and survive supplemental merges", () => {
+  const primary: AdfNode = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Legacy step evidence." }],
+      },
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: `look-back ${STEP}` }],
+      },
+    ],
+  };
+  assert.equal(evidenceHash(primary), STEP);
+  assert.equal(
+    evidenceHash({
+      ...primary,
+      content: [
+        ...primary.content!,
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Further context." }],
+        },
+      ],
+    }),
+    undefined,
+  );
+  const donor = confirmed(
+    "Review the procedure.",
+    "https://example.invalid/procedure",
+    "alice",
+  );
+  const merged = mergeEvidenceBodies(primary, [donor]);
+  assert.equal(evidenceHash(merged), STEP);
+  assert.deepEqual(merged.content?.at(-1), primary.content?.at(-1));
+  assert.deepEqual(mergeEvidenceBodies(merged, [primary, donor]), merged);
+  assert.equal(commentText(merged).split(`look-back ${STEP}`).length - 1, 1);
+});
+
+test("marker-like text followed by a mention is not an exact legacy marker", () => {
+  assert.equal(
+    evidenceHash({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: `look-back ${STEP}` },
+            { type: "mention", attrs: { id: "alice" } },
+          ],
+        },
+      ],
+    }),
+    undefined,
+  );
+});
+
+test("donor links and confirmer nodes retain their structure without mutating either input", () => {
+  const primary = renderEvidenceComment({
+    headline: "Step evidence",
+    evidence: `Policy: step.\nlook-back ${STEP}`,
+  });
+  const donor: AdfNode = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Additional evidence" }],
+      },
+      {
+        type: "codeBlock",
+        content: [
+          { type: "text", text: "Review both cited procedures." },
+          { type: "hardBreak" },
+          { type: "text", text: "look-back " },
+          { type: "text", text: STEP },
+        ],
+      },
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "Procedure",
+            marks: [
+              {
+                type: "link",
+                attrs: { href: "https://example.invalid/procedure" },
+              },
+            ],
+          },
+          {
+            type: "text",
+            text: "Procedure v2",
+            marks: [
+              {
+                type: "link",
+                attrs: { href: "https://example.invalid/procedure-v2" },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Confirmed by " },
+          { type: "mention", attrs: { id: "alice", text: "Alice" } },
+          { type: "text", text: " and " },
+          { type: "mention", attrs: { id: "bob", text: "Bob" } },
+        ],
+      },
+    ],
+  };
+  const before = structuredClone({ primary, donor });
+  const merged = mergeEvidenceBodies(primary, [donor, donor]);
+  assert.deepEqual({ primary, donor }, before);
+  assert.deepEqual(
+    merged.content?.slice(0, primary.content.length),
+    primary.content,
+  );
+  const supplemental = merged.content?.at(-1);
+  assert.equal(supplemental?.type, "blockquote");
+  assert.deepEqual(supplemental.content?.slice(-2), donor.content?.slice(-2));
+  assert.match(commentText(merged), /Review both cited procedures\./);
+  assert.equal(commentText(merged).split(`look-back ${STEP}`).length - 1, 1);
+  assert.equal(evidenceHash(merged), STEP);
+  assert.deepEqual(mergeEvidenceBodies(merged, [donor]), merged);
+});

@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { reportForCalibration } from "../../forge/src/core.ts";
 import { canonical } from "../../shared/engine.ts";
 import { Jira } from "../../forge/src/jira.ts";
+import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
+import { parseHandoff } from "../../forge/src/evidence-handoff.ts";
 import { readNotebook } from "../src/notebook.js";
 import {
   assignmentRequest,
@@ -30,6 +32,11 @@ const call = async (
   request: object,
   headers?: Record<string, string>,
 ) => (await (await harness.rpc(request, headers)).json()) as JsonRpcEnvelope;
+function handoffs(fixture: ReturnType<typeof notebookFixture>) {
+  return [...fixture.properties.entries()]
+    .filter(([key]) => key.startsWith("asfound-evidence-"))
+    .map(([, value]) => parseHandoff(value));
+}
 function file(t: TestContext) {
   const dir = mkdtempSync(join(process.cwd(), ".cp4-test-"));
   const path = join(dir, "state.db");
@@ -82,12 +89,12 @@ test("structured assignment without text computes the current linked Jira notebo
         entry.token?.startsWith("Bearer system-token"),
       ),
     );
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
     await call(harness, request);
     assert.equal(
-      fixture.comments.length,
+      handoffs(fixture).length,
       1,
-      "same hash recovers the app comment",
+      "same evidence reuses its immutable handoff",
     );
   } finally {
     await harness.close();
@@ -110,7 +117,7 @@ test("export authenticity is checked before any exported record or chunk is foll
       ),
     );
     assert.match(text(response), /has not been authenticated by Forge/);
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
     assert.ok(
       !fixture.requests.some((entry) =>
         /properties\/asfound-notebook-[a-f0-9]/.test(entry.path),
@@ -234,7 +241,7 @@ test("Space Instructions pause for review, Relevant Context is cited, and the co
       "## Space Instructions\nReview procedure before computation.\n## Relevant Context for This Task\n[Procedure](https://example.invalid/procedure)\n[Certificate](https://example.invalid/certificate)";
     const first = await call(harness, request);
     assert.equal(first.result?.task.status.state, "TASK_STATE_INPUT_REQUIRED");
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
     const reply = chatReply("SendMessage", first.result?.task.contextId, "yes");
     const done = await call(harness, {
       ...reply,
@@ -255,7 +262,7 @@ test("Space Instructions pause for review, Relevant Context is cited, and the co
     );
     assert.match(text(done), /https:\/\/example.invalid\/certificate/);
     assert.match(
-      JSON.stringify(fixture.comments[0]),
+      JSON.stringify(handoffs(fixture)[0]),
       /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/,
     );
   } finally {
@@ -297,7 +304,7 @@ test("follow-up context preserves earlier Space Instructions and citations", asy
       JSON.stringify(done),
     );
     assert.equal(
-      fixture.comments.length,
+      handoffs(fixture).length,
       0,
       "additional context cannot remove a write restriction",
     );
@@ -339,7 +346,7 @@ for (const depth of [2, 3])
         "TASK_STATE_COMPLETED",
         JSON.stringify(done),
       );
-      assert.equal(fixture.comments.length, 0);
+      assert.equal(handoffs(fixture).length, 0);
       assert.match(text(done), /Do not post comments/);
       assert.match(text(done), /https:\/\/example.invalid\/certificate/);
       assert.doesNotMatch(text(done), /excluded-context-sentinel/);
@@ -399,7 +406,7 @@ for (const method of ["SendMessage", "SendStreamingMessage"] as const)
       );
       assert.equal(events[0].result?.task.id, task.id);
       assert.match(eventText(events.at(-1)!) ?? "", /not a failed calibration/);
-      assert.equal(fixture.comments.length, 0);
+      assert.equal(handoffs(fixture).length, 0);
     } finally {
       await harness.close();
     }
@@ -432,7 +439,7 @@ test("a nested Relevant Context heading does not end its enclosing Space Instruc
       JSON.stringify(done),
     );
     assert.match(text(done), /Do not post comments/);
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
   } finally {
     await harness.close();
   }
@@ -513,7 +520,7 @@ test("a paused structured task survives restart without storing its instructions
       text(done),
     );
     assert.equal(
-      fixture.comments.length,
+      handoffs(fixture).length,
       0,
       "read-only instruction survives service restart",
     );
@@ -601,7 +608,7 @@ for (const method of ["GetTask", "SendMessage", "SubscribeToTask"] as const)
           JSON.stringify(polled),
         );
       }
-      assert.equal(fixture.comments.length, 1);
+      assert.equal(handoffs(fixture).length, 1);
     } finally {
       await harness.close();
     }
@@ -623,7 +630,7 @@ test("reset in chat directs the caller to the admin page without mutating Jira",
       text(result),
       /only in the Jira administrator configuration page/,
     );
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
   } finally {
     await harness.close();
   }
@@ -690,15 +697,15 @@ test("a calibration corrected to pass between reads cannot start a structured fa
   );
 });
 
-test("a lost comment response is recovered from Jira without duplicate evidence", async () => {
+test("a lost handoff response retries the same immutable property without duplicate evidence", async () => {
   const fixture = notebookFixture();
   let lose = true;
   const fetchImpl: typeof fetch = async (input, init) => {
     const response = await fixture.fetchImpl(input, init);
     if (
       lose &&
-      init?.method === "POST" &&
-      new URL(String(input)).pathname.endsWith("/comment")
+      init?.method === "PUT" &&
+      new URL(String(input)).pathname.includes("/properties/asfound-evidence-")
     ) {
       lose = false;
       throw new Error("simulated lost response");
@@ -715,14 +722,14 @@ test("a lost comment response is recovered from Jira without duplicate evidence"
     );
     const failed = await call(harness, request);
     assert.equal(failed.result?.task.status.state, "TASK_STATE_FAILED");
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
     const retried = await call(harness, request);
     assert.equal(
       retried.result?.task.status.state,
       "TASK_STATE_COMPLETED",
       text(retried),
     );
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
   } finally {
     await harness.close();
   }
@@ -775,13 +782,13 @@ test("a paused chat task survives restart and re-enters its request under the sa
   }
 });
 
-test("concurrent structured assignments publish one remote evidence comment", async () => {
+test("concurrent structured assignments publish one immutable evidence handoff", async () => {
   const fixture = notebookFixture();
   const fetchImpl: typeof fetch = async (input, init) => {
     const response = await fixture.fetchImpl(input, init);
     if (
       (!init?.method || init.method === "GET") &&
-      new URL(String(input)).pathname.endsWith("/comment")
+      new URL(String(input)).pathname.endsWith("/properties/asfound-notebook")
     )
       await new Promise((resolve) => setTimeout(resolve, 30));
     return response;
@@ -807,13 +814,13 @@ test("concurrent structured assignments publish one remote evidence comment", as
         "TASK_STATE_COMPLETED",
         text(result),
       );
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
   } finally {
     await harness.close();
   }
 });
 
-test("canceling a structured task during comment recovery prevents a later write", async () => {
+test("canceling a structured task during notebook validation prevents a later write", async () => {
   const fixture = notebookFixture();
   let release = () => {};
   const released = new Promise<void>((resolve) => {
@@ -827,7 +834,7 @@ test("canceling a structured task during comment recovery prevents a later write
     const response = await fixture.fetchImpl(input, init);
     if (
       (!init?.method || init.method === "GET") &&
-      new URL(String(input)).pathname.endsWith("/comment")
+      new URL(String(input)).pathname.endsWith("/properties/asfound-notebook")
     ) {
       waiting();
       await released;
@@ -860,7 +867,7 @@ test("canceling a structured task during comment recovery prevents a later write
       /* Drain the canceled stream. */
     }
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
     const polled = await call(harness, {
       jsonrpc: "2.0",
       id: "poll",
@@ -880,7 +887,7 @@ test("two simultaneous confirmations complete one task without duplicate work", 
     const response = await fixture.fetchImpl(input, init);
     if (
       (!init?.method || init.method === "GET") &&
-      new URL(String(input)).pathname.endsWith("/comment")
+      new URL(String(input)).pathname.endsWith("/properties/asfound-notebook")
     )
       await new Promise((resolve) => setTimeout(resolve, 30));
     return response;
@@ -910,7 +917,7 @@ test("two simultaneous confirmations complete one task without duplicate work", 
         "TASK_STATE_COMPLETED",
         JSON.stringify(result),
       );
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
   } finally {
     await harness.close();
   }
@@ -962,7 +969,7 @@ test("canceling GetTask recovery preserves the canceled state and prevents write
     const response = await fixture.fetchImpl(input, init);
     if (
       (!init?.method || init.method === "GET") &&
-      new URL(String(input)).pathname.endsWith("/comment")
+      new URL(String(input)).pathname.endsWith("/properties/asfound-notebook")
     ) {
       waiting();
       await released;
@@ -993,7 +1000,7 @@ test("canceling GetTask recovery preserves the canceled state and prevents write
     release();
     const recovered = await pending;
     assert.equal(recovered.result?.status.state, "TASK_STATE_CANCELED");
-    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 0);
   } finally {
     release();
     await harness.close();
@@ -1082,7 +1089,7 @@ test("a context reply waits for in-flight GetTask recovery of the same task", as
       "TASK_STATE_COMPLETED",
       JSON.stringify(resumed),
     );
-    assert.equal(fixture.comments.length, 1);
+    assert.equal(handoffs(fixture).length, 1);
   } finally {
     release();
     await harness.close();
@@ -1189,7 +1196,7 @@ for (const running of [false, "with-context"] as const)
         "TASK_STATE_COMPLETED",
         JSON.stringify(done),
       );
-      assert.equal(fixture.comments.length, 1);
+      assert.equal(handoffs(fixture).length, 1);
     } finally {
       release();
       await harness.close();
@@ -1217,7 +1224,9 @@ test(
         const response = await fixture.fetchImpl(input, init);
         if (
           (!init?.method || init.method === "GET") &&
-          new URL(String(input)).pathname.endsWith("/comment")
+          new URL(String(input)).pathname.endsWith(
+            "/properties/asfound-notebook",
+          )
         ) {
           waiting();
           await released;
@@ -1262,7 +1271,7 @@ test(
         JSON.stringify(received),
       );
       assert.equal((await pending).result?.status.state, "TASK_STATE_CANCELED");
-      assert.equal(fixture.comments.length, 0);
+      assert.equal(handoffs(fixture).length, 0);
     } finally {
       release();
       await harness.close();
@@ -1295,14 +1304,14 @@ test(
       );
       assert.equal(events.length, 1, JSON.stringify(events));
       assert.equal(eventState(events[0]), "TASK_STATE_WORKING");
-      assert.equal(fixture.comments.length, 0);
+      assert.equal(handoffs(fixture).length, 0);
       const recovered = parseSse(await (await harness.rpc(request)).text());
       assert.equal(
         eventState(recovered.at(-1)!),
         "TASK_STATE_COMPLETED",
         JSON.stringify(recovered),
       );
-      assert.equal(fixture.comments.length, 1);
+      assert.equal(handoffs(fixture).length, 1);
       const terminal = await call(harness, request);
       assert.equal(terminal.error?.code, -32004);
       const unknown = await call(harness, {
@@ -1365,7 +1374,7 @@ for (const method of ["GetTask", "SubscribeToTask"] as const)
         JSON.stringify(events),
       );
       assert.match(eventText(events.at(-1)!) ?? "", /task survived a restart/);
-      assert.equal(fixture.comments.length, 0);
+      assert.equal(handoffs(fixture).length, 0);
     } finally {
       release();
       await harness.close();
@@ -1436,7 +1445,7 @@ test("the notebook index is read only from the pinned anchor and the anchor must
   }
 });
 
-test("a Forge summary with the shared look-back line suppresses the agent comment", async () => {
+test("a Forge summary with the shared look-back line still receives the complete remote evidence handoff", async () => {
   const fixture = notebookFixture();
   const harness = await startHarness({
     loadNotebook: readNotebook,
@@ -1485,13 +1494,14 @@ test("a Forge summary with the shared look-back line suppresses the agent commen
       text(done),
     );
     assert.equal(fixture.comments.length, 1);
-    assert.match(text(done), /Already posted/);
+    assert.match(text(done), /queued for Forge/);
+    assert.equal(handoffs(fixture).length, 1);
   } finally {
     await harness.close();
   }
 });
 
-test("the agent comment carries the look-back line so Forge reuses it", async () => {
+test("the agent handoff carries the look-back identity for Forge's sole writer", async () => {
   const fixture = notebookFixture();
   const harness = await startHarness({
     loadNotebook: readNotebook,
@@ -1499,7 +1509,7 @@ test("the agent comment carries the look-back line so Forge reuses it", async ()
   });
   try {
     await pin(harness, fixture);
-    await call(
+    const done = await call(
       harness,
       assignmentRequest(
         "SendMessage",
@@ -1507,25 +1517,17 @@ test("the agent comment carries the look-back line so Forge reuses it", async ()
         fixture.failure.issueKey,
       ),
     );
-    assert.equal(fixture.comments.length, 1);
-    const jira = new Jira(async (path, options) =>
-      fixture.fetchImpl(`https://jira.invalid${path}`, options),
-    );
-    const notebook = await readNotebook(
-      fixture.fetchImpl,
-      "https://jira.invalid",
-      "system-token",
-      fixture.failure.issueKey,
-    );
-    const hash = reportForCalibration(
-      notebook!.lab,
-      notebook!.calibration!.data,
-      "step",
-    ).hash;
     assert.equal(
-      await jira.findLookBackComment(fixture.failure.issueId, hash),
-      "1",
+      done.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(done),
     );
+    assert.equal(fixture.comments.length, 0);
+    const [handoff] = handoffs(fixture);
+    assert.equal(handoff.hash, await evidenceHash(fixture));
+    assert.equal(handoff.issueId, fixture.failure.issueId);
+    assert.equal(handoff.revision, fixture.revision);
+    assert.match(JSON.stringify(handoff.body), /look-back [a-f0-9]{64}/);
   } finally {
     await harness.close();
   }
@@ -1545,32 +1547,27 @@ async function evidenceHash(fixture: ReturnType<typeof notebookFixture>) {
   ).hash;
 }
 
-function countLine(fixture: ReturnType<typeof notebookFixture>, line: string) {
-  return JSON.stringify(fixture.comments).split(line).length - 1;
-}
-
-test("Forge posting between the agent's search and its post leaves exactly one evidence comment", async () => {
+test("Forge posting during the agent handoff leaves exactly one evidence creator", async () => {
   const fixture = notebookFixture();
   let raced = false;
   const harness = await startHarness({
     loadNotebook: readNotebook,
     fetchImpl: async (input, init) => {
-      const url = String(input);
-      if (!raced && init?.method === "POST" && url.endsWith("/comment")) {
+      if (
+        !raced &&
+        init?.method === "PUT" &&
+        String(input).includes("/properties/asfound-evidence-")
+      ) {
         raced = true;
-        const forge = new Jira(async (path, options) =>
+        const forge = new Jira((path, options) =>
           fixture.fetchImpl(`https://jira.invalid${path}`, options),
         );
-        assert.equal(
-          await forge.findLookBackComment(
-            fixture.failure.issueId,
-            await evidenceHash(fixture),
-          ),
-          undefined,
-        );
-        await forge.comment(
+        await forge.postEvidenceBody(
           fixture.failure.issueId,
-          `Computed evidence.\nlook-back ${await evidenceHash(fixture)}`,
+          renderEvidenceComment({
+            headline: "Computed evidence.",
+            evidence: `look-back ${await evidenceHash(fixture)}`,
+          }),
         );
       }
       return fixture.fetchImpl(input, init);
@@ -1593,19 +1590,17 @@ test("Forge posting between the agent's search and its post leaves exactly one e
     );
     assert.equal(raced, true);
     assert.equal(fixture.comments.length, 1);
-    // The lowest id (Forge's) survives, completed with the agent's richer evidence.
-    assert.equal((fixture.comments[0] as { id: string }).id, "1");
+    assert.equal(handoffs(fixture).length, 1);
     assert.match(
-      JSON.stringify(fixture.comments[0]),
+      JSON.stringify(handoffs(fixture)[0].body),
       /report hash \(sha256 of lab and result\)/,
     );
-    assert.equal(countLine(fixture, `look-back ${await evidenceHash(fixture)}`), 1);
   } finally {
     await harness.close();
   }
 });
 
-test("Forge finishing after the agent removes its own later duplicate", async () => {
+test("Forge finishing after the agent handoff creates the only evidence comment", async () => {
   const fixture = notebookFixture();
   const harness = await startHarness({
     loadNotebook: readNotebook,
@@ -1621,27 +1616,25 @@ test("Forge finishing after the agent removes its own later duplicate", async ()
         fixture.failure.issueKey,
       ),
     );
-    assert.equal(fixture.comments.length, 1);
-    const hash = await evidenceHash(fixture);
-    const forge = new Jira(async (path, options) =>
+    assert.equal(fixture.comments.length, 0);
+    assert.equal(handoffs(fixture).length, 1);
+    const forge = new Jira((path, options) =>
       fixture.fetchImpl(`https://jira.invalid${path}`, options),
     );
-    // A stale Forge search found nothing, so it posts anyway.
-    await forge.comment(fixture.failure.issueId, `Summary\nlook-back ${hash}`);
-    assert.equal(fixture.comments.length, 2);
-    assert.equal(
-      await forge.reconcileLookBackComments(fixture.failure.issueId, hash),
-      "1",
+    await forge.postEvidenceBody(
+      fixture.failure.issueId,
+      renderEvidenceComment({
+        headline: "Summary",
+        evidence: `look-back ${await evidenceHash(fixture)}`,
+      }),
     );
     assert.equal(fixture.comments.length, 1);
-    assert.equal(countLine(fixture, `look-back ${hash}`), 1);
-    assert.doesNotMatch(JSON.stringify(fixture.comments), /Summary/);
   } finally {
     await harness.close();
   }
 });
 
-test("a repeat run repairs duplicates left by an interrupted post", async () => {
+test("a repeat remote run queues the same handoff and leaves legacy recovery to Forge", async () => {
   const fixture = notebookFixture();
   const harness = await startHarness({
     loadNotebook: readNotebook,
@@ -1652,67 +1645,60 @@ test("a repeat run repairs duplicates left by an interrupted post", async () => 
     const hash = await evidenceHash(fixture);
     for (const name of ["first", "second"])
       fixture.comments.push({
+        id: name,
         body: {
           type: "doc",
           version: 1,
           content: [
             {
               type: "paragraph",
-              content: [
-                { type: "text", text: name },
-                { type: "hardBreak" },
-                { type: "text", text: `look-back ${hash}` },
-              ],
+              content: [{ type: "text", text: `${name}\nlook-back ${hash}` }],
             },
           ],
         },
       });
-    const done = await call(
-      harness,
-      assignmentRequest(
-        "SendMessage",
-        "ISSUE_ASSIGNMENT",
-        fixture.failure.issueKey,
-      ),
-    );
-    assert.equal(
-      done.result?.task.status.state,
-      "TASK_STATE_COMPLETED",
-      text(done),
-    );
-    assert.equal(fixture.comments.length, 1);
-    assert.match(JSON.stringify(fixture.comments[0]), /first/);
+    const before = JSON.stringify(fixture.comments);
+    for (const _attempt of [1, 2]) {
+      const done = await call(
+        harness,
+        assignmentRequest(
+          "SendMessage",
+          "ISSUE_ASSIGNMENT",
+          fixture.failure.issueKey,
+        ),
+      );
+      assert.equal(
+        done.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        text(done),
+      );
+    }
+    assert.equal(handoffs(fixture).length, 1);
+    assert.equal(fixture.comments.length, 2);
+    assert.equal(JSON.stringify(fixture.comments), before);
   } finally {
     await harness.close();
   }
 });
 
-test("Forge posting first keeps the confirmer and context links in the surviving comment", async () => {
+test("Forge posting first keeps the confirmer and context links in the remote handoff", async () => {
   const fixture = notebookFixture();
-  let raced = false;
   const harness = await startHarness({
     loadNotebook: readNotebook,
-    fetchImpl: async (input, init) => {
-      if (
-        !raced &&
-        init?.method === "POST" &&
-        String(input).endsWith("/comment")
-      ) {
-        raced = true;
-        const forge = new Jira(async (path, options) =>
-          fixture.fetchImpl(`https://jira.invalid${path}`, options),
-        );
-        await forge.postEvidenceComment(
-          fixture.failure.issueId,
-          "Forge summary",
-          `Computed evidence.\nlook-back ${await evidenceHash(fixture)}`,
-        );
-      }
-      return fixture.fetchImpl(input, init);
-    },
+    fetchImpl: fixture.fetchImpl,
   });
   try {
     await pin(harness, fixture);
+    const forge = new Jira((path, options) =>
+      fixture.fetchImpl(`https://jira.invalid${path}`, options),
+    );
+    await forge.postEvidenceBody(
+      fixture.failure.issueId,
+      renderEvidenceComment({
+        headline: "Forge summary",
+        evidence: `Computed evidence.\nlook-back ${await evidenceHash(fixture)}`,
+      }),
+    );
     const request = assignmentRequest(
       "SendMessage",
       "ISSUE_ASSIGNMENT",
@@ -1739,13 +1725,14 @@ test("Forge posting first keeps the confirmer and context links in the surviving
       "TASK_STATE_COMPLETED",
       text(done),
     );
-    assert.equal(raced, true);
     assert.equal(fixture.comments.length, 1);
-    const survivor = JSON.stringify(fixture.comments[0]);
-    assert.match(survivor, /"id":"1"/);
-    assert.match(survivor, /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/);
-    assert.match(survivor, /https:\/\/example.invalid\/procedure/);
-    assert.match(survivor, /https:\/\/example.invalid\/certificate/);
+    const proof = JSON.stringify(handoffs(fixture)[0].body);
+    assert.match(
+      proof,
+      /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/,
+    );
+    assert.match(proof, /https:\/\/example.invalid\/procedure/);
+    assert.match(proof, /https:\/\/example.invalid\/certificate/);
   } finally {
     await harness.close();
   }

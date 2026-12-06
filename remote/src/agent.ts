@@ -17,6 +17,11 @@ import {
 import { AGENT_NAME } from "./brand.js";
 import { createHash } from "node:crypto";
 import { reportForCalibration } from "../../forge/src/core.ts";
+import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
+import {
+  handoffReceipt,
+  parseHandoff,
+} from "../../forge/src/evidence-handoff.ts";
 import { DurableTaskStore, taskNamespace } from "./task-store.js";
 import type { Notebook, NotebookLoader } from "./notebook.js";
 import { type LabRecord, parseRecord } from "../../forge/src/records.ts";
@@ -37,7 +42,7 @@ import { ForgeUser } from "./fit.js";
 import {
   type CommentResult,
   findEvidenceComment,
-  reconcileEvidenceComments,
+  putEvidenceHandoff,
   getIssue,
   postComment,
   type TokenKind,
@@ -1338,12 +1343,10 @@ export class AsFoundAgent implements AgentExecutor {
         (entry) => entry.id === report.failure.instrumentId,
       );
       if (!item) throw new Error("The calibration instrument is missing.");
-      const marker = `asfound-agent ${report.hash} context ${digest(session.contextEvidence)}`;
       const lookBackLine = `look-back ${report.hash}`;
       const proof = [
         evidence(report, item.unit),
         session.contextEvidence,
-        marker,
         lookBackLine,
       ]
         .filter(Boolean)
@@ -1362,68 +1365,46 @@ export class AsFoundAgent implements AgentExecutor {
         session.apiBaseUrl &&
         session.systemToken
       ) {
-        const key = `${session.namespace}:${session.issueKey}`;
-        const previous = this.writeBacks.get(key) ?? Promise.resolve();
-        let release = () => {};
-        const current = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        this.writeBacks.set(key, current);
-        await previous;
-        try {
-          if (await this.wasCanceled(session)) return;
-          // One evidence marker per hash: Forge's summary carries the same line.
-          const found =
-            (await findEvidenceComment(
-              this.options.fetchImpl,
-              session.apiBaseUrl,
-              session.systemToken,
-              session.issueKey,
-              lookBackLine,
-            )) ||
-            (await findEvidenceComment(
-              this.options.fetchImpl,
-              session.apiBaseUrl,
-              session.systemToken,
-              session.issueKey,
-              marker,
-            ));
-          if (await this.wasCanceled(session)) return;
-          if (
-            this.options.taskStore instanceof DurableTaskStore &&
-            session.namespace &&
-            this.options.taskStore.getNotebookRevision(
-              session.namespace,
-              notebook.settings.projectId,
-            ) !== notebook.revision
-          )
-            throw new Error(
-              "The site configuration changed before write-back. Retry the task.",
-            );
-          if (found)
-            posting =
-              "Already posted with this evidence hash; no duplicate comment written.";
-          else {
-            const results = await this.writeBack(session, headline, proof);
-            if (await this.wasCanceled(session)) return;
-            if (!results[0]?.ok)
-              throw new Error(
-                `Jira app comment returned HTTP ${results[0]?.status ?? 0}. Retry with a fresh system token.`,
-              );
-            posting = `Posted on ${session.issueKey} as the app (system token).`;
-          }
-          // Forge may have posted the same hash meanwhile: keep the lowest id.
-          await reconcileEvidenceComments(
-            this.options.fetchImpl,
-            session.apiBaseUrl,
-            session.systemToken,
-            session.issueKey,
-            lookBackLine,
+        if (await this.wasCanceled(session)) return;
+        if (
+          !(this.options.taskStore instanceof DurableTaskStore) ||
+          !session.namespace ||
+          !notebook.issueId
+        )
+          throw new Error("Durable verified evidence handoff is unavailable.");
+        if (
+          this.options.taskStore.getNotebookRevision(
+            session.namespace,
+            notebook.settings.projectId,
+          ) !== notebook.revision
+        )
+          throw new Error(
+            "The site configuration changed before write-back. Retry the task.",
           );
-        } finally {
-          release();
-          if (this.writeBacks.get(key) === current) this.writeBacks.delete(key);
-        }
+        const handoff = parseHandoff({
+          version: 1,
+          issueId: notebook.issueId,
+          hash: report.hash,
+          revision: notebook.revision,
+          body: renderEvidenceComment({
+            headline,
+            evidence: proof,
+            confirmedBy: session.confirmedBy,
+          }),
+        });
+        const receipt = handoffReceipt(handoff);
+        this.options.taskStore.saveHash(
+          session.namespace,
+          `evidence-receipts:${notebook.issueId}`,
+          receipt,
+        );
+        await putEvidenceHandoff(
+          this.options.fetchImpl,
+          session.apiBaseUrl,
+          session.systemToken,
+          handoff,
+        );
+        posting = `Evidence queued for Forge on ${session.issueKey}; Forge owns the look-back comment.`;
       }
       if (await this.wasCanceled(session)) return;
       if (

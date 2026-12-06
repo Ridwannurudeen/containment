@@ -113,6 +113,10 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
       issues.get(match[1]) ??
       [...issues.values()].find((entry) => entry.key === match[1]);
     if (!issue) return new Response("", { status: 404 });
+    if (match[2] && init?.method === "PUT") {
+      properties.set(match[2], JSON.parse(String(init.body)));
+      return new Response(null, { status: 204 });
+    }
     if (match[2])
       return properties.has(match[2])
         ? Response.json({ value: properties.get(match[2]) })
@@ -157,7 +161,19 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         total: comments.length,
       });
     }
-    return Response.json(issue);
+    const requested =
+      new URL(String(input)).searchParams.get("properties")?.split(",") ?? [];
+    return Response.json({
+      ...issue,
+      properties: {
+        ...issue.properties,
+        ...Object.fromEntries(
+          requested
+            .filter((key) => properties.has(key))
+            .map((key) => [key, properties.get(key)]),
+        ),
+      },
+    });
   };
   return {
     settings,

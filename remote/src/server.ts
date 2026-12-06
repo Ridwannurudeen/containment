@@ -323,6 +323,55 @@ export function createApp(options: AppOptions): {
   );
 
   app.post(
+    "/evidence-receipts",
+    async (req, res, next) => {
+      try {
+        const fit = await verify(req.header("authorization"));
+        if (
+          !fit.app?.module?.key ||
+          ![
+            "lab-resolver",
+            "lab-ui-resolver",
+            "lab-issue-updated",
+            "lab-reconcile",
+          ].includes(fit.app.module.key)
+        ) {
+          res.status(403).json({ error: "Forge notebook function required" });
+          return;
+        }
+        users.set(req, new ForgeUser(fit, undefined, undefined));
+        next();
+      } catch (error) {
+        if (!(error instanceof FitError)) throw error;
+        res.status(401).json({ error: "invalid Forge Invocation Token" });
+      }
+    },
+    express.json({ limit: "1kb" }),
+    (req, res) => {
+      const body: unknown = req.body;
+      if (
+        !body ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        Object.keys(body).join(",") !== "issueId" ||
+        !("issueId" in body) ||
+        typeof body.issueId !== "string" ||
+        !/^\d{1,20}$/.test(body.issueId)
+      ) {
+        res.status(400).json({ error: "invalid evidence issue id" });
+        return;
+      }
+      const user = users.get(req) as ForgeUser;
+      res.json({
+        receipts: taskStore.listHashes(
+          taskNamespace({ user, tenant: user.fit.context?.cloudId }),
+          `evidence-receipts:${body.issueId}`,
+        ),
+      });
+    },
+  );
+
+  app.post(
     "/notebook-trust",
     async (req, res, next) => {
       try {

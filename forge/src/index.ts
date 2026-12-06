@@ -585,6 +585,29 @@ const service = new LabService(
     });
     if (!response.ok) throw new Error(message);
   },
+  async (_site, issueId) => {
+    const response = await invokeRemote("asfound-remote", {
+      path: "/evidence-receipts",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ issueId }),
+    });
+    if (!response.ok)
+      throw new Error("The evidence receipt inventory is unavailable.");
+    const value: unknown = await response.json();
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !("receipts" in value) ||
+      !Array.isArray(value.receipts) ||
+      !value.receipts.every(
+        (receipt: unknown) =>
+          typeof receipt === "string" && /^[a-f0-9]{64}$/.test(receipt),
+      )
+    )
+      throw new Error("Invalid evidence receipt inventory.");
+    return value.receipts as string[];
+  },
 );
 const containment = new ContainmentService(db, jira, service);
 const setup = new SetupSelfTest(db, jira);

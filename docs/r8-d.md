@@ -1,4 +1,83 @@
-# R8 lane D: remote anchor contract and comment de-duplication
+# R8 lane D: single evidence writer and durable posting claims
+
+## Third review redesign (supersedes the writer design below)
+
+The two reviews are accepted. Searching, posting and deleting afterwards cannot
+enforce uniqueness across two writers or recover an unknown POST outcome safely.
+
+1. **One creator.** Only `LabService` creates structured look-back comments.
+   The remote agent computes the same report but hands its complete rendered
+   evidence to Forge in an immutable Jira issue property keyed by its SHA-256
+   receipt. The payload includes numeric issue id, report hash, notebook revision and
+   the ADF body, including every instruction, citation and confirmer. Repeating
+   a handoff uses PUT against the same property; concurrent different evidence
+   uses different keys. The task says evidence is queued for Forge, not posted.
+   Refusal and free-text chat comments are separate and retain their behavior.
+2. **Authenticated handoff.** Jira properties are user-editable, so their digest
+   alone does not establish origin. Before handing off, the remote records only
+   the payload digest in its existing privacy-whitelisted hash table, scoped to
+   the verified installation. Forge verifies that receipt over `invokeRemote`
+   using a FIT-authenticated `/evidence-receipts` endpoint returning only that
+   issue's registered digests. No context text or
+   account ids are stored on the VPS. Missing/unavailable receipt verification
+   leaves the property pending; Forge's autonomous summary still works.
+3. **Durable permission to POST once.** Forge SQL schema 4 adds a non-expiring
+   claim keyed by site, issue id and hash, with a random owner and optional
+   comment id. Atomic INSERT IGNORE grants exactly one owner the permission to
+   issue one POST. The claim is never stolen on lease expiry, restart, timeout,
+   a missing search result or a policy change. An uncertain POST is recovered
+   by reading app comments with the exact anchored hash; if not yet visible,
+   it stays pending and never triggers another POST. A definitely unsent crash
+   also stays pending: safety takes precedence over inventing a second create.
+   The existing sample lease serializes routine merges; the claim independently
+   protects creation if an old invocation outlives that lease.
+4. **Recovery across policies.** Every Forge run scans the issue's app evidence
+   comments and authenticated receipt inventory for all hashes, not just the current policy.
+   It repairs legacy duplicate groups, preserving all evidence before deleting
+   donors, recovers pending claims and merges authenticated handoffs into their
+   own hash. Historical evidence retains one comment per hash. Old-hash
+   duplicates cannot escape recovery after switching policy. Claims survive
+   sample reset so an ambiguous old POST never gains a fresh create permission.
+   Before deleting a legacy donor, Forge archives its full body in a
+   content-addressed Jira property and records only its digest/hash in SQL's
+   evidence-source table. Sources remain available across restart, policy
+   changes and interrupted/concurrent merges; text and confirmer ids stay in
+   Jira. Property reads use the existing issue GET with `properties=<key>`.
+5. **Exact markers.** Shared parsing recognizes `look-back` followed by exactly
+   64 lowercase hexadecimal characters only at the end of the primary top-level evidence code block,
+   or a terminal top-level paragraph for historical bodies. Nested quotations,
+   prefixes, suffixes and earlier quoted marker lines never identify a report.
+   Both Jira adapters use this parser. Generic refusal recovery remains exact.
+6. **Lossless merges.** The primary evidence body stays with its own hash.
+   Donor instruction/context blocks and all distinct confirmer mentions are
+   retained structurally, with duplicate blocks omitted. URL comparison is by
+   complete URL identity, never substring coverage. Supplemental evidence is
+   nested so its quoted markers cannot become a primary report marker.
+7. **Remove the old two-writer machinery.** Delete remote post-then-dedupe and
+   its Jira reconciliation helper. Replace Forge's per-current-hash cleanup
+   loop with issue-wide legacy recovery plus claim-backed creation and handoff
+   merging. No unused search/dedupe exports remain.
+
+Recovery attempts all hashes before reporting a current pending claim, and
+scheduled reconciliation attempts all mapped Calibrations before rethrowing a
+failure. A permanently pending create cannot starve other evidence recovery.
+
+### Test and verification sequence
+
+Write and run failing regressions before implementation for both review files:
+overlapping actual remote/Forge paths, accepted POST with lost response followed
+by policy change and restart, an invisible/in-flight POST past lease expiry,
+quoted step markers in a linear report through both adapters, and merging two
+confirmed bodies with distinct instructions and `/procedure` versus
+`/procedure-v2`. Add SQL atomic-claim/isolation/restart coverage and receipt
+authentication/tampering/privacy coverage. Existing tests are retained and
+adapted to the single-writer contract where their old behavior is superseded.
+
+Run both complete `npm test` commands and checkpoint 7 local gates. No deploy,
+login, cloud Forge lint, live tests, push, dependency or scope change. Notes and
+results go in `docs/r-report.md`; protected documents remain untouched.
+
+## Historical anchor work and superseded reconciliation rounds
 
 Scope: agreed plan section 3, R8 D, with section 7 items 2 and 4. Lane A's
 committed contract is matched exactly: `POST /notebook-trust` carries

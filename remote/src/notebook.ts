@@ -19,6 +19,7 @@ export interface Notebook {
   lab: Lab;
   settings: SiteSettings;
   revision: string;
+  issueId?: string;
   calibration?: LabRecord & { kind: "calibration" };
   statuses?: {
     kind: "instrument" | "calibration";
@@ -359,7 +360,7 @@ export const readNotebook: NotebookLoader = async (
         : [],
     ),
     ...(issueKey && selected?.kind === "calibration"
-      ? { calibration: selected }
+      ? { calibration: selected, issueId: issue.id }
       : {}),
   };
 };
