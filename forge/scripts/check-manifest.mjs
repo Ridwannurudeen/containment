@@ -23,7 +23,8 @@ const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
 const cliRequire = createRequire(
   path.join(globalRoot, "@forge/cli/package.json"),
 );
-const { CachedConf } = cliRequire("@forge/cli-shared");
+const { CachedConf, FileSystemReader, listGitIgnoreFiles } =
+  cliRequire("@forge/cli-shared");
 CachedConf.getCache = () => CachedConf.memoryCache();
 const { getClientSideLintersOnly, problemCount } = cliRequire("@forge/lint");
 const { tsParser } = cliRequire("@forge/lint/out/parse");
@@ -145,7 +146,22 @@ files.push(
     .filter((name) => /\.tsx?$/.test(name))
     .map((name) => path.join("ui/src", name)),
 );
-files.push("src/generated/forge/src/index.js");
+// Select JavaScript the way forge lint does: src minus the cwd's .gitignore entries.
+const reader = new FileSystemReader();
+const linted = (
+  await reader.recursiveReadDir("./src", [
+    ...(await listGitIgnoreFiles(reader)),
+    ".git",
+    "node_modules",
+  ])
+)
+  .filter((name) => /jsx?$/.test(path.extname(name)))
+  .map((name) => name.split(path.sep).join("/"));
+assert(
+  linted.includes("src/generated/forge/src/index.js"),
+  "Forge lint would not inspect the generated handler file",
+);
+files.push(...linted);
 const inputs = await Promise.all(
   files.map(async (filepath) => {
     const code = await readFile(filepath, "utf8");
@@ -155,11 +171,7 @@ const inputs = await Promise.all(
         : code;
     return {
       filepath,
-      ast: await tsParser(
-        inspected,
-        filepath,
-        filepath.endsWith(".js") ? { project: null } : undefined,
-      ),
+      ast: await tsParser(inspected, filepath),
     };
   }),
 );

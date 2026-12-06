@@ -961,3 +961,35 @@ Not done: legacy comment text other than exact confirmers is still not
 archived (round seven's rule; every hash with a saved run or stored input is
 rebuilt from SQL, and duplicates without one still fail closed). No cloud
 lint, login, deploy, push, tenant or VPS call. **forge lint deferred.**
+
+## LINT: forge lint with generated handlers
+
+Design and source evidence: `docs/r-lint.md`. Root cause: the installed
+`@forge/lint` 6.3.1 parses every `.js` under `forge/src` (minus `forge/.gitignore`
+entries, of which there are none) with the typed parser bound to
+`forge/tsconfig.json`, and that program excluded `src/generated`, the backend
+output the manifest handlers point to. It parses no `.ts` file, because the
+`include` entries are directories, so the generated JavaScript is all that
+cloud lint inspects.
+
+Fix: `forge/tsconfig.json` gets `allowJs` and stops excluding `src/generated`
+(it now excludes only the front-end bundles `static/build` and
+`static/lookback`); `forge/scripts/check-manifest.mjs` selects JavaScript the
+way the CLI does and parses it with the default parser options instead of
+`{ project: null }`, which had hidden the failure.
+
+Evidence after `npm run build` with `src/generated` present: the installed
+`lint()` called as `LintService` calls it aborted before the change
+(`ESLint was configured to run on <tsconfigRootDir>/src\generated\shared\sample-lab.js ...`)
+and now parses 15 generated files with 0 errors, warnings and approvals.
+`check:manifest` fails with the old `tsconfig.json` (same ESLint error) and
+passes with the new one.
+
+Local gates: Forge `npm test` 422/422, remote `npm test` 383/383 (one earlier
+baseline run failed the timing assertion "bounds matching time on repeated
+failure wording" at 222 ms under load; it passed on rerun), Forge build from
+a clean `src/generated`, `check:manifest`, `check-notice`, remote `simulate`,
+Prettier and `git diff --check` pass. No dependency, scope or manifest change.
+
+Owner follow-up: run cloud `forge lint` from `forge/` after `npm run build`;
+only the server-side `SYSTEM_USER_CHANGE_RULE` approval is expected.
