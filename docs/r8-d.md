@@ -178,3 +178,31 @@ procedure and certificate links) was deleted.
   that body survives; the agent's evidence already contains the same figures.
 
 Cloud forge lint deferred.
+
+## Review fix: fourth round (`R8-D-review.md`, six findings)
+
+All six are confirmed against the code; none is rejected.
+
+1. Upgrade claims: before any create, every stored run with a comment id
+   (including historical hashes) is written to the claim table as acknowledged
+   (`listRunComments` then `acknowledgeEvidencePost`). An invisible comment is
+   then pending, never re-posted.
+2. Definitive rejection: a Jira 4xx (except 408) on the POST releases only this
+   owner's unacknowledged claim (`releaseEvidencePost`, conditional delete).
+   Network errors and 5xx keep the claim as an unknown outcome.
+3. Queued evidence recovery no longer depends on a current failure: when the
+   calibration is mapped and in the project but no longer failing, `run` still
+   drains handoffs and merges them (`writeEvidence` without a current report).
+4. The retired writer's terminal line `asfound-agent <hash> context <digest>` is
+   recognised by `evidenceHash` as well as `look-back <hash>`, so those comments
+   take part in migration, merging and de-duplication.
+5. Merging flattens donor blockquotes before re-quoting, converts headings to
+   paragraphs, and `assertValidEvidenceBody` rejects nested or empty
+   blockquotes before any PUT/POST.
+6. Handoffs above one property (32768 bytes) are split into at most 16 chunk
+   properties `asfound-evidence-<receipt>-<n>` plus a manifest written last. The
+   receipt is the SHA-256 of the whole payload, so reassembly is authenticated;
+   chunk values carry the receipt and index. `parseHandoff` keeps its single
+   property limit; `parseLargeHandoff` (256 KiB) is used for assembled payloads.
+
+Failing tests first. Cloud forge lint deferred.
