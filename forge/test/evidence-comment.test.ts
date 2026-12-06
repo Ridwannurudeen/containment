@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertValidEvidenceBody,
   type AdfNode,
   commentText,
   evidenceHash,
@@ -284,4 +285,66 @@ test("donor links and confirmer nodes retain their structure without mutating ei
   assert.equal(commentText(merged).split(`look-back ${STEP}`).length - 1, 1);
   assert.equal(evidenceHash(merged), STEP);
   assert.deepEqual(mergeEvidenceBodies(merged, [donor]), merged);
+});
+
+test("R8-D review: re-merging an already merged source never nests blockquotes", () => {
+  const primary = confirmed("Alpha.", "https://example.invalid/a", "alice");
+  const merged = mergeEvidenceBodies(
+    confirmed("Beta.", "https://example.invalid/b", "bob"),
+    [confirmed("Gamma.", "https://example.invalid/c", "carol")],
+  );
+  const result = mergeEvidenceBodies(primary, [merged]);
+  assert.doesNotThrow(() => assertValidEvidenceBody(result));
+  const text = JSON.stringify(result);
+  for (const expected of ["Alpha.", "Beta.", "Gamma.", "bob", "carol"])
+    assert.ok(text.includes(expected), expected);
+  assert.throws(
+    () =>
+      assertValidEvidenceBody({
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            content: [{ type: "blockquote", content: [{ type: "paragraph" }] }],
+          },
+        ],
+      }),
+    /invalid/i,
+  );
+});
+
+test("the retired remote terminal marker identifies a comment and is stripped from supplements", () => {
+  const legacy = (text: string, digest: string): AdfNode => ({
+    type: "doc",
+    content: [
+      {
+        type: "codeBlock",
+        content: [
+          {
+            type: "text",
+            text: `${text}\n\nasfound-agent ${STEP} context ${digest.repeat(64)}`,
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(evidenceHash(legacy("One", "1")), STEP);
+  assert.equal(
+    evidenceHash({
+      ...legacy("One", "1"),
+      content: [
+        {
+          type: "codeBlock",
+          content: [
+            { type: "text", text: `asfound-agent ${STEP} context abc` },
+          ],
+        },
+      ],
+    }),
+    undefined,
+  );
+  const merged = mergeEvidenceBodies(legacy("One", "1"), [legacy("Two", "2")]);
+  assert.equal(evidenceHash(merged), STEP);
+  assert.ok(JSON.stringify(merged).includes("Two"));
+  assert.equal(commentText(merged).split("asfound-agent").length - 1, 1);
 });

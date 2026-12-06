@@ -1170,3 +1170,30 @@ for (const policy of ["step", "linear", "bounded"] as const) {
     }
   });
 }
+
+test("R8-D review: saved run comments are listed and only an unacknowledged owner claim is released", async () => {
+  const { database } = fixture();
+  await database.saveRun("site-a", "100", report, "comment-9");
+  await database.saveRun("site-a", "101", report);
+  assert.deepEqual(await database.listRunComments("site-a", "100"), [
+    { hash: report.hash, commentId: "comment-9" },
+  ]);
+  assert.deepEqual(await database.listRunComments("site-a", "101"), []);
+  assert.equal(
+    await database.claimEvidencePost("site-a", "100", report.hash, "owner-a"),
+    true,
+  );
+  await database.releaseEvidencePost("site-a", "100", report.hash, "owner-b");
+  assert.equal(
+    await database.claimEvidencePost("site-a", "100", report.hash, "owner-c"),
+    false,
+  );
+  await database.releaseEvidencePost("site-a", "100", report.hash, "owner-a");
+  assert.equal(
+    await database.claimEvidencePost("site-a", "100", report.hash, "owner-c"),
+    true,
+  );
+  await database.acknowledgeEvidencePost("site-a", "100", report.hash, "c-1");
+  await database.releaseEvidencePost("site-a", "100", report.hash, "owner-c");
+  assert.equal((await database.listEvidenceClaims("site-a", "100")).length, 1);
+});

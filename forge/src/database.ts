@@ -554,6 +554,35 @@ export class Database {
     return claim?.owner === owner && claim.comment_id === null;
   }
 
+  async listRunComments(
+    site: string,
+    issueId: string,
+  ): Promise<{ hash: string; commentId: string }[]> {
+    await this.ensureSchema();
+    const rows = await this.rows<{ run_hash: string; comment_id: string }>(
+      "SELECT run_hash, comment_id FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND comment_id IS NOT NULL ORDER BY run_hash",
+      [site, issueId],
+    );
+    return rows.map((row) => ({
+      hash: row.run_hash,
+      commentId: row.comment_id,
+    }));
+  }
+
+  /** Releases this owner's claim only while it is still unacknowledged. */
+  async releaseEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    owner: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND owner = ? AND comment_id IS NULL",
+      [site, issueId, hash, owner],
+    );
+  }
+
   async acknowledgeEvidencePost(
     site: string,
     issueId: string,

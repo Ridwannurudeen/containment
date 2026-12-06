@@ -94,6 +94,31 @@ class MemoryNotebook {
       commentId,
     });
   }
+  async releaseEvidencePost(
+    site: string,
+    issueId: string,
+    hash: string,
+    owner: string,
+  ) {
+    const key = `${site}:${issueId}:${hash}`;
+    const claim = this.evidenceClaims.get(key);
+    if (claim?.owner === owner && !claim.commentId)
+      this.evidenceClaims.delete(key);
+  }
+  async listRunComments(site: string, issueId: string) {
+    return [...this.runs.entries()]
+      .filter(([key]) => key.startsWith(`${site}:${issueId}:`))
+      .flatMap(([key, run]) =>
+        run.commentId
+          ? [
+              {
+                hash: key.slice(`${site}:${issueId}:`.length),
+                commentId: run.commentId,
+              },
+            ]
+          : [],
+      );
+  }
   async listEvidenceClaims(site: string, issueId: string) {
     return structuredClone(
       [...this.evidenceClaims.entries()]
@@ -289,7 +314,7 @@ class MemoryNotebook {
 class FakeJira {
   issues = new Map<string, JiraIssue>();
   notebookProperties = new Map<string, unknown>();
-  evidenceProperties = new Map<string, EvidenceHandoff>();
+  evidenceProperties = new Map<string, unknown>();
   failNotebookChunk = false;
   failNotebookIndex = false;
   comments = new Map<
@@ -404,9 +429,12 @@ class FakeJira {
         options.method === "GET" &&
         url.searchParams.get("properties")?.startsWith("asfound-evidence-")
       ) {
-        const key = url.searchParams.get("properties")!;
-        const value = this.evidenceProperties.get(`${issue.id}:${key}`);
-        return response({ properties: value ? { [key]: value } : {} });
+        const found: Record<string, unknown> = {};
+        for (const key of url.searchParams.get("properties")!.split(",")) {
+          const value = this.evidenceProperties.get(`${issue.id}:${key}`);
+          if (value) found[key] = value;
+        }
+        return response({ properties: found });
       }
       if (match[2].startsWith("/properties/asfound-notebook")) {
         const key = `${issue.id}:${decodeURIComponent(match[2].slice(12))}`;
@@ -3513,4 +3541,162 @@ test("R8 saved sources restore confirmed evidence after an interrupted legacy me
   assert.match(restored, /fictional-bob/);
   assert.match(restored, /alice instruction/);
   assert.match(restored, /bob instruction/);
+});
+
+test("R8-D review: saved comment ids become acknowledged claims, so an invisible comment is never reposted", async () => {
+  const { db, fake, issueId } = await fixture();
+  const service = new LabService(db, new Jira(fake.transport));
+  const report = (await service.panel(SITE, issueId)).report!;
+  const old = "c".repeat(64);
+  await db.saveRun(SITE, issueId, report, "777");
+  await db.saveRun(SITE, issueId, { ...report, hash: old }, "888");
+  db.evidenceClaims.clear();
+  fake.comments.set(issueId, []);
+  await assert.rejects(service.run(SITE, issueId), /unknown outcome|pending/);
+  assert.equal(fake.commentSeq, 0);
+  assert.deepEqual(
+    (await db.listEvidenceClaims(SITE, issueId))
+      .map((claim) => [claim.hash, claim.commentId])
+      .sort(),
+    [
+      [report.hash, "777"],
+      [old, "888"],
+    ].sort(),
+  );
+});
+
+test("R8-D review: a definitive Jira rejection releases the claim and a later run posts once", async () => {
+  const { db, fake, issueId } = await fixture();
+  let rejecting = true;
+  let posts = 0;
+  const jira = new Jira(async (path, options) => {
+    if (options.method === "POST" && path.endsWith("/comment")) {
+      posts++;
+      if (rejecting) return { status: 403, ok: false, text: async () => "" };
+    }
+    return fake.transport(path, options);
+  });
+  const service = new LabService(db, jira);
+  await assert.rejects(service.run(SITE, issueId), /403/);
+  assert.equal(db.evidenceClaims.size, 0);
+  rejecting = false;
+  await service.run(SITE, issueId);
+  await service.run(SITE, issueId);
+  assert.equal(posts, 2);
+  assert.equal(fake.comments.get(issueId)?.length, 1);
+});
+
+test("R8-D review: queued remote evidence is merged after the calibration stops failing", async () => {
+  const { db, fake, issueId } = await fixture();
+  const report = (
+    await new LabService(db, new Jira(fake.transport)).panel(SITE, issueId)
+  ).report!;
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash: report.hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Remote",
+      evidence: `Queued remote evidence\nlook-back ${report.hash}`,
+    }),
+  };
+  const receipt = handoffReceipt(payload);
+  fake.evidenceProperties.set(
+    `${issueId}:${handoffProperty(receipt)}`,
+    payload,
+  );
+  (
+    fake.issues.get(issueId)!.properties!.asfound as unknown as {
+      data: { result: string };
+    }
+  ).data.result = "pass";
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    async () => [receipt],
+  );
+  assert.equal(await service.run(SITE, issueId), undefined);
+  const comments = fake.comments.get(issueId) ?? [];
+  assert.equal(comments.length, 1);
+  assert.match(JSON.stringify(comments[0].body), /Queued remote evidence/);
+});
+
+test("R8-D review: pre-R8 remote comments take part in recovery and merging", async () => {
+  const { db, fake, issueId } = await fixture();
+  const service = new LabService(db, new Jira(fake.transport));
+  const report = (await service.panel(SITE, issueId)).report!;
+  const legacy = (id: string, text: string, digest: string) => ({
+    id,
+    author: { accountType: "app" },
+    body: {
+      type: "doc",
+      version: 1,
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Agent" }] },
+        {
+          type: "codeBlock",
+          content: [
+            {
+              type: "text",
+              text: `${text}\n\nasfound-agent ${report.hash} context ${digest.repeat(64)}`,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  fake.comments.set(issueId, [legacy("100", "First legacy evidence", "d")]);
+  await service.run(SITE, issueId);
+  assert.equal(fake.comments.get(issueId)?.length, 1, "no second summary");
+  assert.equal(fake.commentSeq, 0);
+  fake.comments
+    .get(issueId)!
+    .push(legacy("101", "Second legacy evidence", "e"));
+  await service.run(SITE, issueId);
+  const comments = fake.comments.get(issueId)!;
+  assert.equal(comments.length, 1);
+  const body = JSON.stringify(comments[0].body);
+  assert.match(body, /First legacy evidence/);
+  assert.match(body, /Second legacy evidence/);
+  assert.equal(body.split("asfound-agent").length - 1, 1);
+});
+
+test("R8-D review: a 154-measurement handoff over one property is stored in chunks and merged by Forge", async () => {
+  const { db, fake, issueId } = await fixture();
+  const report = (
+    await new LabService(db, new Jira(fake.transport)).panel(SITE, issueId)
+  ).report!;
+  const filler = Array.from(
+    { length: 154 },
+    (_, i) =>
+      `M-${i} reading 0.${String(i).padStart(6, "0")} verdict still conforms`,
+  ).join("\n");
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash: report.hash,
+    revision: "a".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Remote",
+      evidence: `${filler.repeat(5)}\nlook-back ${report.hash}`,
+    }),
+  };
+  const receipt = handoffReceipt(payload);
+  await new Jira(fake.transport).storeEvidenceHandoff(
+    issueId,
+    receipt,
+    payload,
+  );
+  assert.deepEqual(
+    await new Jira(fake.transport).evidenceHandoff(issueId, receipt),
+    payload,
+  );
+  await new LabService(db, new Jira(fake.transport), undefined, async () => [
+    receipt,
+  ]).run(SITE, issueId);
+  const comments = fake.comments.get(issueId) ?? [];
+  assert.equal(comments.length, 1);
+  assert.ok(JSON.stringify(comments[0].body).includes("M-153 reading"));
 });

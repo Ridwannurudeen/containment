@@ -66,9 +66,15 @@ function primaryBlock(body: AdfNode | undefined | null): AdfNode | undefined {
   return last?.type === "paragraph" ? last : undefined;
 }
 
-export function evidenceHash(
+const MARKERS = [
+  /^look-back ([a-f0-9]{64})$/,
+  // The retired remote writer's exact terminal line: hash, then a context digest.
+  /^asfound-agent ([a-f0-9]{64}) context [a-f0-9]{64}$/,
+];
+
+function terminalMarker(
   body: AdfNode | undefined | null,
-): string | undefined {
+): { hash: string; marker: string } | undefined {
   const block = primaryBlock(body);
   if (
     block?.content?.some(
@@ -78,12 +84,22 @@ export function evidenceHash(
     return undefined;
   const lines = commentText(block).split(/\r?\n/);
   while (lines.length && lines.at(-1)?.trim() === "") lines.pop();
-  return /^look-back ([a-f0-9]{64})$/.exec(lines.at(-1) ?? "")?.[1];
+  const marker = lines.at(-1) ?? "";
+  for (const pattern of MARKERS) {
+    const hash = pattern.exec(marker)?.[1];
+    if (hash) return { hash, marker };
+  }
+  return undefined;
 }
 
-function withoutMarker(block: AdfNode, hash: string): AdfNode {
+export function evidenceHash(
+  body: AdfNode | undefined | null,
+): string | undefined {
+  return terminalMarker(body)?.hash;
+}
+
+function withoutMarker(block: AdfNode, marker: string): AdfNode {
   const text = commentText(block);
-  const marker = `look-back ${hash}`;
   const markerStart = text.lastIndexOf(marker);
   const end = markerStart + marker.length;
   const before = text.slice(0, markerStart);
@@ -117,12 +133,52 @@ function withoutMarker(block: AdfNode, hash: string): AdfNode {
   return strip(block)!;
 }
 
-function supplementalBlocks(body: AdfNode): AdfNode[] {
-  const hash = evidenceHash(body);
-  const block = primaryBlock(body);
-  return (body.content ?? []).map((node) =>
-    hash && node === block ? withoutMarker(node, hash) : node,
+const QUOTABLE = new Set([
+  "paragraph",
+  "codeBlock",
+  "bulletList",
+  "orderedList",
+  "mediaSingle",
+  "mediaGroup",
+  "extension",
+]);
+
+function flatten(nodes: AdfNode[]): AdfNode[] {
+  return nodes.flatMap((node) =>
+    node.type === "blockquote" ? flatten(node.content ?? []) : [node],
   );
+}
+
+function supplementalBlocks(body: AdfNode): AdfNode[] {
+  const found = terminalMarker(body);
+  const block = primaryBlock(body);
+  return flatten(
+    (body.content ?? []).map((node) =>
+      found && node === block ? withoutMarker(node, found.marker) : node,
+    ),
+  ).map((node) => {
+    if (node.type !== "heading") return node;
+    const { attrs: _attrs, ...rest } = node;
+    return { ...rest, type: "paragraph" };
+  });
+}
+
+/** Rejects a document the Atlassian schema would refuse, before it is written. */
+export function assertValidEvidenceBody(body: AdfNode): void {
+  const fail = (): never => {
+    throw new Error("Evidence merge would produce an invalid Jira document.");
+  };
+  if (body.type !== "doc" || !body.content?.length) fail();
+  const walk = (node: AdfNode, inQuote: boolean) => {
+    if (node.type === "blockquote") {
+      if (inQuote || !node.content?.length) fail();
+      for (const child of node.content ?? [])
+        if (!QUOTABLE.has(child.type ?? "")) fail();
+    }
+    for (const child of node.content ?? [])
+      walk(child, inQuote || node.type === "blockquote");
+  };
+  for (const node of body.content ?? []) walk(node, false);
 }
 
 export function mergeEvidenceBodies(
@@ -153,5 +209,7 @@ export function mergeEvidenceBodies(
   const insert =
     block?.type === "paragraph" ? content.indexOf(block) : content.length;
   content.splice(insert, 0, ...supplements);
-  return { ...primary, content };
+  const merged = { ...primary, content };
+  assertValidEvidenceBody(merged);
+  return merged;
 }

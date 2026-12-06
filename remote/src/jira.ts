@@ -3,9 +3,7 @@ import {
   renderEvidenceComment,
 } from "../../forge/src/evidence-comment.ts";
 import {
-  handoffProperty,
-  handoffReceipt,
-  parseHandoff,
+  handoffProperties,
   type EvidenceHandoff,
 } from "../../forge/src/evidence-handoff.ts";
 export type TokenKind = "user" | "system";
@@ -219,22 +217,24 @@ export async function putEvidenceHandoff(
   token: string,
   payload: EvidenceHandoff,
 ): Promise<void> {
-  const value = parseHandoff(payload);
-  const property = handoffProperty(handoffReceipt(value));
-  const response = await fetchImpl(
-    `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(value.issueId)}/properties/${property}`,
-    {
-      method: "PUT",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
+  // Chunks first and the receipt-keyed manifest last, so Forge never reads a
+  // manifest whose chunks are missing.
+  for (const { key, value } of handoffProperties(payload)) {
+    const response = await fetchImpl(
+      `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(payload.issueId)}/properties/${key}`,
+      {
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(value),
       },
-      body: JSON.stringify(value),
-    },
-  );
-  if (!response.ok)
-    throw new Error(
-      `Jira evidence handoff returned HTTP ${response.status}. Retry with a fresh system token.`,
     );
+    if (!response.ok)
+      throw new Error(
+        `Jira evidence handoff returned HTTP ${response.status}. Retry with a fresh system token.`,
+      );
+  }
 }

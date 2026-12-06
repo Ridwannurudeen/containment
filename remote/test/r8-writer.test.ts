@@ -55,6 +55,8 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
       claims.set(hash, { hash, owner });
       return true;
     },
+    releaseEvidencePost: async () => {},
+    listRunComments: async () => [],
     acknowledgeEvidencePost: async (_site, _issue, hash, commentId) => {
       claims.set(hash, {
         hash,

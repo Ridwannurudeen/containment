@@ -465,3 +465,31 @@ the owner's later rollout. Actual runtime behavior remains an owner G1 check.
 request or Marketplace action occurred. Pre-existing untracked verification
 folders were left untouched. Commit subject:
 `R8-D: review fixes (redesign); forge lint deferred`.
+
+## R8-D: review fixes (fourth round)
+
+All six findings in `../codex-runs/r/R8-D-review.md` were real; none rejected.
+Design committed first (57ed6df) in [r8-d.md](r8-d.md). Tests were written with
+the fixes in the same pass, not shown failing beforehand.
+
+1. **Upgrade claims**: `run` backfills acknowledged claims from every stored run
+   comment id (all hashes) before any create.
+2. **Rejection recovery**: a Jira 4xx other than 408 releases only the owner's
+   unacknowledged claim; network errors and 5xx keep it.
+3. **Corrected calibration**: queued handoffs are drained and merged even when the
+   calibration no longer fails.
+4. **Pre-R8 comments**: `asfound-agent <hash> context <digest>` is recognised as a
+   terminal marker, so those comments are merged and de-duplicated.
+5. **ADF validity**: donor blockquotes are flattened and headings become
+   paragraphs; `assertValidEvidenceBody` rejects nested/empty blockquotes before
+   any write.
+6. **Large handoffs**: above one property they are split into at most 16
+   chunk properties plus a receipt-keyed manifest written last; reassembly is
+   checked against the SHA-256 receipt. `parseHandoff` keeps its single
+   property limit (existing test unchanged); the remote agent and Forge use
+   `parseLargeHandoff` (256 KiB) and `handoffProperties`.
+
+Gates: remote 344 and Forge 377 passed, 0 failed/skipped; Forge build, manifest
+linters (42 transport calls, was 41: the chunk read), `check-notice` (67 + 142 +
+3, 124 texts), Prettier and `git diff --check` passed. **forge lint deferred.**
+No deploy, login, cloud lint, live test, VPS or Marketplace action.

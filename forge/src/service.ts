@@ -134,6 +134,8 @@ type Notebook = Pick<
   | "saveRun"
   | "claimEvidencePost"
   | "acknowledgeEvidencePost"
+  | "releaseEvidencePost"
+  | "listRunComments"
   | "listEvidenceClaims"
   | "addEvidenceSource"
   | "listEvidenceSources"
@@ -1152,8 +1154,10 @@ export class LabService {
       if (
         property.data.result !== "fail" &&
         issue.fields.status.name.toLowerCase() !== "failed"
-      )
+      ) {
+        await this.recoverEvidence(site, settings, issueId);
         return undefined;
+      }
       const { lab } = await this.notebook(site, settings);
       const calibration = lab.calibrations.find(
         (entry) => entry.id === property.data.id,
@@ -1165,8 +1169,10 @@ export class LabService {
       if (
         calibration.result !== "fail" &&
         issue.fields.status.name.toLowerCase() !== "failed"
-      )
+      ) {
+        await this.recoverEvidence(site, settings, issueId);
         return undefined;
+      }
       const report = reportForCalibration(lab, calibration, settings.policy);
       const previous = await this.db.getRun(site, issueId, report.hash);
       if (!previous) {
@@ -1197,6 +1203,16 @@ export class LabService {
     }
   }
 
+  /** Queued remote evidence is merged even after the failure was corrected. */
+  private async recoverEvidence(
+    site: string,
+    settings: SiteSettings,
+    issueId: string,
+  ): Promise<void> {
+    if (settings.writeBack === "system")
+      await this.writeEvidence(site, issueId);
+  }
+
   private async evidenceReceipts(
     site: string,
     issueId: string,
@@ -1220,7 +1236,7 @@ export class LabService {
   private async writeEvidence(
     site: string,
     issueId: string,
-    report: LookBackReport,
+    report?: LookBackReport,
   ): Promise<string | undefined> {
     const comments = await this.jira.evidenceComments(issueId);
     const groups = new Map<string, EvidenceCommentRef[]>();
@@ -1274,12 +1290,27 @@ export class LabService {
         sources.set(hash, [...(sources.get(hash) ?? []), payload.body]);
       }
     }
+    // Comment ids saved by earlier versions become acknowledged claims, so an
+    // invisible comment is pending rather than a licence to post again.
+    const acknowledged = await this.db.listEvidenceClaims(site, issueId);
+    for (const run of await this.db.listRunComments(site, issueId))
+      if (
+        !acknowledged.some(
+          (claim) => claim.hash === run.hash && claim.commentId,
+        )
+      )
+        await this.db.acknowledgeEvidencePost(
+          site,
+          issueId,
+          run.hash,
+          run.commentId,
+        );
     const claims = await this.db.listEvidenceClaims(site, issueId);
     const hashes = new Set([
       ...groups.keys(),
       ...sources.keys(),
       ...claims.map((claim) => claim.hash),
-      report.hash,
+      ...(report ? [report.hash] : []),
     ]);
     let activeId: string | undefined;
     let activePending = false;
@@ -1304,11 +1335,11 @@ export class LabService {
         // Even an acknowledged id can be temporarily invisible. Neither an
         // empty search nor a changed policy authorizes a second create.
         if (claim) {
-          if (hash === report.hash) activePending = true;
+          if (hash === report?.hash) activePending = true;
           continue;
         }
         let primary = donors[0];
-        if (hash === report.hash) {
+        if (report && hash === report.hash) {
           const [headline, ...rest] = summary(report).split("\n");
           primary = renderEvidenceComment({
             headline,
@@ -1318,16 +1349,29 @@ export class LabService {
         if (!primary) continue;
         const owner = randomUUID();
         if (!(await this.db.claimEvidencePost(site, issueId, hash, owner))) {
-          if (hash === report.hash) activePending = true;
+          if (hash === report?.hash) activePending = true;
           continue;
         }
-        commentId = await this.jira.postEvidenceBody(
-          issueId,
-          mergeEvidenceBodies(primary, donors),
-        );
+        try {
+          commentId = await this.jira.postEvidenceBody(
+            issueId,
+            mergeEvidenceBodies(primary, donors),
+          );
+        } catch (error: unknown) {
+          // A definitive rejection proves nothing was posted; anything else
+          // is an unknown outcome and keeps the claim.
+          if (
+            error instanceof JiraError &&
+            error.status >= 400 &&
+            error.status < 500 &&
+            error.status !== 408
+          )
+            await this.db.releaseEvidencePost(site, issueId, hash, owner);
+          throw error;
+        }
         await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
       }
-      if (hash === report.hash) activeId = commentId;
+      if (hash === report?.hash) activeId = commentId;
     }
     if (activePending)
       throw new Error(

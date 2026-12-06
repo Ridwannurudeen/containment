@@ -12,6 +12,10 @@ import {
   evidenceHash,
 } from "./evidence-comment.ts";
 import {
+  assembleHandoff,
+  handoffChunkCount,
+  handoffChunkProperty,
+  handoffProperties,
   handoffProperty,
   parseHandoff,
   type EvidenceHandoff,
@@ -504,7 +508,24 @@ export class Jira {
       `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${segment(key)}`,
     );
     const value = issue.properties?.[key];
-    return value === undefined ? undefined : parseHandoff(value);
+    if (value === undefined) return undefined;
+    const count = handoffChunkCount(receipt, value);
+    if (count === undefined) return parseHandoff(value);
+    const keys = Array.from({ length: count }, (_, i) =>
+      handoffChunkProperty(receipt, i),
+    );
+    const parts = await this.json<{ properties?: Record<string, unknown> }>(
+      `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${keys.map(segment).join(",")}`,
+    );
+    return assembleHandoff(
+      receipt,
+      keys.map((name) => {
+        const part = parts.properties?.[name];
+        if (part === undefined)
+          throw new Error("An evidence chunk is missing from Jira.");
+        return part;
+      }),
+    );
   }
 
   async storeEvidenceHandoff(
@@ -512,11 +533,15 @@ export class Jira {
     receipt: string,
     payload: EvidenceHandoff,
   ): Promise<void> {
-    await this.json(
-      `/rest/api/3/issue/${segment(issueId)}/properties/${segment(handoffProperty(receipt))}`,
-      "PUT",
-      parseHandoff(payload),
-    );
+    const properties = handoffProperties(payload);
+    if (properties.at(-1)?.key !== handoffProperty(receipt))
+      throw new Error("Evidence handoff receipt does not match.");
+    for (const { key, value } of properties)
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/properties/${segment(key)}`,
+        "PUT",
+        value,
+      );
   }
 
   async postEvidenceBody(issueId: string, body: AdfNode): Promise<string> {

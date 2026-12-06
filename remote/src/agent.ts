@@ -20,7 +20,7 @@ import { reportForCalibration } from "../../forge/src/core.ts";
 import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
 import {
   handoffReceipt,
-  parseHandoff,
+  parseLargeHandoff,
 } from "../../forge/src/evidence-handoff.ts";
 import { DurableTaskStore, taskNamespace } from "./task-store.js";
 import type { Notebook, NotebookLoader } from "./notebook.js";
@@ -1381,7 +1381,7 @@ export class AsFoundAgent implements AgentExecutor {
           throw new Error(
             "The site configuration changed before write-back. Retry the task.",
           );
-        const handoff = parseHandoff({
+        const handoff = parseLargeHandoff({
           version: 1,
           issueId: notebook.issueId,
           hash: report.hash,
