@@ -1113,3 +1113,43 @@ unchanged; the flip stays an orchestrator-scheduled commit.
 - Unverified (see the design note): the label mass, the gravity spread, the
   IEC 60751 coefficients behind the 1.04 to 1.52 ice-point scaling, ice-point
   U, the size of the R0 shift and the probe U. No paid review yet.
+
+## R9 lane B: review fixes
+
+Fixes for `codex-runs/r/R9-B-opus-review.md`; details in `docs/r9-b.md`.
+
+- **P2-1, ids at the flip.**
+  - `shared/sample-lab.ts` registers `SAMPLES` (`mass-v2`, `mass-v3`,
+    `thermal`) and `DEFAULT_SAMPLE`, so the flip is one line plus counts.
+  - V3 keeps an id only where its content is identical to the current
+    sample's. Changed records are renamed (`CAL-REF100G-2025`,
+    `CAL-BAL01-0608`, `GP-` measurement ids).
+  - `LabService` takes the target sample. Reset accepts every registered
+    sample's records. Create refuses, before any write, when the notebook
+    holds another sample's records, and tells the owner to reset first.
+- **P3-1 to P3-3, the story.**
+  - Routine balance checks use built-in weights, so they cannot test
+    REF-100G. The monthly REF-B comparisons stopped when their owner left.
+  - REF-100G's certificate moves to 17 Nov 2025, so 18 Nov 2026 is its
+    scheduled annual calibration. The 29 Sep lapse deviation, which would
+    have triggered a check, is replaced by a 3 Aug temperature-excursion
+    deviation (a decoy onset candidate). Two earlier monthly checks are
+    added.
+  - Thermal loads are released one by one; the held unit is the
+    manufacturer's monthly finished-goods lot.
+  - No count changed.
+- **P3-4.** Failure item ids are per sample (`CAL-REF100G-FAILED`,
+  `CAL-REF100G-NOV-FAILED`, `CAL-PRT-OCT-FAILED`), as is the failure link
+  (thermal `offset`). `SAMPLE_FAILURE_ID` is the default sample's id.
+- **P3-5.** `series()` is removed; `rows()` builds every sample.
+  `sampleLab()`'s canonical content hash is unchanged.
+- **Failing first.** The new Forge tests failed to compile against the old
+  API. With the sample plumbed through but no guard, both switch tests failed
+  with "Missing expected rejection". Both passed after the guard.
+- **Local gates.** Remote `npm test` stays at **399/399**. The first full
+  run had two failures, both in `request.test.ts`, which this change does not
+  touch (275 ms and 1150 ms against their limits, with the machine under
+  load). The file passed alone twice (71/71), and a full rerun passed
+  399/399. Forge `npm test` went **433 → 437**, 0 failures. Forge build,
+  `check:manifest`, `check-notice`, remote `simulate`, Prettier and
+  `git diff --check` pass.

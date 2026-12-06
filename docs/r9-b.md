@@ -24,46 +24,51 @@ Table 1 gives its MPE as ±0.5 mg, and 5.2 requires U ≤ MPE/3 (0.167 mg).
 Class F weights are marked by burnishing or engraving (13.3), markings must
 not affect surface quality or stability (13.1), and surface quality must keep
 any mass change negligible against the MPE (11.1). R111 does not mention adhesive
-labels, so this note does not claim that it prohibits them. On 14 July a
-fixed-asset audit put an adhesive asset label on the weight itself rather
-than its case. Its monthly checks against the check standard REF-B had
-lapsed after 20 April. An internal audit on 29 September raised the lapse as
-a deviation, and the corrective action brought the external calibration
-forward. On 18 November that calibration found the weight 80 mg heavy with
-the label still on it. The 80 mg (a label of a few square centimetres on
+labels, so this note does not claim that it prohibits them. REF-100G is
+calibrated externally every November. Its monthly checks against the check
+standard REF-B stopped after 20 April, when their owner left and the task
+was not reassigned; nothing in the lab flagged the gap, and it was found only
+after the failure. On 14 July a fixed-asset audit put an adhesive asset label
+on the weight itself rather than its case. On 18 November the scheduled
+annual calibration found the weight 80 mg heavy with the label still on it. The 80 mg (a label of a few square centimetres on
 adhesive-backed film) is an illustrative estimate, not a measured label
 mass. **[unverified]**
 
-**Timeline (2026, 09:00 UTC, all weekdays).**
+**Timeline (2026 unless stated, 09:00 UTC, all weekdays).**
 
-| Date                   | Record                                                                                   |
-| ---------------------- | ---------------------------------------------------------------------------------------- |
-| 12 Jan                 | REF-B certificate, d = +0.03 ± 0.10 mg, not adjusted                                     |
-| 19 Jan                 | BAL-01 adjusted against REF-B: rows before June stay outside the window                  |
-| 9 Feb                  | REF-100G certificate, d = +0.05 ± 0.10 mg, not adjusted (window opens)                   |
-| 23 Feb, 23 Mar, 20 Apr | REF-100G checks against REF-B: +0.04, +0.06, +0.05 mg, U 0.15 mg (k = 2), limits ±0.5 mg |
-| 2 Mar                  | BAL-02 adjusted against REF-100G, between two passing checks                             |
-| 12 May                 | event: maintenance (case replaced, weights wiped)                                        |
-| 8 Jun                  | BAL-01 adjusted against REF-100G, before the label, as-found +0.1 mg                     |
-| 14 Jul                 | event: asset tag (adhesive label applied)                                                |
-| 31 Aug                 | BAL-03 commissioned: first on-site adjustment against REF-100G                           |
-| 2 Sep                  | DOSE-01 commissioned at 50 g against BAL-03                                              |
-| 29 Sep                 | event: deviation (lapsed checks; calibration brought forward)                            |
-| 18 Nov                 | failure: REF-100G as-found +80 mg, U 0.1 mg, k = 2                                       |
+| Date                  | Record                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| 12 Jan                | REF-B certificate, d = +0.03 ± 0.10 mg, not adjusted                                                           |
+| 19 Jan                | BAL-01 adjusted against REF-B: rows before June stay outside the window                                        |
+| 17 Nov 2025           | REF-100G certificate, d = +0.05 ± 0.10 mg, not adjusted (window opens)                                         |
+| 15 Dec 2025 to 20 Apr | REF-100G monthly checks against REF-B: +0.03, +0.05, +0.04, +0.06, +0.05 mg, U 0.15 mg (k = 2), limits ±0.5 mg |
+| 2 Mar                 | BAL-02 adjusted against REF-100G, between two passing checks                                                   |
+| 12 May                | event: maintenance (case replaced, weights wiped)                                                              |
+| 8 Jun                 | BAL-01 adjusted against REF-100G, before the label, as-found +0.1 mg                                           |
+| 14 Jul                | event: asset tag (adhesive label applied)                                                                      |
+| 3 Aug                 | event: deviation (balance-room air conditioning failed 1 to 2 Aug; room reached 29 °C)                         |
+| 31 Aug                | BAL-03 commissioned: first on-site adjustment against REF-100G                                                 |
+| 2 Sep                 | DOSE-01 commissioned at 50 g against BAL-03                                                                    |
+| 18 Nov                | failure: scheduled annual calibration, REF-100G as-found +80 mg, U 0.1 mg, k = 2                               |
 
 The check U is 0.15 mg. It cannot be below REF-B's certificate U (0.10 mg),
 and it stays within R111 5.2's MPE/3 bound.
 
-**Why nobody noticed.** BAL-01 and BAL-02 were adjusted while the weight was
-clean, so their as-founds agree with the truth. BAL-03 and DOSE-01 are new
-equipment. A commissioning as-found has no prior state of use, so
+**Why nobody noticed.** Only a comparison of REF-100G against another
+weight could reveal the label, and the REF-B comparisons had stopped. The
+balances' routine checks use each balance's built-in weight, whose value is
+set at the external adjustment, so they track drift since that adjustment
+but cannot test the weight used for it (how a built-in weight is assigned
+depends on the balance model **[unverified]**). They are therefore not
+interim checks of REF-100G and are not recorded as checks. BAL-01 and
+BAL-02 were adjusted while the weight was clean, so their as-founds agree
+with the truth; their built-in-weight checks would read normally whether or
+not REF-100G was later labelled. BAL-03 and DOSE-01 are new equipment. A commissioning as-found has no prior state of use, so
 it is not an out-of-tolerance finding. BAL-03's as-received span error,
 +57.2 mg at 100 g, mixes the factory-to-site gravity difference with the
 label, and a balance must be adjusted at its place of use anyway. Gravity
 differences between sites reach several hundred ppm (tens of mg at 100 g).
-**[unverified estimate]** BAL-03's routine daily checks use REF-100G itself,
-which is not independent, so they are not recorded as interim checks. Only
-REF-B checks are.
+**[unverified estimate]**
 
 **Measurand and lots.** The rows are absolute masses, not ratios, so a span
 error in the balance reaches the product. (A ratio of two weighings on the
@@ -79,7 +84,10 @@ instrument has one specification per lot, which is what Forge's
 
 **Events.** `SAMPLE_V3_EVENTS` lists three dated items, each linked to REF-100G
 and inside its suspect window: `EV-0512-MAINT`, `EV-0714-TAG` and
-`EV-0929-DEV`. They are data for R10 (onset candidates). Nothing reads them
+`EV-0803-DEV`. The deviation is a decoy candidate: a temperature excursion
+does not change a stainless-steel weight's mass, though it is the kind of
+item a reviewer must rule out. No event asks for a REF-100G check, so none
+contradicts the lapse. They are data for R10 (onset candidates). Nothing reads them
 yet. R10 lane A writes them as Jira items. The asset tag falls after BAL-01's
 8 June adjustment and before BAL-03's commissioning. Pinning the onset there
 (R10) should therefore clear BAL-01 and leave BAL-03 and DOSE-01 at risk.
@@ -96,12 +104,12 @@ excluded).
 These meet the plan's contract: step ≥ 4, 1 ≤ linear < step, bounded 0.
 Worked rows:
 
-- BAL03-03 (100 055 mg): step bias −80·100 055/10⁵ = −80.044 mg, corrected
+- GP-BAL03-03 (100 055 mg): step bias −80·100 055/10⁵ = −80.044 mg, corrected
   100 135.044 mg, which fails.
-- BAL03-03 under linear: f = 133/212 (20 Apr to 31 Aug over 20 Apr to
+- GP-BAL03-03 under linear: f = 133/212 (20 Apr to 31 Aug over 20 Apr to
   18 Nov), so the weight's error is −0.05 − 79.95·f = −50.207 mg. The bias
   is −50.235 mg and the row fails.
-- BAL01-03 (100 034 mg): fails under step. Linear uses f = 49/212, a bias of
+- GP-BAL01-03 (100 034 mg): fails under step. Linear uses f = 49/212, a bias of
   −18.535 mg, and the row conforms.
 
 ## Candidate 2: `sampleLabThermal()`, sterilisation temperature chain (°C)
@@ -145,8 +153,12 @@ Release uses simple acceptance (no guard band); U 0.25 °C is illustrative.
 **[unverified]** A probe that reads high overstates the chamber temperature,
 so the correction lowers every reading by the inherited error.
 
-**Lots.** Monthly sterilised batches `ST-2606` to `ST-2610`, released after
-the month closes, so October is held. Customers alternate by month.
+**Lots.** Each load is released on its own cycle record (parametric
+release of the load). The fictional manufacturer then builds the sterilised
+parts into a monthly finished-goods lot, `ST-2606` to `ST-2610`, released
+after that month's batch-record review, so the October lot is still held on
+7 October. Customers alternate by month. This release practice is the
+fictional manufacturer's, not a claim about HTM 01-01.
 
 **Asserted counts** (25 rows).
 
@@ -161,14 +173,46 @@ row still conforms. AC2-03 (121.15 °C) has a step bias of +0.50 °C, giving
 120.65 °C, which fails. Under linear, f = 35/91 and the bias is
 0.006 + 0.494·f = 0.196 °C, giving 120.954 °C, which also fails.
 
-## Forge item counts at the flip
+## Forge at the flip (review fix P2-1)
 
-The Create sample writes instruments, calibrations, the failure item and one
-item per lot. Current: 5 + 6 + 1 + 4 = 16. V3: 6 + 7 + 1 + 4 = 18, plus the
-three event items R10 writes. Thermal: 3 + 4 + 1 + 5 = 13. The unit "°C" is
-within Forge's 32-character unit text. All new ids match Forge's id pattern.
+**Samples are registered.** `SAMPLES` in `shared/sample-lab.ts` lists
+`mass-v2` (the current `sampleLab()`), `mass-v3` and `thermal`, each with its
+lab, failure, failure item id and failure link. `DEFAULT_SAMPLE` is the one
+Create seeds; the flip changes that one line (plus the asserted counts).
+Failure item ids are per sample: `CAL-REF100G-FAILED`, `CAL-REF100G-NOV-FAILED`
+and `CAL-PRT-OCT-FAILED` (thermal's failure link is `offset`).
+`SAMPLE_FAILURE_ID` in `forge/src/service.ts` is the default sample's id.
 
-## Tests (failing first, `remote/test/engine.test.ts`)
+**Changed content never reuses an id.** V3 keeps an id only where the record
+is identical to the current sample's (the five shared instruments and
+`CAL-REFB-2026`). Changed or new records have new ids: `CAL-REF100G-2025`,
+`CAL-BAL01-0608`, checks `CHECK-REF-DEC` to `-APR`, measurements prefixed
+`GP-`. A Forge test asserts that any id two samples share names identical
+content.
+
+**Create and Reset.** `LabService` takes the target sample (default
+`DEFAULT_SAMPLE`). Reset accepts records of every registered sample, so it
+works on a site seeded with any of them. Create refuses, before any write,
+when the notebook holds another sample's records: "The notebook holds
+records of another sample. Reset sample lab, then create it again." Tests
+seed the old sample, refuse Create for V3, Reset, Create V3 and get V3's
+counts, and the reverse.
+
+**Operational step.** Reset is covered by the code above, so no manual reset
+is needed before deploying the flip build. After the flip, an already seeded
+staging or twin site shows Create's refusal message; the owner runs Reset
+sample lab, then Create, as part of G2's steps.
+
+**Item counts.** The Create sample writes instruments, calibrations, the
+failure item and one item per lot. Current: 5 + 6 + 1 + 4 = 16. V3: 6 + 7 +
+1 + 4 = 18, plus the three event items R10 writes. Thermal: 3 + 4 + 1 + 5 = 13. The unit "°C" is within Forge's 32-character unit text. All new ids match
+Forge's id pattern.
+
+**One measurement helper.** `rows()` now builds every sample's measurements;
+`series()` is gone. `sampleLab()`'s content is byte-identical (same canonical
+hash), so the default counts and hashes do not move.
+
+## Tests (failing first, `remote/test/engine.test.ts`, `forge/test/service.test.ts`)
 
 Both candidates run through the real `lookBack` under all three policies.
 The tests assert:
@@ -179,7 +223,9 @@ The tests assert:
 - held lots and customers, and the per-lot consistency Forge relies on;
 - events linked to the standard, inside the window, in the order above;
 - the ice-point scaling robustness;
-- that `evidence()` renders both reports.
+- that `evidence()` renders both reports;
+- in Forge, the sample switch both ways, thermal's own failure item, and
+  identical content behind shared ids.
 
 ## Sources
 
@@ -193,6 +239,7 @@ The tests assert:
 - JCGM 100:2008 (GUM): u = U/k and root-sum-square combination, as already
   implemented. No new uncertainty method.
 
-Still unverified: the label mass, the gravity spread, the IEC 60751
+Still unverified: the label mass, the gravity spread, how built-in balance
+weights are assigned, the IEC 60751
 coefficients, ice-point U, the size of a shock-induced R0 shift, and the
 probe U. Nothing here has been reviewed by a paid reviewer.

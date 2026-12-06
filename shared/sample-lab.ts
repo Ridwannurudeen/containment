@@ -1,4 +1,4 @@
-import type { Calibration, Failure, Lab, Measurement } from "./engine.ts";
+import type { Calibration, Failure, Lab, Link, Measurement } from "./engine.ts";
 
 /**
  * Fictional lab: all masses are mg. The dates, readings, process U and customer
@@ -50,33 +50,59 @@ function addDays(iso: string, days: number): string {
   return new Date(Date.parse(iso) + days * 86_400_000).toISOString();
 }
 
-function series(
+type LotOf = (row: { index: number; at: string }) => {
+  lot: string;
+  customer: string;
+  shipped: boolean;
+};
+
+function rows(
   prefix: string,
   instrumentId: string,
   start: string,
   everyDays: number,
-  nominal: number,
-  offsets: number[],
-  spec: { tolerance: number; U: number; guardBand: number },
-  lotOffset: number,
+  values: number[],
+  spec: Pick<Measurement, "lower" | "upper" | "U" | "decisionRule">,
+  lotOf: LotOf,
 ): Measurement[] {
-  return offsets.map((offset, i) => {
-    const lot = LOT_KEYS[(i + lotOffset) % LOT_KEYS.length];
+  return values.map((value, index) => {
+    const when = addDays(start, index * everyDays);
     return {
-      id: `${prefix}-${String(i + 1).padStart(2, "0")}`,
+      id: `${prefix}-${String(index + 1).padStart(2, "0")}`,
       instrumentId,
-      at: addDays(start, i * everyDays),
-      value: Number((nominal + offset).toFixed(4)),
-      lower: nominal - spec.tolerance,
-      upper: nominal + spec.tolerance,
-      U: spec.U,
+      at: when,
+      value,
+      ...spec,
       k: 2,
-      decisionRule: { kind: "guarded", guardBand: spec.guardBand },
-      lot,
-      customer: LOTS[lot].customer,
-      shipped: LOTS[lot].shipped,
+      ...lotOf({ index, at: when }),
     };
   });
+}
+
+function around(nominal: number, offsets: number[]): number[] {
+  return offsets.map((offset) => Number((nominal + offset).toFixed(4)));
+}
+
+function guarded(
+  nominal: number,
+  tolerance: number,
+  U: number,
+  guardBand: number,
+) {
+  return {
+    lower: nominal - tolerance,
+    upper: nominal + tolerance,
+    U,
+    decisionRule: { kind: "guarded", guardBand },
+  } as const;
+}
+
+/** The current sample's lots rotate through LOTS row by row. */
+function rotate(offset: number): LotOf {
+  return ({ index }) => {
+    const lot = LOT_KEYS[(index + offset) % LOT_KEYS.length];
+    return { lot, ...LOTS[lot] };
+  };
 }
 
 function calibration(
@@ -148,75 +174,50 @@ export function sampleLab(): Lab {
       },
     ],
     measurements: [
-      ...series(
+      ...rows(
         "BAL01-PRE",
         "BAL-01",
         at(3, 10),
         12,
-        100_000,
-        BAL01_BEFORE,
-        {
-          tolerance: 100,
-          U: 0.2,
-          guardBand: 0.2,
-        },
-        0,
+        around(100_000, BAL01_BEFORE),
+        guarded(100_000, 100, 0.2, 0.2),
+        rotate(0),
       ),
-      ...series(
+      ...rows(
         "BAL01-A",
         "BAL-01",
         at(6, 2),
         5,
-        100_000,
-        BAL01_PART_A,
-        {
-          tolerance: 100,
-          U: 0.2,
-          guardBand: 0.2,
-        },
-        0,
+        around(100_000, BAL01_PART_A),
+        guarded(100_000, 100, 0.2, 0.2),
+        rotate(0),
       ),
-      ...series(
+      ...rows(
         "BAL01-B",
         "BAL-01",
         at(10, 5),
         5,
-        100_000,
-        BAL01_PART_B,
-        {
-          tolerance: 100,
-          U: 0.2,
-          guardBand: 0.2,
-        },
-        2,
+        around(100_000, BAL01_PART_B),
+        guarded(100_000, 100, 0.2, 0.2),
+        rotate(2),
       ),
-      ...series(
+      ...rows(
         "BAL02",
         "BAL-02",
         at(7, 16),
         6,
-        50_000,
-        BAL02,
-        {
-          tolerance: 50,
-          U: 0.2,
-          guardBand: 0.2,
-        },
-        1,
+        around(50_000, BAL02),
+        guarded(50_000, 50, 0.2, 0.2),
+        rotate(1),
       ),
-      ...series(
+      ...rows(
         "DOSE01",
         "DOSE-01",
         at(6, 4),
         10,
-        50_000,
-        DOSE01,
-        {
-          tolerance: 50,
-          U: 15,
-          guardBand: 15,
-        },
-        3,
+        around(50_000, DOSE01),
+        guarded(50_000, 50, 15, 15),
+        rotate(3),
       ),
     ],
   };
@@ -231,37 +232,18 @@ export interface SampleEvent {
   summary: string;
 }
 
-function rows(
-  prefix: string,
-  instrumentId: string,
-  start: string,
-  everyDays: number,
-  values: number[],
-  spec: Pick<Measurement, "lower" | "upper" | "U" | "decisionRule">,
-  lotOf: (at: string) => { lot: string; customer: string; shipped: boolean },
-): Measurement[] {
-  return values.map((value, i) => {
-    const when = addDays(start, i * everyDays);
-    return {
-      id: `${prefix}-${String(i + 1).padStart(2, "0")}`,
-      instrumentId,
-      at: when,
-      value,
-      ...spec,
-      k: 2,
-      ...lotOf(when),
-    };
-  });
-}
-
 /**
  * Mass chain, version 3. Fictional lab, all masses mg. REF-100G is an OIML
- * R111 class F1 100 g weight (MPE ±0.5 mg). Its monthly checks against REF-B
- * lapsed after 20 April; on 14 July an adhesive asset label went on it, and on
- * 18 November an early external calibration found it +80 mg heavy with the
- * label still attached. Rows are absolute masses from quarterly gravimetric
- * preparation lots: 100 g solutions (±100 mg) and 50 g dosed aliquots (±50 mg).
- * See docs/r9-b.md.
+ * R111 class F1 100 g weight (MPE ±0.5 mg), calibrated every November. Its
+ * monthly checks against REF-B stopped after 20 April, when their owner left
+ * and the task was not reassigned. On 14 July an adhesive asset label went on
+ * the weight itself; its scheduled calibration on 18 November found it +80 mg
+ * heavy with the label still attached. Routine balance checks use each
+ * balance's built-in weight, whose value is set at the external adjustment,
+ * so they track drift since that adjustment and cannot test REF-100G.
+ * Rows are absolute masses from quarterly gravimetric preparation lots:
+ * 100 g solutions (±100 mg) and 50 g dosed aliquots (±50 mg). Records whose
+ * content differs from sampleLab() carry new ids. See docs/r9-b.md.
  */
 export const SAMPLE_V3_FAILURE: Failure = {
   instrumentId: "REF-100G",
@@ -290,12 +272,12 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
       "Fixed-asset audit: an adhesive asset label was applied to REF-100G.",
   },
   {
-    id: "EV-0929-DEV",
+    id: "EV-0803-DEV",
     instrumentId: "REF-100G",
-    at: at(9, 29),
+    at: at(8, 3),
     kind: "deviation",
     summary:
-      "Internal audit: monthly REF-100G checks against REF-B lapsed after 20 April; corrective action brings its external calibration forward.",
+      "Balance-room air conditioning failed on 1 to 2 August; the room reached 29 °C with REF-100G and REF-B inside. Balances rechecked with their built-in weights; no action on the weights.",
   },
 ];
 
@@ -306,28 +288,22 @@ const V3_CUSTOMERS = [
 ];
 
 /** Quarterly preparation lots, each released at the end of its quarter. */
-function gravimetricLot(when: string) {
+const gravimetricLot: LotOf = ({ at: when }) => {
   const quarter = Math.floor(new Date(when).getUTCMonth() / 3) + 1;
   return {
     lot: `GP-26Q${quarter}`,
     customer: V3_CUSTOMERS[(quarter - 1) % V3_CUSTOMERS.length],
     shipped: quarter < 4,
   };
-}
+};
 
-const V3_SOLUTION = {
-  lower: 99_900,
-  upper: 100_100,
-  U: 0.2,
-  decisionRule: { kind: "guarded", guardBand: 0.2 },
-} as const;
 /** BAL-01 before its June calibration against REF-100G: outside the window. */
 const V3_BAL01_BEFORE = [-12, 7, 18, -25, 3, -6];
 /** BAL-02, adjusted on 2 March between two passing checks. */
 const V3_BAL02 = [
   14, -22, 35, -8, 41, -30, 5, 26, -17, 9, -44, 31, -3, 48, -21, 12, 37, -9, 22,
 ];
-/** BAL-01, adjusted on 8 June: before the label, inside the lapsed checks. */
+/** BAL-01, adjusted on 8 June: before the label, after the last check. */
 const V3_BAL01 = [
   -14, 9, 34, -27, 5, 18, -41, 27, 2, -9, 46, 13, -33, 20, 7, -18, 11, 29, -6,
   15, -22, 3, 16,
@@ -338,7 +314,7 @@ const V3_BAL03 = [12, -19, 55, 4, 28, -36, 9, 62, -11, 17, -4, 20];
 const V3_DOSE01 = [6, -12, 31, 3, -20, 14, 22, -7, 9, -15, 1];
 
 export function sampleLabV3(): Lab {
-  const solution = (offsets: number[]) => offsets.map((o) => 100_000 + o);
+  const solution = guarded(100_000, 100, 0.2, 0.2);
   return {
     instruments: [
       { id: "REF-100G", kind: "standard", nominal: 100_000, unit: "mg" },
@@ -355,19 +331,25 @@ export function sampleLabV3(): Lab {
         asLeft: undefined,
         asLeftU: undefined,
       }),
-      calibration("CAL-REF100G-2026", "REF-100G", at(2, 9), undefined, {
-        asFound: 0.05,
-        adjusted: false,
-        asLeft: undefined,
-        asLeftU: undefined,
-      }),
+      calibration(
+        "CAL-REF100G-2025",
+        "REF-100G",
+        "2025-11-17T09:00:00.000Z",
+        undefined,
+        {
+          asFound: 0.05,
+          adjusted: false,
+          asLeft: undefined,
+          asLeftU: undefined,
+        },
+      ),
       calibration("CAL-BAL01-JAN", "BAL-01", at(1, 19), "REF-B", {
         asFound: 0.2,
       }),
       calibration("CAL-BAL02-MAR", "BAL-02", at(3, 2), "REF-100G", {
         asFound: -0.1,
       }),
-      calibration("CAL-BAL01-JUN", "BAL-01", at(6, 8), "REF-100G", {
+      calibration("CAL-BAL01-0608", "BAL-01", at(6, 8), "REF-100G", {
         asFound: 0.1,
       }),
       // Commissioning: the as-received span error mixes site gravity and the label.
@@ -383,6 +365,8 @@ export function sampleLabV3(): Lab {
     ],
     checks: (
       [
+        ["DEC", "2025-12-15T09:00:00.000Z", 0.03],
+        ["JAN", at(1, 26), 0.05],
         ["FEB", at(2, 23), 0.04],
         ["MAR", at(3, 23), 0.06],
         ["APR", at(4, 20), 0.05],
@@ -400,53 +384,48 @@ export function sampleLabV3(): Lab {
     })),
     measurements: [
       ...rows(
-        "BAL01-PRE",
+        "GP-BAL01-PRE",
         "BAL-01",
         at(1, 20),
         7,
-        solution(V3_BAL01_BEFORE),
-        V3_SOLUTION,
+        around(100_000, V3_BAL01_BEFORE),
+        solution,
         gravimetricLot,
       ),
       ...rows(
-        "BAL02",
+        "GP-BAL02",
         "BAL-02",
         at(3, 3),
         14,
-        solution(V3_BAL02),
-        V3_SOLUTION,
+        around(100_000, V3_BAL02),
+        solution,
         gravimetricLot,
       ),
       ...rows(
-        "BAL01",
+        "GP-BAL01",
         "BAL-01",
         at(6, 11),
         7,
-        solution(V3_BAL01),
-        V3_SOLUTION,
+        around(100_000, V3_BAL01),
+        solution,
         gravimetricLot,
       ),
       ...rows(
-        "BAL03",
+        "GP-BAL03",
         "BAL-03",
         at(9, 1),
         7,
-        solution(V3_BAL03),
-        V3_SOLUTION,
+        around(100_000, V3_BAL03),
+        solution,
         gravimetricLot,
       ),
       ...rows(
-        "DOSE01",
+        "GP-DOSE01",
         "DOSE-01",
         at(9, 3),
         7,
-        V3_DOSE01.map((o) => 50_000 + o),
-        {
-          lower: 49_950,
-          upper: 50_050,
-          U: 15,
-          decisionRule: { kind: "guarded", guardBand: 15 },
-        },
+        around(50_000, V3_DOSE01),
+        guarded(50_000, 50, 15, 15),
         gravimetricLot,
       ),
     ],
@@ -485,15 +464,19 @@ const THERMAL_AC2 = [
 
 const THERMAL_CUSTOMERS = ["Fictional Customer A", "Fictional Customer B"];
 
-/** Monthly sterilised batches, released after the month closes. */
-function sterilisedBatch(when: string) {
+/**
+ * Each load is released on its own cycle record; the sterilised parts then go
+ * into a monthly finished-goods lot, released after the month's batch-record
+ * review, so the October lot is still held.
+ */
+const productLot: LotOf = ({ at: when }) => {
   const month = new Date(when).getUTCMonth() + 1;
   return {
     lot: `ST-26${String(month).padStart(2, "0")}`,
     customer: THERMAL_CUSTOMERS[month % THERMAL_CUSTOMERS.length],
     shipped: month < 10,
   };
-}
+};
 
 export function sampleLabThermal(): Lab {
   const hold = {
@@ -550,24 +533,40 @@ export function sampleLabThermal(): Lab {
       upper: 0.02,
     })),
     measurements: [
-      ...rows(
-        "AC1",
-        "TP-AC1",
-        at(6, 11),
-        7,
-        THERMAL_AC1,
-        hold,
-        sterilisedBatch,
-      ),
-      ...rows(
-        "AC2",
-        "TP-AC2",
-        at(8, 13),
-        7,
-        THERMAL_AC2,
-        hold,
-        sterilisedBatch,
-      ),
+      ...rows("AC1", "TP-AC1", at(6, 11), 7, THERMAL_AC1, hold, productLot),
+      ...rows("AC2", "TP-AC2", at(8, 13), 7, THERMAL_AC2, hold, productLot),
     ],
   };
 }
+
+/** A sample Create can seed: its lab, its failure and the failure item's id. */
+export interface Sample {
+  lab: () => Lab;
+  failure: Failure;
+  failureId: string;
+  failureLink: Link;
+}
+
+export const SAMPLES = {
+  "mass-v2": {
+    lab: sampleLab,
+    failure: SAMPLE_FAILURE,
+    failureId: "CAL-REF100G-FAILED",
+    failureLink: "relative",
+  },
+  "mass-v3": {
+    lab: sampleLabV3,
+    failure: SAMPLE_V3_FAILURE,
+    failureId: "CAL-REF100G-NOV-FAILED",
+    failureLink: "relative",
+  },
+  thermal: {
+    lab: sampleLabThermal,
+    failure: SAMPLE_THERMAL_FAILURE,
+    failureId: "CAL-PRT-OCT-FAILED",
+    failureLink: "offset",
+  },
+} as const satisfies Record<string, Sample>;
+
+/** The sample Create seeds; the flip to mass-v3 changes this line. */
+export const DEFAULT_SAMPLE: Sample = SAMPLES["mass-v2"];

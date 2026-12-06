@@ -6,7 +6,11 @@ import type {
   Model,
 } from "../../shared/engine.ts";
 import { canonical, validateCalibrations } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
+import {
+  DEFAULT_SAMPLE,
+  SAMPLES,
+  type Sample,
+} from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
 import type {
   Database,
@@ -33,8 +37,16 @@ import {
   type SiteSettings,
 } from "./records.ts";
 
-export const SAMPLE_FAILURE_ID = "CAL-REF100G-FAILED";
+/** The failure item id of the sample this build seeds. */
+export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
+/** Every record identity any known sample seeds: what Reset may remove. */
+const sampleIdentities = () =>
+  new Set(
+    Object.values(SAMPLES).flatMap((sample) =>
+      sampleRecords(sample).map(identity),
+    ),
+  );
 const identityLabel = (record: LabRecord) =>
   `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
 
@@ -108,8 +120,9 @@ export interface PanelView extends PanelSnapshot {
   evidence: StoredEvidence[];
 }
 
-export function sampleRecords(): LabRecord[] {
-  const lab = sampleLab();
+export function sampleRecords(sample: Sample = DEFAULT_SAMPLE): LabRecord[] {
+  const lab = sample.lab();
+  const { failure } = sample;
   const records: LabRecord[] = [
     ...lab.instruments.map(
       (data): LabRecord => ({
@@ -132,13 +145,13 @@ export function sampleRecords(): LabRecord[] {
       kind: "calibration",
       sample: true,
       data: {
-        id: SAMPLE_FAILURE_ID,
-        instrumentId: SAMPLE_FAILURE.instrumentId,
-        at: SAMPLE_FAILURE.at,
-        asFound: SAMPLE_FAILURE.asFound,
-        asFoundU: SAMPLE_FAILURE.asFoundU,
-        k: SAMPLE_FAILURE.k,
-        link: "relative",
+        id: sample.failureId,
+        instrumentId: failure.instrumentId,
+        at: failure.at,
+        asFound: failure.asFound,
+        asFoundU: failure.asFoundU,
+        k: failure.k,
+        link: sample.failureLink,
         result: "fail",
         adjusted: false,
       },
@@ -247,6 +260,7 @@ export class LabService {
       site: string,
       issueId: string,
     ) => Promise<string[]>,
+    private readonly sample: Sample = DEFAULT_SAMPLE,
   ) {}
 
   private async attemptNotebookSync(
@@ -414,10 +428,22 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
+      const records = sampleRecords(this.sample);
+      const target = new Set(records.map(identity));
+      const known = sampleIdentities();
+      if (
+        existing.some(
+          (entry) =>
+            known.has(identity(entry.record)) &&
+            !target.has(identity(entry.record)),
+        )
+      )
+        throw new Error(
+          "The notebook holds records of another sample. Reset sample lab, then create it again.",
+        );
       const anchor = notebookAnchor(existing);
       await this.registerNotebook(site, settings.projectId, null, anchor);
       await this.jira.invalidateNotebook(anchor);
-      const records = sampleRecords();
       const next = records.find(
         (record) =>
           !existing.some(
@@ -516,7 +542,7 @@ export class LabService {
           message: `Created ${next.kind} ${next.data.id}.`,
         };
       }
-      const lab = sampleLab();
+      const lab = this.sample.lab();
       const stored = new Set(
         (await this.db.listMeasurements(site)).map((row) => row.id),
       );
@@ -542,7 +568,7 @@ export class LabService {
         (lab.checks ?? []).filter((row) => !checks.has(row.id)),
       );
       const failure = existing.find(
-        (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+        (entry) => entry.record.data.id === this.sample.failureId,
       );
       await this.publishNotebook(site, settings);
       return {
@@ -562,10 +588,10 @@ export class LabService {
     try {
       const settings = await this.settings(site);
       const existing = await this.db.listRecords(site);
-      const expected = new Set(sampleRecords().map(identity));
+      const expected = sampleIdentities();
       if (existing.some((entry) => !expected.has(identity(entry.record))))
         throw new Error(
-          "Reset stopped: the notebook contains records outside this sample.",
+          "Reset stopped: the notebook contains records outside the app's samples.",
         );
       if (existing.some((entry) => !entry.issueId && !entry.ready))
         throw new Error(
@@ -604,10 +630,10 @@ export class LabService {
       this.db.listMeasurements(site),
       this.db.listChecks(site),
     ]);
-    const sample = sampleLab();
+    const sample = this.sample.lab();
     if (
       records.some((entry) => !entry.ready) ||
-      sampleRecords().some(
+      sampleRecords(this.sample).some(
         (expected) =>
           !records.some(
             (entry) => identity(entry.record) === identity(expected),
@@ -742,7 +768,7 @@ export class LabService {
       row.customer = lot.record.data.customer;
       row.shipped = lot.record.data.shipped;
     }
-    const sample = sampleLab();
+    const sample = this.sample.lab();
     if (
       sample.measurements.some(
         (expected) => !lab.measurements.some((row) => row.id === expected.id),

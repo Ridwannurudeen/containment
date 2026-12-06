@@ -6,7 +6,7 @@ import api, {
 } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
-import { sampleLab } from "../../shared/sample-lab.ts";
+import { DEFAULT_SAMPLE } from "../../shared/sample-lab.ts";
 import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
@@ -147,7 +147,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         entry.record.data.id === SAMPLE_FAILURE_ID &&
         entry.ready,
     );
-    const expected = sampleLab();
+    const expected = DEFAULT_SAMPLE.lab();
     const ready =
       sampleRecords().every((record) =>
         records.some(

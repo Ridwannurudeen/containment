@@ -1359,7 +1359,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
   });
 
   test("BAL-03, commissioned against the labelled weight, fails under step and linear", () => {
-    const row = byId(report.results, "BAL03-03");
+    const row = byId(report.results, "GP-BAL03-03");
     assert.deepEqual(row.paths, [["REF-100G", "BAL-03"]]);
     // step: -80/100000*100055 = -80.044 mg; corrected 100135.044 > 100100.2.
     near(row.models.step.bias[0], -80.044);
@@ -1375,7 +1375,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
   });
 
   test("BAL-01, adjusted before the label, fails only under step", () => {
-    const row = byId(report.results, "BAL01-03");
+    const row = byId(report.results, "GP-BAL01-03");
     near(row.models.step.bias[0], (-80 * 100_034) / 100_000);
     assert.equal(row.models.step.verdict, "fails");
     // linear at 8 Jun: f = 49/212.
@@ -1387,7 +1387,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
   });
 
   test("DOSE-01 inherits half the span error at its 50 g point through BAL-03", () => {
-    const row = byId(report.results, "DOSE01-03");
+    const row = byId(report.results, "GP-DOSE01-03");
     assert.deepEqual(row.paths, [["REF-100G", "BAL-03", "DOSE-01"]]);
     near(row.models.step.bias[0], (-80 * 50_031) / 100_000);
     assert.equal(row.models.step.verdict, "fails");
@@ -1399,7 +1399,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
     assert.equal(bal02.length, 19);
     assert.ok(bal02.every((r) => r.overall === "still conforms"));
     assert.ok(
-      !report.results.some((r) => r.measurementId.startsWith("BAL01-PRE")),
+      !report.results.some((r) => r.measurementId.startsWith("GP-BAL01-PRE")),
     );
   });
 
@@ -1414,7 +1414,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
 
   test("three dated events are linked to REF-100G inside its suspect window", () => {
     const lab = sampleLabV3();
-    const cal = lab.calibrations.find((c) => c.id === "CAL-REF100G-2026");
+    const cal = lab.calibrations.find((c) => c.id === "CAL-REF100G-2025");
     assert.ok(cal);
     assert.deepEqual(
       SAMPLE_V3_EVENTS.map((e) => e.kind),
@@ -1429,7 +1429,7 @@ describe("R9 candidate: sampleLabV3, the labelled mass chain", () => {
     const at = (id: string) =>
       Date.parse(lab.calibrations.find((c) => c.id === id)?.at ?? "");
     assert.ok(tag);
-    assert.ok(at("CAL-BAL01-JUN") < Date.parse(tag.at));
+    assert.ok(at("CAL-BAL01-0608") < Date.parse(tag.at));
     assert.ok(Date.parse(tag.at) < at("CAL-BAL03-AUG"));
   });
 

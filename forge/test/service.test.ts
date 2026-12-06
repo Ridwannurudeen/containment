@@ -8,7 +8,7 @@ import type {
   Model,
 } from "../../shared/engine.ts";
 import { canonical } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
+import { SAMPLE_FAILURE, SAMPLES, sampleLab } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
@@ -4665,4 +4665,114 @@ test("R8-D round ten: the panel keeps showing stored evidence after a policy swi
   assert.deepEqual(panel.evidence[0].confirmers, ["fictional-alice"]);
   assert.match(panel.evidence[0].computed!, new RegExp(report.hash));
   assert.match(panel.evidence[0].computed!, /Policy: step/);
+});
+
+async function untilDone(step: () => Promise<{ done: boolean }>) {
+  for (let i = 0; i < 30; i++) if ((await step()).done) return;
+  assert.fail("sample operation did not finish");
+}
+
+const STEP_COUNTS = {
+  "mass-v2": [42, 4, 11],
+  "mass-v3": [49, 8, 8],
+  thermal: [21, 4, 0],
+} as const;
+
+for (const [seeded, target] of [
+  ["mass-v2", "mass-v3"],
+  ["mass-v3", "mass-v2"],
+] as const)
+  test(`R9 a site seeded with ${seeded} refuses to mix in ${target}; Reset then Create gives ${target}'s counts`, async () => {
+    const db = new MemoryNotebook();
+    db.settings.set(SITE, SETTINGS);
+    const jira = new Jira(new FakeJira().transport);
+    const old = new LabService(db, jira, undefined, undefined, SAMPLES[seeded]);
+    await untilDone(() => old.createSample(SITE));
+    const service = new LabService(
+      db,
+      jira,
+      undefined,
+      undefined,
+      SAMPLES[target],
+    );
+    const before = await db.listRecords(SITE);
+    await assert.rejects(
+      service.createSample(SITE),
+      /records of another sample\. Reset sample lab/,
+    );
+    assert.deepEqual(await db.listRecords(SITE), before);
+    await untilDone(() => service.resetSample(SITE));
+    assert.deepEqual(await db.listRecords(SITE), []);
+    assert.deepEqual(await db.listMeasurements(SITE), []);
+    await untilDone(() => service.createSample(SITE));
+    const failure = (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLES[target].failureId,
+    )!;
+    const report = (await service.run(SITE, failure.issueId!))!;
+    assert.deepEqual(
+      [
+        report.counts["still conforms"],
+        report.counts["now fails"],
+        report.counts.indeterminate,
+      ],
+      STEP_COUNTS[target],
+    );
+  });
+
+test("R9 thermal Create names its own failure item and gives its counts", async () => {
+  const db = new MemoryNotebook();
+  db.settings.set(SITE, SETTINGS);
+  const service = new LabService(
+    db,
+    new Jira(new FakeJira().transport),
+    undefined,
+    undefined,
+    SAMPLES.thermal,
+  );
+  await untilDone(() => service.createSample(SITE));
+  const records = await db.listRecords(SITE);
+  assert.ok(
+    !records.some(
+      (entry) => entry.record.data.id === SAMPLES["mass-v2"].failureId,
+    ),
+  );
+  const failure = records.find(
+    (entry) => entry.record.data.id === "CAL-PRT-OCT-FAILED",
+  )!;
+  assert.equal(failure.record.kind, "calibration");
+  if (failure.record.kind === "calibration") {
+    assert.equal(failure.record.data.instrumentId, "REF-PRT");
+    assert.equal(failure.record.data.link, "offset");
+  }
+  const report = (await service.run(SITE, failure.issueId!))!;
+  assert.deepEqual(
+    [
+      report.counts["still conforms"],
+      report.counts["now fails"],
+      report.counts.indeterminate,
+    ],
+    STEP_COUNTS.thermal,
+  );
+});
+
+test("R9 an id shared between samples always names identical content", () => {
+  const contents = new Map<string, string>();
+  for (const sample of Object.values(SAMPLES)) {
+    const lab = sample.lab();
+    for (const [key, value] of [
+      ...sampleRecords(sample).map(
+        (record) => [`${record.kind}:${record.data.id}`, record.data] as const,
+      ),
+      ...lab.measurements.map((row) => [`measurement:${row.id}`, row] as const),
+      ...(lab.checks ?? []).map((row) => [`check:${row.id}`, row] as const),
+    ]) {
+      const text = canonical(value);
+      assert.equal(contents.get(key) ?? text, text, key);
+      contents.set(key, text);
+    }
+  }
+  assert.equal(
+    new Set(Object.values(SAMPLES).map((sample) => sample.failureId)).size,
+    3,
+  );
 });
