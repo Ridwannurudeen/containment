@@ -32,7 +32,9 @@ class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly calls: { statement: string; parameters: SqlValue[] }[] = [];
   readonly migrations = new Set<string>();
+  readonly executedMigrations: string[] = [];
   migrationCalls = 0;
+  migrationLimit?: number;
   now = 1_800_000_000;
   failMigration?: string;
   failBeforeQuery?: string;
@@ -45,7 +47,7 @@ class MemorySql implements SqlAdapter {
 
   async migrate(migrations: readonly SqlMigration[]): Promise<void> {
     this.migrationCalls++;
-    for (const migration of migrations) {
+    for (const migration of migrations.slice(0, this.migrationLimit)) {
       if (this.migrations.has(migration.name)) continue;
       assert.doesNotMatch(
         migration.statement,
@@ -54,6 +56,7 @@ class MemorySql implements SqlAdapter {
       this.db.exec(
         migration.statement.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE ("),
       );
+      this.executedMigrations.push(migration.name);
       if (this.failMigration === migration.name) {
         this.failMigration = undefined;
         throw new Error("Migration acknowledgement interrupted");
@@ -226,12 +229,13 @@ test("R8 an interrupted atomic claim never grants a new owner permission to retr
 });
 
 describe("Forge SQL schema and bound queries", () => {
-  test("cold database instances reuse the completed schema without running DDL again", async () => {
+  test("cold database instances check pending migrations without rerunning completed statements", async () => {
     const { adapter, database } = fixture();
     await database.ensureSchema();
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
-    assert.equal(adapter.migrationCalls, 1);
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(adapter.executedMigrations.length, 13);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -456,7 +460,7 @@ describe("durable notebook registration outbox", () => {
     );
     assert.equal(revocation.revision, null);
     assert.equal(revocation.anchorIssueId, null);
-    assert.equal(adapter.migrationCalls, 1);
+    assert.equal(adapter.migrationCalls, 4);
   });
 
   test("replaces only the latest project intent and rejects stale acknowledgements", async () => {
@@ -699,7 +703,7 @@ describe("durable notebook registration outbox", () => {
       1,
     );
     await new Database(adapter).ensureSchema();
-    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(adapter.migrationCalls, 3);
   });
 
   test("binds every outbox value including hostile project, revision, anchor and generation strings", async () => {
@@ -1095,13 +1099,25 @@ for (const policy of ["step", "linear", "bounded"] as const) {
       })),
     );
     await database.putChecks(site, lab.checks!);
+    const appAuthor = {
+      accountType: "app",
+      accountId: "fictional-asfound-app",
+    };
     const comments: {
       id: string;
       body: unknown;
-      author: { accountType: string };
+      author: typeof appAuthor;
     }[] = [];
     const transport: JiraTransport = async (path, options) => {
       const url = new URL(path, "https://fictional.invalid");
+      if (url.pathname === "/rest/api/3/myself") {
+        assert.equal(options.method, "GET");
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify(appAuthor),
+        };
+      }
       const match = /^\/rest\/api\/3\/issue\/(\d+)(.*)$/.exec(url.pathname);
       assert.ok(match, `Unexpected mock path ${path}`);
       const issue = issues.get(match[1]);
@@ -1122,7 +1138,7 @@ for (const policy of ["step", "linear", "bounded"] as const) {
         const comment = {
           id: `comment-${comments.length + 1}`,
           body: (body as { body: unknown }).body,
-          author: { accountType: "app" },
+          author: appAuthor,
         };
         comments.push(comment);
         value = comment;
@@ -1198,24 +1214,154 @@ test("R8-D review: saved run comments are listed and only an unacknowledged owne
   assert.equal((await database.listEvidenceClaims("site-a", "100")).length, 1);
 });
 
-test("R8-D review: upgrade turns a pre-upgrade run with no comment id into a pending claim", async () => {
+test("R8-D review: schema four upgrades a legacy NULL-comment run without deleting its schema marker", async () => {
   const { adapter, database } = fixture();
+  adapter.migrationLimit = 12;
   await database.ensureSchema();
-  adapter.db.exec(
-    "DELETE FROM asfound_schema; DROP TABLE asfound_evidence_posts",
+  adapter.migrationLimit = undefined;
+  assert.equal(adapter.migrations.size, 12);
+  assert.deepEqual(
+    adapter.db
+      .prepare("SELECT version FROM asfound_schema")
+      .all()
+      .map((row) => row.version),
+    [4],
   );
-  adapter.migrations.delete("asfound_011_evidence_posts");
-  adapter.migrations.delete("asfound_013_legacy_evidence_claims");
   await database.saveRun("site-a", "100", report);
   await database.saveRun("site-a", "101", report, "comment-1");
+  await database.saveRun("site-b", "100", report);
+  await database.saveRun("site-a", "103", report);
+  await database.claimEvidencePost("site-a", "103", report.hash, "existing");
   const upgraded = new Database(adapter);
   assert.equal(
     await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner"),
     false,
   );
-  assert.equal((await upgraded.listEvidenceClaims("site-a", "100")).length, 1);
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "legacy" },
+  ]);
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-b", "100"), [
+    { hash: report.hash, owner: "legacy" },
+  ]);
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "103"), [
+    { hash: report.hash, owner: "existing" },
+  ]);
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "101"), []);
+  assert.equal(
+    (await upgraded.getRun("site-a", "101", report.hash))?.commentId,
+    "comment-1",
+  );
   assert.equal(
     await upgraded.claimEvidencePost("site-a", "102", report.hash, "owner"),
     true,
   );
+  assert.equal(adapter.migrationCalls, 2);
+  assert.equal(adapter.migrations.size, 13);
+  await new Database(adapter).ensureSchema();
+  assert.equal(adapter.executedMigrations.length, 13);
+  assert.deepEqual(
+    adapter.db
+      .prepare("SELECT version FROM asfound_schema")
+      .all()
+      .map((row) => row.version),
+    [4],
+  );
 });
+
+test("R8-D review: schema four retries an interrupted legacy backfill checkpoint without duplicating claims", async () => {
+  const { adapter, database } = fixture();
+  adapter.migrationLimit = 12;
+  await database.ensureSchema();
+  adapter.migrationLimit = undefined;
+  await database.saveRun("site-a", "100", report);
+  adapter.failMigration = "asfound_013_legacy_evidence_claims";
+  const upgraded = new Database(adapter);
+  await assert.rejects(
+    upgraded.ensureSchema(),
+    /Migration acknowledgement interrupted/,
+  );
+  assert.equal(adapter.migrations.size, 12);
+  assert.equal(
+    adapter.db.prepare("SELECT run_hash FROM asfound_evidence_posts").all()
+      .length,
+    1,
+  );
+  assert.deepEqual(
+    adapter.db
+      .prepare("SELECT version FROM asfound_schema")
+      .all()
+      .map((row) => row.version),
+    [4],
+  );
+  assert.equal(
+    await upgraded.claimEvidencePost("site-a", "100", report.hash, "owner-a"),
+    false,
+  );
+  assert.equal(
+    await new Database(adapter).claimEvidencePost(
+      "site-a",
+      "100",
+      report.hash,
+      "owner-b",
+    ),
+    false,
+  );
+  assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "legacy" },
+  ]);
+  assert.equal(adapter.migrations.size, 13);
+  assert.equal(
+    adapter.executedMigrations.filter(
+      (name) => name === "asfound_013_legacy_evidence_claims",
+    ).length,
+    2,
+  );
+});
+
+for (const [version, migrationCount] of [
+  [1, 8],
+  [2, 9],
+  [3, 10],
+  [4, 12],
+] as const) {
+  test(`R8-D review: actual schema ${version} upgrades every missing migration and preserves existing lab state`, async () => {
+    const { adapter, database } = fixture();
+    adapter.migrationLimit = migrationCount;
+    await database.ensureSchema();
+    adapter.migrationLimit = undefined;
+    if (version !== 4)
+      adapter.db.prepare("UPDATE asfound_schema SET version = ?").run(version);
+    assert.equal(adapter.migrations.size, migrationCount);
+    await database.saveSettings("site-a", settings);
+    await database.putRecord("site-a", record, "100", "LAB-1", true);
+    await database.saveRun("site-a", "200", report);
+    const upgraded = new Database(adapter);
+    await upgraded.ensureSchema();
+    assert.equal(adapter.migrationCalls, 2);
+    assert.equal(adapter.migrations.size, 13);
+    assert.equal(adapter.executedMigrations.length, 13);
+    assert.deepEqual(await upgraded.getSettings("site-a"), settings);
+    assert.deepEqual(await upgraded.listRecords("site-a"), [
+      { record, issueId: "100", issueKey: "LAB-1", ready: true },
+    ]);
+    assert.deepEqual(await upgraded.getRun("site-a", "200", report.hash), {
+      report,
+    });
+    assert.equal(
+      await upgraded.claimEvidencePost("site-a", "200", report.hash, "owner"),
+      false,
+    );
+    assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "200"), [
+      { hash: report.hash, owner: "legacy" },
+    ]);
+    assert.deepEqual(await upgraded.pendingNotebookSync("site-a"), []);
+    assert.deepEqual(await upgraded.listEvidenceSources("site-a", "200"), []);
+    assert.equal(await upgraded.getContainment("site-a", "300"), undefined);
+    assert.equal(
+      adapter.db
+        .prepare("SELECT version FROM asfound_schema WHERE version = ?")
+        .all(version).length,
+      1,
+    );
+  });
+}

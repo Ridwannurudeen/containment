@@ -75,7 +75,36 @@ export class JiraError extends Error {
 }
 
 export class Jira {
-  constructor(private readonly request: JiraTransport) {}
+  private readonly ownAccountIds = new Map<string, Promise<string>>();
+
+  constructor(
+    private readonly request: JiraTransport,
+    private readonly identityScope: () => string = () => "",
+  ) {}
+
+  private appAccountId(): Promise<string> {
+    const scope = this.identityScope();
+    const cached = this.ownAccountIds.get(scope);
+    if (cached) return cached;
+    const identity = this.json<unknown>("/rest/api/3/myself").then((value) => {
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("accountType" in value) ||
+        value.accountType !== "app" ||
+        !("accountId" in value) ||
+        typeof value.accountId !== "string" ||
+        !value.accountId.trim() ||
+        value.accountId === "unknown"
+      )
+        throw new Error(
+          "The app account identity could not be resolved. No comments were changed or posted.",
+        );
+      return value.accountId;
+    });
+    this.ownAccountIds.set(scope, identity);
+    return identity;
+  }
 
   private async json<T>(
     path: string,
@@ -419,13 +448,14 @@ export class Jira {
     text: string,
     actor?: string,
   ): Promise<string | undefined> {
+    const accountId = await this.appAccountId();
     let startAt = 0;
     for (;;) {
       const page = await this.json<{
         comments: {
           id: string;
           body: unknown;
-          author?: { accountType: string };
+          author?: { accountId?: string };
         }[];
         total: number;
       }>(
@@ -433,7 +463,7 @@ export class Jira {
       );
       const found = page.comments.find(
         (c) =>
-          c.author?.accountType === "app" &&
+          c.author?.accountId === accountId &&
           isDeepStrictEqual(c.body, commentBody(text, actor)),
       );
       if (found) return found.id;
@@ -443,6 +473,7 @@ export class Jira {
   }
 
   async evidenceComments(issueId: string): Promise<EvidenceCommentRef[]> {
+    const accountId = await this.appAccountId();
     const found: EvidenceCommentRef[] = [];
     let startAt = 0;
     for (;;) {
@@ -458,13 +489,12 @@ export class Jira {
       );
       for (const comment of page.comments)
         if (
-          comment.author?.accountType === "app" &&
+          comment.author?.accountId === accountId &&
           evidenceHash(comment.body) !== undefined
         )
           found.push({
             id: comment.id,
             body: comment.body,
-            authorId: comment.author.accountId ?? "",
           });
       startAt += page.comments.length;
       if (startAt >= page.total || page.comments.length === 0)

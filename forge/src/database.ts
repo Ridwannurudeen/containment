@@ -234,7 +234,6 @@ export class Database {
       );
       if (!Array.isArray(rows))
         throw new Error("SQL schema probe did not return rows");
-      if (rows.length === 1) return;
     } catch (error) {
       const debug =
         error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
@@ -252,6 +251,7 @@ export class Database {
       )
         throw error;
     }
+    // A schema marker can predate later migrations; the runner tracks each name.
     await this.adapter.migrate(MIGRATIONS);
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",

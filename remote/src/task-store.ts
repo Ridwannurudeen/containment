@@ -390,13 +390,33 @@ export class DurableTaskStore implements TaskStore {
       .map((row) => row.hash as string);
   }
 
-  saveHash(namespace: string, key: string, hash: string): void {
+  saveHash(namespace: string, key: string, hash: string): boolean {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid look-back hash");
-    this.db
+    const result = this.db
       .prepare(
         "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
       )
       .run(digest(namespace), digest(key), hash);
+    return Boolean(result.changes);
+  }
+
+  acknowledgeHash(namespace: string, key: string, hash: string): void {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid look-back hash");
+    const scope = digest(namespace);
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?), (?, ?, ?)",
+      )
+      .run(scope, digest(key), hash, scope, digest(`observed:${key}`), hash);
+  }
+
+  removeHash(namespace: string, key: string, hash: string): void {
+    const scope = digest(namespace);
+    this.db
+      .prepare(
+        "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ? AND hash = ? AND NOT EXISTS (SELECT 1 FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ? AND hash = ?)",
+      )
+      .run(scope, digest(key), hash, scope, digest(`observed:${key}`), hash);
   }
 
   setNotebookRevision(

@@ -110,7 +110,11 @@ function fixture() {
   const calls: { path: string; method: string; body?: unknown }[] = [];
   const comments = new Map<
     string,
-    { id: string; body: unknown; author: { accountType: string } }[]
+    {
+      id: string;
+      body: unknown;
+      author: { accountType: string; accountId: string };
+    }[]
   >();
   const faults = {
     property: false,
@@ -129,6 +133,8 @@ function fixture() {
       ok: status < 400,
       text: async () => (value === undefined ? "" : JSON.stringify(value)),
     });
+    if (path === "/rest/api/3/myself")
+      return response({ accountType: "app", accountId: "self-app" });
     if (path === "/rest/api/3/search/jql") {
       const label = /labels = "([^"]+)"/.exec(
         String((body as { jql: string }).jql),
@@ -213,7 +219,7 @@ function fixture() {
       const value = {
         id: String(entries.length + 1),
         body: (body as { body: unknown }).body,
-        author: { accountType: "app" },
+        author: { accountType: "app", accountId: "self-app" },
       };
       comments.set(issue.id, [...entries, value]);
       return response(value, 201);

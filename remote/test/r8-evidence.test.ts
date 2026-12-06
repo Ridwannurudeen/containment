@@ -8,7 +8,7 @@ import {
   parseHandoff,
 } from "../../forge/src/evidence-handoff.ts";
 import { renderEvidenceComment } from "../../forge/src/evidence-comment.ts";
-import { findEvidenceComment } from "../src/jira.js";
+import { createEvidenceCommentFinder } from "../src/jira.js";
 import { readNotebook } from "../src/notebook.js";
 import {
   APP_ARI,
@@ -355,24 +355,242 @@ test("R8 remote comment recovery ignores a quoted hash in a different report", a
       evidence: `Policy: linear.\nRelevant Context quotes earlier evidence:\nlook-back ${step}\nCurrent evidence:\nlook-back ${linear}`,
     }),
   });
+  const findEvidenceComment = createEvidenceCommentFinder(
+    fixture.fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+  );
   assert.equal(
-    await findEvidenceComment(
-      fixture.fetchImpl,
-      "https://jira.invalid",
-      "system-token",
-      fixture.failure.issueKey,
-      `look-back ${step}`,
-    ),
+    await findEvidenceComment(fixture.failure.issueKey, `look-back ${step}`),
     false,
   );
   assert.equal(
-    await findEvidenceComment(
-      fixture.fetchImpl,
-      "https://jira.invalid",
-      "system-token",
-      fixture.failure.issueKey,
-      `look-back ${linear}`,
-    ),
+    await findEvidenceComment(fixture.failure.issueKey, `look-back ${linear}`),
     true,
   );
 });
+
+test("R8 remote recovery rejects two matching comments from a lone foreign app author", async () => {
+  const hash = "c".repeat(64);
+  const body = renderEvidenceComment({
+    headline: "Foreign evidence",
+    evidence: `look-back ${hash}`,
+  });
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url.pathname);
+    assert.equal(
+      new Headers(init?.headers).get("authorization"),
+      "Bearer system-token",
+    );
+    if (url.pathname === "/rest/api/3/myself")
+      return Response.json({ accountId: "asfound-app", accountType: "app" });
+    const startAt = Number(url.searchParams.get("startAt"));
+    return Response.json({
+      comments:
+        startAt < 2
+          ? [
+              {
+                id: String(startAt + 1),
+                body,
+                author: { accountId: "foreign-app", accountType: "app" },
+              },
+            ]
+          : [],
+      total: 2,
+    });
+  };
+  const findEvidenceComment = createEvidenceCommentFinder(
+    fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+  );
+  assert.equal(
+    await findEvidenceComment("LAB-100", `look-back ${hash}`),
+    false,
+  );
+  assert.equal(
+    requests.filter((path) => path === "/rest/api/3/myself").length,
+    1,
+  );
+  assert.equal(requests.length, 3);
+});
+
+test("R8 remote recovery resolves its exact own account once across concurrent searches", async () => {
+  const hash = "e".repeat(64);
+  const body = renderEvidenceComment({
+    headline: "Own evidence",
+    evidence: `look-back ${hash}`,
+  });
+  let identityReads = 0;
+  const fetchImpl: typeof fetch = async (input) => {
+    if (new URL(String(input)).pathname === "/rest/api/3/myself") {
+      identityReads++;
+      return Response.json({ accountId: "asfound-app", accountType: "app" });
+    }
+    return Response.json({
+      comments: [{ body, author: { accountId: "asfound-app" } }],
+      total: 1,
+    });
+  };
+  const findEvidenceComment = createEvidenceCommentFinder(
+    fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+  );
+  const results = await Promise.all(
+    [1, 2].map(() => findEvidenceComment("LAB-100", `look-back ${hash}`)),
+  );
+  assert.deepEqual(results, [true, true]);
+  assert.equal(identityReads, 1);
+});
+
+test("R8 remote recovery isolates cached identity between app credentials and API bases", async () => {
+  const hash = "f".repeat(64);
+  let identityReads = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/rest/api/3/myself") {
+      identityReads++;
+      return Response.json({
+        accountId:
+          url.hostname === "jira.invalid" &&
+          new Headers(init?.headers).get("authorization") ===
+            "Bearer own-system-token"
+            ? "asfound-app"
+            : "other-app",
+        accountType: "app",
+      });
+    }
+    return Response.json({
+      comments: [
+        {
+          author: { accountId: "asfound-app", accountType: "app" },
+          body: renderEvidenceComment({
+            headline: "Own evidence",
+            evidence: `look-back ${hash}`,
+          }),
+        },
+      ],
+      total: 1,
+    });
+  };
+  for (const [base, token, expected] of [
+    ["https://jira.invalid", "own-system-token", true],
+    ["https://jira.invalid", "other-system-token", false],
+    ["https://other.invalid", "own-system-token", false],
+  ] as const) {
+    const findEvidenceComment = createEvidenceCommentFinder(
+      fetchImpl,
+      base,
+      token,
+    );
+    assert.equal(
+      await findEvidenceComment("LAB-100", `look-back ${hash}`),
+      expected,
+    );
+    assert.equal(
+      await findEvidenceComment("LAB-101", `look-back ${hash}`),
+      expected,
+    );
+  }
+  assert.equal(identityReads, 3);
+});
+
+test("R8 remote recovery does not accept missing comment author identity or a matching display name", async () => {
+  const fixture = notebookFixture();
+  const hash = "9".repeat(64);
+  const body = renderEvidenceComment({
+    headline: "Unowned",
+    evidence: `look-back ${hash}`,
+  });
+  for (const author of [
+    {},
+    { accountType: "app" },
+    { accountId: "", accountType: "app" },
+    { accountId: "foreign-app", accountType: "app", displayName: "As-Found" },
+  ])
+    fixture.comments.push({ body, author });
+  const findEvidenceComment = createEvidenceCommentFinder(
+    fixture.fetchImpl,
+    "https://jira.invalid",
+    "system-token",
+  );
+  assert.equal(
+    await findEvidenceComment(fixture.failure.issueKey, `look-back ${hash}`),
+    false,
+  );
+});
+
+for (const failure of ["401", "503", "network", "json"])
+  test(`R8 remote recovery caches a failed identity resolution without reading comments (${failure})`, async () => {
+    let identityReads = 0;
+    let commentReads = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      if (new URL(String(input)).pathname === "/rest/api/3/myself") {
+        identityReads++;
+        if (failure === "network") throw new Error("identity network failure");
+        if (failure === "json") return new Response("invalid JSON");
+        return new Response(null, { status: Number(failure) });
+      }
+      commentReads++;
+      return Response.json({ comments: [], total: 0 });
+    };
+    const findEvidenceComment = createEvidenceCommentFinder(
+      fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+    );
+    await assert.rejects(
+      findEvidenceComment("LAB-100", `look-back ${"7".repeat(64)}`),
+    );
+    await assert.rejects(
+      findEvidenceComment("LAB-101", `look-back ${"7".repeat(64)}`),
+    );
+    assert.equal(identityReads, 1);
+    assert.equal(commentReads, 0);
+  });
+
+for (const value of [
+  null,
+  [],
+  {},
+  { accountType: "app" },
+  { accountId: "", accountType: "app" },
+  { accountId: "  ", accountType: "app" },
+  { accountId: "unknown", accountType: "app" },
+  { accountId: 100, accountType: "app" },
+  { accountId: "asfound-app", accountType: "atlassian" },
+])
+  test(`R8 remote recovery fails closed for unresolved self (${JSON.stringify(value)})`, async () => {
+    const hash = "d".repeat(64);
+    let commentReads = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      if (new URL(String(input)).pathname === "/rest/api/3/myself")
+        return Response.json(value);
+      commentReads++;
+      return Response.json({
+        comments: [
+          {
+            author: { accountId: "asfound-app", accountType: "app" },
+            body: renderEvidenceComment({
+              headline: "Unverified",
+              evidence: `look-back ${hash}`,
+            }),
+          },
+        ],
+        total: 1,
+      });
+    };
+    const findEvidenceComment = createEvidenceCommentFinder(
+      fetchImpl,
+      "https://jira.invalid",
+      "system-token",
+    );
+    await assert.rejects(
+      findEvidenceComment("LAB-100", `look-back ${hash}`),
+      /app identity/,
+    );
+    assert.equal(commentReads, 0);
+  });

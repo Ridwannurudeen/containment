@@ -102,6 +102,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
       path,
       token: new Headers(init?.headers).get("authorization"),
     });
+    if (path === "/rest/api/3/myself")
+      return Response.json({ accountId: "asfound-app", accountType: "app" });
     if (path === "/rest/api/3/search/jql")
       return Response.json({ issues: [...issues.values()], isLast: true });
     const match =
@@ -147,7 +149,11 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         return Response.json(
           {
             id: body.id,
-            author: { displayName: "App", accountType: "app" },
+            author: {
+              accountId: "asfound-app",
+              displayName: "App",
+              accountType: "app",
+            },
           },
           { status: 201 },
         );
@@ -156,7 +162,10 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         comments: comments.map((value) => ({
           ...(value as object),
           id: withId(value).id,
-          author: { accountType: "app" },
+          author: (value as { author?: unknown }).author ?? {
+            accountId: "asfound-app",
+            accountType: "app",
+          },
         })),
         total: comments.length,
       });

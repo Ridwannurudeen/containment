@@ -41,7 +41,7 @@ import {
 import { ForgeUser } from "./fit.js";
 import {
   type CommentResult,
-  findEvidenceComment,
+  createEvidenceCommentFinder,
   putEvidenceHandoff,
   getIssue,
   postComment,
@@ -103,6 +103,7 @@ interface Session {
   apiBaseUrl?: string;
   userToken?: string;
   systemToken?: string;
+  commentFinder?: ReturnType<typeof createEvidenceCommentFinder>;
   failure?: Failure;
   /** Failures of the same item under other keys, not yet recalibrated: replace or add. */
   openFailures: OpenFailure[];
@@ -559,7 +560,10 @@ export class AsFoundAgent implements AgentExecutor {
     }
     existing.ctx = rc.context;
     if (user?.userToken) existing.userToken = user.userToken;
-    if (user?.systemToken) existing.systemToken = user.systemToken;
+    if (user?.systemToken && user.systemToken !== existing.systemToken) {
+      existing.systemToken = user.systemToken;
+      delete existing.commentFinder;
+    }
 
     if (existing.phase === "running") {
       await this.publishTask(bus, existing);
@@ -1223,13 +1227,12 @@ export class AsFoundAgent implements AgentExecutor {
         await previous;
         try {
           if (await this.wasCanceled(session)) return;
-          const found = await findEvidenceComment(
+          session.commentFinder ??= createEvidenceCommentFinder(
             this.options.fetchImpl,
             session.apiBaseUrl,
             session.systemToken,
-            session.issueKey,
-            marker,
           );
+          const found = await session.commentFinder(session.issueKey, marker);
           if (await this.wasCanceled(session)) return;
           if (
             this.options.taskStore instanceof DurableTaskStore &&
@@ -1242,15 +1245,62 @@ export class AsFoundAgent implements AgentExecutor {
             throw new Error(
               "The site configuration changed before write-back. Retry the task.",
             );
-          if (found)
+          const claimKey = `refusal-post:${session.issueKey}`;
+          const claimHash = digest(marker);
+          if (found) {
+            if (
+              this.options.taskStore instanceof DurableTaskStore &&
+              session.namespace
+            )
+              this.options.taskStore.acknowledgeHash(
+                session.namespace,
+                claimKey,
+                claimHash,
+              );
             posting =
               "Already posted with this refusal evidence; no duplicate comment written.";
-          else {
-            const results = await this.writeBack(session, headline, proof);
-            if (await this.wasCanceled(session)) return;
-            if (!results[0]?.ok)
+          } else {
+            if (
+              !(this.options.taskStore instanceof DurableTaskStore) ||
+              !session.namespace
+            )
               throw new Error(
-                `Jira app comment returned HTTP ${results[0]?.status ?? 0}. Retry with a fresh system token.`,
+                "Durable measurement refusal posting is unavailable.",
+              );
+            if (
+              !this.options.taskStore.saveHash(
+                session.namespace,
+                claimKey,
+                claimHash,
+              )
+            )
+              throw new Error(
+                "A measurement refusal POST is pending recovery. Retry after its app comment becomes visible; no duplicate comment written.",
+              );
+            const results = await this.writeBack(session, headline, proof);
+            const result = results[0];
+            if (result?.ok)
+              this.options.taskStore.acknowledgeHash(
+                session.namespace,
+                claimKey,
+                claimHash,
+              );
+            else if (
+              result &&
+              !result.ok &&
+              result.status >= 400 &&
+              result.status < 500 &&
+              result.status !== 408
+            )
+              this.options.taskStore.removeHash(
+                session.namespace,
+                claimKey,
+                claimHash,
+              );
+            if (await this.wasCanceled(session)) return;
+            if (!result?.ok)
+              throw new Error(
+                `Jira app comment returned HTTP ${result?.status ?? 0}. Retry with a fresh system token.`,
               );
             posting = `Posted on ${session.issueKey} as the app (system token).`;
           }

@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/remote/src/index.js",
-    "test": "tsc && node --test \"dist/remote/test/*.test.js\"",
+    "test": "tsc && node --test --test-concurrency=1 \"dist/remote/test/*.test.js\"",
     "simulate": "tsc && node dist/remote/scripts/simulate-jira.js"
   },
   "dependencies": {

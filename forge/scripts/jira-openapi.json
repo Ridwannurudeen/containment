@@ -8,7 +8,14 @@
       "security",
       "x-atlassian-oauth2-scopes"
     ],
-    "purpose": "Official permission metadata subset for all current Jira transport operations. Unused product paths are empty during offline lint."
+    "purpose": "Official permission metadata subset for all current Jira transport operations. Unused product paths are empty during offline lint.",
+    "additionalPaths": [
+      {
+        "path": "/rest/api/3/myself",
+        "retrievedAt": "2026-12-06T10:20:40.082Z",
+        "sourceSha256": "3f5b8b78eca07ac682597fa0d76d00877f1856322ee834b2aa181f7fbe0ea307"
+      }
+    ]
   },
   "paths": {
     "/rest/api/3/mypermissions": {
@@ -817,6 +824,40 @@
             "scopes": [
               "delete:comment:jira",
               "delete:comment.property:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/myself": {
+      "get": {
+        "operationId": "getCurrentUser",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "read:jira-user"
+            ]
+          }
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:jira-user"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:application-role:jira",
+              "read:group:jira",
+              "read:user:jira",
+              "read:avatar:jira"
             ],
             "state": "Beta"
           }

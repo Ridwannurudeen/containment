@@ -571,3 +571,88 @@ Two findings, both real, fixed test first.
 
 Gates: Forge/UI 383/383, `node scripts/check-notice.mjs` passes. **forge lint
 deferred.** No tests were removed or skipped.
+
+## R8-D: final root-cause fixes (ownership and migrations)
+
+Both findings in `R8-D-review2-round6.md` and their original causes in
+`R8-D-review.md` are accepted. Design: [r8-d.md](r8-d.md), current first section.
+
+- Forge and remote comment recovery now resolve the app's account from
+  system-token `GET /rest/api/3/myself`. Ownership requires exact
+  `author.accountId` equality. Forge caches by trusted installation; remote
+  caches per session and resets on token rotation. A failed or malformed identity
+  stops recovery before comment writes. Removed saved-id, marker, author-count
+  and single-author ownership inference, including the unused returned author
+  field. Evidence markers still identify a report after ownership verification.
+- Cold Forge database instances always consult the named migration ledger.
+  Schema 4 no longer bypasses pending migration 013. Tests build the actual
+  schema 1–4 migration prefixes; schema 4 retains its original marker and a
+  legacy NULL-comment run. Backfill refuses another POST claim and survives
+  lost migration-checkpoint acknowledgement without duplicate rows. Completed
+  migrations remain skipped by name, protecting current in-flight runs.
+- The whole-path audit added regressions for foreign ids saved by an earlier
+  version, warm-installation identity isolation and an edited own marker.
+  It also found and fixed remote refusal duplication after unknown POST outcomes:
+  durable hash-only claims survive restart, invisibility and worker races.
+  Verified legacy recovery and successful POSTs atomically add an observation
+  acknowledgement. Conditional release cannot erase that acknowledgement when
+  another worker's delayed POST receives a definitive rejection. Structured
+  remote look-backs remain handoff-only.
+
+### Failing-first evidence
+
+All nine initial Forge ownership regressions failed before production changes;
+the separate warm-installation regression also failed before the scoped cache.
+The schema-4 legacy NULL run incorrectly granted its POST claim (`true` instead
+of `false`); marker-preserving migration consultation and interrupted-backfill
+tests also failed before removing the early return. Remote's initial focused
+run had 21 failures, including foreign-comment adoption and unresolved identity.
+The visible-legacy-then-invisible refusal and the controlled rejection/recovery
+race each failed before their corresponding durable-claim changes.
+
+### Local verification
+
+- Remote full serialized suite: **381 passed**, 20 suites. Forge/UI `npm test`:
+  **399 passed**, 12 suites. Both successful full runs had zero failed,
+  cancelled, skipped or todo. TypeScript **5.9.3** compilation passes on Node
+  **24.22.3**. Subsequent literal remote `npm test` runs still intermittently
+  failed the unchanged parser wall-clock assertions; this is a remaining
+  verification limitation, not a green literal-command result. The last literal
+  run passed **379/381**; its two parser checks took **332.1 ms** against 100 ms
+  and **1363.3 ms** against 1000 ms. All ownership, migration and worker-race
+  regressions passed in that run.
+- Remote `npm test` now runs test files with `--test-concurrency=1`, before the
+  file arguments. Loaded-host runs intermittently exceeded the unchanged parser
+  timing limits (179.8 ms against 100 ms; 1041 ms against 1000 ms). The parser
+  passed all 71 checks in isolation and its 100 ms check ran at 37 ms in the
+  full isolated run. A later literal run exceeded both limits again, despite
+  starting after a reported CPU-load drop from 90% to 15%. No time limit or
+  assertion was weakened. Concurrency tests
+  still launch independent workers and SQLite connections inside each test.
+- Forge production build, generated shared-source hashes and three-policy SQL
+  parity pass. Offline manifest/schema and **16** client linters pass:
+  **43** transport calls, **0** outbound requests. Full cloud lint is deferred.
+- Local simulation passes with `SIM_TARGET` unset and an isolated log. NOTICE
+  verifies **132 remote + 143 Forge + 3 helper entries**, **125** retained texts.
+  Source formatting and `git diff --check` pass. No dependency was added.
+- Independent review approved the final ownership, migrations and atomic
+  acknowledgement/release changes after reproducing the worker race.
+
+**Scope change:** added `read:jira-user`, required by the official
+[Get current user endpoint](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-myself/#api-rest-api-3-myself-get)
+to verify the app identity. The new scope requires administrator re-consent
+during the owner's later rollout. Existing app id and connector/endpoint keys
+are unchanged. The official permission snapshot includes the endpoint and
+its retrieval digest without regenerating unrelated operations.
+
+Historical boundary: remote-only writes from the retired pre-ledger writer
+that left no Forge run or remote claim cannot be reconstructed from current
+storage. The existing cutover requirement to stop that writer and verify its
+legacy evidence remains; absence from a comment scan is not proof of absence.
+Once a legacy own comment is observed, its durable protection is retained.
+
+**forge lint deferred.** No cloud lint, login, deploy, push, live tenant/VPS call
+or submission occurred. Protected documents and pre-existing untracked folders
+were left untouched; this run's temporary verification files were removed.
+Commit subject:
+`R8-D: review fixes (ownership by app account, idempotent migrations); forge lint deferred`.

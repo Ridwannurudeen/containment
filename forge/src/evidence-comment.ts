@@ -59,8 +59,6 @@ export function commentText(node: AdfNode | undefined | null): string {
 export interface EvidenceCommentRef {
   id: string;
   body: AdfNode | undefined;
-  /** Account id of the app that wrote the comment. */
-  authorId?: string;
 }
 
 function primaryBlock(body: AdfNode | undefined | null): AdfNode | undefined {

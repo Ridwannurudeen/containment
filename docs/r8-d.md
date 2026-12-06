@@ -1,5 +1,52 @@
 # R8 lane D: single evidence writer and durable posting claims
 
+## Final root-cause fix: platform ownership and migration history
+
+This section supersedes every earlier ownership inference. A comment is ours
+only when its `author.accountId` equals the app account returned by the
+system-token `GET /rest/api/3/myself`. Forge resolves once per trusted
+installation and caches the promise, including failures. Remote recovery keeps
+the same cache within its task session and discards it when the system token
+changes. Missing, blank, `unknown`, non-app, unreadable or malformed platform
+identity fails closed before comment recovery, archival, update, deletion or
+creation. Markers identify evidence only after exact author verification;
+saved ids, one author, comment counts and display names establish no ownership.
+
+Scope change: `read:jira-user` is required by the official
+[Get current user endpoint](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-myself/#api-rest-api-3-myself-get).
+It enables platform identity verification and will require administrator
+re-consent during the owner's later rollout. The offline permission snapshot
+records the official operation metadata and its source digest. No account id
+is written to remote storage or logs.
+
+Schema markers are advisory. Every cold database instance submits the complete
+ordered migration list to the installed SQL migration runner; its per-name
+history decides which statements are pending. Schema 4 cannot skip migration 013. Its NULL-comment backfill is idempotent, also if the statement succeeds
+but its checkpoint response is lost. A same-instance initialization promise
+still coalesces callers. Completed backfills do not run against new in-flight
+runs created by the current writer.
+
+The whole-path audit also closes refusal-comment response loss: remote refusal
+posting now atomically claims a hash in the existing privacy-safe hash table
+before POST. A lost response, 408, 5xx, restart or invisible comment keeps the
+claim pending. Only a definitive 4xx other than 408 releases an unobserved claim. Discovering a
+verified own legacy refusal also records the claim before reporting recovery,
+so later invisibility cannot grant another POST. Observation atomically records
+the claim and a separate hashed acknowledgement; a delayed rejection from
+another worker cannot erase either a recovered or successfully posted claim.
+Structured remote evidence
+continues to use the authenticated handoff and sole Forge writer.
+
+Regressions start from real schema 1–4 migration prefixes, leaving schema 4's
+marker intact; cover interrupted backfill replay, foreign comments sharing a
+hash, previously saved foreign ids, missing identity, warm-installation cache
+isolation, edited own markers, and refusal visibility/restart/worker races.
+Historical remote-only writes that left neither a Forge run nor a durable
+remote claim cannot be reconstructed from current storage. The existing
+cutover requirement remains: quiesce the retired remote writer and verify its
+legacy evidence before activating the paired versions. No automatic proof of
+absence is claimed for those unrecorded historical outcomes.
+
 ## Third review redesign (supersedes the writer design below)
 
 The two reviews are accepted. Searching, posting and deleting afterwards cannot

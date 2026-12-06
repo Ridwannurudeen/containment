@@ -546,3 +546,37 @@ test("evidence receipt inventories survive restart and isolate issue and install
     store.close();
   }
 });
+
+for (const releaseFirst of [false, true])
+  test(`an observed hash cannot be released by another store connection (${releaseFirst ? "release before acknowledgement" : "acknowledgement before release"})`, (t) => {
+    const file = fileFor(t);
+    const scope = "private-refusal-installation-sentinel";
+    const key = "refusal-post:LAB-900";
+    const hash = "8".repeat(64);
+    const claimant = new DurableTaskStore(file, namespaceFor);
+    const observer = new DurableTaskStore(file, namespaceFor);
+    try {
+      assert.equal(claimant.saveHash(scope, key, hash), true);
+      if (releaseFirst) claimant.removeHash(scope, key, hash);
+      observer.acknowledgeHash(scope, key, hash);
+      claimant.removeHash(scope, key, hash);
+      assert.equal(claimant.hasHash(scope, key, hash), true);
+      assert.equal(claimant.saveHash(scope, key, hash), false);
+      assert.equal(claimant.saveHash("other-installation", key, hash), true);
+      claimant.removeHash("other-installation", key, hash);
+      assert.equal(claimant.hasHash("other-installation", key, hash), false);
+    } finally {
+      observer.close();
+      claimant.close();
+    }
+    const restarted = new DurableTaskStore(file, namespaceFor);
+    try {
+      restarted.removeHash(scope, key, hash);
+      assert.equal(restarted.hasHash(scope, key, hash), true);
+      const bytes = readFileSync(file).toString("utf8");
+      for (const value of [scope, key, "observed:"])
+        assert.equal(bytes.includes(value), false, value);
+    } finally {
+      restarted.close();
+    }
+  });

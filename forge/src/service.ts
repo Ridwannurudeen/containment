@@ -1238,31 +1238,7 @@ export class LabService {
     issueId: string,
     report?: LookBackReport,
   ): Promise<string | undefined> {
-    const found = await this.jira.evidenceComments(issueId);
-    // The app identity needs no extra scope: it is the author of a comment
-    // this app is known to own. Without one, a single author is trusted, and
-    // several authors are refused rather than guessed.
-    const ownIds = new Set([
-      ...(await this.db.listEvidenceClaims(site, issueId)).flatMap((claim) =>
-        claim.commentId ? [claim.commentId] : [],
-      ),
-      ...(await this.db.listRunComments(site, issueId)).map(
-        (run) => run.commentId,
-      ),
-    ]);
-    const ownAuthors = new Set(
-      found
-        .filter((comment) => ownIds.has(comment.id))
-        .map((comment) => comment.authorId ?? ""),
-    );
-    const authors = new Set(found.map((comment) => comment.authorId ?? ""));
-    if (!ownAuthors.size && authors.size > 1)
-      throw new Error(
-        "Evidence comments from more than one app identity were found and none is known to be this app. Nothing was changed.",
-      );
-    const comments = ownAuthors.size
-      ? found.filter((comment) => ownAuthors.has(comment.authorId ?? ""))
-      : found;
+    const comments = await this.jira.evidenceComments(issueId);
     const groups = new Map<string, EvidenceCommentRef[]>();
     for (const comment of comments) {
       const hash = evidenceHash(comment.body)!;

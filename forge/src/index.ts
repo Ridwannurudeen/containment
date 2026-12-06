@@ -563,8 +563,9 @@ export function createLabResolver(dependencies: LabDependencies) {
 }
 
 const db = new Database();
-const jira = new Jira((path, options) =>
-  api.asApp().requestJira(assumeTrustedRoute(path), options),
+const jira = new Jira(
+  (path, options) => api.asApp().requestJira(assumeTrustedRoute(path), options),
+  () => getAppContext().installationAri.toString(),
 );
 const user = new Jira((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),

@@ -56,7 +56,10 @@ function measurementFixture(summary = "Measure the fill using BAL-01") {
       return Response.json({
         comments: fixture.comments.map((comment) => ({
           ...(comment as object),
-          author: { accountType: "app" },
+          author: (comment as { author?: unknown }).author ?? {
+            accountId: "asfound-app",
+            accountType: "app",
+          },
         })),
         total: fixture.comments.length,
       });
@@ -425,6 +428,376 @@ test("a lost refusal response is recovered from the app comment instead of posti
   }
 });
 
+test("two foreign app refusals with the same evidence do not suppress this app's refusal", async () => {
+  const source = measurementFixture();
+  const first = await assigned(source);
+  assert.equal(
+    first.response.result?.task.status.state,
+    "TASK_STATE_COMPLETED",
+  );
+  const foreign = {
+    ...(source.fixture.comments[0] as object),
+    author: { accountId: "foreign-app", accountType: "app" },
+  };
+  source.fixture.comments.splice(0, 1, foreign, structuredClone(foreign));
+  const before = structuredClone(source.fixture.comments);
+  const second = await assigned(source);
+  assert.equal(
+    second.response.result?.task.status.state,
+    "TASK_STATE_COMPLETED",
+    taskText(second.response),
+  );
+  assert.match(taskText(second.response), /Posted on LAB-900 as the app/);
+  assert.equal(source.fixture.comments.length, 3);
+  assert.deepEqual(source.fixture.comments.slice(0, 2), before);
+});
+
+for (const self of [
+  { status: 401 },
+  { status: 503 },
+  { value: { accountType: "app" } },
+  { value: { accountId: "unknown", accountType: "app" } },
+  { value: { accountId: "asfound-app", accountType: "atlassian" } },
+])
+  test(`unresolved app identity prevents a measurement refusal POST (${JSON.stringify(self)})`, async () => {
+    const source = measurementFixture();
+    let mutations = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/rest/api/3/myself")
+        return "status" in self
+          ? new Response(null, { status: self.status })
+          : Response.json(self.value);
+      if (path.endsWith("/comment") && init?.method && init.method !== "GET")
+        mutations++;
+      return source.fetchImpl(input, init);
+    };
+    const harness = await startHarness({
+      loadNotebook: readNotebook,
+      fetchImpl,
+    });
+    try {
+      await pinNotebook(harness, source.fixture);
+      const result = await call(
+        harness,
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+      );
+      assert.equal(
+        result.result?.task.status.state,
+        "TASK_STATE_FAILED",
+        taskText(result),
+      );
+      assert.match(taskText(result), /app identity/);
+      assert.equal(mutations, 0);
+      assert.equal(source.fixture.comments.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+test("a visible matching refusal cannot bypass unresolved app identity", async () => {
+  const source = measurementFixture();
+  await assigned(source);
+  const before = structuredClone(source.fixture.comments);
+  let mutations = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/rest/api/3/myself")
+      return Response.json({ accountType: "app" });
+    if (path.endsWith("/comment") && init?.method && init.method !== "GET")
+      mutations++;
+    return source.fetchImpl(input, init);
+  };
+  const harness = await startHarness({ loadNotebook: readNotebook, fetchImpl });
+  try {
+    await pinNotebook(harness, source.fixture);
+    const result = await call(
+      harness,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    assert.equal(result.result?.task.status.state, "TASK_STATE_FAILED");
+    assert.match(taskText(result), /app identity/);
+    assert.equal(mutations, 0);
+    assert.deepEqual(source.fixture.comments, before);
+  } finally {
+    await harness.close();
+  }
+});
+
+for (const outcome of ["lost", "500", "408"])
+  test(`an uncertain refusal POST is not repeated while its accepted comment is invisible after restart (${outcome})`, async (t) => {
+    const directory = mkdtempSync(join(process.cwd(), ".cp6-test-"));
+    const dbFile = join(directory, "state.db");
+    t.after(() => {
+      rmSync(dbFile, { force: true });
+      rmdirSync(directory);
+    });
+    const source = measurementFixture();
+    let posts = 0;
+    let hide = true;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/comment") && init?.method !== "POST" && hide)
+        return Response.json({ comments: [], total: 0 });
+      const response = await source.fetchImpl(input, init);
+      if (path.endsWith("/comment") && init?.method === "POST") {
+        posts++;
+        if (posts === 1) {
+          if (outcome === "lost") throw new Error("accepted response lost");
+          return new Response(null, { status: Number(outcome) });
+        }
+      }
+      return response;
+    };
+    const first = await assigned({ ...source, fetchImpl }, dbFile);
+    assert.equal(first.response.result?.task.status.state, "TASK_STATE_FAILED");
+    assert.equal(source.fixture.comments.length, 1);
+    const second = await assigned({ ...source, fetchImpl }, dbFile);
+    assert.equal(
+      second.response.result?.task.status.state,
+      "TASK_STATE_FAILED",
+    );
+    assert.match(taskText(second.response), /pending.*recovery/i);
+    assert.equal(posts, 1);
+    assert.equal(source.fixture.comments.length, 1);
+    const foreign = {
+      ...(source.fixture.comments[0] as object),
+      author: { accountId: "foreign-app", accountType: "app" },
+    };
+    const foreignFetch: typeof fetch = async (input, init) =>
+      new URL(String(input)).pathname.endsWith("/comment") &&
+      init?.method !== "POST"
+        ? Response.json({
+            comments: [foreign, structuredClone(foreign)],
+            total: 2,
+          })
+        : fetchImpl(input, init);
+    const third = await assigned(
+      { ...source, fetchImpl: foreignFetch },
+      dbFile,
+    );
+    assert.equal(third.response.result?.task.status.state, "TASK_STATE_FAILED");
+    assert.match(taskText(third.response), /pending.*recovery/i);
+    assert.equal(posts, 1);
+    hide = false;
+    const recovered = await assigned({ ...source, fetchImpl }, dbFile);
+    assert.equal(
+      recovered.response.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      taskText(recovered.response),
+    );
+    assert.match(taskText(recovered.response), /Already posted/);
+    assert.equal(posts, 1);
+  });
+
+for (const status of [400, 401, 403, 404, 429])
+  test(`a definitive refusal POST rejection permits a corrected retry (${status})`, async () => {
+    const source = measurementFixture();
+    let posts = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (
+        new URL(String(input)).pathname.endsWith("/comment") &&
+        init?.method === "POST"
+      ) {
+        posts++;
+        if (posts === 1) return new Response(null, { status });
+      }
+      return source.fetchImpl(input, init);
+    };
+    const harness = await startHarness({
+      loadNotebook: readNotebook,
+      fetchImpl,
+    });
+    try {
+      await pinNotebook(harness, source.fixture);
+      const first = await call(
+        harness,
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+      );
+      assert.equal(first.result?.task.status.state, "TASK_STATE_FAILED");
+      const retry = await call(
+        harness,
+        assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+      );
+      assert.equal(
+        retry.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        taskText(retry),
+      );
+      assert.equal(posts, 2);
+      assert.equal(source.fixture.comments.length, 1);
+    } finally {
+      await harness.close();
+    }
+  });
+
+test("independent remote workers sharing durable state cannot both POST the same refusal", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".cp6-test-"));
+  const dbFile = join(directory, "state.db");
+  t.after(() => {
+    rmSync(dbFile, { force: true });
+    rmdirSync(directory);
+  });
+  const source = measurementFixture();
+  let scans = 0;
+  let release = () => {};
+  const scanned = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetchImpl: typeof fetch = async (input, init) => {
+    if (
+      new URL(String(input)).pathname.endsWith("/comment") &&
+      init?.method !== "POST"
+    ) {
+      if (++scans === 2) release();
+      await scanned;
+      return Response.json({ comments: [], total: 0 });
+    }
+    return source.fetchImpl(input, init);
+  };
+  const first = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl,
+    dbFile,
+  });
+  const second = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl,
+    dbFile,
+  });
+  try {
+    await pinNotebook(first, source.fixture);
+    await pinNotebook(second, source.fixture);
+    const results = await Promise.all(
+      [first, second].map((harness) =>
+        call(
+          harness,
+          assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+        ),
+      ),
+    );
+    assert.equal(source.fixture.comments.length, 1);
+    assert.deepEqual(
+      results.map((result) => result.result?.task.status.state).sort(),
+      ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED"],
+    );
+    assert.match(results.map(taskText).join("\n"), /pending.*recovery/i);
+  } finally {
+    release();
+    await first.close();
+    await second.close();
+  }
+});
+
+test("recovering a legacy own refusal records a durable claim before its next visibility gap", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".cp6-test-"));
+  const dbFile = join(directory, "state.db");
+  t.after(() => {
+    rmSync(dbFile, { force: true });
+    rmdirSync(directory);
+  });
+  const source = measurementFixture();
+  await assigned(source);
+  const recovered = await assigned(source, dbFile);
+  assert.match(taskText(recovered.response), /Already posted/);
+  const fetchImpl: typeof fetch = async (input, init) =>
+    new URL(String(input)).pathname.endsWith("/comment") &&
+    init?.method !== "POST"
+      ? Response.json({ comments: [], total: 0 })
+      : source.fetchImpl(input, init);
+  const invisible = await assigned({ ...source, fetchImpl }, dbFile);
+  assert.equal(
+    invisible.response.result?.task.status.state,
+    "TASK_STATE_FAILED",
+  );
+  assert.match(taskText(invisible.response), /pending.*recovery/i);
+  assert.equal(source.fixture.comments.length, 1);
+});
+
+test("a rejecting worker cannot erase another worker's observed own refusal claim", async (t) => {
+  const directory = mkdtempSync(join(process.cwd(), ".cp6-test-"));
+  const dbFile = join(directory, "state.db");
+  t.after(() => {
+    rmSync(dbFile, { force: true });
+    rmdirSync(directory);
+  });
+  const source = measurementFixture();
+  await assigned(source);
+  const original = structuredClone(source.fixture.comments);
+  let posts = 0;
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const rejectingFetch: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/comment")) {
+      if (init?.method !== "POST")
+        return Response.json({ comments: [], total: 0 });
+      posts++;
+      enter();
+      await blocked;
+      return new Response(null, { status: 403 });
+    }
+    return source.fetchImpl(input, init);
+  };
+  const rejecting = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: rejectingFetch,
+    dbFile,
+  });
+  const observing = await startHarness({
+    loadNotebook: readNotebook,
+    fetchImpl: source.fetchImpl,
+    dbFile,
+  });
+  try {
+    await pinNotebook(rejecting, source.fixture);
+    await pinNotebook(observing, source.fixture);
+    const pending = call(
+      rejecting,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    await entered;
+    const recovered = await call(
+      observing,
+      assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", taskKey),
+    );
+    release();
+    const rejected = await pending;
+    assert.equal(
+      recovered.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      taskText(recovered),
+    );
+    assert.match(taskText(recovered), /Already posted/);
+    assert.equal(rejected.result?.task.status.state, "TASK_STATE_FAILED");
+    assert.match(taskText(rejected), /HTTP 403/);
+    assert.equal(posts, 1);
+    assert.deepEqual(source.fixture.comments, original);
+  } finally {
+    release();
+    await rejecting.close();
+    await observing.close();
+  }
+  const hiddenFetch: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/comment")) {
+      if (init?.method !== "POST")
+        return Response.json({ comments: [], total: 0 });
+      posts++;
+    }
+    return source.fetchImpl(input, init);
+  };
+  const hidden = await assigned({ ...source, fetchImpl: hiddenFetch }, dbFile);
+  assert.equal(hidden.response.result?.task.status.state, "TASK_STATE_FAILED");
+  assert.match(taskText(hidden.response), /pending.*recovery/i);
+  assert.equal(posts, 1);
+  assert.deepEqual(source.fixture.comments, original);
+});
+
 test("a measurement task cannot borrow a different space's lab", async () => {
   const source = measurementFixture();
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -561,6 +934,9 @@ test("refusal task and log persistence retain no personal data, task text, lab d
     "private-measurement-description-sentinel",
     "22222",
     "11111",
+    "asfound-app",
+    "asfound-refusal",
+    "refusal-post",
     "system-token",
     "user-token",
     "BAL-01",

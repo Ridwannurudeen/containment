@@ -167,48 +167,80 @@ export async function getIssue(
   }
 }
 
-export async function findEvidenceComment(
+export function createEvidenceCommentFinder(
   fetchImpl: typeof fetch,
   apiBaseUrl: string,
-  token: string,
-  issueKey: string,
-  marker: string,
-): Promise<boolean> {
-  const hash = /^look-back ([a-f0-9]{64})$/.exec(marker)?.[1];
-  let startAt = 0;
-  for (;;) {
-    const response = await fetchImpl(
-      `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment?startAt=${startAt}&maxResults=100`,
-      {
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${token}`,
+  systemToken: string,
+): (issueKey: string, marker: string) => Promise<boolean> {
+  let identity: Promise<string> | undefined;
+  return async (issueKey, marker) => {
+    identity ??= (async () => {
+      const response = await fetchImpl(
+        `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/myself`,
+        {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${systemToken}`,
+          },
         },
-      },
-    );
-    if (!response.ok)
-      throw new Error(
-        `Jira comment recovery returned HTTP ${response.status}.`,
       );
-    const page = (await response.json()) as {
-      comments: { author?: { accountType?: string }; body?: AdfNode }[];
-      total: number;
-    };
-    if (!Array.isArray(page.comments) || !Number.isInteger(page.total))
-      throw new Error("Invalid Jira comment page.");
-    if (
-      page.comments.some(
-        (comment) =>
-          comment.author?.accountType === "app" &&
-          (hash
-            ? evidenceHash(comment.body) === hash
-            : adfText(comment.body).split("\n").includes(marker)),
+      if (!response.ok)
+        throw new Error(
+          `Jira app identity lookup returned HTTP ${response.status}. Retry with a fresh system token.`,
+        );
+      const self = (await response.json()) as {
+        accountId?: unknown;
+        accountType?: unknown;
+      } | null;
+      if (
+        !self ||
+        self.accountType !== "app" ||
+        typeof self.accountId !== "string" ||
+        !self.accountId.trim() ||
+        self.accountId === "unknown"
       )
-    )
-      return true;
-    startAt += page.comments.length;
-    if (startAt >= page.total || page.comments.length === 0) return false;
-  }
+        throw new Error(
+          "Jira app identity is unavailable. Retry with a fresh system token.",
+        );
+      return self.accountId;
+    })();
+    const ownAccountId = await identity;
+    const hash = /^look-back ([a-f0-9]{64})$/.exec(marker)?.[1];
+    let startAt = 0;
+    for (;;) {
+      const response = await fetchImpl(
+        `${apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment?startAt=${startAt}&maxResults=100`,
+        {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${systemToken}`,
+          },
+        },
+      );
+      if (!response.ok)
+        throw new Error(
+          `Jira comment recovery returned HTTP ${response.status}.`,
+        );
+      const page = (await response.json()) as {
+        comments: { author?: { accountId?: string }; body?: AdfNode }[];
+        total: number;
+      };
+      if (!Array.isArray(page.comments) || !Number.isInteger(page.total))
+        throw new Error("Invalid Jira comment page.");
+      if (
+        page.comments.some(
+          (comment) =>
+            comment.author?.accountId === ownAccountId &&
+            (hash
+              ? evidenceHash(comment.body) === hash
+              : adfText(comment.body).split("\n").includes(marker)),
+        )
+      )
+        return true;
+      startAt += page.comments.length;
+      if (startAt >= page.total || page.comments.length === 0) return false;
+    }
+  };
 }
 
 export async function putEvidenceHandoff(

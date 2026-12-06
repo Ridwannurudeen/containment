@@ -332,6 +332,8 @@ class FakeJira {
   rejectedCreate = false;
   ambiguousDelete = false;
   commentSeq = 0;
+  appIdentity: unknown = { accountType: "app", accountId: "self-app" };
+  identityStatus = 200;
   beforeCommentPost?: (issueId: string) => Promise<void>;
   admin = true;
   projectType = "software";
@@ -347,6 +349,8 @@ class FakeJira {
       ok: status < 400,
       text: async () => (value === undefined ? "" : JSON.stringify(value)),
     });
+    if (url.pathname === "/rest/api/3/myself")
+      return response(this.appIdentity, this.identityStatus);
     if (url.pathname === "/rest/api/3/mypermissions")
       return response({
         permissions: { ADMINISTER: { havePermission: this.admin } },
@@ -616,7 +620,7 @@ test("R8 reuses an app-authored remote summary with an exact hash marker", async
       body: commentBody(
         `Remote agent evidence summary\nlook-back ${report.hash}`,
       ),
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
     },
   ]);
   await service.run(SITE, issueId);
@@ -1182,11 +1186,11 @@ for (const marker of [
     const comments: {
       id: string;
       body: unknown;
-      author: { accountType: string };
+      author: { accountType: string; accountId?: string };
     }[] = Array.from({ length: marker === "later-page" ? 100 : 0 }, (_, i) => ({
       id: `old-${i}`,
       body: commentBody(`Older unrelated evidence ${i}`),
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
     }));
     const body =
       marker === "code-block"
@@ -1240,7 +1244,10 @@ for (const marker of [
     comments.push({
       id: "remote-marker",
       body,
-      author: { accountType: marker === "human" ? "atlassian" : "app" },
+      author: {
+        accountType: marker === "human" ? "atlassian" : "app",
+        accountId: marker === "human" ? "person" : "self-app",
+      },
     });
     fake.comments.set(issueId, comments);
     const count = comments.length;
@@ -1373,7 +1380,10 @@ test("a quoted user summary cannot replace the app's summary after an interrupte
     service.run(SITE, issueId),
     /acknowledgement interrupted/,
   );
-  fake.comments.get(issueId)![0].author.accountType = "atlassian";
+  fake.comments.get(issueId)![0].author = {
+    accountType: "atlassian",
+    accountId: "person",
+  };
   await assert.rejects(service.run(SITE, issueId), /unknown outcome|pending/i);
   assert.equal(fake.comments.get(issueId)?.length, 1);
 });
@@ -3177,7 +3187,7 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
     {
       id: "30000",
       body: commentBody(`Forge summary\n${line}`),
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
     },
     {
       id: "30001",
@@ -3204,7 +3214,7 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
           },
         ],
       },
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
     },
   ]);
   await service.reconcile(SITE);
@@ -3305,7 +3315,11 @@ test("R8 redesign isolates a linear report quoting a step marker during issue-wi
     evidence: `Policy: linear\nRelevant Context\nlook-back ${step}\nQuoted report ends here\nlook-back ${linear}`,
   });
   fake.comments.set(issueId, [
-    { id: "1", author: { accountType: "app" }, body: linearBody },
+    {
+      id: "1",
+      author: { accountType: "app", accountId: "self-app" },
+      body: linearBody,
+    },
   ]);
   await service.run(SITE, issueId);
   const comments = fake.comments.get(issueId)!;
@@ -3326,7 +3340,7 @@ test("R8 redesign preserves every confirmer, instruction and complete citation b
   fake.comments.set(issueId, [
     {
       id: "1",
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
       body: renderEvidenceComment({
         headline: "Step",
         evidence: `First instruction\nhttps://example.invalid/procedure\nlook-back ${hash}`,
@@ -3335,7 +3349,7 @@ test("R8 redesign preserves every confirmer, instruction and complete citation b
     },
     {
       id: "2",
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
       body: renderEvidenceComment({
         headline: "Step",
         evidence: `Second instruction\nhttps://example.invalid/procedure-v2\nlook-back ${hash}`,
@@ -3456,7 +3470,7 @@ test("R8 a permanently pending Calibration cannot starve another Calibration's l
     issueId,
     ["1", "2"].map((id) => ({
       id,
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
       body: renderEvidenceComment({
         headline: "Step",
         evidence: `Evidence ${id}\nlook-back ${otherHash}`,
@@ -3477,7 +3491,7 @@ for (const failure of ["archive", "source registration"] as const) {
       issueId,
       ["alice", "bob"].map((person, index) => ({
         id: String(index + 1),
-        author: { accountType: "app" },
+        author: { accountType: "app", accountId: "self-app" },
         body: renderEvidenceComment({
           headline: "Step",
           evidence: `${person} instruction\nlook-back ${hash}`,
@@ -3525,7 +3539,7 @@ test("R8 saved sources restore confirmed evidence after an interrupted legacy me
     issueId,
     ["alice", "bob"].map((person, index) => ({
       id: String(index + 1),
-      author: { accountType: "app" },
+      author: { accountType: "app", accountId: "self-app" },
       body: renderEvidenceComment({
         headline: "Step",
         evidence: `${person} instruction\nlook-back ${hash}`,
@@ -3633,7 +3647,7 @@ test("R8-D review: pre-R8 remote comments take part in recovery and merging", as
   const report = (await service.panel(SITE, issueId)).report!;
   const legacy = (id: string, text: string, digest: string) => ({
     id,
-    author: { accountType: "app" },
+    author: { accountType: "app", accountId: "self-app" },
     body: {
       type: "doc",
       version: 1,
@@ -3732,7 +3746,7 @@ test("R8-D review: recovery never rewrites or deletes another app's marker comme
   );
 });
 
-test("R8-D review: markers from two app identities with no known own comment are refused untouched", async () => {
+test("R8-D review: platform identity distinguishes our comment without a saved anchor", async () => {
   const { service, fake, issueId } = await fixture();
   const hash = (await service.panel(SITE, issueId)).report!.hash;
   const make = (id: string, accountId: string) => ({
@@ -3745,6 +3759,190 @@ test("R8-D review: markers from two app identities with no known own comment are
   });
   fake.comments.set(issueId, [make("1", "other-app"), make("2", "self-app")]);
   const before = structuredClone(fake.comments.get(issueId)!);
-  await assert.rejects(service.run(SITE, issueId), /author|identity/i);
+  await service.run(SITE, issueId);
   assert.deepEqual(fake.comments.get(issueId), before);
+});
+
+test("R8-D root cause: two foreign-app comments with the same hash are never adopted", async () => {
+  const { service, fake, db, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  const foreign = ["1", "2"].map((id) => ({
+    id,
+    author: { accountType: "app", accountId: "other-app" },
+    body: renderEvidenceComment({
+      headline: `Foreign ${id}`,
+      evidence: `look-back ${hash}`,
+    }),
+  }));
+  fake.comments.set(issueId, structuredClone(foreign));
+  await service.run(SITE, issueId);
+  await service.run(SITE, issueId);
+  assert.deepEqual(fake.comments.get(issueId)!.slice(0, 2), foreign);
+  assert.equal(fake.comments.get(issueId)!.length, 3);
+  assert.equal((await db.getRun(SITE, issueId, hash))?.commentId, "30000");
+  assert.equal(
+    fake.evidenceProperties.size,
+    0,
+    "foreign bodies are not archived as trusted sources",
+  );
+});
+
+for (const identity of [
+  undefined,
+  {},
+  { accountType: "app", accountId: "" },
+  { accountType: "app", accountId: "unknown" },
+  { accountType: "atlassian", accountId: "person" },
+]) {
+  test(`R8-D root cause: unresolved platform identity ${JSON.stringify(identity)} fails closed before recovery or posting`, async () => {
+    const { service, fake, db, issueId } = await fixture();
+    const hash = (await service.panel(SITE, issueId)).report!.hash;
+    fake.comments.set(
+      issueId,
+      ["1", "2"].map((id) => ({
+        id,
+        author: { accountType: "app", accountId: "self-app" },
+        body: renderEvidenceComment({
+          headline: id,
+          evidence: `look-back ${hash}`,
+        }),
+      })),
+    );
+    const before = structuredClone(fake.comments.get(issueId));
+    fake.appIdentity = identity;
+    fake.requests.length = 0;
+    await assert.rejects(service.run(SITE, issueId), /app.*identity/i);
+    assert.deepEqual(fake.comments.get(issueId), before);
+    assert.equal(
+      fake.requests.filter(
+        (r) => r.path.includes("/comment") && r.method !== "GET",
+      ).length,
+      0,
+    );
+    assert.equal(db.evidenceClaims.size, 0);
+    assert.equal(fake.evidenceProperties.size, 0);
+    fake.comments.set(issueId, []);
+    await assert.rejects(service.run(SITE, issueId), /app.*identity/i);
+    assert.equal(fake.commentSeq, 0);
+  });
+}
+
+test("R8-D root cause: an unavailable identity is cached and never authorizes an empty-search POST", async () => {
+  const { service, fake, issueId } = await fixture();
+  fake.identityStatus = 403;
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(service.run(SITE, issueId), /403/);
+  assert.equal(fake.commentSeq, 0);
+  assert.equal(
+    fake.requests.filter((r) => r.path === "/rest/api/3/myself").length,
+    1,
+  );
+});
+
+test("R8-D root cause: saved foreign ids from an earlier version cannot establish ownership", async () => {
+  const { service, fake, db, issueId } = await fixture();
+  const report = (await service.panel(SITE, issueId)).report!;
+  const foreign = ["1", "2"].map((id) => ({
+    id,
+    author: { accountType: "app", accountId: "other-app" },
+    body: renderEvidenceComment({
+      headline: `Foreign ${id}`,
+      evidence: `look-back ${report.hash}`,
+    }),
+  }));
+  const own = {
+    id: "3",
+    author: { accountType: "app", accountId: "self-app" },
+    body: renderEvidenceComment({
+      headline: "Ours",
+      evidence: `look-back ${report.hash}`,
+    }),
+  };
+  fake.comments.set(issueId, [...structuredClone(foreign), own]);
+  await db.saveRun(SITE, issueId, report, "1");
+  await db.acknowledgeEvidencePost(SITE, issueId, report.hash, "1");
+  await service.run(SITE, issueId);
+  assert.deepEqual(fake.comments.get(issueId), [...foreign, own]);
+  assert.equal((await db.getRun(SITE, issueId, report.hash))?.commentId, "3");
+  assert.equal(fake.evidenceProperties.size, 0);
+});
+
+test("R8-D root cause: concurrent comment reads resolve platform identity only once", async () => {
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const issueId = "100";
+  fake.issues.set(issueId, {
+    id: issueId,
+    key: "LAB-1",
+    fields: {
+      project: { id: "10000" },
+      status: { name: "Open" },
+      labels: [],
+      issuelinks: [],
+    },
+  });
+  await Promise.all([
+    jira.evidenceComments(issueId),
+    jira.evidenceComments(issueId),
+    jira.findComment(issueId, "refusal"),
+  ]);
+  assert.equal(
+    fake.requests.filter((r) => r.path === "/rest/api/3/myself").length,
+    1,
+  );
+});
+
+test("R8-D root cause: a warm Jira adapter never reuses another installation's identity", async () => {
+  const { fake, service, issueId } = await fixture();
+  const hash = (await service.panel(SITE, issueId)).report!.hash;
+  fake.comments.set(
+    issueId,
+    ["self-app", "twin-app"].map((accountId) => ({
+      id: accountId,
+      author: { accountType: "app", accountId },
+      body: renderEvidenceComment({
+        headline: accountId,
+        evidence: `look-back ${hash}`,
+      }),
+    })),
+  );
+  let installation = "first";
+  const jira: Jira = Reflect.construct(Jira, [
+    fake.transport,
+    () => installation,
+  ]);
+  assert.deepEqual(
+    (await jira.evidenceComments(issueId)).map((c) => c.id),
+    ["self-app"],
+  );
+  installation = "second";
+  fake.appIdentity = { accountType: "app", accountId: "twin-app" };
+  assert.deepEqual(
+    (await jira.evidenceComments(issueId)).map((c) => c.id),
+    ["twin-app"],
+  );
+  installation = "first";
+  assert.deepEqual(
+    (await jira.evidenceComments(issueId)).map((c) => c.id),
+    ["self-app"],
+  );
+  assert.equal(
+    fake.requests.filter((r) => r.path === "/rest/api/3/myself").length,
+    2,
+  );
+});
+
+test("R8-D root cause: an acknowledged own comment whose marker was edited stays pending", async () => {
+  const { service, fake, issueId } = await fixture();
+  await service.run(SITE, issueId);
+  fake.comments.get(issueId)![0].body = commentBody("Edited primary evidence");
+  fake.requests.length = 0;
+  await assert.rejects(service.run(SITE, issueId), /unknown outcome|pending/);
+  assert.equal(fake.commentSeq, 1);
+  assert.equal(
+    fake.requests.filter(
+      (r) => r.path.includes("/comment") && r.method !== "GET",
+    ).length,
+    0,
+  );
 });
