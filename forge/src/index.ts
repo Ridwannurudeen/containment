@@ -229,7 +229,12 @@ interface LabDependencies {
   user: Pick<Jira, "requirePermission" | "issue">;
   service: Pick<
     LabService,
-    "snapshot" | "panel" | "saveRecord" | "saveMeasurements" | "agentSync"
+    | "snapshot"
+    | "panel"
+    | "storedInput"
+    | "saveRecord"
+    | "saveMeasurements"
+    | "agentSync"
   >;
   appContext(): InstallationContext;
   containment: Pick<
@@ -253,6 +258,7 @@ export function createLabResolver(dependencies: LabDependencies) {
   for (const name of [
     "labSnapshot",
     "panelSnapshot",
+    "storedEvidence",
     "saveRecord",
     "saveMeasurements",
     "holdLot",
@@ -273,11 +279,14 @@ export function createLabResolver(dependencies: LabDependencies) {
           "draftNotice",
           "signRelease",
         ].includes(name);
-        const panelIssueId =
-          name === "panelSnapshot" || isContainment
-            ? contextId(extension.issue)
-            : undefined;
-        if (name === "panelSnapshot" || isContainment) {
+        const issueScoped =
+          name === "panelSnapshot" ||
+          name === "storedEvidence" ||
+          isContainment;
+        const panelIssueId = issueScoped
+          ? contextId(extension.issue)
+          : undefined;
+        if (issueScoped) {
           if (!panelIssueId)
             throw new Error(
               "The current work item could not be verified. Reload the panel.",
@@ -421,6 +430,26 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
           return await withAgentSync(value, site, dependencies.service);
+        }
+        if (name === "storedEvidence") {
+          const input = payloadObject(payload);
+          if (
+            typeof input.hash !== "string" ||
+            !/^[a-f0-9]{64}$/.test(input.hash) ||
+            typeof input.receipt !== "string" ||
+            !/^[a-f0-9]{64}$/.test(input.receipt)
+          )
+            throw new Error("Choose stored evidence from the current panel.");
+          return await withAgentSync(
+            await dependencies.service.storedInput(
+              site,
+              panelIssueId!,
+              input.hash,
+              input.receipt,
+            ),
+            site,
+            dependencies.service,
+          );
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =

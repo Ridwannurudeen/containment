@@ -93,6 +93,12 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
           left.hash.localeCompare(right.hash) ||
           left.receipt.localeCompare(right.receipt),
       ),
+    getEvidenceInput: async (site, issueId, hash, receipt) => {
+      const input = evidenceInputs
+        .get(`${site}:${issueId}`)
+        ?.find((stored) => stored.hash === hash && stored.receipt === receipt);
+      return input && { headline: input.headline, evidence: input.evidence };
+    },
     saveEvidenceConfirmers: async (_site, _issue, hash, accountIds) => {
       for (const accountId of accountIds)
         if (
@@ -108,6 +114,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     setResetting: unexpected,
     putRecord: unexpected,
     deleteRecord: unexpected,
+    deleteEvidence: unexpected,
     putMeasurements: unexpected,
     putChecks: unexpected,
     queueNotebookSync: unexpected,

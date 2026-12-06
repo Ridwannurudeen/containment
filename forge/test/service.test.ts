@@ -173,6 +173,17 @@ class MemoryNotebook {
   async listEvidenceInputs(site: string, issueId: string) {
     return structuredClone(this.evidenceInputs.get(`${site}:${issueId}`) ?? []);
   }
+  async getEvidenceInput(
+    site: string,
+    issueId: string,
+    hash: string,
+    receipt: string,
+  ) {
+    const input = this.evidenceInputs
+      .get(`${site}:${issueId}`)
+      ?.find((value) => value.hash === hash && value.receipt === receipt);
+    return input && { headline: input.headline, evidence: input.evidence };
+  }
   evidenceConfirmers = new Map<string, EvidenceConfirmer[]>();
   async saveEvidenceConfirmers(
     site: string,
@@ -200,6 +211,10 @@ class MemoryNotebook {
       (a, b) =>
         a.hash.localeCompare(b.hash) || a.accountId.localeCompare(b.accountId),
     );
+  }
+  async deleteEvidence(site: string, issueId: string) {
+    this.evidenceInputs.delete(`${site}:${issueId}`);
+    this.evidenceConfirmers.delete(`${site}:${issueId}`);
   }
   async listRuns(site: string, issueId: string) {
     return [...this.runs.entries()]
@@ -1669,6 +1684,145 @@ test("reset resumes after a successful delete with a lost acknowledgement", asyn
   assert.equal((await db.listRecords(SITE)).length, 16);
   await service.resetSample(SITE);
   assert.equal((await db.listRecords(SITE)).length, 15);
+});
+
+test("R8-D follow-up: sample reset deletes the stored evidence and confirmers of the work items it deletes", async () => {
+  const { service, fake, db, issueId } = await fixture();
+  const hash = "c".repeat(64);
+  const input = (receipt: string) => ({
+    hash,
+    receipt,
+    headline: "Remote",
+    evidence: `Space Instructions satisfied\nlook-back ${hash}`,
+  });
+  const lot = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.kind === "lot",
+  )!.issueId!;
+  for (const target of [issueId, lot]) {
+    await db.saveEvidenceInput(SITE, target, input("d".repeat(64)));
+    await db.saveEvidenceConfirmers(SITE, target, hash, ["fictional-alice"]);
+  }
+  const kept = [
+    [SITE, "99997"],
+    ["other-site", issueId],
+  ];
+  for (const [site, target] of kept) {
+    await db.saveEvidenceInput(site, target, input("e".repeat(64)));
+    await db.saveEvidenceConfirmers(site, target, hash, ["fictional-bob"]);
+  }
+  let done = false;
+  for (let i = 0; i < 20 && !done; i++)
+    done = (await service.resetSample(SITE)).done;
+  assert.equal(done, true);
+  assert.equal(fake.issues.size, 0);
+  for (const target of [issueId, lot]) {
+    assert.deepEqual(await db.listEvidenceInputs(SITE, target), []);
+    assert.deepEqual(await db.listEvidenceConfirmers(SITE, target), []);
+  }
+  for (const [site, target] of kept) {
+    assert.deepEqual(await db.listEvidenceInputs(site, target), [
+      input("e".repeat(64)),
+    ]);
+    assert.deepEqual(await db.listEvidenceConfirmers(site, target), [
+      { hash, accountId: "fictional-bob" },
+    ]);
+  }
+});
+
+test("R8-D follow-up: an interrupted evidence delete keeps the record so the next reset removes the evidence", async () => {
+  const { service, fake, db } = await fixture();
+  const last = (await db.listRecords(SITE)).at(-1)!;
+  const hash = "c".repeat(64);
+  await db.saveEvidenceConfirmers(SITE, last.issueId!, hash, [
+    "fictional-alice",
+  ]);
+  const remove = db.deleteEvidence.bind(db);
+  db.deleteEvidence = async () => {
+    throw new Error("SQL request interrupted");
+  };
+  await assert.rejects(service.resetSample(SITE), /request interrupted/);
+  db.deleteEvidence = remove;
+  assert.equal(fake.issues.has(last.issueId!), false);
+  assert.equal((await db.listRecords(SITE)).length, 16);
+  await service.resetSample(SITE);
+  assert.equal((await db.listRecords(SITE)).length, 15);
+  assert.deepEqual(await db.listEvidenceConfirmers(SITE, last.issueId!), []);
+});
+
+test("R8-D follow-up: the panel bounds stored remote evidence, marks each shortened input and keeps computed evidence whole", async () => {
+  const { service, db, issueId } = await fixture();
+  const report = (await service.run(SITE, issueId))!;
+  const computed = (await service.panel(SITE, issueId)).evidence[0].computed!;
+  const hash = report.hash;
+  const receipt = (n: number) => String(n).repeat(64);
+  const small = {
+    hash,
+    receipt: receipt(1),
+    headline: "Small",
+    evidence: `Space Instructions satisfied\nlook-back ${hash}`,
+  };
+  const large = [
+    { headline: "Escapes", evidence: '\u0001"\\'.repeat(90_000) },
+    { headline: "Emoji", evidence: "a😀".repeat(90_000) },
+    { headline: "H".repeat(300_000), evidence: "tail" },
+  ].map((input, i) => ({ hash, receipt: receipt(i + 2), ...input }));
+  for (const input of [small, ...large])
+    await db.saveEvidenceInput(SITE, issueId, input);
+  const panel = await service.panel(SITE, issueId);
+  const bytes = (text: string) =>
+    Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+  const entry = panel.evidence.find((value) => value.hash === hash)!;
+  assert.equal(entry.computed, computed);
+  assert.ok(
+    panel.evidence.reduce(
+      (total, value) =>
+        total +
+        bytes(value.computed ?? "") +
+        value.inputs.reduce(
+          (sum, input) => sum + bytes(input.headline) + bytes(input.evidence),
+          0,
+        ),
+      0,
+    ) <= 262_144,
+  );
+  const shown = new Map(
+    entry.inputs.map((input) => [input.headline.slice(0, 5), input]),
+  );
+  assert.deepEqual(shown.get("Small"), {
+    headline: small.headline,
+    evidence: small.evidence,
+  });
+  for (const full of large) {
+    const input = shown.get(full.headline.slice(0, 5))!;
+    assert.deepEqual(
+      input.shortened,
+      { receipt: full.receipt, characters: full.evidence.length },
+      full.headline.slice(0, 5),
+    );
+    assert.ok(full.headline.startsWith(input.headline));
+    assert.ok(full.evidence.startsWith(input.evidence));
+    assert.doesNotMatch(input.headline + input.evidence, /[\uD800-\uDBFF]$/);
+  }
+  assert.ok(shown.get("Escap")!.evidence.length > 20_000);
+  assert.ok(shown.get("Emoji")!.evidence.length > 20_000);
+  assert.equal(shown.get("HHHHH")!.evidence, "");
+  assert.deepEqual(await db.listEvidenceInputs(SITE, issueId), [
+    small,
+    ...large,
+  ]);
+  for (const full of large)
+    assert.deepEqual(
+      await service.storedInput(SITE, issueId, hash, full.receipt),
+      { headline: full.headline, evidence: full.evidence },
+    );
+  await assert.rejects(
+    service.storedInput(SITE, "99997", hash, large[0].receipt),
+    /no longer available/,
+  );
+  await assert.rejects(
+    service.storedInput("other-site", issueId, hash, large[0].receipt),
+    /no longer available/,
+  );
 });
 
 test("property-only changes are picked up by scheduled reconciliation", async () => {

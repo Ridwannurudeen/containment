@@ -133,6 +133,15 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           evidence: STORED_EVIDENCE,
         };
       },
+      async storedInput(site, issueId, hash, receipt) {
+        calls.push({
+          name: "stored-input",
+          site,
+          issueId,
+          value: { hash, receipt },
+        });
+        return { headline: "Remote", evidence: "complete evidence" };
+      },
       async saveRecord(site, revision, value, authorize) {
         await onSave?.(authorize);
         calls.push({ name: "save-record", site, value: { revision, value } });
@@ -349,6 +358,77 @@ test("panelSnapshot returns the stored evidence with and without a current failu
     assert.equal(response.value.report === null, !failed);
     assert.deepEqual(response.value.evidence, STORED_EVIDENCE);
   }
+});
+
+test("storedEvidence returns one complete input for the verified panel item only", async () => {
+  const app = fixture();
+  const extension = { issue: { id: app.failure.issueId } };
+  const request = { hash: "b".repeat(64), receipt: "c".repeat(64) };
+  assert.deepEqual(
+    await app.invoke(
+      "storedEvidence",
+      { ...request, issueId: "99999" },
+      extension,
+    ),
+    {
+      ok: true,
+      value: { headline: "Remote", evidence: "complete evidence" },
+    },
+  );
+  assert.deepEqual(app.calls.at(-1), {
+    name: "stored-input",
+    site: "site-a",
+    issueId: app.failure.issueId,
+    value: request,
+  });
+  assert.ok(
+    app.calls.some(
+      (call) =>
+        call.name === "user-issue" && call.issueId === app.failure.issueId,
+    ),
+  );
+  assert.ok(app.calls.some((call) => call.name === "BROWSE_PROJECTS"));
+  for (const payload of [
+    {},
+    { ...request, hash: "B".repeat(64) },
+    { ...request, receipt: "c".repeat(63) },
+    { ...request, receipt: 1 },
+  ])
+    assert.deepEqual(await app.invoke("storedEvidence", payload, extension), {
+      ok: false,
+      error: "Choose stored evidence from the current panel.",
+    });
+  for (const reason of ["browse", "hidden", "moved"] as const) {
+    const other = fixture();
+    if (reason === "browse") other.browse(false);
+    if (reason === "hidden") other.hide(other.failure.issueId!);
+    if (reason === "moved") other.move(other.failure.issueId!);
+    assert.equal(
+      (
+        (await other.invoke("storedEvidence", request, {
+          issue: { id: other.failure.issueId },
+        })) as { ok: boolean }
+      ).ok,
+      false,
+    );
+    assert.equal(
+      other.calls.filter((call) => call.name === "stored-input").length,
+      0,
+    );
+  }
+  for (const context of [{}, { project: { id: SETTINGS.projectId } }])
+    assert.equal(
+      (
+        (await app.invoke("storedEvidence", request, context)) as {
+          ok: boolean;
+        }
+      ).ok,
+      false,
+    );
+  assert.equal(
+    app.calls.filter((call) => call.name === "stored-input").length,
+    1,
+  );
 });
 
 test("wrong or missing trusted project/issue context is rejected before computation", async () => {

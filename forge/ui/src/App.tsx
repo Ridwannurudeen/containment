@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
+import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { LabRecord } from "../../src/records.ts";
 import type { LabSnapshot, PanelView } from "../../src/service.ts";
 import type { Client } from "./client.ts";
@@ -218,6 +219,9 @@ export function App({
             data={data as PanelData}
             busy={busy}
             onContainment={(action, lotId) => void contain(action, lotId)}
+            loadEvidence={(hash, receipt) =>
+              client.request<EvidenceText>("storedEvidence", { hash, receipt })
+            }
             openIssue={(key) =>
               void client
                 .openIssue(key)

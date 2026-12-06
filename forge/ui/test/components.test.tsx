@@ -331,6 +331,170 @@ test("stored evidence lists every confirmer and complete citation, also without 
   assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
   assert(section.getByText(/Computed evidence; disposition/));
   assert(section.getAllByText(new RegExp(hash)).length >= 1);
+  assert.equal(section.queryByText(/shortened/), null);
+});
+
+test("a shortened stored input is marked and its complete text loads on request", async () => {
+  const data = fixture().snapshot();
+  const hash = "a".repeat(64);
+  const receipt = "c".repeat(64);
+  const full = {
+    headline: "Remote",
+    evidence: `${"x".repeat(9_000)}
+look-back ${hash}`,
+  };
+  const requests: string[][] = [];
+  let fail = true;
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [
+          {
+            hash,
+            inputs: [
+              {
+                headline: "Remote",
+                evidence: "x".repeat(4_000),
+                shortened: { receipt, characters: full.evidence.length },
+              },
+              {
+                headline: "Whole",
+                evidence: `Complete input
+look-back ${hash}`,
+              },
+            ],
+            confirmers: [],
+          },
+        ],
+      }}
+      openIssue={() => {}}
+      loadEvidence={async (...args) => {
+        requests.push(args);
+        if (fail)
+          throw new Error("Jira permission denied. Check access and retry.");
+        return full;
+      }}
+    />,
+  );
+  const section = within(view.getByRole("region", { name: "Stored evidence" }));
+  assert(section.getByText(/Long remote evidence is shortened here/));
+  assert(
+    section.getByText(
+      "Shortened for the panel: showing 4,000 of 9,075 characters.",
+    ),
+  );
+  assert.equal(
+    section.getAllByRole("button", { name: "Show complete evidence" }).length,
+    1,
+  );
+  fireEvent.click(
+    section.getByRole("button", { name: "Show complete evidence" }),
+  );
+  await waitFor(() => assert(section.getByRole("alert")));
+  assert.match(section.getByRole("alert").textContent!, /permission denied/);
+  fail = false;
+  fireEvent.click(
+    section.getByRole("button", { name: "Show complete evidence" }),
+  );
+  await waitFor(() =>
+    assert(
+      [...view.container.querySelectorAll(".evidence-text")].some(
+        (node) => node.textContent === full.evidence,
+      ),
+    ),
+  );
+  assert.equal(section.queryByText(/Shortened for the panel/), null);
+  assert.equal(section.queryByRole("alert"), null);
+  assert.deepEqual(requests, [
+    [hash, receipt],
+    [hash, receipt],
+  ]);
+  assert(section.getByText(/Complete input/));
+});
+
+test("without a loader the shortened input keeps its notice and a disabled button", () => {
+  const data = fixture().snapshot();
+  const hash = "a".repeat(64);
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [
+          {
+            hash,
+            inputs: [
+              {
+                headline: "",
+                evidence: "",
+                shortened: { receipt: "c".repeat(64), characters: 300_000 },
+              },
+            ],
+            confirmers: [],
+          },
+        ],
+      }}
+      openIssue={() => {}}
+    />,
+  );
+  assert(
+    view.getByText("Shortened for the panel: showing 0 of 300,000 characters."),
+  );
+  assert(
+    view
+      .getByRole("button", { name: "Show complete evidence" })
+      .hasAttribute("disabled"),
+  );
+});
+
+test("the panel app loads a complete stored input through the storedEvidence resolver", async () => {
+  const app = fixture();
+  const hash = "a".repeat(64);
+  const receipt = "c".repeat(64);
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ): Promise<T> => {
+    if (name === "storedEvidence") {
+      app.calls.push({ name, payload });
+      return { headline: "Remote", evidence: "Complete remote evidence" } as T;
+    }
+    const value = await request<T>(name, payload);
+    return (
+      name === "panelSnapshot"
+        ? {
+            ...value,
+            evidence: [
+              {
+                hash,
+                inputs: [
+                  {
+                    headline: "Remote",
+                    evidence: "Comp",
+                    shortened: { receipt, characters: 24 },
+                  },
+                ],
+                confirmers: [],
+              },
+            ],
+          }
+        : value
+    ) as T;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(
+    await view.findByRole("button", { name: "Show complete evidence" }),
+  );
+  assert(await view.findByText("Complete remote evidence"));
+  assert.deepEqual(app.calls.at(-1), {
+    name: "storedEvidence",
+    payload: { hash, receipt },
+  });
 });
 
 test("containment controls fail closed without an action handler", () => {

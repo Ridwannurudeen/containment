@@ -7,8 +7,13 @@ import type {
 } from "../../../shared/engine.ts";
 import type { PanelView, StoredEvidence } from "../../src/service.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
+import type { EvidenceText } from "../../src/evidence-comment.ts";
 
 export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+export type EvidenceLoader = (
+  hash: string,
+  receipt: string,
+) => Promise<EvidenceText>;
 export type PanelData = PanelView & {
   containment?: { holds: LotContainmentView[] };
 };
@@ -300,10 +305,34 @@ export function Arithmetic({ row }: { row: MeasurementResult }) {
 function StoredEvidenceList({
   evidence,
   currentHash,
+  loadEvidence,
 }: {
   evidence: StoredEvidence[];
   currentHash?: string;
+  loadEvidence?: EvidenceLoader;
 }) {
+  const [complete, setComplete] = useState<Record<string, EvidenceText>>({});
+  const [loading, setLoading] = useState<string>();
+  const [failed, setFailed] = useState<Record<string, string>>({});
+  async function expand(hash: string, receipt: string) {
+    const key = `${hash}:${receipt}`;
+    setLoading(key);
+    setFailed(({ [key]: _, ...rest }) => rest);
+    try {
+      const input = await loadEvidence!(hash, receipt);
+      setComplete((current) => ({ ...current, [key]: input }));
+    } catch (problem: unknown) {
+      setFailed((current) => ({
+        ...current,
+        [key]:
+          problem instanceof Error
+            ? problem.message
+            : "The complete evidence could not be loaded. Retry.",
+      }));
+    } finally {
+      setLoading(undefined);
+    }
+  }
   if (evidence.length === 0) return null;
   return (
     <section
@@ -312,8 +341,11 @@ function StoredEvidenceList({
     >
       <h2 id="stored-evidence-title">Stored evidence</h2>
       <p className="muted">
-        The complete evidence behind the look-back comments on this work item,
-        with every confirmer and every context and procedure citation.
+        The evidence behind the look-back comments on this work item, with every
+        confirmer and every context and procedure citation.
+        {evidence.some((entry) => entry.inputs.some((input) => input.shortened))
+          ? " Long remote evidence is shortened here and opens in full on request."
+          : ""}
       </p>
       {evidence.map((entry) => (
         <details key={entry.hash} open={entry.hash === currentHash}>
@@ -327,12 +359,37 @@ function StoredEvidenceList({
           {entry.computed && (
             <pre className="evidence-text">{entry.computed}</pre>
           )}
-          {entry.inputs.map((input, index) => (
-            <figure key={index}>
-              <figcaption>{input.headline}</figcaption>
-              <pre className="evidence-text">{input.evidence}</pre>
-            </figure>
-          ))}
+          {entry.inputs.map((input, index) => {
+            const key =
+              input.shortened && `${entry.hash}:${input.shortened.receipt}`;
+            const full = key ? complete[key] : undefined;
+            const shown = full ?? input;
+            return (
+              <figure key={index}>
+                <figcaption>{shown.headline}</figcaption>
+                <pre className="evidence-text">{shown.evidence}</pre>
+                {input.shortened && !full && (
+                  <p className="muted">
+                    <span>
+                      Shortened for the panel: showing{" "}
+                      {number(input.evidence.length)} of{" "}
+                      {number(input.shortened.characters)} characters.
+                    </span>{" "}
+                    <button
+                      type="button"
+                      disabled={!loadEvidence || loading === key}
+                      onClick={() =>
+                        void expand(entry.hash, input.shortened!.receipt)
+                      }
+                    >
+                      Show complete evidence
+                    </button>
+                  </p>
+                )}
+                {key && failed[key] && <p role="alert">{failed[key]}</p>}
+              </figure>
+            );
+          })}
           {entry.confirmers.length > 0 && (
             <>
               <h3>Confirmed by (Atlassian account ids)</h3>
@@ -354,11 +411,13 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  loadEvidence,
 }: {
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
+  loadEvidence?: EvidenceLoader;
 }) {
   const [selectedModel, setSelectedModel] = useState<Model>(
     data.settings.policy,
@@ -376,7 +435,10 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
-        <StoredEvidenceList evidence={data.evidence} />
+        <StoredEvidenceList
+          evidence={data.evidence}
+          loadEvidence={loadEvidence}
+        />
       </>
     );
   const report = data.reports[selectedModel];
@@ -546,6 +608,7 @@ export function Panel({
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}
+        loadEvidence={loadEvidence}
       />
     </>
   );

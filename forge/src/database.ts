@@ -755,6 +755,19 @@ export class Database {
     }));
   }
 
+  async getEvidenceInput(
+    site: string,
+    issueId: string,
+    hash: string,
+    receipt: string,
+  ): Promise<Pick<EvidenceRendererInput, "headline" | "evidence"> | undefined> {
+    const [row] = await this.rows<{ headline: string; evidence: string }>(
+      "SELECT headline, evidence FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?",
+      [site, issueId, hash, receipt],
+    );
+    return row && { headline: row.headline, evidence: row.evidence };
+  }
+
   async saveEvidenceConfirmers(
     site: string,
     issueId: string,
@@ -784,6 +797,20 @@ export class Database {
       hash: row.run_hash,
       accountId: row.account_id,
     }));
+  }
+
+  /** Removes the evidence text and confirmers of a deleted work item; hash-only claims and sources stay as guards. */
+  async deleteEvidence(site: string, issueId: string): Promise<void> {
+    await this.ensureSchema();
+    for (const table of [
+      "asfound_evidence_inputs",
+      "asfound_evidence_confirmers",
+    ]) {
+      await this.adapter.execute(
+        `DELETE FROM ${table} WHERE site_id = ? AND issue_id = ?`,
+        [site, issueId],
+      );
+    }
   }
 
   async acquireLease(

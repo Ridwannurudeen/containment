@@ -52,14 +52,44 @@ export interface PanelSnapshot extends LabSnapshot {
   lots: { id: string; issueId?: string; issueKey?: string }[];
 }
 
-/** The complete stored evidence for one run hash of a work item. */
+/**
+ * Serialized UTF-8 bytes of stored evidence text one panel response carries,
+ * the size of one complete remote handoff. Computed evidence is always whole;
+ * remote inputs share what it leaves.
+ */
+export const PANEL_EVIDENCE_BYTES = 262_144;
+
+/** A stored remote input as the panel carries it. */
+export interface PanelEvidenceInput extends EvidenceText {
+  /** Present when only a prefix is carried; the `storedEvidence` resolver returns the complete input. */
+  shortened?: { receipt: string; characters: number };
+}
+
+/** The stored evidence for one run hash of a work item, as the panel carries it. */
 export interface StoredEvidence {
   hash: string;
-  /** Forge's computed evidence for its saved run. */
+  /** Forge's computed evidence for its saved run, always complete. */
   computed?: string;
-  /** Authenticated remote evidence, verbatim, with its context and citations. */
-  inputs: EvidenceText[];
+  /** Authenticated remote evidence with its context and citations, verbatim or marked as shortened. */
+  inputs: PanelEvidenceInput[];
   confirmers: string[];
+}
+
+const serializedBytes = (text: string) =>
+  Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+
+/** The longest prefix whose serialized text fits in `bytes`, never ending inside a surrogate pair. */
+function prefixWithin(text: string, bytes: number): string {
+  const whole = (length: number) =>
+    /[\uD800-\uDBFF]/.test(text.charAt(length - 1)) ? length - 1 : length;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (serializedBytes(text.slice(0, whole(middle))) <= bytes) low = middle;
+    else high = middle - 1;
+  }
+  return text.slice(0, whole(low));
 }
 
 export interface PanelView extends PanelSnapshot {
@@ -158,8 +188,10 @@ type Notebook = Pick<
   | "listEvidenceSources"
   | "saveEvidenceInput"
   | "listEvidenceInputs"
+  | "getEvidenceInput"
   | "saveEvidenceConfirmers"
   | "listEvidenceConfirmers"
+  | "deleteEvidence"
   | "putResults"
   | "acquireLease"
   | "releaseLease"
@@ -533,8 +565,10 @@ export class LabService {
       await this.db.setResetting(site, true);
       const next = existing.at(-1);
       if (next) {
-        if (next.issueId)
+        if (next.issueId) {
           await this.jira.removeSample(next.issueId, next.record);
+          await this.db.deleteEvidence(site, next.issueId);
+        }
         await this.db.deleteRecord(site, next.record.kind, next.record.data.id);
         return {
           done: false,
@@ -790,19 +824,71 @@ export class LabService {
         ...confirmers.map((entry) => entry.hash),
       ]),
     ].sort();
+    const computed = new Map(
+      runs.map((report) => [report.hash, summary(report)]),
+    );
+    // Computed evidence stays whole; the rest of the budget is shared so that
+    // smaller inputs stay complete and larger ones get equal prefixes.
+    let remaining = Math.max(
+      0,
+      PANEL_EVIDENCE_BYTES -
+        [...computed.values()].reduce(
+          (total, text) => total + serializedBytes(text),
+          0,
+        ),
+    );
+    const sizes = inputs.map(
+      ({ headline, evidence }) =>
+        serializedBytes(headline) + serializedBytes(evidence),
+    );
+    const allowances: number[] = [];
+    let left = inputs.length;
+    for (const index of inputs
+      .map((_, i) => i)
+      .sort((a, b) => sizes[a] - sizes[b])) {
+      allowances[index] = Math.min(sizes[index], Math.floor(remaining / left));
+      remaining -= allowances[index];
+      left--;
+    }
+    const carried = inputs.map(
+      ({ receipt, headline, evidence }, index): PanelEvidenceInput => {
+        if (allowances[index] === sizes[index]) return { headline, evidence };
+        const shown = prefixWithin(headline, allowances[index]);
+        return {
+          headline: shown,
+          evidence: prefixWithin(
+            evidence,
+            allowances[index] - serializedBytes(shown),
+          ),
+          shortened: { receipt, characters: evidence.length },
+        };
+      },
+    );
     return hashes.map((hash) => {
-      const report = runs.find((entry) => entry.hash === hash);
+      const text = computed.get(hash);
       return {
         hash,
-        ...(report ? { computed: summary(report) } : {}),
-        inputs: inputs
-          .filter((input) => input.hash === hash)
-          .map(({ headline, evidence }) => ({ headline, evidence })),
+        ...(text === undefined ? {} : { computed: text }),
+        inputs: carried.filter((_, index) => inputs[index].hash === hash),
         confirmers: confirmers
           .filter((entry) => entry.hash === hash)
           .map((entry) => entry.accountId),
       };
     });
+  }
+
+  async storedInput(
+    site: string,
+    issueId: string,
+    hash: string,
+    receipt: string,
+  ): Promise<EvidenceText> {
+    const input = await this.db.getEvidenceInput(site, issueId, hash, receipt);
+    if (!input)
+      throw new Error(
+        "This stored evidence is no longer available. Refresh the panel.",
+      );
+    return input;
   }
 
   async panelUnderLease(site: string, issueId: string): Promise<PanelSnapshot> {

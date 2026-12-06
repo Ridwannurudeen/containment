@@ -22,8 +22,11 @@ lose data. The comment is now a pointer; the evidence lives in Forge SQL.
    it is lock-free and idempotent from every earlier schema prefix and after a
    lost checkpoint. Account ids are validated (non-blank, at most 128
    characters) and an invalid one fails closed before any comment changes.
-   Confirmers, like inputs, sources and claims, survive sample reset, because
-   the Jira comments they belong to survive it too.
+   Sample reset deletes each sample work item, and so its comments; once that
+   DELETE succeeds (or the item is already gone) it deletes the item's
+   `asfound_evidence_inputs` and `asfound_evidence_confirmers` rows before the
+   record itself (see "Follow-up" below). Hash-only posting claims and source
+   receipts stay as guards.
 2. **Confirmers come from stored data.** Before any PUT or DELETE, Forge
    imports into SQL every exact confirmer from every authenticated handoff
    (including zero-revision ones) and from every owned evidence comment
@@ -49,6 +52,8 @@ lose data. The comment is now a pointer; the evidence lives in Forge SQL.
    per stored hash: Forge's complete computed evidence text, every stored
    remote input verbatim and every confirmer. The Look-back panel renders it
    as plain text, also when the item no longer fails or the policy changed.
+   The panel response is size-bounded (see "Follow-up" below); a shortened
+   remote input loads in full on request.
 5. **Duplicate recovery** keeps the existing order: import confirmers, store
    authenticated inputs, rebuild one canonical summary from the saved run or
    the stored inputs, PUT it on the lowest owned comment, then delete owned
@@ -85,6 +90,51 @@ DELETE request; migration 016 from earlier prefixes; the remote mock rejects
 oversized comments and an oversized refusal posts a bounded summary. Tests
 that asserted full evidence inside the comment are adapted to assert it in
 the panel data instead.
+
+### Follow-up: reset deletes evidence; bounded panel evidence
+
+This supersedes every earlier statement that stored inputs or confirmers
+survive sample reset.
+
+- **Reset.** `resetSample` deletes one sample work item per call through
+  `Jira.removeSample` (identity check, then DELETE; a 404 counts as deleted).
+  Only then it calls `Database.deleteEvidence(site, issueId)`: two prepared,
+  site- and issue-scoped DML statements, `DELETE FROM asfound_evidence_inputs`
+  and `DELETE FROM asfound_evidence_confirmers WHERE site_id = ? AND issue_id
+= ?`. The record row is deleted last, so an interrupted evidence delete
+  leaves the record, and the next reset call finds the item gone (404) and
+  deletes the evidence again. `Database.reset` is unchanged: rows of work items
+  the reset never deleted stay, and the hash-only `asfound_evidence_posts`
+  claims and `asfound_evidence_sources` receipts stay as duplicate-post guards
+  (no text, no account ids).
+- **Panel size.** `PANEL_EVIDENCE_BYTES` = 262,144 bytes (the size of one
+  complete remote handoff) bounds the serialized UTF-8 size of the evidence
+  text in one panel response, measured as `JSON.stringify` output, so escapes
+  and multi-byte characters count at their real size. Forge's computed
+  evidence is never shortened (every assumption stays in the panel); remote
+  inputs share the remaining budget, smallest first, so small inputs stay
+  complete and large ones get equal prefixes. A shortened input carries
+  `shortened: { receipt, characters }`, its headline then its evidence are cut
+  on a code-point boundary, and the panel says "Shortened for the panel:
+  showing N of M characters" with a "Show complete evidence" button. Inputs
+  that fit keep their exact earlier shape. SQL keeps every input complete.
+- **On-demand input.** The lab resolver's `storedEvidence` operation takes
+  `{ hash, receipt }` (64 lowercase hex characters each). It runs the same
+  checks as `panelSnapshot`: the issue id comes only from the trusted
+  `context.extension.issue`, the invoking user must read that issue in the
+  configured software space and hold `BROWSE_PROJECTS`, and every mapped lab
+  item is re-read as the user. It returns one complete input from a prepared
+  `SELECT` keyed by site, issue, hash and receipt.
+- **Limit source.** Forge's resolver response limit is not stated in the
+  installed `@forge/bridge`, `@forge/resolver`, `@forge/api` or the global
+  `@forge/cli` packages (the only size found is the local tunnel's 6 MB
+  request-body parser, which says nothing about responses). Atlassian's
+  documentation could not be consulted offline. The limit is unverified; the
+  budget is chosen so that one panel response carries no more evidence text
+  than one complete handoff, which the on-demand reply already carries.
+- **Not bounded.** Per-run metadata (hashes, confirmer ids, headlines that fit)
+  grows with the number of stored runs, and the panel still reads every
+  stored input from SQL to size it.
 
 ## Round-eight correction: lock-free legacy backfill and SQL endpoint parity
 

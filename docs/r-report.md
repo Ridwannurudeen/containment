@@ -993,3 +993,50 @@ Prettier and `git diff --check` pass. No dependency, scope or manifest change.
 
 Owner follow-up: run cloud `forge lint` from `forge/` after `npm run build`;
 only the server-side `SYSTEM_USER_CHANGE_RULE` approval is expected.
+
+## R8-D follow-up: reset deletes evidence; bounded panel evidence
+
+Two P3s from the independent R8-D review. Design: "Follow-up" in
+`docs/r8-d.md`.
+
+- **Reset.** `resetSample` now calls `Database.deleteEvidence(site, issueId)`
+  after each sample work item's DELETE succeeds (or returns 404) and before
+  its record row is deleted: prepared, site- and issue-scoped `DELETE`s on
+  `asfound_evidence_inputs` and `asfound_evidence_confirmers`. Hash-only
+  claims and source receipts stay as guards. `docs/r8-d.md` and
+  `docs/privacy-policy-draft.md` no longer claim the Jira comments survive the
+  reset.
+- **Panel size.** The panel carries at most `PANEL_EVIDENCE_BYTES` (262,144)
+  serialized UTF-8 bytes of evidence text. Computed evidence stays whole;
+  remote inputs share the rest, smallest first; a shortened input carries
+  `shortened: { receipt, characters }` and the panel shows "Shortened for the
+  panel: showing N of M characters" with "Show complete evidence", which calls
+  the new lab resolver operation `storedEvidence` (`{ hash, receipt }`, same
+  trusted-issue, issue-read and `BROWSE_PROJECTS` checks as `panelSnapshot`).
+  SQL keeps every input complete.
+
+Failing-first evidence: the service reset test failed on its assertions
+(evidence rows of deleted sample items were still listed) and the panel bound
+test failed its total-size assertion before the change; both pass after it.
+The resolver, `Database.deleteEvidence`, `Database.getEvidenceInput` and UI tests need the new API, so they
+were written with it. New tests: reset deletes evidence of deleted items only
+(other issue, other site kept); an interrupted evidence delete keeps the
+record and the next reset finishes; `deleteEvidence` scoping, guards and
+retry on real SQL statements; the exact single-input SQL read; the panel bound with control characters,
+quotes, backslashes, emoji and a 300,000-character headline; `storedEvidence`
+access and validation; shortened input UI, failed load, no loader, and the
+App wiring. Adapted, not weakened: the remote `r8-writer` notebook fake gained
+the two new notebook methods (`deleteEvidence` is an unexpected mutation
+there).
+
+Local gates: Forge `npm test` **422 → 431**, remote `npm test` **383 → 383**,
+0 failures, skips or todo. Forge build, `check:manifest` (now linting all
+generated JavaScript), the installed `lint()` as the CLI calls it (15 files,
+0 problems), `check-notice`, remote `simulate`, Prettier and
+`git diff --check` pass. No dependency, scope or manifest change.
+
+Unverified: Forge's resolver response limit (not in the installed packages;
+Atlassian documentation is off-limits for this run). Per-run metadata is not
+budgeted, and the panel still reads every stored input from SQL to size it.
+No cloud lint, login, deploy, push, tenant or VPS call. **forge lint
+deferred.**

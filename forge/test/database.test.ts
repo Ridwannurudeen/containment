@@ -1772,6 +1772,104 @@ test("R8-D round ten: confirmers are stored exactly and uncapped, site-isolated,
   );
 });
 
+test("R8-D follow-up: one stored input is read by site, issue, hash and receipt", async () => {
+  const { adapter, database } = fixture();
+  const input = (receipt: string, headline: string) => ({
+    hash: report.hash,
+    receipt,
+    headline,
+    evidence: `${headline} context\nlook-back ${report.hash}`,
+  });
+  for (const [site, issueId, receipt, headline] of [
+    ["site-a", "100", "b".repeat(64), "First"],
+    ["site-a", "100", "c".repeat(64), "Second"],
+    ["site-a", "101", "b".repeat(64), "Other issue"],
+    ["site-b", "100", "b".repeat(64), "Other site"],
+  ])
+    await database.saveEvidenceInput(site, issueId, input(receipt, headline));
+  assert.deepEqual(
+    await database.getEvidenceInput(
+      "site-a",
+      "100",
+      report.hash,
+      "c".repeat(64),
+    ),
+    { headline: "Second", evidence: input("c", "Second").evidence },
+  );
+  for (const [site, issueId, hash, receipt] of [
+    ["site-c", "100", report.hash, "b".repeat(64)],
+    ["site-a", "102", report.hash, "b".repeat(64)],
+    ["site-a", "100", "d".repeat(64), "b".repeat(64)],
+    ["site-a", "100", report.hash, "e".repeat(64)],
+  ])
+    assert.equal(
+      await database.getEvidenceInput(site, issueId, hash, receipt),
+      undefined,
+    );
+  assert.deepEqual(adapter.calls.at(-1), {
+    statement:
+      "SELECT headline, evidence FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?",
+    parameters: ["site-a", "100", report.hash, "e".repeat(64)],
+  });
+});
+
+test("R8-D follow-up: deleting a work item's evidence is site and issue scoped, keeps hash-only guards and retries after interruption", async () => {
+  const { adapter, database } = fixture();
+  const input = {
+    hash: report.hash,
+    receipt: "b".repeat(64),
+    headline: "Stored context",
+    evidence: `https://example.invalid/procedure\nlook-back ${report.hash}`,
+  };
+  const targets = [
+    ["site-a", "100"],
+    ["site-a", "101"],
+    ["site-b", "100"],
+  ];
+  for (const [site, issueId] of targets) {
+    await database.saveEvidenceInput(site, issueId, input);
+    await database.saveEvidenceConfirmers(site, issueId, report.hash, [
+      "fictional-alice",
+    ]);
+  }
+  await database.addEvidenceSource("site-a", "100", report.hash, input.receipt);
+  assert.equal(
+    await database.claimEvidencePost("site-a", "100", report.hash, "owner"),
+    true,
+  );
+  adapter.failAfterQuery = "DELETE FROM asfound_evidence_confirmers";
+  await assert.rejects(
+    database.deleteEvidence("site-a", "100"),
+    /acknowledgement interrupted/,
+  );
+  await new Database(adapter).deleteEvidence("site-a", "100");
+  assert.deepEqual(await database.listEvidenceInputs("site-a", "100"), []);
+  assert.deepEqual(await database.listEvidenceConfirmers("site-a", "100"), []);
+  for (const [site, issueId] of targets.slice(1)) {
+    assert.deepEqual(await database.listEvidenceInputs(site, issueId), [input]);
+    assert.deepEqual(await database.listEvidenceConfirmers(site, issueId), [
+      { hash: report.hash, accountId: "fictional-alice" },
+    ]);
+  }
+  assert.deepEqual(await database.listEvidenceSources("site-a", "100"), [
+    { hash: report.hash, receipt: input.receipt },
+  ]);
+  assert.deepEqual(await database.listEvidenceClaims("site-a", "100"), [
+    { hash: report.hash, owner: "owner" },
+  ]);
+  const deletes = adapter.calls.filter(({ statement }) =>
+    statement.startsWith("DELETE FROM asfound_evidence_"),
+  );
+  assert.equal(deletes.length, 4);
+  assert.ok(
+    deletes.every(
+      ({ statement, parameters }) =>
+        statement.endsWith("WHERE site_id = ? AND issue_id = ?") &&
+        parameters.join() === "site-a,100",
+    ),
+  );
+});
+
 test("R8-D round ten: the confirmer migration retries safely after its acknowledgement is lost", async () => {
   const adapter = await earlierSchema(14);
   adapter.failMigration = "asfound_016_evidence_confirmers";
