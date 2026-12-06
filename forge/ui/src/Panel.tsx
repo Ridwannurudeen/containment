@@ -256,7 +256,8 @@ function IntervalStrip({
         {band > 0
           ? "; dashed: acceptance and failure limits with the guard band"
           : "; dashed: the specification limits"}
-        . Dark ticks bound the corrected value.
+        . The verdict compares the corrected value (dark ticks) with the dashed
+        limits; the bar is its coverage interval.
       </figcaption>
       {MODELS.map((entry) => {
         const result = row.models[entry];
@@ -266,6 +267,11 @@ function IntervalStrip({
             className={`strip-row${entry === model ? " explored" : ""}`}
           >
             <span className="strip-label">{ONSETS[entry]}</span>
+            <span className="sr-only">
+              Corrected value {range(result.corrected)} {row.unit}; coverage
+              interval {number(result.interval[0])} to{" "}
+              {number(result.interval[1])} {row.unit}.
+            </span>
             <div className="strip-track" aria-hidden="true">
               <div
                 className="strip-zone"
@@ -598,10 +604,9 @@ export function LookBack({
               name={group}
               value={entry}
               checked={model === entry}
-              aria-label={`${ONSETS[entry]}${entry === report.policy ? " (policy)" : ""}`}
               onChange={() => setModel(entry)}
             />
-            {ONSETS[entry]}
+            {ONSETS[entry]}{" "}
             {entry === report.policy && (
               <span className="policy">Saved policy</span>
             )}

@@ -867,31 +867,43 @@ test("lab and save replies carry the saved-policy look-back of every failure out
   const app = fixture();
   const calibration = app.failure.record.data as Calibration;
   app.snapshot.lab.calibrations.push(calibration);
+  const second = app.snapshot.lab.calibrations.find(
+    (entry) => entry.id === "CAL-BAL01-MAR",
+  )!;
+  app.snapshot.failures = [
+    { id: second.id, issueId: "29999" },
+    ...app.snapshot.failures,
+  ];
   const expected = JSON.parse(
-    JSON.stringify([
-      {
-        failureId: SAMPLE_FAILURE_ID,
-        report: reportForCalibration(app.snapshot.lab, calibration, "step"),
-      },
-    ]),
+    JSON.stringify(
+      [second, calibration].map((entry) => ({
+        failureId: entry.id,
+        report: reportForCalibration(app.snapshot.lab, entry, "step"),
+      })),
+    ),
   );
-  for (const [name, payload] of [
-    ["labSnapshot", {}],
+  assert.notEqual(expected[0].report.hash, expected[1].report.hash);
+  for (const [index, [name, payload]] of (
     [
-      "saveRecord",
-      { revision: app.snapshot.revision, record: app.failure.record },
-    ],
-    [
-      "saveMeasurements",
-      { revision: app.snapshot.revision, rows: sampleLab().measurements },
-    ],
-  ] as const) {
+      ["labSnapshot", {}],
+      [
+        "saveRecord",
+        { revision: app.snapshot.revision, record: app.failure.record },
+      ],
+      [
+        "saveMeasurements",
+        { revision: app.snapshot.revision, rows: sampleLab().measurements },
+      ],
+    ] as const
+  ).entries()) {
+    const revision = String(index + 1).repeat(64);
+    app.snapshot.revision = revision;
     const response = (await app.invoke(name, payload)) as {
       ok: boolean;
       value: LabView;
     };
     assert.equal(response.ok, true, name);
-    assert.equal(response.value.revision, app.snapshot.revision, name);
+    assert.equal(response.value.revision, revision, name);
     assert.deepEqual(response.value.lookBacks, expected, name);
   }
   app.records[0].ready = false;

@@ -232,7 +232,7 @@ test("exploring onset recolours dots to that model's verdict and recounts the ca
   for (const [model, name] of [
     ["linear", "Gradual"],
     ["bounded", "Unknown timing"],
-    ["step", "Worst case (policy)"],
+    ["step", "Worst case Saved policy"],
   ] as const) {
     fireEvent.click(view.getByRole("radio", { name }));
     for (const { row, dot } of dots)
@@ -377,6 +377,21 @@ test("each result shows its coverage interval against the limits for every onset
   for (const line of rows)
     assert.equal(line.querySelectorAll(".strip-limit").length, 4);
   assert(strip.querySelector(".strip-track")!.getAttribute("aria-hidden"));
+  assert.match(
+    strip.querySelector("figcaption")!.textContent!,
+    /The verdict compares the corrected value \(dark ticks\) with the dashed limits; the bar is its coverage interval\./,
+  );
+  MODELS.forEach((model, index) => {
+    const result = row.models[model];
+    const corrected =
+      number(result.corrected[0]) === number(result.corrected[1])
+        ? number(result.corrected[0])
+        : `${number(result.corrected[0])} to ${number(result.corrected[1])}`;
+    assert.equal(
+      rows[index].querySelector(".sr-only")!.textContent,
+      `Corrected value ${corrected} ${row.unit}; coverage interval ${number(result.interval[0])} to ${number(result.interval[1])} ${row.unit}.`,
+    );
+  });
 });
 
 test("the Lab page opens on its Look-back; Record edit and CSV import are keyboard tabs that keep drafts", async () => {
@@ -396,7 +411,7 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
   const panel = view.getByRole("tabpanel", { name: "Look-back" });
   const report = app.snapshot().report!;
   assert(within(panel).getByRole("heading", { name: "Look-back: REF-100G" }));
-  assert(within(panel).getByRole("radio", { name: "Worst case (policy)" }));
+  assert(within(panel).getByRole("radio", { name: "Worst case Saved policy" }));
   assert.equal(
     panel.querySelectorAll(".measurement-dot").length,
     report.results.length,
@@ -514,6 +529,60 @@ test("the Lab look-back reports a failure it cannot compute and keeps Record edi
   assert.equal(panel.querySelectorAll(".measurement-dot").length, 0);
   fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
   assert(view.getByRole("button", { name: "Save changes" }));
+});
+
+test("several failed calibrations get a picker that switches the whole look-back", async () => {
+  const app = fixture();
+  const base = app.snapshot().report!;
+  const other = structuredClone(base);
+  other.failure.instrumentId = "BAL-01";
+  other.policy = "linear";
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    ({
+      ...(await request<PanelData>(name, payload)),
+      lookBacks: [
+        { failureId: SAMPLE_FAILURE_ID, report: base },
+        { failureId: "CAL-BAL01-FAILED", report: other },
+      ],
+    }) as T;
+  const view = render(<App mode="lab" client={app.client} />);
+  const picker = (await view.findByLabelText(
+    "Failed calibration",
+  )) as HTMLSelectElement;
+  assert.deepEqual(
+    [...picker.options].map((option) => option.value),
+    [SAMPLE_FAILURE_ID, "CAL-BAL01-FAILED"],
+  );
+  assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+  fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
+  fireEvent.change(picker, { target: { value: "CAL-BAL01-FAILED" } });
+  assert(view.getByRole("heading", { name: "Look-back: BAL-01" }));
+  assert.equal(
+    view.queryByRole("heading", { name: "Look-back: REF-100G" }),
+    null,
+  );
+  assert(
+    (
+      view.getByRole("radio", {
+        name: "Gradual Saved policy",
+      }) as HTMLInputElement
+    ).checked,
+  );
+  assert.match(
+    view.container.querySelector(".failure-heading")!.textContent!,
+    /Saved policy, Gradual:/,
+  );
+});
+
+test("a single failed calibration shows no picker", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  assert.equal(view.queryByLabelText("Failed calibration"), null);
 });
 
 test("tree counts all affected descendants once and every timeline dot can select its result", () => {

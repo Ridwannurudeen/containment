@@ -1134,3 +1134,27 @@ Design note: [r9-c.md](r9-c.md), committed before code. Commit subject:
   and `forge/src/index.ts:731` (signing/second signature messages, also shown
   by the UI as errors), and `scripts/verify-site.md` sections 4 and 45 (onset
   and sign wording) predate the renamed controls.
+
+### R9 lane C: review notes
+
+From the independent review (`codex-runs/r/R9-C-opus-review.md`), P3-1, P3-2
+and P3-4; P3-3 (reply size) and P3-5 (lane A wording) are left as instructed.
+
+- P3-1: the strip caption now says the verdict compares the corrected value
+  (dark ticks) with the dashed limits and the bar is its coverage interval;
+  the bar is drawn at half opacity so the ticks read as the decision. Each
+  row carries a screen-reader sentence with its corrected value and coverage
+  interval.
+- P3-2: the onset radios have no `aria-label`; the visible label, including
+  the "Saved policy" badge, names them ("Worst case Saved policy").
+- P3-4: the resolver test gives each call a distinct revision and covers two
+  failures in order; component tests cover the several-failure picker
+  (heading, policy badge and explore state switch with it) and its absence
+  for one failure.
+- Failing first: 4 component tests failed (radio name, caption and text
+  alternative, picker). Forge/UI **441 → 443**, all pass. Remote: two
+  wall-clock bounds in `request.test.ts` failed while a Forge build ran in
+  parallel on a loaded machine; `remote/` and `shared/` are unchanged, and
+  `request.test.js` alone passes **71/71**.
+- Forge build, `check:manifest`, `check-notice`, Prettier and
+  `git diff --check` pass. **forge lint deferred**.

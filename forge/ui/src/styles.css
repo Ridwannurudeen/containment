@@ -493,6 +493,7 @@ tbody th {
   min-width: 2px;
   border-radius: 4px;
   background: currentColor;
+  opacity: 0.5;
   transition: color 160ms ease-out;
 }
 .strip-point {
