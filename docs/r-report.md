@@ -331,3 +331,15 @@ Design: [r8-d.md](r8-d.md), committed before code. Matches lane A's contract
   manifest/linters (16, 36 transport calls, 0 outbound) and NOTICE pass.
 - Cloud forge lint deferred. No deploy, login, live test, VPS or Marketplace
   access. Runtime behaviour against a real site is an owner check at G1.
+
+## R8-D: review fixes
+
+Review finding 1 (P2, concurrent runs can post duplicate evidence) is real and
+fixed. Jira has no atomic claim for comments across Forge and the VPS agent, so
+both writers now reconcile after posting or finding: the lowest comment id with
+the exact `look-back <hash>` line survives and later app duplicates are deleted.
+This also repairs duplicates left by an interrupted post. Design in
+[r8-d.md](r8-d.md). New tests: remote 3 (race either way, repair), Forge 2
+(remote id earlier or later than Forge's). A comment from the same hash with
+different Space Instructions context is removed if it is not the earliest.
+Cloud forge lint deferred. No deploy, login, live test, VPS or Marketplace access.

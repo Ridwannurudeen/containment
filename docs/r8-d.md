@@ -49,3 +49,22 @@ anchor.
 Local gates: checkpoint 7's complete gates in parallel shards, including
 `node scripts/check-notice.mjs`. Cloud forge lint deferred. No deployment,
 login, cloud lint, live test, VPS or Marketplace access.
+
+## Review fix: concurrent writers
+
+Finding: Forge and the remote agent each search before posting under separate
+locks, so overlapping runs can both post one hash (plan section 7 item 4).
+
+Jira has no compare-and-set for comments and the two writers run in different
+systems, so no shared lock or claim record exists that both could take
+atomically. The invariant is enforced after the fact instead. Each writer, after
+posting or after finding an existing comment, lists the app's comments that carry
+the exact `look-back <hash>` line, keeps the lowest comment id and deletes the
+others (a 404 on delete counts as done). The rule is deterministic and
+idempotent, so two overlapping writers converge on the same survivor, and an
+interrupted run leaves at most a transient duplicate that the next run of either
+writer removes. Forge stores the surviving id as the run's comment id.
+
+Tests (failing first): the agent loses a race to Forge, Forge loses to the agent
+(both id orders), and a repeat run repairs duplicates left by an interruption.
+Cloud forge lint deferred.
