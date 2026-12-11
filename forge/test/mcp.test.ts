@@ -175,9 +175,9 @@ function fixture(
     db,
     user,
     service: {
-      async readSnapshot(site) {
+      async readSnapshot(site, issues) {
         onSnapshot?.();
-        return service.readSnapshot(site);
+        return service.readSnapshot(site, issues);
       },
     },
     now: () => "2026-12-11T12:00:00.000Z",
@@ -478,6 +478,40 @@ test("R11 rechecks newly mapped snapshot issues and changed configured projects"
   }
 });
 
+test("R11 each tool reads every mapped Jira issue exactly once per call", async () => {
+  for (const mode of ["jira", "forge-storage"] as const) {
+    const app = fixture("step", mode);
+    const report = success<{ report: LookBackReport }>(
+      await app.invoke("run_lookback", { issueId: app.failure.issueId }),
+    ).report;
+    const ids = app.records.map((entry) => entry.issueId!).sort();
+    for (const tool of TOOLS) {
+      app.requests.length = 0;
+      success(
+        await app.invoke(
+          tool,
+          tool === "check_fit_for_use"
+            ? { instrumentId: "BAL-01" }
+            : {
+                issueId: app.failure.issueId,
+                ...(tool === "explain_verdict"
+                  ? {
+                      hash: report.hash,
+                      measurementId: report.results[0].measurementId,
+                    }
+                  : {}),
+              },
+        ),
+      );
+      const issues = app.requests.flatMap(
+        (path) => /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path)?.[1] ?? [],
+      );
+      assert.deepEqual(issues.sort(), ids, `${mode} ${tool}`);
+      assert.equal(app.requests.length, ids.length + 1, `${mode} ${tool}`);
+    }
+  }
+});
+
 test("R11 cold-schema, reset and pending records refuse without migrations or lease writes", async () => {
   for (const condition of ["cold", "reset", "pending"] as const) {
     const app = fixture();
@@ -660,7 +694,7 @@ test("R11 tools also read the Forge-storage fallback without publishing mirrors"
   assert(app.sql.every((query) => /^SELECT\b/.test(query)));
 });
 
-test("R11 fitness refuses a root calibration or instrument that becomes Failed during the snapshot read", async () => {
+test("R11 fitness and its snapshot share one Jira read; a root that becomes Failed after it is refused on the next call", async () => {
   for (const kind of ["calibration", "instrument"] as const) {
     const app = fixture();
     const target = app.records.find(
@@ -673,6 +707,10 @@ test("R11 fitness refuses a root calibration or instrument that becomes Failed d
     app.onSnapshot(() => {
       app.items.get(target.issueId!)!.fields.status.name = "Failed";
     });
+    const first = success<{ refused: boolean; reasons: string[] }>(
+      await app.invoke("check_fit_for_use", { instrumentId: "REF-B" }),
+    );
+    assert(!first.reasons.some((reason) => /Jira status Failed/.test(reason)));
     const fit = success<{ refused: boolean; reasons: string[] }>(
       await app.invoke("check_fit_for_use", { instrumentId: "REF-B" }),
     );
@@ -915,13 +953,29 @@ test("R11 manifest wires exactly four GET tools, one MCP server without identity
       ),
     );
   }
-  for (const handler of [
+  const exports: Record<string, unknown> = {
     agentCheckFitForUse,
     agentRunLookback,
     agentListSuspectResults,
     agentExplainVerdict,
-  ])
-    assert.equal(typeof handler, "function");
+  };
+  for (const [tool, name] of [
+    ["check_fit_for_use", "agentCheckFitForUse"],
+    ["run_lookback", "agentRunLookback"],
+    ["list_suspect_results", "agentListSuspectResults"],
+    ["explain_verdict", "agentExplainVerdict"],
+  ]) {
+    const action = manifest.modules.action.find(
+      (entry: { key: string }) => entry.key === tool,
+    );
+    assert.equal(
+      manifest.modules.function.find(
+        (fn: { key: string }) => fn.key === action.function,
+      ).handler,
+      `generated/forge/src/index.${name}`,
+    );
+    assert.equal(typeof exports[name], "function");
+  }
   assert.equal(
     manifest.app.id,
     "ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52",

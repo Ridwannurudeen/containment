@@ -2091,6 +2091,27 @@ test("read-only database views use only SELECT on cold reads and refuse mutation
   assert.equal(await readonly.isResetting("site-a"), true);
 });
 
+test("read-only database views refuse locking reads and stacked statements before adapter execution", async () => {
+  const { adapter } = fixture();
+  const readonly = new Database(adapter).readOnly()["adapter"];
+  for (const statement of [
+    "SELECT settings_json FROM asfound_settings WHERE site = ? FOR UPDATE",
+    "select * from asfound_records\nfor   share",
+    "SELECT * FROM asfound_records LOCK IN SHARE MODE",
+    "SELECT 1; DELETE FROM asfound_records",
+    "SELECT 1;",
+    "SELECT ';'",
+  ])
+    await assert.rejects(
+      readonly.execute(statement, []),
+      /read-only/,
+      statement,
+    );
+  assert.equal(adapter.calls.length, 0);
+  await readonly.execute("SELECT 1", []);
+  assert.equal(adapter.calls.length, 1);
+});
+
 test("read-only database views never initialize missing or old schema and can retry once it exists", async () => {
   const { adapter, database } = fixture();
   const readonly = database.readOnly();

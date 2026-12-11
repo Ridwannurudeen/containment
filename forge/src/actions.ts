@@ -107,8 +107,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
       tool === "check_fit_for_use" ? undefined : (value.issueId as string),
       tool !== "check_fit_for_use",
     );
-    const snapshot = await dependencies.service.readSnapshot(site);
-    await access.verifySnapshot(snapshot, true);
+    const snapshot = await dependencies.service.readSnapshot(
+      site,
+      access.issues,
+    );
+    await access.verifySnapshot(snapshot);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error("Finish saving the lab before reading its evidence.");
     const base = { saved: false, evidenceNote, revision: snapshot.revision };

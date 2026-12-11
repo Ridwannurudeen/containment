@@ -2432,7 +2432,12 @@ The repo's 13.9.1 schema, read directly, has no such property. The published
 partly, through their `AppSchema` property list, which has no `rovo`. Adding it
 fails `npm run check:manifest`, and the validator was not weakened. Owner, at
 G4: try the block below in cloud `forge lint`. Add it only if lint passes, and
-add a matching assertion to `test/mcp.test.ts`. Enforcement starts 5 Jan 2027.
+add a matching assertion to `test/mcp.test.ts`.
+
+**Unverified until cloud lint passes at G4.** No primary source is cited for
+the `tag`/`description`/`keywords` shape below or for an enforcement date
+(earlier drafts said 5 Jan 2027). Both were not checked here: the hard rules
+forbid network calls to Atlassian sites from this build.
 
 ```yaml
 app:
@@ -2455,7 +2460,7 @@ was broken in turn and the suite run against it:
 | Browse permission check removed            | 6 tests red           |
 | GET-only Jira transport removed            | 1 red                 |
 | Stale evidence-hash check removed          | 2 red                 |
-| Snapshot item recheck reduced to new items | 1 red                 |
+| Snapshot item recheck reduced to new items | 1 red (superseded)    |
 | Jira `installContext` check removed        | **0 red** (gap found) |
 
 The last gap was closed with a new test: a single installed site never stands
@@ -2471,6 +2476,25 @@ mutation and passes on the real code.
 | Forge `npm test`                | **631 passed** (previously 613; 18 new), 0 failed or skipped                         |
 | Remote `npm test`               | **480 passed**, 0 failed or skipped                                                  |
 | `node scripts/check-notice.mjs` | Passed                                                                               |
+
+### Review P3 fixes
+
+- Each tool call now reads every mapped Jira issue once: the snapshot reuses
+  the issues the read check just verified (same project, Browse, every mapped
+  item, mapped Calibration), and only items new to the snapshot are read and
+  checked again. A new test counts the GETs in both record modes (one per
+  mapped issue plus one permission call); it ran red on the old code.
+  Changed behaviour: a status change between the read check and the snapshot
+  is no longer seen by that call. Fitness and its snapshot now come from one
+  consistent read, and the next call sees the change. The fitness test was
+  retargeted to assert exactly that, which supersedes the mutation row above.
+- The read-only SQL view also refuses any `;` and `FOR UPDATE`, `FOR SHARE`
+  and `LOCK IN SHARE MODE` before the adapter runs. No internal SQL uses them.
+  The new test ran red first.
+- The manifest test asserts each action's `handler` string names its exported
+  function.
+- Gates: Forge build, `check:manifest` and `npm test` (634 passed, 0 failed or
+  skipped), remote `npm test` (497 passed) and `check-notice` all passed.
 
 ### Removal if G4 fails
 

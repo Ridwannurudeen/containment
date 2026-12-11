@@ -891,6 +891,7 @@ export class LabService {
     site: string,
     settings: SiteSettings,
     allowPendingMirrors = false,
+    issues?: ReadonlyMap<string, JiraIssue>,
   ) {
     const mappings = await this.db.listRecords(site);
     if (
@@ -908,7 +909,8 @@ export class LabService {
       mappings.map(async (entry) => {
         if (settings.recordsMode === "forge-storage") {
           const issue = entry.issueId
-            ? await this.jira.issue(entry.issueId)
+            ? (issues?.get(entry.issueId) ??
+              (await this.jira.issue(entry.issueId)))
             : undefined;
           if (issue && issue.fields.project.id !== settings.projectId)
             throw new Error(
@@ -918,7 +920,8 @@ export class LabService {
         }
         if (!entry.issueId)
           throw new Error("A lab record has no Jira work item.");
-        const issue = await this.jira.issue(entry.issueId);
+        const issue =
+          issues?.get(entry.issueId) ?? (await this.jira.issue(entry.issueId));
         const record = parseRecord(issue.properties?.asfound);
         if (
           issue.fields.project.id !== settings.projectId ||
@@ -1032,11 +1035,14 @@ export class LabService {
     };
   }
 
-  async readSnapshot(site: string): Promise<LabSnapshot> {
+  async readSnapshot(
+    site: string,
+    issues?: ReadonlyMap<string, JiraIssue>,
+  ): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
       throw new Error("Finish the sample reset before opening the lab.");
     const settings = await this.settings(site);
-    const notebook = await this.notebook(site, settings, true);
+    const notebook = await this.notebook(site, settings, true, issues);
     validateCalibrations(notebook.lab);
     notebook.records.sort((a, b) =>
       identity(a.record).localeCompare(identity(b.record)),

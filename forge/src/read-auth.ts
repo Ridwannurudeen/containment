@@ -86,7 +86,7 @@ export async function authorizeLabRead(
   return {
     records,
     issues,
-    async verifySnapshot(value: LabSnapshot, refresh = false) {
+    async verifySnapshot(value: LabSnapshot) {
       if (value.settings.projectId !== settings.projectId)
         throw new Error(
           "The configured software space changed. Reload the page.",
@@ -99,7 +99,7 @@ export async function authorizeLabRead(
             ),
           ),
         ]
-          .filter((id) => refresh || !issues.has(id))
+          .filter((id) => !issues.has(id))
           .map((id) =>
             read(id, "A lab item is outside the configured software space."),
           ),

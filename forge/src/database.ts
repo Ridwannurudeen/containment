@@ -274,7 +274,13 @@ export class Database {
         throw new Error("Database is read-only");
       },
       execute: async (statement, parameters) => {
-        if (!/^\s*SELECT\b/i.test(statement))
+        if (
+          !/^\s*SELECT\b/i.test(statement) ||
+          statement.includes(";") ||
+          /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(
+            statement,
+          )
+        )
           throw new Error("Database is read-only");
         return this.adapter.execute(statement, parameters);
       },
