@@ -83,10 +83,11 @@ newest first in one commit; after a merge, use the lane tip's hash for
 ## Open, owner-only
 
 - The starter says Jira needs the extension declared on the connector in the
-  Forge manifest. `forge/manifest.yml` is lane A's; it is not changed here, so
-  the cards stay dormant until the owner adds, under the connector's
-  `jsonRpcTransport`: `extensions: [{uri: https://a2ui.org/a2a-extension/a2ui/v0.9,
-description: A2UI, required: false}]`, then lints and deploys.
+  Forge manifest. Added at merge under the connector's `agent2Agent` (beside
+  `jsonRpcTransport`; the installed 14.2.0 schema rejects it inside the
+  transport): `extensions: [{uri: https://a2ui.org/a2a-extension/a2ui/v0.9,
+description: A2UI, required: false}]`. Cloud lint and a deploy remain the
+  owner's; removing the A2UI lane also removes these four manifest lines.
 - What Jira sends on a click is not shown by any source read; the parser
   follows the spec's `action` message. Rendering on non-EAP sites is unproven.
 
