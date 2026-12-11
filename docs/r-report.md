@@ -2424,9 +2424,12 @@ ec4b3ea, the same commit as `codex/m2-m3`), after the design note
 
 ### `app.rovo` is not in the manifest
 
-No published manifest schema accepts `app.rovo`: the global CLI 14.2.0
-(`@forge/manifest` 13.7.0), the repo's 13.9.1, npm `latest` 13.10.0 and
-`next` 13.11.0-next.4 all reject it as an additional property. Adding it
+No manifest schema we could check has `app.rovo`. The installed CLI 14.2.0
+(`@forge/manifest` 13.7.0) rejects it in local lint as an additional property.
+The repo's 13.9.1 schema, read directly, has no such property. The published
+13.10.0 (`latest`), 13.11.0-next.4 (`next`) and
+13.10.0-next.3-experimental-f9cb552 (`experimental`) schemas were read only
+partly, through their `AppSchema` property list, which has no `rovo`. Adding it
 fails `npm run check:manifest`, and the validator was not weakened. Owner, at
 G4: try the block below in cloud `forge lint`. Add it only if lint passes, and
 add a matching assertion to `test/mcp.test.ts`. Enforcement starts 5 Jan 2027.
