@@ -2277,7 +2277,22 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
       };
       const result = (await resolver(
         {
-          call: { functionKey: "whatIf", payload: input },
+          call: {
+            functionKey: "whatIf",
+            payload: {
+              ...input,
+              revision:
+                access === "allowed"
+                  ? (
+                      await new LabService(
+                        new Database(adapter).readOnly(),
+                        jira,
+                        remote,
+                      ).panelUnderLease(site, issueId)
+                    ).revision
+                  : "a".repeat(64),
+            },
+          },
           context: {
             cloudId: site,
             extension: {

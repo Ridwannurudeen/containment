@@ -2126,3 +2126,77 @@ untouched. Protected documents have no changes.
 VPS/tenant request or Marketplace action occurred. G3 technical review and real
 installed-site/cloud behavior remain owner-only and unverified. This lane adds
 no claim of a root cause, technical approval or release disposition.
+
+## R10-C: review fixes
+
+Both P2 findings in `../codex-runs/r/R10-C-review.md` are confirmed and fixed;
+none is rejected. Review-correction design was committed before tests/code as
+**27b9230**, in `docs/r10-c.md`. Implementation is the commit containing this
+section, subject **`R10-C: review fixes`**, with **forge lint deferred** in its
+body.
+
+- Preview requests now carry the displayed notebook revision. The resolver
+  requires a valid revision and compares it with the exact snapshot used for
+  computation, after the existing read authorization. Missing, malformed or
+  mismatched revisions return a refresh error and no preview. The transport
+  revision is removed before strict metrology parsing. Successful preview
+  calculations and the displayed instrument units therefore share a snapshot;
+  a dirty Lab draft cannot label a newer g calculation as mg.
+- Both views pass the existing successful-snapshot generation to investigation
+  effects. Every successful reload clears pending/completed previews and
+  rankings and fetches proposals and linked events again, including when the
+  revision is unchanged. Old context/preview replies cannot overwrite a newer
+  generation. Context Retry remains independent of preview completion.
+
+Failing first: the complete resolver/R10 UI files ran **46 passed / 12 failed**
+before production edits. Stale revisions were accepted, two existing request
+assertions lacked the required revision, and unchanged-revision context fetches
+remained **1** instead of **2**. After correction these files pass **58/58**.
+Seven new UI tests cover dirty-draft unit changes, both views' pending/completed
+previews, newly added proposals and late context. Three new resolver tests cover
+missing/malformed/stale revisions, a revision changed during the service read,
+and authorized read-only inputs. Existing tests are retained.
+
+The first broad run exposed two older SQL integration callers sending no
+revision: `The lab changed or its revision is missing. Refresh before previewing.`
+Their request fixtures now use a separate read-only displayed snapshot's actual
+revision, preserving a cold resolver service. Permission-denied fixtures still
+avoid reading lab data. All original SQL/Jira zero-mutation, migration, permission
+and engine-parity assertions remain intact; **64/64** database tests pass.
+The new unit-change test also reopens the existing revision-keyed drawer after
+Refresh before re-entering its hypothetical error; no drawer behavior changed.
+
+Final checkpoint-7 local gates run in parallel shards over every original glob:
+
+- Remote **266 + 172 = 438 passed**, unchanged. Forge/UI **240 + 373 = 613
+  passed**, baseline **603**; UI **66**, baseline **59**. No failed, cancelled,
+  skipped or todo tests. Three-policy SQL-backed shared-engine parity passes.
+- Both TypeScript **5.9.3** checks, local simulation (**12** checks), actual
+  Forge NodeBundler **7.3.0** / Vite **8.4.1** production and admin builds,
+  and generated/shared-source hash verification pass on Node **24.22.3**.
+- Offline manifest/schema and **16** client-side linters pass: **45** transport
+  operations, **0** outbound requests, **5** missing-export self-checks.
+  `node scripts/check-notice.mjs` passes: **132 + 143 + 3** entries and
+  **125** retained texts. Formatting and `git diff --check` pass.
+- Independent production/test diff review passes. The mechanical UI detector
+  returns no findings. Production-build Playwright with fictional local APIs
+  verifies preview revision transport, changed proposals/events after Refresh,
+  and preview invalidation. Panel and Lab at **1440 px light / 375 px dark**
+  have no horizontal overflow, page errors or non-loopback requests.
+
+Captures: [desktop refreshed context](../forge/ui/evidence/r10-c/review-desktop.png)
+and [dark 375 px drawer](../forge/ui/evidence/r10-c/review-dark-375.png).
+No layout, content, motion, engine, service API, stored schema, manifest, scope
+or dependency changes. The necessary backend exception is limited to the
+resolver and its request fixtures. Protected documents and pre-existing
+untracked verification folders remain untouched. The local preview server is
+stopped and its browser returned to `about:blank`.
+
+Automatic approval review rejected deletion of this run's
+`forge/ui/.r10c-review-verify/` and prefix-specific TEMP
+`asfound-r10c-review-*` logs as **blocked by policy**. No retry or bypass was
+attempted. These scratch artifacts remain untracked and outside the commit.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. G3 technical review and
+installed-site/cloud behavior remain owner-only and unverified.

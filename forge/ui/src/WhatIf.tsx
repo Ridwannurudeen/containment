@@ -24,6 +24,7 @@ export interface InvestigationProps {
   client: Client;
   issueId?: string;
   revision: string;
+  snapshotEpoch: number;
   busy: boolean;
   canAccept: boolean;
   onAccept(
@@ -56,7 +57,12 @@ export function useInvestigation(config: InvestigationProps | undefined) {
       active.current = false;
       sequence.current++;
     };
-  }, [config?.client, config?.issueId, config?.revision]);
+  }, [
+    config?.client,
+    config?.issueId,
+    config?.revision,
+    config?.snapshotEpoch,
+  ]);
   useEffect(() => {
     let cancelled = false;
     setContext(undefined);
@@ -82,7 +88,13 @@ export function useInvestigation(config: InvestigationProps | undefined) {
     return () => {
       cancelled = true;
     };
-  }, [config?.client, config?.issueId, config?.revision, refresh]);
+  }, [
+    config?.client,
+    config?.issueId,
+    config?.revision,
+    config?.snapshotEpoch,
+    refresh,
+  ]);
 
   function clear() {
     sequence.current++;
@@ -102,6 +114,7 @@ export function useInvestigation(config: InvestigationProps | undefined) {
         Awaited<ReturnType<LabService["whatIf"]>>
       >("whatIf", {
         ...(config.issueId ? { issueId: config.issueId } : {}),
+        revision: config.revision,
         ...checked,
       });
       if (active.current && request === sequence.current)

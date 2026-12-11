@@ -361,6 +361,7 @@ export function Lab({
                         client,
                         issueId: failure.issueId,
                         revision: data.revision,
+                        snapshotEpoch: epoch,
                         busy,
                         canAccept,
                         onAccept: (proposal, stability) =>

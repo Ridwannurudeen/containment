@@ -441,13 +441,28 @@ export function createLabResolver(dependencies: LabDependencies) {
         if (readOnly) {
           const previewInput = { ...investigationInput };
           delete previewInput.issueId;
+          const revision = previewInput.revision;
+          delete previewInput.revision;
+          if (
+            name === "whatIf" &&
+            (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+          )
+            throw new Error(
+              "The lab changed or its revision is missing. Refresh before previewing.",
+            );
           const value =
             name === "whatIf"
               ? await dependencies.readService.whatIf(
                   site,
                   panelIssueId!,
                   previewInput,
-                  verifySnapshot,
+                  async (snapshot) => {
+                    await verifySnapshot(snapshot);
+                    if (snapshot.revision !== revision)
+                      throw new Error(
+                        "The lab changed or its revision is missing. Refresh before previewing.",
+                      );
+                  },
                 )
               : await dependencies.readService.investigationContext(
                   site,

@@ -264,6 +264,7 @@ export function App({
                 ? {
                     client,
                     revision: data.revision,
+                    snapshotEpoch: editorVersion,
                     busy,
                     canAccept: !dirty,
                     onAccept: (proposal, stability) =>

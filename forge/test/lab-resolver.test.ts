@@ -28,7 +28,9 @@ const SETTINGS: SiteSettings = {
 test("R10 preview and context require the existing read authorization and never request Edit", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
     const app = fixture();
-    const value = (await app.invoke(name, {})) as { ok: boolean };
+    const value = (await app.invoke(name, {
+      ...(name === "whatIf" ? { revision: app.snapshot.revision } : {}),
+    })) as { ok: boolean };
     assert.equal(value.ok, true);
     assert.ok(app.calls.some((c) => c.name === "BROWSE_PROJECTS"));
     assert.ok(!app.calls.some((c) => c.name === "EDIT_ISSUES"));
@@ -43,7 +45,12 @@ test("R10 preview and context require the existing read authorization and never 
 test("R10 read paths use only the read database and reject hidden, moved and newly added items", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
     const app = fixture();
-    assert.equal(((await app.invoke(name)) as { ok: boolean }).ok, true);
+    const payload =
+      name === "whatIf" ? { revision: app.snapshot.revision } : {};
+    assert.equal(
+      ((await app.invoke(name, payload)) as { ok: boolean }).ok,
+      true,
+    );
     assert.ok(
       !app.calls.some((call) =>
         ["settings", "records", "snapshot", "panel"].includes(call.name),
@@ -51,13 +58,13 @@ test("R10 read paths use only the read database and reject hidden, moved and new
     );
     app.hide(app.records[0].issueId!);
     assert.match(
-      ((await app.invoke(name)) as { error: string }).error,
+      ((await app.invoke(name, payload)) as { error: string }).error,
       /hidden/,
     );
     app.hide("none");
     app.move(app.records[0].issueId!);
     assert.match(
-      ((await app.invoke(name)) as { error: string }).error,
+      ((await app.invoke(name, payload)) as { error: string }).error,
       /outside/,
     );
     app.move("none");
@@ -69,7 +76,7 @@ test("R10 read paths use only the read database and reject hidden, moved and new
       app.hide("99990");
     });
     assert.match(
-      ((await app.invoke(name)) as { error: string }).error,
+      ((await app.invoke(name, payload)) as { error: string }).error,
       /hidden/,
     );
     assert.ok(
@@ -143,8 +150,12 @@ test("R10 project-page operations authorize the selected failure and panels reje
   const project = { project: { id: SETTINGS.projectId } };
   const selected = { issueId: app.failure.issueId! };
   for (const name of ["whatIf", "onsetCandidates"]) {
+    const payload = {
+      ...selected,
+      ...(name === "whatIf" ? { revision: app.snapshot.revision } : {}),
+    };
     assert.equal(
-      ((await app.invoke(name, selected, project)) as { ok: boolean }).ok,
+      ((await app.invoke(name, payload, project)) as { ok: boolean }).ok,
       true,
     );
     assert.equal(
@@ -208,6 +219,72 @@ test("R10 acceptance reauthorizes lease-held and refreshed snapshots", async () 
     ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
       .error,
     /hidden/,
+  );
+});
+
+test("R10-C previews reject missing, malformed and stale displayed revisions", async () => {
+  for (const revision of [
+    undefined,
+    null,
+    1,
+    "bad",
+    "A".repeat(64),
+    "b".repeat(64),
+  ]) {
+    const app = fixture();
+    assert.deepEqual(await app.invoke("whatIf", { revision, error: 60 }), {
+      ok: false,
+      error:
+        "The lab changed or its revision is missing. Refresh before previewing.",
+    });
+    assert(
+      !app.calls.some((call) =>
+        ["save-record", "save-measurements", "accept-check"].includes(
+          call.name,
+        ),
+      ),
+    );
+  }
+});
+
+test("R10-C preview checks the actual computation snapshot after a mid-read revision change", async () => {
+  const app = fixture();
+  const revision = app.snapshot.revision;
+  app.onRead(() => {
+    app.snapshot.revision = "b".repeat(64);
+    app.snapshot.lab.instruments[0].unit = "g";
+  });
+  assert.deepEqual(await app.invoke("whatIf", { revision, error: 60 }), {
+    ok: false,
+    error:
+      "The lab changed or its revision is missing. Refresh before previewing.",
+  });
+});
+
+test("R10-C matching preview revisions preserve read authorization and strict metrology inputs", async () => {
+  const app = fixture();
+  assert.equal(
+    (
+      (await app.invoke("whatIf", {
+        revision: app.snapshot.revision,
+        error: 60,
+      })) as { ok: boolean }
+    ).ok,
+    true,
+  );
+  assert.deepEqual(app.calls.find((call) => call.name === "what-if")?.value, {
+    error: 60,
+  });
+  assert(app.calls.some((call) => call.name === "BROWSE_PROJECTS"));
+  assert(
+    !app.calls.some((call) =>
+      [
+        "EDIT_ISSUES",
+        "save-record",
+        "save-measurements",
+        "accept-check",
+      ].includes(call.name),
+    ),
   );
 });
 const STORED_EVIDENCE: StoredEvidence[] = [
@@ -274,8 +351,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
     },
     readService: {
-      async whatIf(site, issueId, _input, verify) {
-        calls.push({ name: "what-if", site, issueId });
+      async whatIf(site, issueId, input, verify) {
+        calls.push({ name: "what-if", site, issueId, value: input });
         onRead?.();
         await verify?.(snapshot);
         return {

@@ -99,13 +99,21 @@ function fixture() {
   const accepted: AcceptedCheck[] = [];
   const calls: { name: string; payload?: Record<string, unknown> }[] = [];
   const watchers = new Set<() => void>();
-  const flags = { failPreview: false, failAccept: false, failContext: false };
+  const flags = {
+    failPreview: false,
+    failAccept: false,
+    failContext: false,
+    hideProposal: false,
+  };
   const pendingContexts: (() => void)[] = [];
   let delayContext = false;
   let pendingPreview: (() => void) | undefined;
   let delayPreview = false;
   function snapshot(): PanelData & LabView {
     const lab = sample.lab();
+    lab.instruments = records.flatMap(({ record }) =>
+      record.kind === "instrument" ? [record.data] : [],
+    );
     lab.calibrations = records.flatMap(({ record }) =>
       record.kind === "calibration" ? [record.data] : [],
     );
@@ -233,7 +241,7 @@ function fixture() {
           throw new Error("Linked context permission denied");
         const context = structuredClone({
           onsetCandidates: candidates,
-          checkProposals: [proposal],
+          checkProposals: flags.hideProposal ? [] : [proposal],
         });
         if (delayContext)
           return await new Promise<T>((resolve) => {
@@ -245,6 +253,7 @@ function fixture() {
         if (flags.failPreview) throw new Error("Preview permission denied");
         const input = { ...payload };
         delete input.issueId;
+        delete input.revision;
         const value = preview(parseWhatIf(input));
         if (delayPreview)
           return (await new Promise<Preview>((resolve) => {
@@ -310,6 +319,17 @@ function fixture() {
       pendingPreview();
     },
     refreshSource() {
+      version++;
+      watchers.forEach((change) => change());
+    },
+    changeReferenceUnit() {
+      const instrument = records.find(
+        (entry) =>
+          entry.record.kind === "instrument" &&
+          entry.record.data.id === sample.failure.instrumentId,
+      )!;
+      assert.equal(instrument.record.kind, "instrument");
+      instrument.record.data.unit = "g";
       version++;
       watchers.forEach((change) => change());
     },
@@ -390,6 +410,7 @@ test("R10 candidate pin changes real v3 evidence while saved counts and decision
     payload: { key: app.tag.issueKey },
   });
   assert.deepEqual(app.calls.find((call) => call.name === "whatIf")!.payload, {
+    revision: saved.revision,
     pinnedOnset: app.tag.date,
   });
 });
@@ -738,6 +759,7 @@ test("R10 a saved backward-stability assessment remains explicit and cannot be u
   fireEvent.click(drawer.getByRole("button", { name: "Preview" }));
   await view.findByRole("heading", { name: "Preview — not saved" });
   assert.deepEqual(app.calls.find((call) => call.name === "whatIf")!.payload, {
+    revision: app.snapshot().revision,
     checkStability: "since-calibration",
   });
 });
@@ -988,4 +1010,157 @@ test("R10 applied preview inputs remain explicit when linked context and a propo
     false,
   );
   assert(!app.calls.some((call) => call.name === "acceptCheckProposal"));
+});
+
+test("R10-C dirty Lab preview sends its displayed revision and rejects changed reference units", async () => {
+  const app = fixture();
+  const displayed = app.snapshot();
+  const previewRevisions: unknown[] = [];
+  const client: Client = {
+    ...app.client,
+    async request<T>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ): Promise<T> {
+      if (name === "whatIf") {
+        previewRevisions.push(payload?.revision);
+        if (payload?.revision !== app.snapshot().revision)
+          throw new Error(
+            "The lab changed or its revision is missing. Refresh before previewing.",
+          );
+      }
+      return app.client.request<T>(name, payload);
+    },
+  };
+  const view = render(<App mode="lab" client={client} />);
+  await view.findByRole("button", { name: "What-if" });
+  fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+  fireEvent.change(view.getByLabelText("Recorded value"), {
+    target: { value: "99995" },
+  });
+  await act(async () => app.changeReferenceUnit());
+  assert.equal(
+    app
+      .snapshot()
+      .lab.instruments.find(
+        (entry) => entry.id === displayed.report!.failure.instrumentId,
+      )!.unit,
+    "g",
+  );
+  fireEvent.click(view.getByRole("tab", { name: "Look-back" }));
+  fireEvent.click(view.getByRole("button", { name: "What-if" }));
+  fireEvent.change(view.getByLabelText("As-found error"), {
+    target: { value: "60" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview" }));
+  await view.findByText(/Refresh before previewing/);
+  assert.deepEqual(previewRevisions, [displayed.revision]);
+  assert.equal(
+    view.queryByRole("heading", { name: "Preview — not saved" }),
+    null,
+  );
+  assert.equal(
+    (view.getByLabelText("Recorded value") as HTMLInputElement).value,
+    "99995",
+  );
+  fireEvent.click(
+    view.getByRole("button", { name: "Discard edits and refresh" }),
+  );
+  await waitFor(() =>
+    assert.equal(
+      app.calls.filter((call) => call.name === "labSnapshot").length,
+      2,
+    ),
+  );
+  fireEvent.click(view.getByRole("button", { name: "What-if" }));
+  fireEvent.change(view.getByLabelText("As-found error"), {
+    target: { value: "60" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview" }));
+  await view.findByText(/Applied as-found error:\s*60\s*g\./);
+  assert.equal(
+    app.calls.find((call) => call.name === "whatIf")!.payload!.revision,
+    app.snapshot().revision,
+  );
+});
+
+for (const mode of ["panel", "lab"] as const)
+  for (const pending of [false, true])
+    test(`R10-C ${mode} unchanged-revision refresh reloads linked context and clears ${pending ? "pending" : "completed"} preview`, async () => {
+      const app = fixture();
+      if (pending) app.deferPreview();
+      const revision = app.snapshot().revision;
+      const view = render(<App mode={mode} client={app.client} />);
+      fireEvent.click(
+        await view.findByRole("button", {
+          name: `Preview check ${app.proposal.issueKey}`,
+        }),
+      );
+      await waitFor(() =>
+        assert(app.calls.some((call) => call.name === "whatIf")),
+      );
+      if (!pending)
+        await view.findByRole("heading", { name: "Preview — not saved" });
+      app.proposal.proposal.value = 9;
+      app.renameContext("Fictional refreshed linked event");
+      fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+      await waitFor(() =>
+        assert.equal(
+          app.calls.filter((call) => call.name === "onsetCandidates").length,
+          2,
+        ),
+      );
+      await view.findByText(/Resolved error 9 ± 0.1/);
+      assert(view.getByText(/Fictional refreshed linked event/));
+      assert.equal(app.snapshot().revision, revision);
+      if (pending) await act(async () => app.finishPreview());
+      assert.equal(
+        view.queryByRole("heading", { name: "Preview — not saved" }),
+        null,
+      );
+      assert.equal(Boolean(view.queryByText(/Computing preview/)), false);
+      assert.equal(
+        view.queryByRole("table", {
+          name: "Previously indeterminate rows, counted separately for each assessment",
+        }),
+        null,
+      );
+    });
+
+test("R10-C unchanged-revision refresh discovers newly added proposals", async () => {
+  const app = fixture();
+  app.flags.hideProposal = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByText(/No proposed checks on the lab instruments/);
+  app.flags.hideProposal = false;
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await view.findByRole("button", {
+    name: `Preview check ${app.proposal.issueKey}`,
+  });
+});
+
+test("R10-C late context cannot replace a refreshed context with an unchanged revision", async () => {
+  const app = fixture();
+  app.deferContext();
+  const view = render(<App mode="panel" client={app.client} />);
+  await waitFor(() =>
+    assert.equal(
+      app.calls.filter((call) => call.name === "onsetCandidates").length,
+      1,
+    ),
+  );
+  const obsolete = app.tag.summary;
+  app.renameContext("Fictional newest unchanged-revision event");
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    assert.equal(
+      app.calls.filter((call) => call.name === "onsetCandidates").length,
+      2,
+    ),
+  );
+  await act(async () => app.finishContext(1));
+  await view.findByText(/Fictional newest unchanged-revision event/);
+  await act(async () => app.finishContext(0));
+  assert.equal(view.queryByText(new RegExp(obsolete)), null);
+  assert(view.getByText(/Fictional newest unchanged-revision event/));
 });
