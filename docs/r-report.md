@@ -2433,7 +2433,7 @@ cancelled, skipped and todo all 0. `node scripts/check-notice.mjs` passed
 
 ## Removal in one commit
 
-`git revert <the R12-D code commit>` removes all of it, this section
+`git revert 7e0528b` removes all of it, this section
 included. The structural path is the same: delete `remote/src/a2ui.ts` and
 `remote/test/a2ui.test.ts`, then drop the `./a2ui.js` import and its uses
 in `remote/src/agent.ts` (the `a2ui`/`card` session fields, `cardFor` and

@@ -68,7 +68,7 @@ under either media type, as one message or an array.
 
 ## Removal
 
-All code lands in one commit after this note; `git revert <that commit>`
+All code lands in one commit after this note (`7e0528b`); `git revert 7e0528b`
 removes it. Structurally: delete `remote/src/a2ui.ts` and
 `remote/test/a2ui.test.ts`, and the seams marked by the `a2ui` import in
 `agent.ts` and `server.ts`.
