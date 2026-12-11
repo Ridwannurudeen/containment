@@ -1881,3 +1881,90 @@ tenant/VPS request or Marketplace action occurred. Unverified/owner-only: actual
 Jira/SQL/property behavior, upgrade migration on an installed site, event search
 indexing and permissions, and G3 technical review of onset/stability/ranking.
 This local lane does not establish those gates or implement the other R10 lanes.
+
+## R10-A: external review fixes
+
+Both P2 findings in `../codex-runs/r/R10-A-review.md` are confirmed and fixed;
+none rejected. Design commit **0b46dde** updated `docs/r10-a.md` before code.
+The implementation commit has subject **`R10-A: review fixes`**, with
+**forge lint deferred** in its body.
+
+### Acceptance conflicts
+
+The final authorization and stored-proposal reads now precede the authoritative
+revision recheck. After insertion, the complete resulting notebook, including
+failure membership and ordered checks, must match the proposed snapshot before
+publication. Changes to a reading, a pass/fail result, or other notebook inputs
+refuse acceptance. A newly inserted check and its atomic stability choice are
+removed on an insertion, verification, validation or SQL cache-write failure.
+Existing accepted checks are retained on retry conflicts.
+
+The existing publication recheck also classifies a changed or unreadable
+notebook as a conflict and rolls back a new acceptance before revoking the
+registration and invalidating the anchor. Read failures preserve their original
+cause. Ordinary chunk/index transport failures retain an otherwise verified
+check for idempotent retry. The existing persistence snapshot/PUT budgets and
+modeled **9175 ms** save test still pass.
+
+`Database.deleteCheck(site, id)` deletes only that bound site/id row. Its real
+SQLite regression covers another accepted check, the same id on another site,
+literal SQL-looking inputs, a lost DELETE acknowledgement and cold retry.
+Read-only views reject it before a mutation reaches the adapter. No migration
+is required.
+
+### Fallback proposal instruments
+
+Sample Create maps instrument records in both storage modes. It also revisits
+ready SQL-only instrument records from existing installations, preserves their
+edited metrology, journals create intent before POST, and recovers the existing
+checked sample identity. Unknown outcomes never permit another create while
+search is stale. A definite create rejection restores the original ready SQL
+record; changed identity, project or sample ownership refuses recovery.
+
+BAL-01 proposal discovery, full acceptance, saved assessment, rerun hash,
+idempotent Create and Reset are covered for both mass samples and both storage
+modes. Seven existing fallback tests now assert instrument mappings and their
+resulting counts, retaining all original export/edit/recovery checks. The
+default mass-v2 fallback has **10** mapped items rather than **5**; six passing
+calibrations remain SQL-only. No measurement or verdict expectation changed.
+
+### Failing-first evidence and final gates
+
+- Initial service regressions: **6 passed / 16 failed**, then **22/22 passed**.
+  Wrong acceptance, retained check/stability and missing BAL-01 mappings were
+  observed before the first production correction.
+- Supplementary upgrade/lost-acknowledgement cases were checked against
+  pre-fix production from **adcbb00** through an ignored emitted-service overlay:
+  **2 passed / 18 failed** across 20 cases. The emitted service was restored
+  byte-for-byte in `finally`; tracked production files were never reverted.
+- Independent review reproduced two additional prepublication gaps. Cache-write
+  regressions first ran **0/3**, and invalid publication-read regressions **0/2**;
+  all pass after correction. The final **43/43** service review regressions pass.
+- SQL rollback first ran **62/64** with two missing-method failures; the final
+  database suite passes **64/64**. No test was skipped, deleted or weakened.
+- Main ran the complete unchanged test globs in parallel serialized-file
+  shards: remote **266 + 172 = 438**, Forge/UI **221 + 356 = 577**. Both suites
+  have **0 failed, cancelled, skipped or todo**. This includes all three-policy
+  SQL-backed Forge/remote engine parity tests.
+- Both TypeScript compilers pass with installed/lockfile **5.9.3**, Node
+  **24.22.3**. Actual NodeBundler **7.3.0**, Vite **8.4.1**, admin build and
+  generated-source hashes pass; compiled Forge/remote engine SHA-256 bytes match.
+- Offline YAML/schema and **16** client-side linters pass: **45** transports,
+  **0** outbound requests and **5** missing-export self-checks.
+- `node scripts/check-notice.mjs` passes: **132 remote + 143 Forge + 3 helper
+  entries**, **125** retained texts. Forced-local simulation passes all **12**
+  checks with `SIM_TARGET` removed and an isolated fictional-data log.
+- Independent final review approved the diff and separately passed five
+  in-memory adversarial probes for cache failure, invalid/missing calibration,
+  status-only changes and revoked access. Main ran all final gates independently.
+  Prettier **3.8.3** and `git diff --check` pass.
+
+Only the lane design note, this report, Forge service/database and their tests
+changed. No dependencies, scopes, manifest, engine, dataset, UI or remote-source
+changes. Task-specific ignored logs were removed; pre-existing untracked
+verification folders and all protected documents remain untouched.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Installed-site Jira/SQL and
+permission behavior, migration/runtime verification and G3 remain owner-only
+and unverified by this local correction.

@@ -1996,6 +1996,63 @@ test("accepted checks retain reference, source and assessment atomically across 
   assert.notEqual(unrelated.hash, replay.hash);
 });
 
+test("accepted check rollback deletes only its site and id and safely retries a lost acknowledgement", async () => {
+  const { adapter, database } = fixture();
+  const check = {
+    ...lab.checks![0],
+    id: "conflicting-check",
+    referenceId: "REF-B",
+    source: "Independent reference certificate 42",
+    assessment: {
+      calibrationId: "FAILED-1",
+      checkStability: "since-calibration" as const,
+    },
+  };
+  const previous = { ...check, id: "previously-accepted" };
+  const hostileSite = "site-a' OR 1=1 --";
+  const hostileId = "conflicting-check' OR 1=1 --";
+  await database.putChecks("site-a", [check, previous]);
+  await database.putChecks("site-b", [check]);
+  await database.putChecks(hostileSite, [check]);
+  await database.deleteCheck("site-a", hostileId);
+  assert.equal((await database.listChecks("site-a")).length, 2);
+  adapter.failAfterQuery = "DELETE FROM asfound_checks";
+  await assert.rejects(
+    database.deleteCheck("site-a", check.id),
+    /acknowledgement interrupted/,
+  );
+  const cold = new Database(adapter);
+  assert.deepEqual(await cold.listChecks("site-a"), [previous]);
+  await cold.deleteCheck("site-a", check.id);
+  await cold.deleteCheck("site-a", check.id);
+  assert.deepEqual(await cold.listChecks("site-a"), [previous]);
+  assert.deepEqual(await cold.listChecks("site-b"), [check]);
+  assert.deepEqual(await cold.listChecks(hostileSite), [check]);
+  await cold.deleteCheck(hostileSite, check.id);
+  assert.deepEqual(await cold.listChecks(hostileSite), []);
+  assert.deepEqual(await cold.listChecks("site-b"), [check]);
+  const deletes = adapter.calls.filter(({ statement }) =>
+    statement.startsWith("DELETE FROM asfound_checks"),
+  );
+  assert.deepEqual(
+    deletes.map(({ parameters }) => parameters),
+    [
+      ["site-a", hostileId],
+      ["site-a", check.id],
+      ["site-a", check.id],
+      ["site-a", check.id],
+      [hostileSite, check.id],
+    ],
+  );
+  assert.ok(
+    deletes.every(
+      ({ statement }) =>
+        statement ===
+        "DELETE FROM asfound_checks WHERE site_id = ? AND row_id = ?",
+    ),
+  );
+});
+
 test("read-only database views use only SELECT on cold reads and refuse mutation before adapter execution", async () => {
   const { adapter, database } = fixture();
   await database.saveSettings("site-a", settings);
@@ -2022,6 +2079,7 @@ test("read-only database views use only SELECT on cold reads and refuse mutation
     () => readonly.deleteRecord("site-a", record.kind, record.data.id),
     () => readonly.acquireLease("site-a", "sample", "preview"),
     () => readonly.putChecks("site-a", lab.checks!),
+    () => readonly.deleteCheck("site-a", lab.checks![0].id),
     () => readonly.reset("site-a"),
   ])
     await assert.rejects(action(), /read-only/);

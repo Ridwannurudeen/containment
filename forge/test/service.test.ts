@@ -8,7 +8,12 @@ import type {
   Model,
 } from "../../shared/engine.ts";
 import { canonical } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE, SAMPLES, sampleLab } from "../../shared/sample-lab.ts";
+import {
+  SAMPLE_FAILURE,
+  SAMPLES,
+  sampleLab,
+  type Sample,
+} from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
@@ -364,6 +369,12 @@ class MemoryNotebook {
       ...structuredClone(values),
     ]);
   }
+  async deleteCheck(site: string, id: string) {
+    this.checks.set(
+      site,
+      (this.checks.get(site) ?? []).filter((check) => check.id !== id),
+    );
+  }
   async getRun(site: string, issueId: string, hash: string) {
     return structuredClone(this.runs.get(`${site}:${issueId}:${hash}`));
   }
@@ -659,11 +670,20 @@ class FakeJira {
   };
 }
 
-async function fixture(mode: SiteSettings["recordsMode"] = "jira") {
+async function fixture(
+  mode: SiteSettings["recordsMode"] = "jira",
+  sample: Sample = SAMPLES["mass-v2"],
+) {
   const db = new MemoryNotebook();
   db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
   const fake = new FakeJira();
-  const service = new LabService(db, new Jira(fake.transport));
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    undefined,
+    sample,
+  );
   let result;
   for (let i = 0; i < 20; i++) {
     result = await service.createSample(SITE);
@@ -671,7 +691,7 @@ async function fixture(mode: SiteSettings["recordsMode"] = "jira") {
   }
   assert.equal(result?.done, true);
   const failure = (await db.listRecords(SITE)).find(
-    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    (entry) => entry.record.data.id === sample.failureId,
   )!;
   return { db, fake, service, issueId: failure.issueId! };
 }
@@ -1609,10 +1629,20 @@ test("wrong site, wrong item and a moved issue do not compute or post", async ()
   assert.equal(fake.comments.size, 0);
 });
 
-test("fallback keeps full records in SQL and mirrors only failure and lot items", async () => {
+test("fallback keeps full records in SQL and mirrors instruments, failure and lot items", async () => {
   const { service, fake, db, issueId } = await fixture("forge-storage");
-  assert.equal(fake.creates, 5);
-  assert.equal((await db.listRecords(SITE)).length, 16);
+  assert.equal(fake.creates, 10);
+  const records = await db.listRecords(SITE);
+  assert.equal(records.length, 16);
+  for (const entry of records.filter(
+    (row) => row.record.kind === "instrument",
+  )) {
+    assert.ok(entry.issueId);
+    assert.equal(entry.ready, true);
+    const item = fake.issues.get(entry.issueId)!;
+    assert.ok(item.fields.labels.includes(SAMPLE_LABEL));
+    assert.deepEqual(item.properties!.asfound, entry.record);
+  }
   const report = await service.run(SITE, issueId);
   assert.deepEqual(
     [
@@ -2073,12 +2103,22 @@ test("only a fully created sample publishes hash-bound SQL evidence on its Calib
   }
 });
 
-test("fallback transport exports full unmirrored instruments and calibration records", async () => {
+test("fallback transport exports full SQL records with instrument and calibration mappings", async () => {
   const { fake, db } = await fixture("forge-storage");
   const { payload } = exportedNotebook(fake);
   assert.equal(payload.settings.recordsMode, "forge-storage");
   assert.equal(payload.records.length, 16);
-  assert.equal(payload.records.filter((entry) => entry.issueId).length, 5);
+  assert.equal(payload.records.filter((entry) => entry.issueId).length, 10);
+  assert.ok(
+    payload.records
+      .filter((entry) => entry.record.kind === "instrument")
+      .every((entry) => entry.issueId),
+  );
+  assert.ok(
+    payload.records
+      .filter((entry) => !entry.issueId)
+      .every((entry) => entry.record.kind === "calibration"),
+  );
   assert.deepEqual(
     new Map(
       payload.records.map((entry) => [
@@ -2603,13 +2643,16 @@ test("one invalid CSV row rejects the entire batch before any persistent mutatio
   );
 });
 
-test("fallback edits unmirrored instruments and mirrors failed calibration properties", async () => {
+test("fallback retains instrument edits in SQL and mirrors instrument and failed calibration properties", async () => {
   const { service, db, fake, issueId } = await fixture("forge-storage");
   let snapshot = await service.snapshot(SITE);
   const entry = snapshot.records.find(
     (item) => item.record.kind === "instrument",
   )!;
-  assert.equal(entry.issueId, undefined);
+  assert.ok(entry.issueId);
+  assert.ok(
+    fake.issues.get(entry.issueId)!.fields.labels.includes(SAMPLE_LABEL),
+  );
   const record = structuredClone(entry.record);
   if (record.kind !== "instrument")
     throw new Error("fixture instrument missing");
@@ -2621,6 +2664,7 @@ test("fallback edits unmirrored instruments and mirrors failed calibration prope
     )!.record,
     record,
   );
+  assert.deepEqual(fake.issues.get(entry.issueId)!.properties!.asfound, record);
   const failed = structuredClone(
     snapshot.records.find((item) => item.record.data.id === SAMPLE_FAILURE_ID)!
       .record,
@@ -3014,7 +3058,7 @@ test("a newly failed fallback calibration creates a mapped Jira failure with a l
   )!;
   assert.equal(mapped.ready, true);
   assert(mapped.issueId);
-  assert.equal(fake.creates, 6);
+  assert.equal(fake.creates, 11);
   assert.deepEqual(
     fake.issues.get(mapped.issueId)!.properties!.asfound,
     record,
@@ -3069,10 +3113,10 @@ test("an unknown fallback mirror create survives restart and reload without a du
     restarted.saveRecord(SITE, snapshot.revision, record),
     /unknown outcome/,
   );
-  assert.equal(fake.creates, 6);
+  assert.equal(fake.creates, 11);
   fake.hiddenSearch = false;
   const recovered = await restarted.saveRecord(SITE, pending.revision, record);
-  assert.equal(fake.creates, 6);
+  assert.equal(fake.creates, 11);
   assert(
     recovered.records.find((entry) => entry.record.data.id === record.data.id)!
       .issueId,
@@ -3156,7 +3200,7 @@ test("mirror recovery authorises an existing target before changing its property
     assert.equal(id, mirror.id);
   });
   assert.deepEqual(mirror.properties!.asfound, record);
-  assert.equal(fake.creates, 6);
+  assert.equal(fake.creates, 11);
 });
 
 test("administrator sample recovery finishes a pending edited fallback calibration", async () => {
@@ -3183,7 +3227,7 @@ test("administrator sample recovery finishes a pending edited fallback calibrati
   const after = await service.snapshot(SITE);
   assert(after.records.every((entry) => entry.ready));
   assert(after.failures.some((entry) => entry.id === record.data.id));
-  assert.equal(fake.creates, 6);
+  assert.equal(fake.creates, 11);
 });
 
 test("publication reloads external authoritative edits made after the requested SQL observation write", async () => {
@@ -5045,12 +5089,16 @@ test("R10 accepts the stored full proposal, persists source and reruns idempoten
   );
 });
 
-async function proposalFixture() {
-  const app = await fixture();
+async function proposalFixture(
+  mode: SiteSettings["recordsMode"] = "jira",
+  sample: Sample = SAMPLES["mass-v2"],
+) {
+  const app = await fixture(mode, sample);
   const snapshot = await app.service.snapshot(SITE);
   const instrument = snapshot.records.find(
     (r) => r.record.kind === "instrument" && r.record.data.id === "BAL-01",
   )!;
+  assert.ok(instrument.issueId, "BAL-01 has a mapped proposal work item");
   const proposal = {
     instrumentId: "BAL-01",
     referenceId: "REF-B",
@@ -5366,3 +5414,436 @@ for (const mode of ["jira", "forge-storage"] as const)
     await untilDone(() => service.resetSample(SITE));
     assert.equal(fake.issues.size, 0);
   });
+
+for (const accepted of [false, true])
+  for (const phase of [
+    "final authorization",
+    "final proposal read",
+    ...(accepted
+      ? []
+      : ["check insertion", "check acknowledgement", "record cache"]),
+    "notebook chunks",
+    "notebook registration",
+  ])
+    for (const change of phase === "record cache"
+      ? (["reading", "passing", "unchanged"] as const)
+      : !accepted &&
+          (phase === "notebook chunks" || phase === "notebook registration")
+        ? (["reading", "passing", "invalid"] as const)
+        : (["reading", "passing"] as const))
+      test(`R10 review ${accepted ? "accepted retry retains" : "new acceptance rolls back"} its check after ${change === "unchanged" ? "an interruption without a calibration change" : `${change} changes`} during ${phase}`, async () => {
+        const app = await proposalFixture();
+        if (accepted)
+          await app.service.acceptCheckProposal(
+            SITE,
+            app.issueId,
+            app.instrument.issueId!,
+            app.snapshot.revision,
+            app.hash,
+            "since-calibration",
+            async () => {},
+          );
+        const checks = await app.db.listChecks(SITE);
+        const before = structuredClone({
+          runs: app.db.runs,
+          results: app.db.results,
+          claims: app.db.evidenceClaims,
+          sources: app.db.evidenceSources,
+          inputs: app.db.evidenceInputs,
+          confirmers: app.db.evidenceConfirmers,
+          comments: app.fake.comments,
+          evidence: app.fake.evidenceProperties,
+          writes: app.fake.writes,
+        });
+        const anchor = notebookIssueId(app.fake);
+        let injected = false;
+        let finalAuthorization = false;
+        let authorizations = 0;
+        let readyWrites = 0;
+        const registrations: (string | null)[] = [];
+        const mutate = () => {
+          injected = true;
+          const failure = app.fake.issues.get(app.issueId)!.properties!
+            .asfound as Extract<LabRecord, { kind: "calibration" }>;
+          if (change === "reading") failure.data.asFound = 5;
+          else if (change === "passing") failure.data.result = "pass";
+          else if (change === "invalid") failure.data.asFound = Number.NaN;
+        };
+        const putChecks = app.db.putChecks.bind(app.db);
+        app.db.putChecks = async (site, values) => {
+          await putChecks(site, values);
+          if (
+            !injected &&
+            (phase === "check insertion" || phase === "check acknowledgement")
+          ) {
+            mutate();
+            if (phase === "check acknowledgement")
+              throw new Error("SQL acknowledgement interrupted");
+          }
+        };
+        const putRecord = app.db.putRecord.bind(app.db);
+        app.db.putRecord = async (site, record, issueId, issueKey, ready) => {
+          await putRecord(site, record, issueId, issueKey, ready);
+          if (phase === "record cache" && !injected) {
+            mutate();
+            throw new Error("SQL record cache interrupted");
+          }
+        };
+        const service = new LabService(
+          app.db,
+          new Jira(async (path, options) => {
+            if (
+              options.method === "PUT" &&
+              path.endsWith("/properties/asfound-notebook") &&
+              options.body?.includes('"ready":true')
+            )
+              readyWrites++;
+            if (
+              !injected &&
+              ((phase === "final proposal read" &&
+                finalAuthorization &&
+                options.method === "GET" &&
+                path.startsWith(
+                  `/rest/api/3/issue/${app.instrument.issueId}?`,
+                )) ||
+                (phase === "notebook chunks" &&
+                  options.method === "PUT" &&
+                  /\/properties\/asfound-notebook-[a-f0-9]/.test(path)))
+            )
+              mutate();
+            return app.fake.transport(path, options);
+          }),
+          async (_site, _project, revision) => {
+            registrations.push(revision);
+            if (
+              !injected &&
+              phase === "notebook registration" &&
+              revision !== null
+            )
+              mutate();
+          },
+        );
+        let refusal: unknown;
+        await assert.rejects(
+          service.acceptCheckProposal(
+            SITE,
+            app.issueId,
+            app.instrument.issueId!,
+            app.snapshot.revision,
+            app.hash,
+            "since-calibration",
+            async (id) => {
+              if (id === app.instrument.issueId && ++authorizations === 2) {
+                finalAuthorization = true;
+                if (phase === "final authorization") mutate();
+              }
+            },
+          ),
+          (error: unknown) => {
+            refusal = error;
+            assert.ok(error instanceof Error);
+            assert.match(
+              error.message,
+              phase === "check acknowledgement"
+                ? /SQL acknowledgement interrupted/
+                : phase === "record cache"
+                  ? /SQL record cache interrupted/
+                  : change === "invalid"
+                    ? /Invalid asFound|changed.*reload/i
+                    : /changed.*reload/i,
+            );
+            return true;
+          },
+        );
+        assert.equal(injected, true);
+        assert.deepEqual(await app.db.listChecks(SITE), checks);
+        assert.deepEqual(
+          {
+            runs: app.db.runs,
+            results: app.db.results,
+            claims: app.db.evidenceClaims,
+            sources: app.db.evidenceSources,
+            inputs: app.db.evidenceInputs,
+            confirmers: app.db.evidenceConfirmers,
+            comments: app.fake.comments,
+            evidence: app.fake.evidenceProperties,
+            writes: app.fake.writes,
+          },
+          before,
+        );
+        assert.equal(readyWrites, 0);
+        assert.deepEqual(
+          app.fake.notebookProperties.get(`${anchor}:asfound-notebook`),
+          { version: 1, ready: false },
+        );
+        assert.equal(registrations.at(-1), null);
+        assert.equal(app.db.leases.size, 0);
+        if (change === "invalid") {
+          assert.ok(refusal instanceof Error);
+          assert.ok(refusal.cause instanceof Error);
+          assert.match(refusal.cause.message, /Invalid asFound/);
+        }
+      });
+
+for (const sample of ["mass-v2", "mass-v3"] as const)
+  for (const mode of ["jira", "forge-storage"] as const)
+    test(`R10 review BAL-01 proposal discovery and acceptance completes for ${sample} (${mode})`, async () => {
+      const app = await proposalFixture(mode, SAMPLES[sample]);
+      const seen: string[] = [];
+      const context = await app.service.investigationContext(
+        SITE,
+        app.issueId,
+        async (id) => {
+          seen.push(id);
+          return app.fake.issues.get(id)!;
+        },
+      );
+      assert.deepEqual(context.checkProposals, [
+        {
+          issueId: app.instrument.issueId,
+          issueKey: app.instrument.issueKey,
+          hash: app.hash,
+          proposal: app.proposal,
+          accepted: false,
+        },
+      ]);
+      assert.ok(seen.includes(app.instrument.issueId!));
+      const authorized: string[] = [];
+      const result = await app.service.acceptCheckProposal(
+        SITE,
+        app.issueId,
+        app.instrument.issueId!,
+        app.snapshot.revision,
+        app.hash,
+        "since-calibration",
+        async (id) => {
+          authorized.push(id);
+        },
+      );
+      assert.ok(
+        authorized.includes(app.issueId) &&
+          authorized.includes(app.instrument.issueId!),
+      );
+      assert.deepEqual(
+        (await app.db.listChecks(SITE)).find(
+          (check) => check.id === `check-${app.hash}`,
+        ),
+        {
+          id: `check-${app.hash}`,
+          ...app.proposal,
+          assessment: {
+            calibrationId: SAMPLES[sample].failureId,
+            checkStability: "since-calibration",
+          },
+        },
+      );
+      assert.equal(
+        (await app.service.run(SITE, app.issueId))!.hash,
+        result.report.hash,
+      );
+      assert.equal(
+        (
+          await app.service.investigationContext(
+            SITE,
+            app.issueId,
+            async (id) => app.fake.issues.get(id)!,
+          )
+        ).checkProposals[0].accepted,
+        true,
+      );
+      const creates = app.fake.creates;
+      await app.service.createSample(SITE);
+      assert.equal(app.fake.creates, creates);
+      assert.equal(app.fake.comments.get(app.issueId)?.length, 1);
+      await untilDone(() => app.service.resetSample(SITE));
+      assert.equal(app.fake.issues.size, 0);
+    });
+
+async function sqlOnlyInstrumentFixture(sample: Sample, owned = false) {
+  const app = await fixture("forge-storage", sample);
+  const entry = (await app.db.listRecords(SITE)).find(
+    (row) =>
+      row.record.kind === "instrument" && row.record.data.id === "BAL-01",
+  )!;
+  const record = structuredClone(entry.record);
+  if (record.kind !== "instrument") assert.fail("Expected instrument");
+  record.data.resolution = 0.25;
+  let item = entry.issueId ? app.fake.issues.get(entry.issueId) : undefined;
+  if (owned) {
+    if (!item) {
+      const label = `asfound-${createHash("sha256")
+        .update("instrument:BAL-01")
+        .digest("hex")
+        .slice(0, 20)}`;
+      const created = await new Jira(app.fake.transport).create(
+        SETTINGS.projectId,
+        SETTINGS.issueTypeId,
+        record,
+        label,
+      );
+      item = app.fake.issues.get(created.id)!;
+    }
+    item.properties!.asfound = structuredClone(record);
+  } else if (item) {
+    app.fake.issues.delete(item.id);
+    item = undefined;
+  }
+  await app.db.putRecord(SITE, record, undefined, undefined, true);
+  return { ...app, record, item };
+}
+
+for (const sample of ["mass-v2", "mass-v3"] as const) {
+  test(`R10 review ${sample} upgrades a ready SQL-only instrument with its edited record and a journaled create`, async () => {
+    const app = await sqlOnlyInstrumentFixture(SAMPLES[sample]);
+    const creates = app.fake.creates;
+    let posts = 0;
+    const service = new LabService(
+      app.db,
+      new Jira(async (path, options) => {
+        if (path === "/rest/api/3/issue" && options.method === "POST") {
+          posts++;
+          const intent = (await app.db.listRecords(SITE)).find(
+            (entry) => entry.record.data.id === app.record.data.id,
+          )!;
+          assert.equal(intent.ready, false);
+          assert.equal(intent.issueId, undefined);
+          assert.deepEqual(intent.record, app.record);
+        }
+        return app.fake.transport(path, options);
+      }),
+      undefined,
+      undefined,
+      SAMPLES[sample],
+    );
+    assert.equal((await service.createSample(SITE)).done, false);
+    assert.equal(posts, 1);
+    await untilDone(() => service.createSample(SITE));
+    assert.equal(app.fake.creates, creates + 1);
+    const mapped = (await app.db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === app.record.data.id,
+    )!;
+    assert.equal(mapped.ready, true);
+    assert.ok(mapped.issueId);
+    assert.deepEqual(mapped.record, app.record);
+    assert.deepEqual(
+      app.fake.issues.get(mapped.issueId)!.properties!.asfound,
+      app.record,
+    );
+    assert.equal((await service.createSample(SITE)).done, true);
+    assert.equal(app.fake.creates, creates + 1);
+  });
+
+  test(`R10 review ${sample} recovers an owned ready SQL-only instrument without creating a duplicate`, async () => {
+    const app = await sqlOnlyInstrumentFixture(SAMPLES[sample], true);
+    const creates = app.fake.creates;
+    assert.equal((await app.service.createSample(SITE)).done, false);
+    await untilDone(() => app.service.createSample(SITE));
+    assert.equal(app.fake.creates, creates);
+    const mapped = (await app.db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === app.record.data.id,
+    )!;
+    assert.equal(mapped.issueId, app.item!.id);
+    assert.equal(mapped.ready, true);
+    assert.deepEqual(mapped.record, app.record);
+  });
+
+  test(`R10 review ${sample} recovers a lost instrument create response after restart without recreating while search is stale`, async () => {
+    const app = await sqlOnlyInstrumentFixture(SAMPLES[sample]);
+    const creates = app.fake.creates;
+    app.fake.ambiguousCreate = true;
+    await assert.rejects(
+      app.service.createSample(SITE),
+      /response interrupted/,
+    );
+    const intent = (await app.db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === app.record.data.id,
+    )!;
+    assert.equal(intent.ready, false);
+    assert.equal(intent.issueId, undefined);
+    assert.deepEqual(intent.record, app.record);
+    const service = new LabService(
+      app.db,
+      new Jira(app.fake.transport),
+      undefined,
+      undefined,
+      SAMPLES[sample],
+    );
+    app.fake.hiddenSearch = true;
+    await assert.rejects(service.createSample(SITE), /unknown outcome/);
+    assert.equal(app.fake.creates, creates + 1);
+    assert.deepEqual(
+      (await app.db.listRecords(SITE)).find(
+        (entry) => entry.record.data.id === app.record.data.id,
+      ),
+      intent,
+    );
+    app.fake.hiddenSearch = false;
+    await untilDone(() => service.createSample(SITE));
+    assert.equal(app.fake.creates, creates + 1);
+    const mapped = (await app.db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === app.record.data.id,
+    )!;
+    assert.ok(mapped.issueId);
+    assert.equal(mapped.ready, true);
+    assert.deepEqual(mapped.record, app.record);
+    assert.equal(
+      [...app.fake.issues.values()].filter(
+        (item) =>
+          (item.properties?.asfound as LabRecord | undefined)?.data.id ===
+          app.record.data.id,
+      ).length,
+      1,
+    );
+  });
+
+  test(`R10 review ${sample} restores the ready SQL-only instrument after a definitive create rejection`, async () => {
+    const app = await sqlOnlyInstrumentFixture(SAMPLES[sample]);
+    const before = await app.db.listRecords(SITE);
+    const creates = app.fake.creates;
+    app.fake.rejectedCreate = true;
+    await assert.rejects(app.service.createSample(SITE), /400/);
+    assert.deepEqual(await app.db.listRecords(SITE), before);
+    assert.equal(app.fake.creates, creates);
+    app.fake.rejectedCreate = false;
+    await untilDone(() => app.service.createSample(SITE));
+    assert.equal(app.fake.creates, creates + 1);
+    assert.deepEqual(
+      (await app.db.listRecords(SITE)).find(
+        (entry) => entry.record.data.id === app.record.data.id,
+      )!.record,
+      app.record,
+    );
+  });
+
+  for (const change of ["sample label", "project", "record identity"] as const)
+    test(`R10 review ${sample} refuses SQL-only instrument recovery after its ${change} changes`, async () => {
+      const app = await sqlOnlyInstrumentFixture(SAMPLES[sample], true);
+      const before = await app.db.listRecords(SITE);
+      const creates = app.fake.creates;
+      const item = app.item!;
+      if (change === "sample label")
+        item.fields.labels = item.fields.labels.filter(
+          (label) => label !== SAMPLE_LABEL,
+        );
+      if (change === "project") item.fields.project.id = "99999";
+      if (change === "record identity")
+        item.properties!.asfound = {
+          ...app.record,
+          data: { ...app.record.data, id: "REF-B" },
+        };
+      const property = structuredClone(item.properties!.asfound);
+      await assert.rejects(
+        app.service.createSample(SITE),
+        /identity|identif|space/,
+      );
+      assert.equal(app.fake.creates, creates);
+      assert.deepEqual(await app.db.listRecords(SITE), before);
+      assert.deepEqual(item.properties!.asfound, property);
+      assert.deepEqual(
+        app.fake.notebookProperties.get(
+          `${notebookIssueId(app.fake)}:asfound-notebook`,
+        ),
+        { version: 1, ready: false },
+      );
+    });
+}

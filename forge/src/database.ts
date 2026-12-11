@@ -637,6 +637,14 @@ export class Database {
     );
   }
 
+  async deleteCheck(site: string, id: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_checks WHERE site_id = ? AND row_id = ?",
+      [site, id],
+    );
+  }
+
   async getRun(
     site: string,
     issueId: string,

@@ -216,6 +216,8 @@ function assertFiniteEvidence(value: unknown): void {
     for (const entry of Object.values(value)) assertFiniteEvidence(entry);
 }
 
+class NotebookConflictError extends Error {}
+
 export function sampleRecords(sample: Sample = DEFAULT_SAMPLE): LabRecord[] {
   const lab = sample.lab();
   const { failure } = sample;
@@ -297,6 +299,7 @@ type Notebook = Pick<
   | "putMeasurements"
   | "listChecks"
   | "putChecks"
+  | "deleteCheck"
   | "getRun"
   | "listRuns"
   | "saveRun"
@@ -550,7 +553,11 @@ export class LabService {
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
-      const records = sampleRecords(this.sample);
+      const records = sampleRecords(this.sample).map(
+        (record) =>
+          existing.find((entry) => identity(entry.record) === identity(record))
+            ?.record ?? record,
+      );
       const anchor = notebookAnchor(existing);
       await this.registerNotebook(site, settings.projectId, null, anchor);
       await this.jira.invalidateNotebook(anchor);
@@ -558,7 +565,9 @@ export class LabService {
         (record) =>
           !existing.some(
             (entry) =>
-              identity(entry.record) === identity(record) && entry.ready,
+              identity(entry.record) === identity(record) &&
+              entry.ready &&
+              (record.kind !== "instrument" || entry.issueId),
           ),
       );
       if (next) {
@@ -568,10 +577,7 @@ export class LabService {
         const mirror =
           settings.recordsMode === "jira" ||
           next.kind === "lot" ||
-          (next.kind === "instrument" &&
-            this.sampleEvents().some(
-              (event) => event.instrumentId === next.data.id,
-            )) ||
+          next.kind === "instrument" ||
           (next.kind === "calibration" && next.data.result === "fail");
         let issueId = previous?.issueId;
         let issueKey = previous?.issueKey;
@@ -591,7 +597,7 @@ export class LabService {
             issueId = found.id;
             issueKey = found.key;
           } else {
-            if (previous)
+            if (previous && !previous.ready)
               throw new Error(
                 "A previous work-item create has an unknown outcome. Wait for Jira search to index it and retry Create sample lab before resetting.",
               );
@@ -608,8 +614,17 @@ export class LabService {
               if (
                 error instanceof JiraError &&
                 [400, 401, 403, 422].includes(error.status)
-              )
-                await this.db.deleteRecord(site, next.kind, next.data.id);
+              ) {
+                if (previous)
+                  await this.db.putRecord(
+                    site,
+                    previous.record,
+                    previous.issueId,
+                    previous.issueKey,
+                    previous.ready,
+                  );
+                else await this.db.deleteRecord(site, next.kind, next.data.id);
+              }
               throw error;
             }
             issueId = created.id;
@@ -853,11 +868,21 @@ export class LabService {
       { settings, records, measurements, checks },
       async (revision) => {
         await this.registerNotebook(site, settings.projectId, revision, anchor);
-        if (
-          snapshot &&
-          (await this.readSnapshot(site)).revision !== snapshot.revision
-        )
-          throw new Error("The lab changed. Reload before saving your edit.");
+        if (snapshot) {
+          let current: LabSnapshot;
+          try {
+            current = await this.readSnapshot(site);
+          } catch (cause: unknown) {
+            throw new NotebookConflictError(
+              "The lab changed or could not be rechecked. Reload before saving your edit.",
+              { cause },
+            );
+          }
+          if (current.revision !== snapshot.revision)
+            throw new NotebookConflictError(
+              "The lab changed. Reload before saving your edit.",
+            );
+        }
       },
     );
   }
@@ -1325,7 +1350,18 @@ export class LabService {
           "The lab changed. Reload before accepting the proposal.",
         );
       if (!existing)
-        snapshot.lab.checks = [...(snapshot.lab.checks ?? []), check];
+        snapshot.lab.checks = [...(snapshot.lab.checks ?? []), check].sort(
+          (a, b) =>
+            a.at < b.at
+              ? -1
+              : a.at > b.at
+                ? 1
+                : a.id < b.id
+                  ? -1
+                  : a.id > b.id
+                    ? 1
+                    : 0,
+        );
       this.validateEdit(snapshot);
       const fresh = await this.persistEdit(
         site,
@@ -1652,10 +1688,13 @@ export class LabService {
       anchor,
     );
     await this.jira.invalidateNotebook(anchor);
+    await verifySnapshot?.(snapshot);
+    await beforeChecks?.();
     const current = await this.readSnapshot(site);
-    await verifySnapshot?.(current);
     if (current.revision !== snapshot.revision)
-      throw new Error("The lab changed. Reload before saving your edit.");
+      throw new NotebookConflictError(
+        "The lab changed. Reload before saving your edit.",
+      );
     if (record) {
       const mapped = snapshot.records.find(
         (entry) => identity(entry.record) === identity(record),
@@ -1702,28 +1741,47 @@ export class LabService {
           return { lotIssueId: lot.issueId!, row };
         }),
       );
-    await beforeChecks?.();
-    if (checks?.length) await this.db.putChecks(site, checks);
-    const fresh = await this.readSnapshot(site);
-    await verifySnapshot?.(fresh);
-    this.validateEdit(fresh);
-    for (const entry of fresh.records)
-      await this.db.putRecord(
-        site,
-        entry.record,
-        entry.issueId,
-        entry.issueKey,
-        entry.ready,
-      );
+    let fresh: LabSnapshot;
+    try {
+      if (checks?.length) await this.db.putChecks(site, checks);
+      fresh = await this.readSnapshot(site);
+      await verifySnapshot?.(fresh);
+      if (
+        beforeChecks &&
+        canonical({ ...fresh, revision: snapshot.revision }) !==
+          canonical(snapshot)
+      )
+        throw new NotebookConflictError(
+          "The lab changed. Reload before saving your edit.",
+        );
+      this.validateEdit(fresh);
+      for (const entry of fresh.records)
+        await this.db.putRecord(
+          site,
+          entry.record,
+          entry.issueId,
+          entry.issueKey,
+          entry.ready,
+        );
+    } catch (error: unknown) {
+      for (const check of checks ?? [])
+        await this.db.deleteCheck(site, check.id);
+      throw error;
+    }
     try {
       await this.publishNotebook(site, fresh.settings, fresh);
       const confirmed = await this.readSnapshot(site);
       await verifySnapshot?.(confirmed);
       if (confirmed.revision !== fresh.revision)
-        throw new Error("The lab changed. Reload before saving your edit.");
+        throw new NotebookConflictError(
+          "The lab changed. Reload before saving your edit.",
+        );
       return confirmed;
     } catch (error: unknown) {
       try {
+        if (error instanceof NotebookConflictError)
+          for (const check of checks ?? [])
+            await this.db.deleteCheck(site, check.id);
         await this.registerNotebook(
           site,
           fresh.settings.projectId,
