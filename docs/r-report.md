@@ -2724,18 +2724,38 @@ updated rule (public docs and specs read-only allowed), one more read of the
 public OpenAPI confirmed `Attachment.filename` and the issue `fields`
 parameter. No tenant, login, VPS or Marketplace call was made.
 
+## R12-2 second review fixes (`a1d8e4f`)
+
+Re-review confirmed the fixes and found three gaps; all accepted.
+
+- The stale-hash test could not fail. It now changes the data and clicks
+  Download in one commit (`flushSync`) and asserts that the file shows the new
+  approval state. It fails with the source guard removed and passes with it.
+- A 200 reply with no `attachment` field (hidden field) passed the duplicate
+  check. Attach now refuses with "a duplicate cannot be ruled out" and posts
+  nothing.
+- Attach stayed disabled after the record changed. It is disabled only for
+  the hash it attached; a new record re-enables it, and the hash-named
+  duplicate check still applies.
+
+Red first: the two new tests failed (`ATTACHMENTS_UNLISTED` not refused;
+button still disabled); the race test failed without the guard. Gates, one
+at a time: build passed; `check:manifest` 0 outbound; Forge/UI **659/659**
+(r12 file 27); remote **497/497**; NOTICE passed. Nothing skipped.
+
 ## Removal
 
 All of R12 item 2, one commit, clean (checked in a throwaway worktree; the
 forge tree then equals `23e6eaa`):
-`git revert --no-commit 5af301c 66d5edf 35f6af0 21e25b6 && git commit` (add
+`git revert --no-commit a1d8e4f 5af301c 66d5edf 35f6af0 21e25b6 && git commit` (add
 `4e37150` and this report's commits to drop the notes). It removes
 `forge/ui/src/{Impact.tsx,impact-record.ts}`, `forge/ui/test/r12-impact.test.tsx`,
 the hook lines in `Panel.tsx`, `App.tsx`, `bridge.ts`, `client.ts` and
 `styles.css`, and the snapshot entry in `forge/scripts/jira-openapi.json`.
 
 Attach alone, keeping print and download: `git revert 35f6af0` now conflicts
-in three files because `66d5edf` and `5af301c` edited the same lines. Revert
+in three files because `66d5edf`, `5af301c` and `a1d8e4f` edited the same
+lines. Revert
 it and resolve by removing the `attach` prop and the `attachRecord` wiring in
 `Panel.tsx`, `App.tsx`, `bridge.ts` and `client.ts`, plus `attached`,
 `attachFile`, the Attach button and the attach tests, and keep everything
