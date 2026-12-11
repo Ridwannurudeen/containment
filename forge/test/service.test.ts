@@ -5137,6 +5137,44 @@ test("R12 a lost thermal create blocks Reset until Create with thermal recovers 
   assertResetClean(db, fake);
 });
 
+for (const lost of [false, true])
+  test(`R12 removal (no optional samples) still runs and resets a thermal site${lost ? " with a lost create" : ""}`, async () => {
+    const db = new MemoryNotebook();
+    const fake = new FakeJira();
+    const jira = new Jira(fake.transport);
+    const before = new LabService(db, jira);
+    await untilDone(() => before.createSample(SITE, SAMPLES.thermal));
+    const removed = new LabService(
+      db,
+      jira,
+      undefined,
+      undefined,
+      SAMPLES["mass-v2"],
+      [],
+    );
+    const failure = (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLES.thermal.failureId,
+    )!;
+    assert.deepEqual(
+      counts((await removed.run(SITE, failure.issueId!))!),
+      STEP_COUNTS.thermal,
+    );
+    if (lost) {
+      await untilDone(() => removed.resetSample(SITE));
+      for (let i = 0; i < 4; i++)
+        await before.createSample(SITE, SAMPLES.thermal);
+      fake.ambiguousCreate = true;
+      await assert.rejects(
+        before.createSample(SITE, SAMPLES.thermal),
+        /response interrupted/,
+      );
+    }
+    await untilDone(() => removed.resetSample(SITE));
+    assertResetClean(db, fake);
+    await untilDone(() => removed.createSample(SITE));
+    assert.equal(sampleOf(await db.listRecords(SITE)), SAMPLES["mass-v2"]);
+  });
+
 test("R12 thermal shares no record, label, row, lot, event or failure id with either mass sample", () => {
   const keys = (sample: Sample) => {
     const lab = sample.lab();

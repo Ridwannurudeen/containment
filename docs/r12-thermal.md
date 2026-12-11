@@ -98,11 +98,11 @@ else the default; disabled while sample records exist (Reset first).
 
 ## Removal
 
-One revert of the implementation commit (this note can stay or go with it):
-the registry fields, events, `sampleOf`, the Create argument and the select
-all live in it. No data migration, but Reset every thermal-seeded site
-before deploying the removal: the reverted event-anchor check would stop the
-old build's Reset at REF-PRT's event ledger (see Implementation corrections).
+Supported removal is one line: `OPTIONAL_SAMPLES = []`. Create stops
+offering thermal; `sampleOf`, Reset and the relaxed event anchor stay, so a
+seeded thermal site still runs and resets. A full code revert must keep the
+`jira.ts` anchor hunk, or Reset on a missed thermal site stalls at REF-PRT's
+event ledger (see `r-report.md`).
 
 **forge lint deferred.** No deploy, login, live test, VPS or Marketplace
 action. `remote/src/agent.ts` and the bench path stay mass-only (lane D).

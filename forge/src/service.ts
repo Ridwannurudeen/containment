@@ -17,6 +17,7 @@ import {
   SAMPLES,
   OPTIONAL_SAMPLES,
   type Sample,
+  type SampleId,
 } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
 import type {
@@ -381,6 +382,7 @@ export class LabService {
       issueId: string,
     ) => Promise<string[]>,
     private readonly sample: Sample = DEFAULT_SAMPLE,
+    private readonly optional: readonly SampleId[] = OPTIONAL_SAMPLES,
   ) {}
 
   private eventStore(site: string) {
@@ -747,7 +749,7 @@ export class LabService {
           "Reset stopped: the notebook contains records outside the app's samples.",
         );
       if (
-        [this.sample, ...OPTIONAL_SAMPLES.map((id) => SAMPLES[id])].every(
+        [this.sample, ...this.optional.map((id) => SAMPLES[id])].every(
           (sample) => this.holdsAnotherSample(existing, sample),
         )
       )

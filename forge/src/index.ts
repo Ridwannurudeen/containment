@@ -54,6 +54,8 @@ interface AdminDependencies {
   >;
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
+  /** The samples Create offers. */
+  selectable: readonly SampleId[];
   installGate(site: string): Promise<{ message: string }>;
   selfTest(site: string): Promise<SetupResult>;
 }
@@ -154,7 +156,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
           (id) => SAMPLES[id] === sample,
         ),
       },
-      samples: SELECTABLE_SAMPLES.map((id) => ({
+      samples: dependencies.selectable.map((id) => ({
         id,
         name: SAMPLES[id].name,
       })),
@@ -189,7 +191,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   });
   define("createSample", (site, input) => {
     const { sample } = payloadObject(input);
-    if (sample !== undefined && !SELECTABLE_SAMPLES.some((id) => id === sample))
+    if (
+      sample !== undefined &&
+      !dependencies.selectable.some((id) => id === sample)
+    )
       throw new Error("Choose a listed sample.");
     return dependencies.service.createSample(
       site,
@@ -742,6 +747,7 @@ export const handler = createAdminResolver({
   appContext: getAppContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
+  selectable: SELECTABLE_SAMPLES,
   selfTest: (site) => setup.run(site),
   async installGate(site) {
     const owner = randomUUID();

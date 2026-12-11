@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { lookBack } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE, SAMPLES, sampleLab } from "../../shared/sample-lab.ts";
+import {
+  SAMPLE_FAILURE,
+  SAMPLES,
+  SELECTABLE_SAMPLES,
+  sampleLab,
+  type SampleId,
+} from "../../shared/sample-lab.ts";
 import { createAdminResolver, trustedSite } from "../src/index.ts";
 import type { MappedRecord } from "../src/database.ts";
 import { parseSettings, type SiteSettings } from "../src/records.ts";
@@ -16,7 +22,7 @@ const settings: SiteSettings = {
   recordsMode: "jira",
 };
 
-function fixture() {
+function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let allowed = true;
   let agentPending = false;
   let checks = 0;
@@ -109,6 +115,7 @@ function fixture() {
     },
     appContext: () => ({}),
     recordsMode: "forge-storage",
+    selectable,
     async installGate(site) {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
@@ -339,6 +346,39 @@ describe("admin invocation boundary", () => {
       site: "site-a",
       input: String(300 + failure),
     });
+  });
+  test("R12 removal (no optional samples) hides thermal at Create; a thermal site still reads", async () => {
+    const app = fixture(["mass-v2"]);
+    assert.deepEqual(await app.invoke("createSample", { sample: "thermal" }), {
+      ok: false,
+      error: "Choose a listed sample.",
+    });
+    app.thermal();
+    const response = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: {
+        samples: { id: string }[];
+        sample: { ready: boolean; id: string };
+      };
+    };
+    assert.deepEqual(
+      response.value.samples.map((entry) => entry.id),
+      ["mass-v2"],
+    );
+    assert.equal(response.value.sample.id, "thermal");
+    assert.equal(response.value.sample.ready, true);
+    assert.equal(
+      ((await app.invoke("runLookBack")) as { ok: boolean }).ok,
+      true,
+    );
+    assert.equal(
+      (
+        (await app.invoke("resetSample", { confirmation: "RESET" })) as {
+          ok: boolean;
+        }
+      ).ok,
+      true,
+    );
   });
   test("server chooses deployment record mode and rejects injected settings fields", async () => {
     const app = fixture();

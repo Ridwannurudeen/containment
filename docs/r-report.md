@@ -2641,15 +2641,19 @@ sample". Nothing claims a review.
   flip now edits `DEFAULT_SAMPLE_ID`; `r9-b.md` still names `DEFAULT_SAMPLE`.
   A seeded site keeps its own sample across any flip until Reset.
 - **Review label:** the `name` line of `SAMPLES.thermal` in the same file.
-- **Removal:** `git revert e5a9ab1 d91021e` (implementation, then follow-up
-  tests) removes the registry fields, thermal events,
-  `sampleOf`, the Create argument, the `jira.ts` anchor change, the select and
-  the tests. **Precondition:** run Reset sample lab on every site seeded with
-  thermal **before** deploying the removal build. The reverted `jira.ts`
-  accepts only a `standard`-kind event anchor, so its Reset would stop at
-  REF-PRT's event ledger, after the resetting flag is set and other records
-  are deleted, leaving neither Create nor Reset able to finish. If that
-  happens, redeploy e5a9ab1, Reset, then deploy the removal.
+- **Removal (supported, one line):** set
+  `export const OPTIONAL_SAMPLES: readonly SampleId[] = [];` in
+  `shared/sample-lab.ts`. Create then offers mass only and refuses
+  `thermal`; `sampleOf`, Reset and the relaxed `jira.ts` event anchor stay,
+  so an already seeded thermal site still runs and resets cleanly, with or
+  without a lost create (tested by injecting an empty list into the admin
+  resolver and `LabService`). Nothing needs resetting before deploy.
+- **Full code revert (not recommended):** `git revert --no-commit e5a9ab1
+d91021e <"R12-6: review fixes" commit>`, then `git checkout HEAD -- forge/src/jira.ts`
+  before committing, so the instrument-kind event anchor survives. Without
+  that hunk, Reset on a missed thermal site sets the resetting flag, deletes
+  other records, then stops at REF-PRT's event ledger and neither Create nor
+  Reset can finish.
 
 ## Failing-first evidence and local gates
 
@@ -2663,15 +2667,15 @@ identifies this lab's standard", which led to the anchor change above.
 
 Local gates on the final code (Node 24.22.3, TypeScript 5.9.3):
 
-| Gate                                   | Result                                                                         |
-| -------------------------------------- | ------------------------------------------------------------------------------ |
-| Forge `npm run build`                  | Passed; shared source hashes match generated artifacts                         |
-| Forge `npm run check:manifest`         | 16 linters, 45 transport calls, 0 outbound requests                            |
-| Forge `npm test`                       | **645 passed**, baseline **632** (+7 service, +2 admin, +2 page, +2 self-test) |
-| Remote `npm test`                      | **499 passed**, baseline **497** (+2 engine)                                   |
-| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                                              |
-| `node scripts/check-notice.mjs`        | 132 remote + 143 Forge runtime entries + 3 browser helpers                     |
-| Prettier **3.8.3**, `git diff --check` | Passed                                                                         |
+| Gate                                   | Result                                                     |
+| -------------------------------------- | ---------------------------------------------------------- |
+| Forge `npm run build`                  | Passed; shared source hashes match generated artifacts     |
+| Forge `npm run check:manifest`         | 16 linters, 45 transport calls, 0 outbound requests        |
+| Forge `npm test`                       | **649 passed** after review fixes, baseline **632**        |
+| Remote `npm test`                      | **499 passed**, baseline **497** (+2 engine)               |
+| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                          |
+| `node scripts/check-notice.mjs`        | 132 remote + 143 Forge runtime entries + 3 browser helpers |
+| Prettier **3.8.3**, `git diff --check` | Passed                                                     |
 
 No test was skipped, deleted or weakened; one existing admin-page fixture
 gained the new bootstrap fields. No dependency, scope or manifest change.
@@ -2684,8 +2688,12 @@ gained the new bootstrap fields. No dependency, scope or manifest change.
 - `remote/src/agent.ts` and the bench path (lane D) stay mass-only: the BAL-01
   bench check and the agent's example text do not apply to a thermal site.
   The Lab UI (lane C) was not changed or captured with thermal data.
-- Thermal end to end ran on the in-memory notebook; the SQL `reset` clears
-  every site table generically but was not run with thermal data.
+- Thermal end to end ran on the in-memory notebook; the SQL-backed test
+  covers `reset` on a thermal site's records, rows, checks and event ledger
+  (and leaves another site intact), not a full SQL Create.
+- Lane D parser: `remote/src/request.ts` does not read the degree sign, so
+  "+0.60 °C ± 0.05 °C" is `unreadable` and the agent's reply suggests the mass
+  example. Not changed (lane D; the bench gate stays mass-only).
 - Prettier 3.8.3 was fetched with `npx`; it is not a pinned dependency.
 - Fresh-site proof by Sun 13 Dec (plan R12) is owner-only. **forge lint
   deferred.** No cloud lint, login, deployment, push, live test, VPS or
