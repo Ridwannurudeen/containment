@@ -2200,3 +2200,199 @@ attempted. These scratch artifacts remain untracked and outside the commit.
 **forge lint deferred.** No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred. G3 technical review and
 installed-site/cloud behavior remain owner-only and unverified.
+# R10 lane D: bench readings and unaccepted check proposals
+
+Design note [r10-d.md](r10-d.md) was committed before code in **a044daa**.
+Scope is agreed-plan R10 D with section 7 item 5. All other lanes and protected
+documents are unchanged. Implementation commit subject:
+**`R10 lane D: bench readings and check proposals; forge lint deferred`**.
+
+## Verified behavior
+
+- `as-found check BAL-01`, in an assigned task or chat, loads the authenticated
+  Jira notebook and enters INPUT_REQUIRED. The question declares the fictional
+  independent REF-B check spec, U, k, error limits and comparison point. Reply
+  `virtual` uses the deterministic fictional 100000.0 mg instrument. No secret
+  is needed for this internal simulation; its provenance remains explicit in
+  both the preview and proposal.
+- The local [bridge CLI](../bench-bridge/USAGE.md) defaults to virtual and can
+  read one captured MT-SICS stable `S S` or generic stable `ST,` line. The eight
+  fixtures are invented offline protocol examples, not hardware captures.
+  The CLI makes no network call and adds no serial driver or dependency.
+- External input is an exact-body JSON envelope pasted into the authenticated
+  A2A follow-up. HMAC-SHA256 covers body, timestamp and nonce; the key comes only
+  from `BENCH_BRIDGE_SECRET`. Short keys fail closed. Both the signing timestamp
+  and reading timestamp have a 120-second window and at most five seconds of
+  future skew. A per-question random challenge prevents cross-task use and
+  invalidates old envelopes after restart. A bounded 2048-entry in-memory cache
+  refuses replay and refuses new input while full rather than evicting live
+  nonces. Missing configuration refuses external envelopes.
+- Stable-line parsers reject unstable/overload status, extra lines, nonfinite
+  values, unknown units, extra fields and oversized inputs. CLI stdin strips
+  one terminal newline; duplicate flags and explicit virtual overrides fail
+  with exit 1 and a fixed message that does not echo input or the key.
+- Indications convert through existing mass units, then subtract the declared
+  100000 mg assigned load to obtain observed error. For example, 100.0002 g
+  becomes +0.2 mg. Sub-resolution indications are rejected, never rounded into
+  plausible BAL-01 readings. Known failed, suspect, expired or lapsed REF-B
+  records refuse the proposal; existing notebook validation rejects circular
+  traceability. Missing reference expiry is disclosed without inventing an
+  interval. U 0.1 mg, k 2, limits -0.5/+0.5 mg and point 100000 mg remain an
+  explicit fictional screening spec, also when parsing a recorded line.
+- The agent reloads the notebook and compares the complete in-memory snapshot
+  before using the reading. Drift asks for another reading and a new challenge.
+  Each failed calibration gets real before/after engine counts, full assumptions
+  and a count of rows whose coverage intervals actually shrink. The preview is
+  marked **not saved**; it never promises fewer indeterminate rows.
+- Verified instrument issue ids come from the authenticated notebook mapping.
+  The agent rechecks the target's project/record, registration and cancellation,
+  then PUTs `asfound-check-proposal` and adds `asfound-check-proposed` using the
+  app token. The property contains exactly
+  `{instrumentId, referenceId, at, value, source, U, k, lower, upper, point}`.
+  Disabled write-back and read-only Space Instructions return the preview with
+  no property/label writes. Authoritative `asfound`, notebook exports and checks
+  are untouched; there is no evidence-comment POST.
+- Property or label failure is reported as failure, with any partial property
+  explicitly unaccepted. A fresh task/reading retries the PUT and idempotent
+  label addition. The agent never accepts the proposal. Forge acceptance with
+  fresh Edit permission, authoritative storage and rerun belong to lane A.
+- Readings, proposals, challenges and previews remain memory-only. The existing
+  durable whitelist is unchanged. Assigned tasks and chats recover after restart
+  with reloaded evidence and fresh input; old challenges cannot be reused.
+  SQLite-byte and logger assertions confirm check data is absent at rest/logs.
+
+## Failing-first evidence and local gates
+
+The initial six integration tests all failed against the original implementation:
+the task completed with the calibration-only response. Review reproduced and
+fixed chat restart misrouting, four known bad-reference statuses and an
+indication finer than the declared 0.1 mg resolution. CLI duplicate flags and
+empty virtual `--line` also failed first before correction. Every original test
+is retained; none was skipped, deleted or weakened. **32 new tests** cover the
+bridge and executor boundaries. Independent final review cleared the entire
+scoped diff and independently reran all 32 with no failures or skips.
+
+Node **24.22.3**, TypeScript **5.9.3**. The unchanged complete remote and Forge/UI
+test globs ran in parallel local shards (`--test-shard=1/2` and `2/2`, with one
+test file at a time in each shard). Final results:
+
+| Gate                                                                | Result                                                             |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Remote suites                                                       | **246 + 185 = 431 passed**; baseline 399                           |
+| Forge/UI suites                                                     | **309 + 168 = 477 passed**, unchanged                              |
+| Failed / cancelled / skipped / todo                                 | **0 / 0 / 0 / 0**                                                  |
+| Both TypeScript checks and standalone CLI type check                | Passed                                                             |
+| Forge NodeBundler / Vite / admin builds and generated source hashes | Passed                                                             |
+| Three-policy SQL-backed Forge/remote parity                         | Passed in full suites                                              |
+| Offline manifest/schema/client linters                              | **16 linters, 42 transport calls, 0 outbound requests**            |
+| NOTICE                                                              | **132 remote + 143 Forge + 3 browser helpers; 125 retained texts** |
+| Local simulation                                                    | **12 PASS checks**, then `all checks passed`                       |
+| Prettier **3.8.3** and `git diff --check`                           | Passed on changed source/new documents and this appendix           |
+
+The first offline manifest attempt correctly refused missing generated files in
+this fresh worktree; it passed after the local build generated them. Formatting
+exposed an unstable method-chain layout in the new test; a local variable made
+formatting stable. Running the new restart tests from the repository root also
+exposed scratch paths relative to the working directory; module-relative paths
+fixed that failure and all 32 focused tests passed from the root as well.
+No gate was bypassed. Simulation ran only fictional local APIs
+with `SIM_TARGET` removed and an isolated ignored log. This run's verification
+logs are removed before commit. No scope, dependency, manifest, Forge, engine,
+UI or workflow implementation change was made.
+
+## Unverified and owner-only
+
+**forge lint deferred**. No push, cloud lint, login, deployment, live test,
+tenant/VPS request or Marketplace action occurred. Actual hardware capture,
+physical acquisition, production shared-key provisioning, A2A delivery through
+Jira and property/label behavior on a real site remain unverified. The bridge
+requires an authenticated follow-up carrying its printed envelope; it does not
+send readings autonomously. Real metrology specifications and the R10 wording
+remain subject to G3. A current check can leave a verdict indeterminate even
+when its interval narrows. Raw Jira property writers have no atomic cross-system
+comparison here; lane A must revalidate current evidence and permission when a
+person accepts a proposal. R10 A/B/C and later steps are outside this commit.
+
+# R10-D: review fixes
+
+The single P1 in `../codex-runs/r/R10-D-review.md` is confirmed and fixed;
+no finding was rejected. Review design commits `408e13e` and `eff993e` precede
+the implementation. Final implementation commit subject: `R10-D: review fixes`,
+with **forge lint deferred** in its body.
+
+## Calibrated reference and uncertainty
+
+- The agent selects the unique latest direct, unadjusted REF-B calibration at
+  or before the reading time. Error is indication minus (nominal plus recorded
+  material-standard deviation). Passing calibration deviations remain nonzero.
+  Reference id, certificate id/date, calibrated load, deviation, U/k and the
+  stability assumption to the reading time appear in the proposal source.
+- The earlier implementation's fixed total U 0.1 mg was unsupported. The
+  corrected fictional specification declares indication-side expanded U 0.1 mg
+  at k=2, including display resolution, and independent reference uncertainty.
+  Total U is `2 * hypot(0.1 / 2, reference U / reference k)` at k=2. This changes
+  the default proposal U to **0.1414213562 mg**; it is a simulation/screening
+  budget, not evidence that a physical balance meets those specifications.
+- Total U above **0.5 mg**, the declared fictional screening capability ceiling
+  equal to the error-limit halfwidth, refuses before any preview, property or
+  label write. The review's +0.4 mg reference deviation and 100.0004 g indication
+  would give zero corrected error, but reference U=2 mg at k=2 gives combined
+  U **2.0024984395 mg**; the task now fails without any narrowed-interval claim.
+- Linked/adjusted references, simultaneous latest calibrations, future reference
+  calibrations and reference checks at/after the selected calibration refuse
+  because this path cannot resolve their state. The notebook schema requires
+  parent links and as-left values for adjusted certificates; those states are
+  not treated as unadjusted root certificates. Status, expiry, traceability,
+  challenge, replay, permission and privacy boundaries remain intact.
+- On the existing sample, virtual indication 100000 mg now gives **-0.03 mg**
+  observed error, and recorded 100.0002 g gives **+0.17 mg**, because REF-B is
+  calibrated at 100000.03 mg. Two old nominal-only assertions now require that
+  corrected arithmetic and the combined U. No shared engine, sample, scope,
+  dependency, manifest, Forge, UI or authoritative acceptance code changed.
+
+## Failing-first evidence and local gates
+
+The exact reported P1 ran red before production code changed: the original
+agent completed, wrote the under-budget proposal and reported narrowed
+intervals; the new regression requires failure and zero writes/previews.
+Positive/negative deviation, unequal coverage factors, latest-certificate
+selection and unresolved-history cases also ran red before the fix. Ten new
+lifecycle tests cover these boundaries; all original tests remain present.
+Initial adjusted-root and missing-k test fixtures were corrected after the
+notebook schema refused them, rather than weakening that schema.
+
+Node **24.22.3**, TypeScript **5.9.3**. Full unchanged test globs ran as parallel
+local shards with `--test-concurrency=1`, `--test-shard=1/2` and `2/2`:
+
+| Gate                                                        | Result                                                             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| Remote suites                                               | **256 + 185 = 441 passed** (previously 431)                        |
+| Forge/UI suites                                             | **309 + 168 = 477 passed**, unchanged                              |
+| Failed / cancelled / skipped / todo                         | **0 / 0 / 0 / 0**                                                  |
+| Focused bench lifecycle/parser/auth/CLI tests               | **42 passed**                                                      |
+| Remote/Forge TypeScript and standalone CLI type check       | Passed                                                             |
+| Forge NodeBundler / Vite / admin build and generated hashes | Passed                                                             |
+| Three-policy SQL-backed Forge/remote parity                 | Passed in full suites                                              |
+| Offline manifest/schema/client linters                      | **16 linters, 42 transport calls, 0 outbound requests**            |
+| `node scripts/check-notice.mjs`                             | **132 remote + 143 Forge + 3 browser helpers; 125 retained texts** |
+| Local simulation                                            | **12 PASS checks**, then `all checks passed`                       |
+| Prettier **3.8.3** and `git diff --check`                   | Passed                                                             |
+
+Simulation removed `SIM_TARGET` and used fictional local APIs and an isolated
+ignored log. Verification logs are removed before commit. No test was skipped,
+deleted or bypassed. The notice checker ran explicitly alongside the other
+local gates. Independent final review: **PASS, no blocking correctness or
+security findings**; its separate focused rerun passed all **42** tests.
+Five independent in-memory probes also passed: U exactly 0.5 mg accepted,
+larger U refused, an older reference check accepted, a same-time reference check
+refused, and a healthy linked reference refused. The design note's original
+specification now reflects the correction, resolving the review's doc comment.
+
+## Unverified and owner-only
+
+**forge lint deferred**. No push, cloud lint, login, deployment, live test,
+tenant/VPS request or Marketplace action occurred. Protected documentation was
+untouched. Actual hardware, real uncertainty budgets, production key setup,
+real Jira delivery/writes and G3 technical review remain owner-only. Broader
+reference histories need a resolved calibration state before this screening
+path can use them; refusal does not establish that the reference is faulty.
