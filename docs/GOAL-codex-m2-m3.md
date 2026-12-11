@@ -38,7 +38,7 @@ At the start of each checkpoint, if `master` has moved, run `git merge master`. 
 **Forge and hosts (off-limits):**
 - No `forge deploy`, `forge install`, `forge tunnel`, `forge login`, `forge register`, `forge settings` or `forge providers`. `forge lint` is allowed and required.
 - Never change `app.id`, the connector key `asfound-balance` or the endpoint key `a2a-json-rpc`. Changing them breaks the judges' install link.
-- No SSH, no VPS access, no DNS, no Marketplace actions, no network calls to any Atlassian site or to the VPS host.
+- No SSH, no VPS access, no DNS, no Marketplace actions, no network calls to any Jira or Confluence site or tenant, no logins, no calls to the VPS host. Reading public Atlassian documentation and API specs (developer.atlassian.com and similar) is allowed, read-only and unauthenticated (owner, 11 Dec 2026).
 
 **Secrets and data:**
 - Never read or print `remote/deploy/asfound.env` (only the `.example`), Forge credentials, tokens or anything under `~/.config/forge`.
