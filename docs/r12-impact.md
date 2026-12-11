@@ -22,18 +22,25 @@ panel already holds (`PanelData`) plus the complete stored evidence texts:
 - the complete stored evidence: computed text, remote inputs and confirmers;
 - the line "Computed evidence; disposition by a qualified person."
 
+The record sits below the stored evidence on the Calibration item's panel, in
+a closed "Show the record" disclosure; its markup is rendered only while open
+(Print and Download open it first), so the panel's existing content is not
+duplicated. The module helper is `impact-record.ts`, not `impact.ts`: on a
+case-insensitive file system `impact.ts` and `Impact.tsx` compile to the same
+`Impact.js`.
+
 Wording follows plan section 5: "second-person approval", "evidence hash",
 counts with their onset model. The record never says signed, compliant,
 certified, validated, tamper-evident, immutable or recall.
 
 ## Evidence hash
 
-`ui/src/impact.ts` builds one versioned object
+`ui/src/impact-record.ts` builds one versioned object
 `{format: "asfound-impact-record/1", report, holds, evidence}` and hashes its
 canonical serialization with SHA-256 (Web Crypto `crypto.subtle.digest`, in
 the browser and in Node 24 alike). The canonical form is the engine's: JSON
 with sorted keys and undefined members dropped. `shared/engine.ts` cannot be
-imported at runtime by the UI because it imports `node:crypto`, so `impact.ts`
+imported at runtime by the UI because it imports `node:crypto`, so `impact-record.ts`
 carries the same function and a test proves it matches `canonical` from the
 engine byte for byte.
 
@@ -118,7 +125,7 @@ site disproves it, that commit alone is reverted and print/download remain.
 
 ## Files
 
-- New: `forge/ui/src/impact.ts`, `forge/ui/src/Impact.tsx`,
+- New: `forge/ui/src/impact-record.ts`, `forge/ui/src/Impact.tsx`,
   `forge/ui/test/r12-impact.test.tsx`.
 - Hooks: one render line and one prop in `forge/ui/src/Panel.tsx`; a print and
   record block in `forge/ui/src/styles.css`. Attach commit only: an optional

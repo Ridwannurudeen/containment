@@ -1,0 +1,147 @@
+import type { LookBackReport } from "../../../shared/engine.ts";
+import type { LotContainmentView } from "../../src/containment.ts";
+import type { EvidenceText } from "../../src/evidence-comment.ts";
+import type { StoredEvidence } from "../../src/service.ts";
+import type { EvidenceLoader } from "./Panel.tsx";
+
+export const RECORD_FORMAT = "asfound-impact-record/1";
+
+/** One stored run with every text complete, as the record hashes it. */
+export interface CompleteEvidence {
+  hash: string;
+  computed?: string;
+  inputs: EvidenceText[];
+  confirmers: string[];
+}
+
+/** Hold state that does not depend on who is viewing (`maySign` does). */
+export interface RecordHold {
+  lotId: string;
+  held: boolean;
+  approved: boolean;
+}
+
+export interface ImpactRecordData {
+  format: typeof RECORD_FORMAT;
+  report: LookBackReport;
+  holds: RecordHold[];
+  evidence: CompleteEvidence[];
+}
+
+/**
+ * JSON with sorted keys, as `canonical` in shared/engine.ts. The engine module
+ * imports node:crypto, so the browser bundle carries this copy; a test proves
+ * both produce the same text.
+ */
+export function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const byCanonical = <T>(values: T[]) =>
+  values
+    .map((value) => [canonical(value), value] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, value]) => value);
+
+/** The record's data in one order, whatever order storage returned. */
+export function impactRecord(
+  report: LookBackReport,
+  holds: (RecordHold | LotContainmentView)[],
+  evidence: CompleteEvidence[],
+): ImpactRecordData {
+  return {
+    format: RECORD_FORMAT,
+    report,
+    holds: holds
+      .map(({ lotId, held, approved }) => ({ lotId, held, approved }))
+      .sort((a, b) => (a.lotId < b.lotId ? -1 : a.lotId > b.lotId ? 1 : 0)),
+    evidence: byCanonical(
+      evidence.map((entry) => ({
+        hash: entry.hash,
+        ...(entry.computed === undefined ? {} : { computed: entry.computed }),
+        inputs: byCanonical(
+          entry.inputs.map(({ headline, evidence }) => ({
+            headline,
+            evidence,
+          })),
+        ),
+        confirmers: [...entry.confirmers].sort(),
+      })),
+    ),
+  };
+}
+
+/**
+ * Every stored run with its complete texts: a shortened computed text or input
+ * is loaded in full. Rejects when any text cannot be completed, so a prefix is
+ * never hashed.
+ */
+export async function completeEvidence(
+  evidence: StoredEvidence[],
+  load?: EvidenceLoader,
+): Promise<CompleteEvidence[]> {
+  const loader = (hash: string, receipt?: string) => {
+    if (!load) throw new Error("Complete evidence cannot be loaded here.");
+    return load(hash, receipt);
+  };
+  const complete: CompleteEvidence[] = [];
+  for (const entry of evidence) {
+    let computed = entry.computed;
+    if (entry.computedShortened) {
+      const full = await loader(entry.hash);
+      if (!("computed" in full))
+        throw new Error("The complete computed evidence was not returned.");
+      computed = full.computed;
+    }
+    const inputs: EvidenceText[] = [];
+    for (const input of entry.inputs) {
+      if (!input.shortened) {
+        inputs.push({ headline: input.headline, evidence: input.evidence });
+        continue;
+      }
+      const full = await loader(entry.hash, input.shortened.receipt);
+      if ("computed" in full)
+        throw new Error("The complete remote input was not returned.");
+      inputs.push({ headline: full.headline, evidence: full.evidence });
+    }
+    complete.push({
+      hash: entry.hash,
+      ...(computed === undefined ? {} : { computed }),
+      inputs,
+      confirmers: entry.confirmers,
+    });
+  }
+  return complete;
+}
+
+/** SHA-256, as lowercase hex, of the record's canonical UTF-8 text. */
+export async function recordHash(record: ImpactRecordData): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical(record)),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** Styles of the downloaded document: system fonts only, nothing fetched. */
+const RECORD_CSS = `body{margin:24px;font:14px/1.45 system-ui,sans-serif;color:#172b4d;background:#fff}
+h2{font-size:20px;margin:0 0 8px}h3{font-size:16px;margin:20px 0 6px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;border-bottom:1px solid #758195;padding:4px 8px 4px 0}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}dt{color:#44546f}dd{margin:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.hash{overflow-wrap:anywhere;font-size:12px}`;
+
+/** One self-contained HTML document around the record's rendered markup. */
+export function recordDocument(markup: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${markup}</body></html>`;
+}
