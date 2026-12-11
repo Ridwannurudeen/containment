@@ -17,8 +17,10 @@ import {
 } from "../../src/service.ts";
 import { Panel, type PanelData } from "../src/Panel.tsx";
 import {
+  ALREADY_ATTACHED,
   ATTACH_DENIED,
   attachRecord,
+  MAX_RECORD_BYTES,
   canonical,
   completeEvidence,
   impactRecord,
@@ -125,6 +127,7 @@ const tiny = {
 const tinyRecord = () =>
   impactRecord(
     structuredClone(tiny.report) as unknown as LookBackReport,
+    "mg",
     structuredClone(tiny.holds),
     structuredClone(tiny.evidence),
   );
@@ -136,17 +139,18 @@ test("R12 impact canonical form matches the engine's byte for byte", () => {
 });
 
 test("R12 impact record hash is SHA-256 of the canonical record, independent of storage order", async () => {
-  const expected = `{"evidence":[{"computed":"Computed evidence","confirmers":["fictional-a","fictional-z"],"hash":"${HASH}","inputs":[{"evidence":"first","headline":"Remote A"},{"evidence":"second","headline":"Remote B"}]}],"format":"${RECORD_FORMAT}","holds":[{"approved":true,"held":true,"lotId":"L-1"},{"approved":false,"held":true,"lotId":"L-2"}],"report":{"assumptions":["Onset: step"],"hash":"${HASH}"}}`;
+  const expected = `{"evidence":[{"computed":"Computed evidence","confirmers":["fictional-a","fictional-z"],"hash":"${HASH}","inputs":[{"evidence":"first","headline":"Remote A"},{"evidence":"second","headline":"Remote B"}]}],"format":"${RECORD_FORMAT}","holds":[{"approved":true,"held":true,"lotId":"L-1"},{"approved":false,"held":true,"lotId":"L-2"}],"report":{"assumptions":["Onset: step"],"hash":"${HASH}"},"unit":"mg"}`;
   const record = tinyRecord();
   assert.equal(canonical(record), expected);
   const hash = await recordHash(record);
   assert.equal(hash, sha256(expected));
   assert.equal(
     hash,
-    "e26c82aa61f156424bd3eeb21b0447a7735b1c1e4ec520f4efe7f6e94ccaf800",
+    "1ad3a8c591b24e1a92a0fcb6eec31cff61873704a2995c78a25b65ee77deb397",
   );
   const shuffled = impactRecord(
     tiny.report as unknown as LookBackReport,
+    "mg",
     structuredClone(tiny.holds).reverse(),
     [
       {
@@ -186,6 +190,11 @@ test("R12 impact record hash changes with one character of evidence, confirmer, 
     () => {
       const record = tinyRecord();
       record.holds[0].approved = false;
+      return record;
+    },
+    () => {
+      const record = tinyRecord();
+      record.unit = "g";
       return record;
     },
   ];
@@ -279,7 +288,7 @@ test("R12 impact record renders the look-back facts and its evidence hash", asyn
   });
   const record = within(region);
   const expected = await recordHash(
-    impactRecord(report, data.containment!.holds, [
+    impactRecord(report, "mg", data.containment!.holds, [
       {
         hash: HASH,
         computed: stored[0].computed,
@@ -337,10 +346,7 @@ test("R12 impact record shows no hash and offers no download when complete evide
   );
   fireEvent.click(record.getByText("Show the record"));
   await waitFor(() => assert(record.getByText(/could not be loaded/)));
-  const article = record
-    .getByText(/Impact assessment record: /)
-    .closest("article")!;
-  assert(within(article).getByText(/could not be loaded/));
+  assert(record.getByText(/could not be loaded/).closest("article"));
   assert.equal(record.queryByText(/Record evidence hash/), null);
   assert.equal(
     (record.getByRole("button", { name: "Download" }) as HTMLButtonElement)
@@ -430,8 +436,12 @@ test("R12 impact record states when no hold has been placed", async () => {
     assert(record.getByText("Unshipped lots with a flagged measurement")),
   );
   assert(record.getAllByText(/No hold placed/).length);
-  assert.equal(record.queryByText(/second-person approval/), null);
-  assert.equal(record.queryByText(/Not held/), null);
+  assert(
+    record.queryByText(
+      /second-person approval recorded|awaiting second-person approval/,
+    ) === null,
+  );
+  assert(record.queryByText(/Not held/) === null);
 });
 
 test("R12 impact record prints with the record open", async () => {
@@ -504,10 +514,114 @@ test("R12 impact record download is one self-contained document with no egress",
   assert.doesNotMatch(css, /url\(|@import|@font-face|https?:/i);
   assert.match(html, /Record evidence hash \(SHA-256\)/);
   assert(document.body.textContent!.includes("example.invalid/procedure-v2"));
+  assert.equal(
+    document
+      .querySelector('meta[http-equiv="Content-Security-Policy"]')
+      ?.getAttribute("content"),
+    "default-src 'none'; style-src 'unsafe-inline'",
+  );
+  assert(document.body.textContent!.includes("not timestamped"));
   assert.doesNotMatch(
     ownText(document.body.textContent!, data.report!),
     BANNED,
   );
+});
+
+async function downloaded(view: ReturnType<typeof render>) {
+  const blobs: Blob[] = [];
+  const original = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob: Blob) => {
+    blobs.push(blob);
+    return "blob:fictional";
+  };
+  URL.revokeObjectURL = () => {};
+  try {
+    fireEvent.click(
+      within(
+        view.getByRole("region", { name: "Impact assessment record" }),
+      ).getByRole("button", { name: "Download" }),
+    );
+    await waitFor(() => assert.equal(blobs.length, 1));
+  } finally {
+    URL.createObjectURL = original;
+    URL.revokeObjectURL = revoke;
+  }
+  return new JSDOM(await blobs[0].text()).window.document;
+}
+
+/** Verifies a downloaded record from the file alone, as a recipient would. */
+function verifyDocument(document: Document) {
+  const text = document.querySelector("pre.canonical")!.textContent!;
+  const shown = [...document.querySelectorAll("dt")].find(
+    (term) => term.textContent === "Record evidence hash (SHA-256)",
+  )!.nextElementSibling!.textContent;
+  assert.match(
+    document.body.textContent!,
+    /SHA-256 of the UTF-8 text of the canonical JSON/,
+  );
+  assert.equal(sha256(text), shown);
+  return JSON.parse(text) as { unit: string; report: LookBackReport };
+}
+
+test("R12 impact downloaded record carries its canonical JSON and verifies from the file alone", async () => {
+  const data = panelData([
+    {
+      hash: HASH,
+      computed: "Computed </pre><script>x</script> & more",
+      inputs: [],
+      confirmers: ["fictional-a"],
+    },
+  ]);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const document = await downloaded(view);
+  const parsed = verifyDocument(document);
+  assert.equal(parsed.report.hash, data.report!.hash);
+  assert.equal(document.querySelectorAll("script").length, 0);
+  const unit = data.lab.instruments.find(
+    (item) => item.id === data.report!.failure.instrumentId,
+  )!.unit;
+  assert.equal(parsed.unit, unit);
+});
+
+test("R12 impact record shows the unit it hashed, not a later live value", async () => {
+  const data = panelData();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  fireEvent.click(record.getByText("Show the record"));
+  await waitFor(() => assert(record.getByText(/Record evidence hash/)));
+  const changed = structuredClone(data);
+  const instrument = changed.lab.instruments.find(
+    (item) => item.id === data.report!.failure.instrumentId,
+  )!;
+  const before = instrument.unit;
+  instrument.unit = "fictional-unit";
+  view.rerender(<Panel data={changed} openIssue={() => {}} />);
+  await waitFor(() =>
+    assert(record.getByText(/fictional-unit/, { selector: "dd" })),
+  );
+  const parsed = verifyDocument(await downloaded(view));
+  assert.equal(parsed.unit, "fictional-unit");
+  assert.notEqual(before, "fictional-unit");
+});
+
+test("R12 impact download right after a data change matches its own hash", async () => {
+  const data = panelData();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  fireEvent.click(record.getByText("Show the record"));
+  await waitFor(() => assert(record.getByText(/Record evidence hash/)));
+  const changed = structuredClone(data);
+  changed.containment!.holds = changed.containment!.holds.map((hold) => ({
+    ...hold,
+    approved: false,
+  }));
+  view.rerender(<Panel data={changed} openIssue={() => {}} />);
+  verifyDocument(await downloaded(view));
 });
 
 test("R12 impact sources load nothing from outside the app", async () => {
@@ -522,7 +636,11 @@ type Call = {
   path: string;
   init?: { method?: string; body?: FormData; headers?: Record<string, string> };
 };
-function jira(permissions: Record<string, boolean>, status = 200) {
+function jira(
+  permissions: Record<string, boolean>,
+  status = 200,
+  existing: string[] = [],
+) {
   const calls: Call[] = [];
   const request = async (path: string, init?: Call["init"]) => {
     calls.push({ path, init });
@@ -535,6 +653,15 @@ function jira(permissions: Record<string, boolean>, status = 200) {
               { key, havePermission },
             ]),
           ),
+        }),
+        { status: 200 },
+      );
+    if (path.startsWith("/rest/api/3/issue/10011?"))
+      return new Response(
+        JSON.stringify({
+          fields: {
+            attachment: existing.map((filename) => ({ filename })),
+          },
         }),
         { status: 200 },
       );
@@ -571,7 +698,7 @@ test("R12 impact attach reports a 403 from Jira as a permission refusal", async 
   await assert.rejects(attachRecord(request, "10011", recordFile()), {
     message: ATTACH_DENIED,
   });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("R12 impact attach posts one file field to the panel's work item", async () => {
@@ -580,7 +707,8 @@ test("R12 impact attach posts one file field to the panel's work item", async ()
     CREATE_ATTACHMENTS: true,
   });
   await attachRecord(request, "10011", recordFile());
-  const post = calls[1];
+  assert.equal(calls[1].path, "/rest/api/3/issue/10011?fields=attachment");
+  const post = calls[2];
   assert.equal(post.path, "/rest/api/3/issue/10011/attachments");
   assert.equal(post.init?.method, "POST");
   assert.equal(post.init?.headers?.["X-Atlassian-Token"], "no-check");
@@ -588,6 +716,32 @@ test("R12 impact attach posts one file field to the panel's work item", async ()
   assert.equal(files.length, 1);
   assert.equal((files[0] as File).name, "impact-record.html");
   assert.deepEqual([...post.init!.body!.keys()], ["file"]);
+});
+
+test("R12 impact attach never posts a record already attached under the same name", async () => {
+  const { calls, request } = jira(
+    { BROWSE_PROJECTS: true, CREATE_ATTACHMENTS: true },
+    200,
+    ["other.html", "impact-record.html"],
+  );
+  await assert.rejects(attachRecord(request, "10011", recordFile()), {
+    message: ALREADY_ATTACHED,
+  });
+  assert(calls.every((call) => call.init?.method !== "POST"));
+});
+
+test("R12 impact attach refuses an oversized record before any request", async () => {
+  const { calls, request } = jira({
+    BROWSE_PROJECTS: true,
+    CREATE_ATTACHMENTS: true,
+  });
+  const big = new dom.window.File(
+    ["x".repeat(MAX_RECORD_BYTES + 1)],
+    "impact-record.html",
+    { type: "text/html" },
+  ) as File;
+  await assert.rejects(attachRecord(request, "10011", big), /too large/);
+  assert.equal(calls.length, 0);
 });
 
 test("R12 impact attach rejects an unusable work item id before any request", async () => {
@@ -652,6 +806,7 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   assert.equal(record.queryByText(/Attached to this work item/), null);
   finish();
   await waitFor(() => assert(record.getByText(/Attached to this work item/)));
+  assert.equal(attach.disabled, true, "no second post of the same record");
 });
 
 test("R12 impact attach call passes the offline permission check metadata", async () => {

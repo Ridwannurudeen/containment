@@ -14,7 +14,13 @@ import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 
 type Hashed =
   | { status: "idle" | "loading" }
-  | { status: "ready"; record: ImpactRecordData; hash: string }
+  | {
+      status: "ready";
+      record: ImpactRecordData;
+      hash: string;
+      /** The panel inputs the record was made from. */
+      source: string;
+    }
   | { status: "failed" };
 
 function approval(hold?: { held: boolean; approved: boolean }) {
@@ -57,7 +63,14 @@ export function ImpactRecord({
   const [attached, setAttached] = useState<
     { status: "busy" | "done" } | { status: "failed"; message: string }
   >();
-  const source = canonical({ report, holds, evidence });
+  const source = canonical({
+    report,
+    unit: lab.instruments.find(
+      (item) => item.id === report.failure.instrumentId,
+    )?.unit,
+    holds,
+    evidence,
+  });
   useEffect(() => {
     if (!requested) return;
     let current = true;
@@ -66,11 +79,14 @@ export function ImpactRecord({
       try {
         const record = impactRecord(
           report,
+          lab.instruments.find(
+            (item) => item.id === report.failure.instrumentId,
+          )!.unit,
           holds,
           await completeEvidence(evidence, loader.current),
         );
         const hash = await recordHash(record);
-        if (current) setHashed({ status: "ready", record, hash });
+        if (current) setHashed({ status: "ready", record, hash, source });
       } catch {
         if (current) setHashed({ status: "failed" });
       }
@@ -86,7 +102,8 @@ export function ImpactRecord({
       !pending ||
       !article.current ||
       hashed.status === "idle" ||
-      hashed.status === "loading"
+      hashed.status === "loading" ||
+      (hashed.status === "ready" && hashed.source !== source)
     )
       return;
     setPending(undefined);
@@ -103,8 +120,8 @@ export function ImpactRecord({
   function recordFile() {
     if (hashed.status !== "ready" || !article.current) return;
     return new File(
-      [recordDocument(article.current.outerHTML)],
-      `impact-record-${report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hashed.hash.slice(0, 12)}.html`,
+      [recordDocument(article.current.outerHTML, hashed.record)],
+      `impact-record-${hashed.record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hashed.hash}.html`,
       { type: "text/html;charset=utf-8" },
     );
   }
@@ -138,11 +155,6 @@ export function ImpactRecord({
     }
   }
 
-  const unit = lab.instruments.find(
-    (item) => item.id === report.failure.instrumentId,
-  )?.unit;
-  const model = `${ONSETS[report.policy]} (${report.policy})`;
-  const shown = hashed.status === "ready" ? hashed.record.evidence : [];
   return (
     <section className="impact-record" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>Impact assessment record</h2>
@@ -174,7 +186,11 @@ export function ImpactRecord({
         {attach && (
           <button
             type="button"
-            disabled={hashed.status === "failed" || attached?.status === "busy"}
+            disabled={
+              hashed.status === "failed" ||
+              attached?.status === "busy" ||
+              attached?.status === "done"
+            }
             onClick={() => {
               show();
               setPending("attach");
@@ -201,182 +217,202 @@ export function ImpactRecord({
         <summary>Show the record</summary>
         {open && (
           <article ref={article} className="impact-document">
-            <h2>Impact assessment record: {report.failure.instrumentId}</h2>
-            <dl>
-              <dt>Failed item</dt>
-              <dd>{report.failure.instrumentId}</dd>
-              <dt>Failing as-found</dt>
-              <dd>
-                {report.failure.at} · {number(report.failure.asFound)} ±{" "}
-                {number(report.failure.asFoundU)} {unit} · k ={" "}
-                {number(report.failure.k ?? 2)} · date from{" "}
-                {report.failure.dateSource}
-              </dd>
-              <dt>Saved onset model</dt>
-              <dd>{model}</dd>
-              {report.pinnedOnset && (
-                <>
-                  <dt>Pinned onset</dt>
-                  <dd>{report.pinnedOnset}</dd>
-                </>
-              )}
-              <dt>Look-back evidence hash</dt>
-              <dd className="hash">{report.hash}</dd>
-              {hashed.status === "ready" && (
-                <>
-                  <dt>Record evidence hash (SHA-256)</dt>
-                  <dd className="hash">{hashed.hash}</dd>
-                </>
-              )}
-            </dl>
-            {hashed.status === "loading" && (
-              <p className="muted">Computing the record evidence hash…</p>
-            )}
-            {hashed.status === "failed" && (
-              <p role="alert">
-                The complete stored evidence could not be loaded, so this record
-                has no record evidence hash and no stored evidence, and it
-                cannot be downloaded or attached. Refresh and retry.
-              </p>
-            )}
-            <h3>Counts under {model}</h3>
-            <ul>
-              {Object.entries(report.counts)
-                .filter(([, count]) => count > 0)
-                .map(([verdict, count]) => (
-                  <li key={verdict}>
-                    {count} {verdict}
-                  </li>
-                ))}
-            </ul>
-            <h3>Look-back window</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Path</th>
-                  <th scope="col">From</th>
-                  <th scope="col">To</th>
-                  <th scope="col">Measurements</th>
-                  <th scope="col">Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.exposures.map((exposure) => (
-                  <tr key={exposure.path.join("/")}>
-                    <td>{exposure.path.join(" → ")}</td>
-                    <td>{exposure.from ?? "Not bounded"}</td>
-                    <td>{exposure.to ?? "Not bounded"}</td>
-                    <td>{exposure.measurements}</td>
-                    <td>{exposure.note}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <h3>Lots</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Lot</th>
-                  <th scope="col">Customer</th>
-                  <th scope="col">Measurements</th>
-                  <th scope="col">Verdict ({model})</th>
-                  <th scope="col">Containment</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.lots.map((lot) => (
-                  <tr key={lot.lot}>
-                    <th scope="row">{lot.lot}</th>
-                    <td>
-                      {report.customers
-                        .filter((group) => group.lots.includes(lot.lot))
-                        .map((group) => group.customer)
-                        .join(", ") || "None recorded as shipped"}
-                    </td>
-                    <td>{lot.measurements}</td>
-                    <td>
-                      {lot.verdict}
-                      {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
-                        ?.statement && (
-                        <>
-                          {" "}
-                          (
-                          {
-                            report.lotOnsets.find(
-                              (entry) => entry.lot === lot.lot,
-                            )!.statement
-                          }
-                          )
-                        </>
-                      )}
-                    </td>
-                    <td>
-                      {approval(holds.find((hold) => hold.lotId === lot.lot))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <h3>Unshipped lots with a flagged measurement</h3>
-            {report.held.length === 0 ? (
-              <p>No unshipped lot holds a flagged measurement.</p>
+            {hashed.status === "ready" ? (
+              <RecordBody record={hashed.record} hash={hashed.hash} />
             ) : (
-              <ul>
-                {report.held.map((lot) => (
-                  <li key={lot}>
-                    {lot}: {approval(holds.find((hold) => hold.lotId === lot))}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <h3>Customers with flagged shipped lots</h3>
-            {report.customers.length === 0 ? (
-              <p>None.</p>
-            ) : (
-              <ul>
-                {report.customers.map((group) => (
-                  <li key={group.customer}>
-                    {group.customer}: {group.lots.join(", ")}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <h3>Assumptions</h3>
-            <ul>
-              {report.assumptions.map((assumption, index) => (
-                <li key={index}>{assumption}</li>
-              ))}
-            </ul>
-            <h3>Stored evidence</h3>
-            {hashed.status === "ready" && shown.length === 0 && (
-              <p>No evidence is stored for this work item yet.</p>
-            )}
-            {shown.map((entry) => (
-              <section key={entry.hash}>
-                <p className="hash">Run {entry.hash}</p>
-                {entry.computed !== undefined && <pre>{entry.computed}</pre>}
-                {entry.inputs.map((input, index) => (
-                  <figure key={index}>
-                    <figcaption>{input.headline}</figcaption>
-                    <pre>{input.evidence}</pre>
-                  </figure>
-                ))}
-                {entry.confirmers.length > 0 && (
-                  <>
-                    <p>Confirmed by (Atlassian account ids)</p>
-                    <ul>
-                      {entry.confirmers.map((confirmer) => (
-                        <li key={confirmer}>{confirmer}</li>
-                      ))}
-                    </ul>
-                  </>
+              <>
+                <h2>Impact assessment record</h2>
+                {hashed.status === "loading" && (
+                  <p className="muted">Computing the record evidence hash…</p>
                 )}
-              </section>
-            ))}
-            <p>Computed evidence; disposition by a qualified person.</p>
+                {hashed.status === "failed" && (
+                  <p role="alert">
+                    The complete stored evidence could not be loaded, so no
+                    record was made: there is no record evidence hash, and
+                    nothing can be downloaded or attached. Refresh and retry.
+                  </p>
+                )}
+              </>
+            )}
           </article>
         )}
       </details>
     </section>
+  );
+}
+
+/** The record's content, rendered only from the hashed data. */
+function RecordBody({
+  record: { report, unit, holds, evidence },
+  hash,
+}: {
+  record: ImpactRecordData;
+  hash: string;
+}) {
+  const model = `${ONSETS[report.policy]} (${report.policy})`;
+  return (
+    <>
+      <h2>Impact assessment record: {report.failure.instrumentId}</h2>
+      <dl>
+        <dt>Failed item</dt>
+        <dd>{report.failure.instrumentId}</dd>
+        <dt>Failing as-found</dt>
+        <dd>
+          {report.failure.at} · {number(report.failure.asFound)} ±{" "}
+          {number(report.failure.asFoundU)} {unit} · k ={" "}
+          {number(report.failure.k ?? 2)} · date from{" "}
+          {report.failure.dateSource}
+        </dd>
+        <dt>Saved onset model</dt>
+        <dd>{model}</dd>
+        {report.pinnedOnset && (
+          <>
+            <dt>Pinned onset</dt>
+            <dd>{report.pinnedOnset}</dd>
+          </>
+        )}
+        <dt>Look-back evidence hash</dt>
+        <dd className="hash">{report.hash}</dd>
+        <dt>Record evidence hash (SHA-256)</dt>
+        <dd className="hash">{hash}</dd>
+      </dl>
+      <h3>Counts under {model}</h3>
+      <ul>
+        {Object.entries(report.counts)
+          .filter(([, count]) => count > 0)
+          .map(([verdict, count]) => (
+            <li key={verdict}>
+              {count} {verdict}
+            </li>
+          ))}
+      </ul>
+      <h3>Look-back window</h3>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Path</th>
+            <th scope="col">From</th>
+            <th scope="col">To</th>
+            <th scope="col">Measurements</th>
+            <th scope="col">Note</th>
+          </tr>
+        </thead>
+        <tbody>
+          {report.exposures.map((exposure) => (
+            <tr key={exposure.path.join("/")}>
+              <td>{exposure.path.join(" → ")}</td>
+              <td>{exposure.from ?? "Not bounded"}</td>
+              <td>{exposure.to ?? "Not bounded"}</td>
+              <td>{exposure.measurements}</td>
+              <td>{exposure.note}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>Lots</h3>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Lot</th>
+            <th scope="col">Customer</th>
+            <th scope="col">Measurements</th>
+            <th scope="col">Verdict ({model})</th>
+            <th scope="col">Containment</th>
+          </tr>
+        </thead>
+        <tbody>
+          {report.lots.map((lot) => (
+            <tr key={lot.lot}>
+              <th scope="row">{lot.lot}</th>
+              <td>
+                {report.customers
+                  .filter((group) => group.lots.includes(lot.lot))
+                  .map((group) => group.customer)
+                  .join(", ") || "None recorded as shipped"}
+              </td>
+              <td>{lot.measurements}</td>
+              <td>
+                {lot.verdict}
+                {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
+                  ?.statement && (
+                  <>
+                    {" "}
+                    (
+                    {
+                      report.lotOnsets.find((entry) => entry.lot === lot.lot)!
+                        .statement
+                    }
+                    )
+                  </>
+                )}
+              </td>
+              <td>{approval(holds.find((hold) => hold.lotId === lot.lot))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>Unshipped lots with a flagged measurement</h3>
+      {report.held.length === 0 ? (
+        <p>No unshipped lot holds a flagged measurement.</p>
+      ) : (
+        <ul>
+          {report.held.map((lot) => (
+            <li key={lot}>
+              {lot}: {approval(holds.find((hold) => hold.lotId === lot))}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>Customers with flagged shipped lots</h3>
+      {report.customers.length === 0 ? (
+        <p>None.</p>
+      ) : (
+        <ul>
+          {report.customers.map((group) => (
+            <li key={group.customer}>
+              {group.customer}: {group.lots.join(", ")}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>Assumptions</h3>
+      <ul>
+        {report.assumptions.map((assumption, index) => (
+          <li key={index}>{assumption}</li>
+        ))}
+      </ul>
+      <h3>Stored evidence</h3>
+      {evidence.length === 0 && (
+        <p>No evidence is stored for this work item yet.</p>
+      )}
+      {evidence.map((entry) => (
+        <section key={entry.hash}>
+          <p className="hash">Run {entry.hash}</p>
+          {entry.computed !== undefined && <pre>{entry.computed}</pre>}
+          {entry.inputs.map((input, index) => (
+            <figure key={index}>
+              <figcaption>{input.headline}</figcaption>
+              <pre>{input.evidence}</pre>
+            </figure>
+          ))}
+          {entry.confirmers.length > 0 && (
+            <>
+              <p>Confirmed by (Atlassian account ids)</p>
+              <ul>
+                {entry.confirmers.map((confirmer) => (
+                  <li key={confirmer}>{confirmer}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+      ))}
+      <p>
+        The record evidence hash covers the look-back, the containment and
+        second-person approval state, and the stored evidence as they were when
+        this record was made. The record is not timestamped.
+      </p>
+      <p>Computed evidence; disposition by a qualified person.</p>
+    </>
   );
 }

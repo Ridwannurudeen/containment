@@ -24,6 +24,8 @@ export interface RecordHold {
 export interface ImpactRecordData {
   format: typeof RECORD_FORMAT;
   report: LookBackReport;
+  /** The failed item's unit, shown with the as-found. */
+  unit: string;
   holds: RecordHold[];
   evidence: CompleteEvidence[];
 }
@@ -53,12 +55,14 @@ const byCanonical = <T>(values: T[]) =>
 /** The record's data in one order, whatever order storage returned. */
 export function impactRecord(
   report: LookBackReport,
+  unit: string,
   holds: (RecordHold | LotContainmentView)[],
   evidence: CompleteEvidence[],
 ): ImpactRecordData {
   return {
     format: RECORD_FORMAT,
     report,
+    unit,
     holds: holds
       .map(({ lotId, held, approved }) => ({ lotId, held, approved }))
       .sort((a, b) => (a.lotId < b.lotId ? -1 : a.lotId > b.lotId ? 1 : 0)),
@@ -141,9 +145,18 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}dt{color:#445
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 .hash{overflow-wrap:anywhere;font-size:12px}`;
 
-/** One self-contained HTML document around the record's rendered markup. */
-export function recordDocument(markup: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${markup}</body></html>`;
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * One self-contained HTML document: the record's rendered markup, then its
+ * canonical JSON, so anyone can recompute the hash from the file alone.
+ */
+export function recordDocument(
+  markup: string,
+  record: ImpactRecordData,
+): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${markup}<h3>Canonical JSON</h3><p>The record evidence hash is the SHA-256 of the UTF-8 text of the canonical JSON below, exactly as shown (no added whitespace).</p><pre class="canonical">${escapeHtml(canonical(record))}</pre></body></html>`;
 }
 
 /** The Forge bridge `requestJira`, which runs as the current user. */
@@ -155,6 +168,12 @@ export type RequestJira = (
     headers?: Record<string, string>;
   },
 ) => Promise<Response>;
+
+/** Our bound on the attached file; Jira's configured limit may be lower (HTTP 413). */
+export const MAX_RECORD_BYTES = 10 * 1024 * 1024;
+
+export const ALREADY_ATTACHED =
+  "This record, with the same record evidence hash, is already attached to this work item.";
 
 export const ATTACH_DENIED =
   "You cannot attach files to this work item: Browse projects and Create attachments are required. Print or download the record instead.";
@@ -171,6 +190,10 @@ export async function attachRecord(
 ): Promise<void> {
   if (!/^\d+$/.test(issueId))
     throw new Error("The work item could not be identified.");
+  if (file.size > MAX_RECORD_BYTES)
+    throw new Error(
+      `The record is too large to attach (${file.size} bytes; at most ${MAX_RECORD_BYTES}). Download it instead.`,
+    );
   const checked = await requestJira(
     `/rest/api/3/mypermissions?issueId=${issueId}&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS`,
   );
@@ -186,6 +209,20 @@ export async function attachRecord(
     !permissions.CREATE_ATTACHMENTS?.havePermission
   )
     throw new Error(ATTACH_DENIED);
+  const item = await requestJira(
+    `/rest/api/3/issue/${issueId}?fields=attachment`,
+  );
+  if (item.status === 403 || item.status === 404)
+    throw new Error(ATTACH_DENIED);
+  if (!item.ok)
+    throw new Error(
+      `Jira did not list this work item's attachments (HTTP ${item.status}). Print or download the record instead.`,
+    );
+  const { fields } = (await item.json()) as {
+    fields?: { attachment?: { filename?: string }[] };
+  };
+  if (fields?.attachment?.some((entry) => entry.filename === file.name))
+    throw new Error(ALREADY_ATTACHED);
   const form = new FormData();
   form.append("file", file);
   const response = await requestJira(
@@ -197,6 +234,10 @@ export async function attachRecord(
     },
   );
   if (response.status === 403) throw new Error(ATTACH_DENIED);
+  if (response.status === 413)
+    throw new Error(
+      "Jira refused the record as too large for this site's attachment limits. Download it instead.",
+    );
   if (!response.ok)
     throw new Error(
       `Jira did not attach the record (HTTP ${response.status}). Print or download it instead.`,

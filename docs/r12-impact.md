@@ -144,6 +144,32 @@ and banned words, no egress in the download and sources, and the attach paths:
 permission denied (missing `CREATE_ATTACHMENTS`, and a 403) keeps print and
 download with a message, success posts one `file` field to the panel's issue.
 
+## Review fixes (R12-2)
+
+- **Unit in the hashed data.** The record is `{format, report, unit,
+holds, evidence}`; the article renders only from the hashed record, never
+  from live panel props, so every shown figure is covered by the hash.
+- **Verifiable from the file alone.** The downloaded or attached HTML ends
+  with the canonical JSON in an escaped `<pre class="canonical">` and the
+  recipe: the record evidence hash is the SHA-256 of the UTF-8 text of that
+  JSON, exactly as shown. A test recomputes it from the file.
+- **State at a moment.** The hash covers the look-back, containment and
+  second-person approval state and the stored evidence as they were when the
+  record was made; the record says so and is not timestamped. Recording an
+  approval later gives a new record and a new hash.
+- **No stale file.** Print, download and attach wait until the hash was made
+  from the current panel inputs; the file is built only from that record.
+- **Downloaded document CSP.** `<meta http-equiv="Content-Security-Policy"
+content="default-src 'none'; style-src 'unsafe-inline'">`.
+- **No duplicate attach.** The file name carries the full record evidence
+  hash. Before the POST, attach reads `GET /rest/api/3/issue/{id}?fields=attachment`
+  (already in the snapshot, `read:jira-work`; `Attachment.filename` in the
+  official OpenAPI) and refuses when a file of that name exists. The button
+  stays disabled after a success.
+- **Size bound.** Attach refuses a file over 10 MiB (`MAX_RECORD_BYTES`, our
+  bound) before any request; Jira's own limit may be lower and its 413 gets a
+  plain message.
+
 ## Removal
 
 Revert the R12-impact commits in reverse order (attach first). Together they
