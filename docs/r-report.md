@@ -2687,20 +2687,56 @@ public documentation on developer.atlassian.com, nothing from a tenant.
 **forge lint deferred.** No cloud lint, login, deploy, push, live test, VPS or
 Marketplace action.
 
+## R12-2 review fixes (`5af301c`)
+
+An independent review returned FIX; every finding was accepted, none
+rejected. Red first: TypeScript failed with `TS2305: ... no exported member
+'ALREADY_ATTACHED'` and `'MAX_RECORD_BYTES'`, `TS2554: Expected 3 arguments,
+but got 4` (unit) and `TS2339: Property 'unit' does not exist`.
+
+- P2-1: the unit is part of the hashed record and the article renders only
+  from the hashed record; a unit change gives a new hash and figure together.
+- P2-2: the file carries the escaped canonical JSON and the recipe ("SHA-256
+  of the UTF-8 text of the canonical JSON"); tests recompute the hash from the
+  downloaded file alone, including evidence containing `</pre><script>`.
+- P2-3: attach lists the item's attachments first (`GET issue?fields=attachment`,
+  `read:jira-work`, in the snapshot) and refuses a file of the same
+  full-hash name; the button stays disabled after success.
+- P3: the record states that the hash covers containment and approval state
+  when the record was made and is not timestamped; actions wait until the
+  hash was made from the current inputs; attach refuses files over 10 MiB
+  before any request and explains Jira's 413; the download has a
+  `default-src 'none'; style-src 'unsafe-inline'` CSP meta.
+
+One new assertion first ran out of memory: `assert.equal(element, null)` on
+a found DOM node made Node inspect the whole jsdom tree. It now asserts a
+boolean.
+
+Gates, run one at a time: Forge build passed; `check:manifest` 16 linters, 45
+transport calls, 0 outbound; Forge/UI **657/657** (+5, r12 file 25 tests);
+remote **497/497**; NOTICE 132 + 143 + 3, 125 texts; Prettier and diff check
+passed. Nothing skipped.
+
+**Doc reads.** The earlier rounds fetched developer.atlassian.com pages and the
+public Jira OpenAPI document, read-only, while GOAL line 41 forbade calls to
+any Atlassian site (the brief conflicted with it). This round, under the owner's
+updated rule (public docs and specs read-only allowed), one more read of the
+public OpenAPI confirmed `Attachment.filename` and the issue `fields`
+parameter. No tenant, login, VPS or Marketplace call was made.
+
 ## Removal
 
 All of R12 item 2, one commit, clean (checked in a throwaway worktree; the
 forge tree then equals `23e6eaa`):
-`git revert --no-commit 66d5edf 35f6af0 21e25b6 && git commit` (add
+`git revert --no-commit 5af301c 66d5edf 35f6af0 21e25b6 && git commit` (add
 `4e37150` and this report's commits to drop the notes). It removes
 `forge/ui/src/{Impact.tsx,impact-record.ts}`, `forge/ui/test/r12-impact.test.tsx`,
 the hook lines in `Panel.tsx`, `App.tsx`, `bridge.ts`, `client.ts` and
 `styles.css`, and the snapshot entry in `forge/scripts/jira-openapi.json`.
 
-Attach alone, keeping print and download: `git revert 35f6af0` conflicts in
-`forge/ui/src/Impact.tsx` because `66d5edf` edited the same lines. Resolve by
-keeping `requested`, `show()` and `pending` as `"print" | "download"`, and
-dropping `attached`, `recordFile`, `attachFile` and the Attach button (the
-failure notice now lives inside the record). Checked in a throwaway worktree:
-TypeScript builds the UI and the remaining record and panel tests pass
-(**52/52**).
+Attach alone, keeping print and download: `git revert 35f6af0` now conflicts
+in three files because `66d5edf` and `5af301c` edited the same lines. Revert
+it and resolve by removing the `attach` prop and the `attachRecord` wiring in
+`Panel.tsx`, `App.tsx`, `bridge.ts` and `client.ts`, plus `attached`,
+`attachFile`, the Attach button and the attach tests, and keep everything
+else. Prefer the full revert if R12 item 2 is cut.
