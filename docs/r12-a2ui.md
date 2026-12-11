@@ -54,9 +54,9 @@ under either media type, as one message or an array.
   - another failure on record: `MultipleChoice` replace / add / stop;
   - ambiguous instrument: `MultipleChoice` of the ids plus stop;
   - ambiguous clause: `MultipleChoice` numbered clauses plus stop.
-  No card while context must be re-sent or a chat request re-entered. A click
-  never accepts a check proposal: acceptance stays in Forge with a person who
-  has Edit permission.
+    No card while context must be re-sent or a chat request re-entered. A click
+    never accepts a check proposal: acceptance stays in Forge with a person who
+    has Edit permission.
 - **Replies.** A card action maps to the canonical text answer and feeds the
   existing text path; there is no second decision path. Each question gets a
   fresh `surfaceId`; actions for any other surface, unknown events or values
