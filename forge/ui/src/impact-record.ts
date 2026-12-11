@@ -145,3 +145,60 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 export function recordDocument(markup: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${markup}</body></html>`;
 }
+
+/** The Forge bridge `requestJira`, which runs as the current user. */
+export type RequestJira = (
+  path: string,
+  init?: {
+    method?: string;
+    body?: FormData;
+    headers?: Record<string, string>;
+  },
+) => Promise<Response>;
+
+export const ATTACH_DENIED =
+  "You cannot attach files to this work item: Browse projects and Create attachments are required. Print or download the record instead.";
+
+/**
+ * Attaches the record file to the work item as the current user, after
+ * checking Browse projects and Create attachments on that item. Jira's own
+ * permission check still applies to the upload.
+ */
+export async function attachRecord(
+  requestJira: RequestJira,
+  issueId: string,
+  file: File,
+): Promise<void> {
+  if (!/^\d+$/.test(issueId))
+    throw new Error("The work item could not be identified.");
+  const checked = await requestJira(
+    `/rest/api/3/mypermissions?issueId=${issueId}&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS`,
+  );
+  if (!checked.ok)
+    throw new Error(
+      `Jira did not report your permissions (HTTP ${checked.status}). Print or download the record instead.`,
+    );
+  const { permissions } = (await checked.json()) as {
+    permissions?: Record<string, { havePermission?: boolean }>;
+  };
+  if (
+    !permissions?.BROWSE_PROJECTS?.havePermission ||
+    !permissions.CREATE_ATTACHMENTS?.havePermission
+  )
+    throw new Error(ATTACH_DENIED);
+  const form = new FormData();
+  form.append("file", file);
+  const response = await requestJira(
+    `/rest/api/3/issue/${issueId}/attachments`,
+    {
+      method: "POST",
+      body: form,
+      headers: { Accept: "application/json", "X-Atlassian-Token": "no-check" },
+    },
+  );
+  if (response.status === 403) throw new Error(ATTACH_DENIED);
+  if (!response.ok)
+    throw new Error(
+      `Jira did not attach the record (HTTP ${response.status}). Print or download it instead.`,
+    );
+}

@@ -7,4 +7,6 @@ export interface Client {
   notify(): Promise<void>;
   openIssue(key: string): Promise<void>;
   openLab(): Promise<void>;
+  /** Attaches a file to the work item of the current issue view, as the current user. */
+  attachRecord?(file: File): Promise<void>;
 }

@@ -17,6 +17,8 @@ import {
 } from "../../src/service.ts";
 import { Panel, type PanelData } from "../src/Panel.tsx";
 import {
+  ATTACH_DENIED,
+  attachRecord,
   canonical,
   completeEvidence,
   impactRecord,
@@ -426,4 +428,175 @@ test("R12 impact sources load nothing from outside the app", async () => {
       await readFile(file, "utf8"),
       /https?:\/\/|fetch\(|XMLHttpRequest|import\(/,
     );
+});
+
+type Call = {
+  path: string;
+  init?: { method?: string; body?: FormData; headers?: Record<string, string> };
+};
+function jira(permissions: Record<string, boolean>, status = 200) {
+  const calls: Call[] = [];
+  const request = async (path: string, init?: Call["init"]) => {
+    calls.push({ path, init });
+    if (path.startsWith("/rest/api/3/mypermissions"))
+      return new Response(
+        JSON.stringify({
+          permissions: Object.fromEntries(
+            Object.entries(permissions).map(([key, havePermission]) => [
+              key,
+              { key, havePermission },
+            ]),
+          ),
+        }),
+        { status: 200 },
+      );
+    return new Response("[]", { status });
+  };
+  return { calls, request };
+}
+const recordFile = () =>
+  new dom.window.File(["<!doctype html>"], "impact-record.html", {
+    type: "text/html",
+  }) as File;
+
+test("R12 impact attach is refused without Create attachments and never posts", async () => {
+  const { calls, request } = jira({
+    BROWSE_PROJECTS: true,
+    CREATE_ATTACHMENTS: false,
+  });
+  await assert.rejects(attachRecord(request, "10011", recordFile()), {
+    message: ATTACH_DENIED,
+  });
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    [
+      "/rest/api/3/mypermissions?issueId=10011&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS",
+    ],
+  );
+});
+
+test("R12 impact attach reports a 403 from Jira as a permission refusal", async () => {
+  const { calls, request } = jira(
+    { BROWSE_PROJECTS: true, CREATE_ATTACHMENTS: true },
+    403,
+  );
+  await assert.rejects(attachRecord(request, "10011", recordFile()), {
+    message: ATTACH_DENIED,
+  });
+  assert.equal(calls.length, 2);
+});
+
+test("R12 impact attach posts one file field to the panel's work item", async () => {
+  const { calls, request } = jira({
+    BROWSE_PROJECTS: true,
+    CREATE_ATTACHMENTS: true,
+  });
+  await attachRecord(request, "10011", recordFile());
+  const post = calls[1];
+  assert.equal(post.path, "/rest/api/3/issue/10011/attachments");
+  assert.equal(post.init?.method, "POST");
+  assert.equal(post.init?.headers?.["X-Atlassian-Token"], "no-check");
+  const files = post.init!.body!.getAll("file");
+  assert.equal(files.length, 1);
+  assert.equal((files[0] as File).name, "impact-record.html");
+  assert.deepEqual([...post.init!.body!.keys()], ["file"]);
+});
+
+test("R12 impact attach rejects an unusable work item id before any request", async () => {
+  const { calls, request } = jira({});
+  await assert.rejects(attachRecord(request, "10011/../1", recordFile()));
+  assert.equal(calls.length, 0);
+});
+
+test("R12 impact attach refusal in the panel keeps print and download", async () => {
+  let attached = 0;
+  const view = render(
+    <Panel
+      data={panelData()}
+      openIssue={() => {}}
+      attachRecord={async (file) => {
+        attached += 1;
+        assert.equal(file.type, "text/html;charset=utf-8");
+        throw new Error(ATTACH_DENIED);
+      }}
+    />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  const attach = record.getByRole("button", {
+    name: "Attach to this work item",
+  }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(attach.disabled, false));
+  fireEvent.click(attach);
+  await waitFor(() => assert(record.getByText(ATTACH_DENIED)));
+  assert.equal(attached, 1);
+  assert.equal(
+    (record.getByRole("button", { name: "Download" }) as HTMLButtonElement)
+      .disabled,
+    false,
+  );
+  assert.equal(
+    (record.getByRole("button", { name: "Print" }) as HTMLButtonElement)
+      .disabled,
+    false,
+  );
+});
+
+test("R12 impact attach success is reported only after Jira accepts it", async () => {
+  let finish!: () => void;
+  const view = render(
+    <Panel
+      data={panelData()}
+      openIssue={() => {}}
+      attachRecord={() => new Promise<void>((resolve) => (finish = resolve))}
+    />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  const attach = record.getByRole("button", {
+    name: "Attach to this work item",
+  }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(attach.disabled, false));
+  fireEvent.click(attach);
+  await waitFor(() => assert.equal(attach.disabled, true));
+  assert.equal(record.queryByText(/Attached to this work item/), null);
+  finish();
+  await waitFor(() => assert(record.getByText(/Attached to this work item/)));
+});
+
+test("R12 impact attach call passes the offline permission check metadata", async () => {
+  const snapshot = JSON.parse(
+    await readFile("scripts/jira-openapi.json", "utf8"),
+  );
+  const manifest = await readFile("manifest.yml", "utf8");
+  const declared = (scope: string) =>
+    new RegExp(`^\\s+- ${scope}$`, "m").test(manifest);
+  const current = (operation: {
+    "x-atlassian-oauth2-scopes": { scopes: string[]; state: string }[];
+  }) =>
+    operation["x-atlassian-oauth2-scopes"]
+      .filter((entry) => entry.state === "Current")
+      .flatMap((entry) => entry.scopes);
+  const post =
+    snapshot.paths["/rest/api/3/issue/{issueIdOrKey}/attachments"].post;
+  assert.equal(post.operationId, "addAttachment");
+  assert.deepEqual(current(post), ["write:jira-work"]);
+  assert(declared("write:jira-work"));
+  const permissions = snapshot.paths["/rest/api/3/mypermissions"].get;
+  assert.deepEqual(current(permissions), ["read:jira-work"]);
+  assert(declared("read:jira-work"));
+  assert(
+    snapshot.provenance.additionalPaths.some(
+      (entry: { path: string; sourceSha256: string }) =>
+        entry.path === "/rest/api/3/issue/{issueIdOrKey}/attachments" &&
+        /^[a-f0-9]{64}$/.test(entry.sourceSha256),
+    ),
+  );
+  const source = await readFile("ui/src/impact-record.ts", "utf8");
+  assert.match(
+    source,
+    /requestJira\(\s*`\/rest\/api\/3\/issue\/\$\{issueId\}\/attachments`,\s*\{\s*method: "POST"/,
+  );
 });

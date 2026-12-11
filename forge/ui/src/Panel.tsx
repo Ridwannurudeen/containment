@@ -940,6 +940,7 @@ export function Panel({
   onContainment,
   loadEvidence,
   investigation,
+  attachRecord,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -947,6 +948,7 @@ export function Panel({
   onContainment?(action: ContainmentAction, lotId: string): void;
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
+  attachRecord?(file: File): Promise<void>;
 }) {
   if (!data.report)
     return (
@@ -1039,6 +1041,7 @@ export function Panel({
         holds={data.containment?.holds ?? []}
         evidence={data.evidence}
         loadEvidence={loadEvidence}
+        attach={attachRecord}
       />
     </>
   );

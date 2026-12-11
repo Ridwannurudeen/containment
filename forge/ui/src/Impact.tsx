@@ -35,12 +35,15 @@ export function ImpactRecord({
   holds,
   evidence,
   loadEvidence,
+  attach,
 }: {
   report: LookBackReport;
   lab: Lab;
   holds: LotContainmentView[];
   evidence: StoredEvidence[];
   loadEvidence?: EvidenceLoader;
+  /** Attaches the record file to this work item; absent where that is not possible. */
+  attach?(file: File): Promise<void>;
 }) {
   const id = useId();
   const article = useRef<HTMLElement>(null);
@@ -48,7 +51,10 @@ export function ImpactRecord({
   loader.current = loadEvidence;
   const [hashed, setHashed] = useState<Hashed>({ status: "loading" });
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState<"print" | "download">();
+  const [pending, setPending] = useState<"print" | "download" | "attach">();
+  const [attached, setAttached] = useState<
+    { status: "busy" | "done" } | { status: "failed"; message: string }
+  >();
   const source = canonical({ report, holds, evidence });
   useEffect(() => {
     let current = true;
@@ -76,21 +82,46 @@ export function ImpactRecord({
     if (!pending || !article.current) return;
     setPending(undefined);
     if (pending === "print") window.print();
-    else download();
+    else if (pending === "download") download();
+    else void attachFile();
   });
 
-  function download() {
+  function recordFile() {
     if (hashed.status !== "ready" || !article.current) return;
-    const url = URL.createObjectURL(
-      new Blob([recordDocument(article.current.outerHTML)], {
-        type: "text/html;charset=utf-8",
-      }),
+    return new File(
+      [recordDocument(article.current.outerHTML)],
+      `impact-record-${report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hashed.hash.slice(0, 12)}.html`,
+      { type: "text/html;charset=utf-8" },
     );
+  }
+
+  function download() {
+    const file = recordFile();
+    if (!file) return;
+    const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `impact-record-${report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hashed.hash.slice(0, 12)}.html`;
+    link.download = file.name;
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  async function attachFile() {
+    const file = recordFile();
+    if (!file || !attach) return;
+    setAttached({ status: "busy" });
+    try {
+      await attach(file);
+      setAttached({ status: "done" });
+    } catch (problem: unknown) {
+      setAttached({
+        status: "failed",
+        message:
+          problem instanceof Error
+            ? problem.message
+            : "The record could not be attached. Print or download it instead.",
+      });
+    }
   }
 
   const unit = lab.instruments.find(
@@ -126,7 +157,26 @@ export function ImpactRecord({
         >
           Download
         </button>
+        {attach && (
+          <button
+            type="button"
+            disabled={hashed.status !== "ready" || attached?.status === "busy"}
+            onClick={() => {
+              setOpen(true);
+              setPending("attach");
+            }}
+          >
+            Attach to this work item
+          </button>
+        )}
       </div>
+      {attached?.status === "done" && (
+        <p role="status">
+          Attached to this work item as an HTML file holding the record and its
+          record evidence hash.
+        </p>
+      )}
+      {attached?.status === "failed" && <p role="alert">{attached.message}</p>}
       {hashed.status === "failed" && (
         <p role="alert">
           The complete stored evidence could not be loaded, so no record
