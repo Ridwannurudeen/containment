@@ -1,0 +1,49 @@
+{
+  "fictional": true,
+  "description": "Invented protocol examples for offline parser tests; no instrument, serial port or deployment log was read.",
+  "captures": [
+    {
+      "protocol": "mt-sics",
+      "line": "S S     100.0000 g",
+      "value": 100,
+      "unit": "g"
+    },
+    {
+      "protocol": "mt-sics",
+      "line": "S S    +100000.1 mg",
+      "value": 100000.1,
+      "unit": "mg"
+    },
+    {
+      "protocol": "mt-sics",
+      "line": "S S     -0.0001 kg",
+      "value": -0.0001,
+      "unit": "kg"
+    },
+    {
+      "protocol": "mt-sics",
+      "line": "S S     +125.0 ug",
+      "value": 125,
+      "unit": "ug"
+    },
+    {
+      "protocol": "generic",
+      "line": "ST, +100000.0 mg",
+      "value": 100000,
+      "unit": "mg"
+    },
+    {
+      "protocol": "generic",
+      "line": "ST,-0.0001 g",
+      "value": -0.0001,
+      "unit": "g"
+    },
+    { "protocol": "generic", "line": "ST, 0.1 kg", "value": 0.1, "unit": "kg" },
+    {
+      "protocol": "generic",
+      "line": "ST, + 125 ug",
+      "value": 125,
+      "unit": "ug"
+    }
+  ]
+}

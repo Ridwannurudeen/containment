@@ -51,6 +51,14 @@ import type { Logger } from "./log.js";
 import { evidence, shippedLine, summaryLine } from "./report.js";
 import { type ParseResult, parseFailure } from "./request.js";
 import { LabStore, type OpenFailure, type RecordedLookBack } from "./store.js";
+import {
+  createBenchVerifier,
+  parseWeightLine,
+  virtualReading,
+  type BenchReading,
+} from "./bench.js";
+import { convert } from "../../shared/units.ts";
+import { Jira } from "../../forge/src/jira.ts";
 
 const NOT_RUN =
   "Look-back not run. Correct the work item and move it again to retry.";
@@ -74,6 +82,7 @@ export interface AgentOptions {
   writeBackMode: WriteBackMode;
   fetchImpl: typeof fetch;
   loadNotebook?: NotebookLoader;
+  benchSecret?: string;
 }
 
 type Phase =
@@ -123,6 +132,7 @@ interface Session {
   /** Atlassian account that answered yes. */
   confirmedBy?: string;
   measurementInstrumentId?: string;
+  bench?: { challenge: string; snapshot: string };
   canceled: boolean;
   done: Promise<void>;
   finish: () => void;
@@ -394,6 +404,7 @@ function measurementCheck(
 }
 
 export class AsFoundAgent implements AgentExecutor {
+  private readonly verifyBench;
   private readonly sessions = new Map<string, Session>();
   /** contextId -> taskId of the one non-terminal task in that context. */
   private readonly activeByContext = new Map<string, string>();
@@ -401,7 +412,9 @@ export class AsFoundAgent implements AgentExecutor {
   private readonly executions = new Map<string, Promise<void>>();
   private closing = false;
 
-  constructor(private readonly options: AgentOptions) {}
+  constructor(private readonly options: AgentOptions) {
+    this.verifyBench = createBenchVerifier(options.benchSecret);
+  }
 
   async close(): Promise<void> {
     this.closing = true;
@@ -602,6 +615,19 @@ export class AsFoundAgent implements AgentExecutor {
       );
       return;
     }
+    if (existing.bench) {
+      if (no) {
+        await this.publishStatus(
+          bus,
+          existing,
+          TaskState.TASK_STATE_COMPLETED,
+          "Check not proposed.",
+        );
+      } else {
+        await this.receiveBench(bus, existing, answer);
+      }
+      return;
+    }
     if (existing.notebook?.calibration) {
       if (no) {
         await this.publishStatus(
@@ -684,6 +710,7 @@ export class AsFoundAgent implements AgentExecutor {
       }
       existing.phase = "confirm";
       if (!(await this.loadLab(bus, existing))) return;
+      if (await this.prepareBench(bus, existing, { text: answer })) return;
       await this.prepareFailure(bus, existing, { text: answer });
       return;
     }
@@ -935,6 +962,7 @@ export class AsFoundAgent implements AgentExecutor {
     }
 
     const request = await this.requestText(session, chat);
+    if (await this.prepareBench(bus, session, request)) return;
     if (request.record !== undefined) {
       let record: LabRecord;
       try {
@@ -1075,6 +1103,307 @@ export class AsFoundAgent implements AgentExecutor {
         invocationType: session.issueKey ? "assignment" : "chat",
       },
     );
+  }
+
+  private async prepareBench(
+    bus: ExecutionEventBus,
+    session: Session,
+    request: { text: string; projectId?: string; readError?: string },
+  ): Promise<boolean> {
+    if (!/^\s*as[- ]found check\b/im.test(request.text) || request.readError)
+      return false;
+    if (!/^\s*as[- ]found check BAL-01\s*(?:$|\n)/i.test(request.text)) {
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_COMPLETED,
+        "The declared bench check is for BAL-01 against REF-B. No reading was taken.",
+      );
+      return true;
+    }
+    if (session.issueKey && !request.projectId) {
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        "Cannot request a bench check without the task's Jira software space.",
+      );
+      return true;
+    }
+    if (!(await this.loadLab(bus, session, undefined, request.projectId)))
+      return true;
+    if (!session.notebook) {
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        "An authenticated Jira notebook is required for a bench check.",
+      );
+      return true;
+    }
+    this.askBench(session);
+    await this.publishStatus(
+      bus,
+      session,
+      TaskState.TASK_STATE_INPUT_REQUIRED,
+      session.question!,
+    );
+    return true;
+  }
+
+  private askBench(session: Session): void {
+    session.bench = {
+      challenge: crypto.randomUUID(),
+      snapshot: canonical(session.notebook),
+    };
+    session.question = [
+      "Take the BAL-01 as-found check against REF-B without adjustment.",
+      "Declared fictional screening spec: assigned load 100000 mg; expanded U 0.1 mg, k 2; error limits -0.5 to +0.5 mg; point 100000 mg.",
+      "Reply virtual for a deterministic fictional simulation (the default instrument), or paste the signed bench-bridge envelope from a stable recorded line. Reply no to stop.",
+      `Challenge: ${session.bench.challenge}.`,
+      "The reading produces an unsaved preview and a proposal only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
+    ].join("\n");
+  }
+
+  private async receiveBench(
+    bus: ExecutionEventBus,
+    session: Session,
+    answer: string,
+  ): Promise<void> {
+    let reading: BenchReading;
+    try {
+      reading = /^\s*virtual\s*$/i.test(answer)
+        ? virtualReading(session.bench!.challenge, new Date().toISOString())
+        : this.verifyBench(answer);
+      if (
+        reading.challenge !== session.bench!.challenge ||
+        reading.instrumentId !== "BAL-01" ||
+        reading.referenceId !== "REF-B"
+      )
+        throw new Error("Reading does not match the waiting check.");
+      const age = Date.now() - Date.parse(reading.at);
+      if (age > 120000 || age < -5000)
+        throw new Error("Reading time is outside the 120-second window.");
+    } catch (error) {
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        `${error instanceof Error ? error.message : "Invalid bench reading."}\n${session.question}`,
+      );
+      return;
+    }
+    const snapshot = session.bench!.snapshot;
+    const projectId = session.notebook!.settings.projectId;
+    if (!(await this.loadLab(bus, session, undefined, projectId))) return;
+    if (canonical(session.notebook) !== snapshot) {
+      this.askBench(session);
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        `The notebook changed. Take a fresh reading for the current records.\n${session.question}`,
+      );
+      return;
+    }
+    const notebook = session.notebook!;
+    try {
+      const instrument = notebook.lab.instruments.find(
+        (item) => item.id === reading.instrumentId,
+      );
+      const reference = notebook.lab.instruments.find(
+        (item) => item.id === reading.referenceId,
+      );
+      if (
+        !instrument ||
+        instrument.kind !== "instrument" ||
+        instrument.unit !== "mg" ||
+        instrument.resolution !== 0.1 ||
+        !reference ||
+        reference.kind !== "standard" ||
+        reference.unit !== "mg" ||
+        reference.nominal !== 100000
+      )
+        throw new Error(
+          "The notebook does not match the declared BAL-01 / REF-B check spec.",
+        );
+      const parsed = parseWeightLine(
+        reading.protocol === "mt-sics" ? "mt-sics" : "generic",
+        reading.line,
+      );
+      const indication = convert(parsed.value, parsed.unit, instrument.unit);
+      if (indication === undefined || !Number.isFinite(indication))
+        throw new Error(
+          "Reading unit cannot be converted to the instrument unit.",
+        );
+      const increments = indication / instrument.resolution;
+      if (
+        !Number.isFinite(increments) ||
+        Math.abs(increments - Math.round(increments)) > 1e-6
+      )
+        throw new Error(
+          "Reading is finer than the declared BAL-01 resolution.",
+        );
+      const referenceCheck = measurementCheck(
+        notebook,
+        reference.id,
+        reading.at,
+      );
+      if (referenceCheck.reasons.length)
+        throw new Error(
+          `Cannot use reference ${reference.id}: ${referenceCheck.reasons.join(" ")}`,
+        );
+      const proposal = {
+        instrumentId: reading.instrumentId,
+        referenceId: reading.referenceId,
+        at: reading.at,
+        value: Number((indication - reference.nominal).toFixed(9)),
+        source: `${reading.protocol === "virtual" ? "virtual (fictional simulation)" : `${reading.protocol} stable recorded line`}; declared fictional BAL-01 / REF-B screening spec; assigned 100000 mg, expanded U 0.1 mg, k 2, limits -0.5 to +0.5 mg${referenceCheck.missingExpiry.length ? "; reference expiry not recorded, no calibration interval assumed" : ""}`,
+        U: 0.1,
+        k: 2,
+        lower: -0.5,
+        upper: 0.5,
+        point: 100000,
+      };
+      const check = { id: `BENCH-${session.task.id}`, ...proposal };
+      const previews = notebook.lab.calibrations
+        .filter(
+          (row) =>
+            row.result === "fail" ||
+            notebook.statuses?.some(
+              (status) =>
+                status.kind === "calibration" &&
+                status.id === row.id &&
+                status.status.toLowerCase() === "failed",
+            ),
+        )
+        .map((calibration) => {
+          const before = reportForCalibration(
+            notebook.lab,
+            calibration,
+            notebook.settings.policy,
+          );
+          const after = reportForCalibration(
+            {
+              ...notebook.lab,
+              checks: [...(notebook.lab.checks ?? []), check],
+            },
+            calibration,
+            notebook.settings.policy,
+          );
+          const narrowed = after.results.filter((row) => {
+            const previous = before.results.find(
+              (value) => value.measurementId === row.measurementId,
+            );
+            const width = (values: [number, number]) => values[1] - values[0];
+            return (
+              previous &&
+              width(row.models[notebook.settings.policy].interval) <
+                width(previous.models[notebook.settings.policy].interval)
+            );
+          }).length;
+          return [
+            `${calibration.id}, saved policy ${notebook.settings.policy}. Before: ${summaryLine(before)} After: ${summaryLine(after)} Intervals narrowed for ${narrowed} rows; other intervals or verdicts may be unchanged or indeterminate.`,
+            evidence(
+              after,
+              notebook.lab.instruments.find(
+                (item) => item.id === calibration.instrumentId,
+              )!.unit,
+            ),
+          ].join("\n");
+        });
+      if (!previews.length)
+        throw new Error(
+          "No failed calibration is available for a check preview.",
+        );
+      let posting =
+        "No proposal written (write-back disabled by settings or Space Instructions).";
+      if (
+        session.writeBackMode === "system" &&
+        !/(?:do not|don't|never)\s+(?:post|comment|write)|read[- ]only|no\s+(?:comments|write.?back)/i.test(
+          session.contextEvidence,
+        )
+      ) {
+        const issueId = notebook.instrumentIssueIds?.[reading.instrumentId];
+        if (!issueId || !session.apiBaseUrl || !session.systemToken)
+          throw new Error(
+            "Verified instrument mapping and a fresh system token are required to propose a check.",
+          );
+        const jira = new Jira(async (path, options) =>
+          this.options.fetchImpl(
+            `${session.apiBaseUrl!.replace(/\/$/, "")}${path}`,
+            {
+              ...options,
+              headers: {
+                ...options.headers,
+                Authorization: `Bearer ${session.systemToken}`,
+              },
+            },
+          ),
+        );
+        const current = await jira.issue(issueId);
+        const record = parseRecord(current.properties?.asfound);
+        if (
+          current.fields.project.id !== projectId ||
+          record.kind !== "instrument" ||
+          record.data.id !== reading.instrumentId ||
+          canonical(record.data) !== canonical(instrument)
+        )
+          throw new Error(
+            "The proposal instrument mapping changed. Retry with a fresh reading.",
+          );
+        if (await this.wasCanceled(session)) return;
+        if (
+          this.options.taskStore instanceof DurableTaskStore &&
+          session.namespace &&
+          this.options.taskStore.getNotebookRevision(
+            session.namespace,
+            projectId,
+          ) !== notebook.revision
+        )
+          throw new Error(
+            "The notebook registration changed before the proposal. Retry with a fresh reading.",
+          );
+        const response = await this.options.fetchImpl(
+          `${session.apiBaseUrl.replace(/\/$/, "")}/rest/api/3/issue/${encodeURIComponent(issueId)}/properties/asfound-check-proposal`,
+          {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.systemToken}`,
+            },
+            body: JSON.stringify(proposal),
+          },
+        );
+        if (!response.ok)
+          throw new Error(
+            `Jira proposal property returned HTTP ${response.status}.`,
+          );
+        if (await this.wasCanceled(session)) return;
+        await jira.addLabel(issueId, "asfound-check-proposed");
+        posting =
+          "Check proposal written on the instrument item. A person with Edit permission must accept it in Forge; the check is not saved in the notebook.";
+      }
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_COMPLETED,
+        [
+          "Check preview — not saved. computed evidence; disposition by a qualified person",
+          JSON.stringify(proposal),
+          ...previews,
+          posting,
+        ].join("\n\n"),
+      );
+    } catch (error) {
+      if (await this.wasCanceled(session)) return;
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        `Cannot preview or propose the check: ${error instanceof Error ? error.message : "invalid check"}. Any proposal property already written remains unaccepted; retry the task to finish its label.`,
+      );
+    }
   }
 
   private async loadLab(

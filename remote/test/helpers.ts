@@ -256,6 +256,7 @@ export interface HarnessOptions {
   loadNotebook?: NotebookLoader;
   policy?: PolicyModel;
   writeBackMode?: WriteBackMode;
+  benchSecret?: string;
   /** Also receives every log record, e.g. a JSON-lines file logger. */
   log?: Logger;
 }
@@ -304,6 +305,7 @@ export async function startHarness(
     store: new LabStore(options.dbFile ?? ":memory:"),
     policy: options.policy ?? "step",
     writeBackMode: options.writeBackMode ?? "system",
+    benchSecret: options.benchSecret,
   });
   const server = createServer(app);
   const port = await listen(server);

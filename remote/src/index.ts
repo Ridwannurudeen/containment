@@ -4,6 +4,7 @@ import { jsonLinesLogger, logRuntimeDiagnostics } from "./log.js";
 import { createApp } from "./server.js";
 import { LabStore } from "./store.js";
 import { healthSecretFrom } from "./health.js";
+import { benchSecretFrom } from "./bench.js";
 
 const config = loadConfig(process.env);
 const healthSecret = healthSecretFrom(process.env);
@@ -13,6 +14,7 @@ const { app } = createApp({
   appAri: config.appAri,
   appAris: config.appAris,
   healthSecret,
+  benchSecret: benchSecretFrom(process.env),
   keys: jose.createRemoteJWKSet(new URL(FORGE_JWKS_URL)),
   log,
   store: new LabStore(config.dbFile, { seedSample: false }),

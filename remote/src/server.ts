@@ -47,6 +47,7 @@ export interface AppOptions {
   loadNotebook?: NotebookLoader;
   fetchImpl?: typeof fetch;
   healthSecret?: string;
+  benchSecret?: string;
 }
 
 interface RpcBody {
@@ -221,6 +222,7 @@ export function createApp(options: AppOptions): {
     writeBackMode: options.writeBackMode ?? "none",
     loadNotebook: options.loadNotebook ?? readNotebook,
     fetchImpl: options.fetchImpl ?? fetch,
+    benchSecret: options.benchSecret,
   });
   const recoveries = new Map<string, Promise<void>>();
   const recover = (

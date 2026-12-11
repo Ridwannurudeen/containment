@@ -19,6 +19,7 @@ export interface Notebook {
   lab: Lab;
   settings: SiteSettings;
   revision: string;
+  instrumentIssueIds?: Record<string, string>;
   issueId?: string;
   calibration?: LabRecord & { kind: "calibration" };
   statuses?: {
@@ -348,6 +349,13 @@ export const readNotebook: NotebookLoader = async (
     lab,
     settings,
     revision: index.revision,
+    instrumentIssueIds: Object.fromEntries(
+      items.flatMap(({ record, issue: current }) =>
+        record.kind === "instrument" && current
+          ? [[record.data.id, current.id]]
+          : [],
+      ),
+    ),
     statuses: items.flatMap(({ record, issue: current }) =>
       current && (record.kind === "instrument" || record.kind === "calibration")
         ? [

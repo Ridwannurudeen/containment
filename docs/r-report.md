@@ -1472,3 +1472,116 @@ only commit that touches the lozenge modules.
     transition back and expect one comment plus the label; with a Lab save
     running at the same moment, expect the result within the next reconcile
     (5 minutes).
+
+# R10 lane D: bench readings and unaccepted check proposals
+
+Design note [r10-d.md](r10-d.md) was committed before code in **a044daa**.
+Scope is agreed-plan R10 D with section 7 item 5. All other lanes and protected
+documents are unchanged. Implementation commit subject:
+**`R10 lane D: bench readings and check proposals; forge lint deferred`**.
+
+## Verified behavior
+
+- `as-found check BAL-01`, in an assigned task or chat, loads the authenticated
+  Jira notebook and enters INPUT_REQUIRED. The question declares the fictional
+  independent REF-B check spec, U, k, error limits and comparison point. Reply
+  `virtual` uses the deterministic fictional 100000.0 mg instrument. No secret
+  is needed for this internal simulation; its provenance remains explicit in
+  both the preview and proposal.
+- The local [bridge CLI](../bench-bridge/USAGE.md) defaults to virtual and can
+  read one captured MT-SICS stable `S S` or generic stable `ST,` line. The eight
+  fixtures are invented offline protocol examples, not hardware captures.
+  The CLI makes no network call and adds no serial driver or dependency.
+- External input is an exact-body JSON envelope pasted into the authenticated
+  A2A follow-up. HMAC-SHA256 covers body, timestamp and nonce; the key comes only
+  from `BENCH_BRIDGE_SECRET`. Short keys fail closed. Both the signing timestamp
+  and reading timestamp have a 120-second window and at most five seconds of
+  future skew. A per-question random challenge prevents cross-task use and
+  invalidates old envelopes after restart. A bounded 2048-entry in-memory cache
+  refuses replay and refuses new input while full rather than evicting live
+  nonces. Missing configuration refuses external envelopes.
+- Stable-line parsers reject unstable/overload status, extra lines, nonfinite
+  values, unknown units, extra fields and oversized inputs. CLI stdin strips
+  one terminal newline; duplicate flags and explicit virtual overrides fail
+  with exit 1 and a fixed message that does not echo input or the key.
+- Indications convert through existing mass units, then subtract the declared
+  100000 mg assigned load to obtain observed error. For example, 100.0002 g
+  becomes +0.2 mg. Sub-resolution indications are rejected, never rounded into
+  plausible BAL-01 readings. Known failed, suspect, expired or lapsed REF-B
+  records refuse the proposal; existing notebook validation rejects circular
+  traceability. Missing reference expiry is disclosed without inventing an
+  interval. U 0.1 mg, k 2, limits -0.5/+0.5 mg and point 100000 mg remain an
+  explicit fictional screening spec, also when parsing a recorded line.
+- The agent reloads the notebook and compares the complete in-memory snapshot
+  before using the reading. Drift asks for another reading and a new challenge.
+  Each failed calibration gets real before/after engine counts, full assumptions
+  and a count of rows whose coverage intervals actually shrink. The preview is
+  marked **not saved**; it never promises fewer indeterminate rows.
+- Verified instrument issue ids come from the authenticated notebook mapping.
+  The agent rechecks the target's project/record, registration and cancellation,
+  then PUTs `asfound-check-proposal` and adds `asfound-check-proposed` using the
+  app token. The property contains exactly
+  `{instrumentId, referenceId, at, value, source, U, k, lower, upper, point}`.
+  Disabled write-back and read-only Space Instructions return the preview with
+  no property/label writes. Authoritative `asfound`, notebook exports and checks
+  are untouched; there is no evidence-comment POST.
+- Property or label failure is reported as failure, with any partial property
+  explicitly unaccepted. A fresh task/reading retries the PUT and idempotent
+  label addition. The agent never accepts the proposal. Forge acceptance with
+  fresh Edit permission, authoritative storage and rerun belong to lane A.
+- Readings, proposals, challenges and previews remain memory-only. The existing
+  durable whitelist is unchanged. Assigned tasks and chats recover after restart
+  with reloaded evidence and fresh input; old challenges cannot be reused.
+  SQLite-byte and logger assertions confirm check data is absent at rest/logs.
+
+## Failing-first evidence and local gates
+
+The initial six integration tests all failed against the original implementation:
+the task completed with the calibration-only response. Review reproduced and
+fixed chat restart misrouting, four known bad-reference statuses and an
+indication finer than the declared 0.1 mg resolution. CLI duplicate flags and
+empty virtual `--line` also failed first before correction. Every original test
+is retained; none was skipped, deleted or weakened. **32 new tests** cover the
+bridge and executor boundaries. Independent final review cleared the entire
+scoped diff and independently reran all 32 with no failures or skips.
+
+Node **24.22.3**, TypeScript **5.9.3**. The unchanged complete remote and Forge/UI
+test globs ran in parallel local shards (`--test-shard=1/2` and `2/2`, with one
+test file at a time in each shard). Final results:
+
+| Gate                                                                | Result                                                             |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Remote suites                                                       | **246 + 185 = 431 passed**; baseline 399                           |
+| Forge/UI suites                                                     | **309 + 168 = 477 passed**, unchanged                              |
+| Failed / cancelled / skipped / todo                                 | **0 / 0 / 0 / 0**                                                  |
+| Both TypeScript checks and standalone CLI type check                | Passed                                                             |
+| Forge NodeBundler / Vite / admin builds and generated source hashes | Passed                                                             |
+| Three-policy SQL-backed Forge/remote parity                         | Passed in full suites                                              |
+| Offline manifest/schema/client linters                              | **16 linters, 42 transport calls, 0 outbound requests**            |
+| NOTICE                                                              | **132 remote + 143 Forge + 3 browser helpers; 125 retained texts** |
+| Local simulation                                                    | **12 PASS checks**, then `all checks passed`                       |
+| Prettier **3.8.3** and `git diff --check`                           | Passed on changed source/new documents and this appendix           |
+
+The first offline manifest attempt correctly refused missing generated files in
+this fresh worktree; it passed after the local build generated them. Formatting
+exposed an unstable method-chain layout in the new test; a local variable made
+formatting stable. Running the new restart tests from the repository root also
+exposed scratch paths relative to the working directory; module-relative paths
+fixed that failure and all 32 focused tests passed from the root as well.
+No gate was bypassed. Simulation ran only fictional local APIs
+with `SIM_TARGET` removed and an isolated ignored log. This run's verification
+logs are removed before commit. No scope, dependency, manifest, Forge, engine,
+UI or workflow implementation change was made.
+
+## Unverified and owner-only
+
+**forge lint deferred**. No push, cloud lint, login, deployment, live test,
+tenant/VPS request or Marketplace action occurred. Actual hardware capture,
+physical acquisition, production shared-key provisioning, A2A delivery through
+Jira and property/label behavior on a real site remain unverified. The bridge
+requires an authenticated follow-up carrying its printed envelope; it does not
+send readings autonomously. Real metrology specifications and the R10 wording
+remain subject to G3. A current check can leave a verdict indeterminate even
+when its interval narrows. Raw Jira property writers have no atomic cross-system
+comparison here; lane A must revalidate current evidence and permission when a
+person accepts a proposal. R10 A/B/C and later steps are outside this commit.
