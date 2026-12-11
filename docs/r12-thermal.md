@@ -100,8 +100,9 @@ else the default; disabled while sample records exist (Reset first).
 
 One revert of the implementation commit (this note can stay or go with it):
 the registry fields, events, `sampleOf`, the Create argument and the select
-all live in it. No data migration. After removal a thermal site's Lab page
-refuses until Reset; the old build's Reset already accepts thermal records.
+all live in it. No data migration, but Reset every thermal-seeded site
+before deploying the removal: the reverted event-anchor check would stop the
+old build's Reset at REF-PRT's event ledger (see Implementation corrections).
 
 **forge lint deferred.** No deploy, login, live test, VPS or Marketplace
 action. `remote/src/agent.ts` and the bench path stay mass-only (lane D).

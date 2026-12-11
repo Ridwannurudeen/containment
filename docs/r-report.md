@@ -2612,12 +2612,16 @@ sample". Nothing claims a review.
 - No collision: thermal shares no record identity, identity label, row, check,
   lot, event or failure id with either mass sample (tested). Event labels and
   the SQL event ledger are keyed by the standard's own issue id.
-- Mixing is refused both ways with nothing written; Reset clears either sample
-  with no Jira item and no SQL residue (records, rows, checks, runs, results,
-  containment, event ledger), then the other sample creates with its counts.
+- Mixing is refused both ways with nothing written. After a run and a held,
+  second-person-signed lot, Reset clears either sample with no Jira item and
+  no residue in the test notebook (records, rows, checks, runs, results,
+  containment, event ledger, evidence inputs and confirmers); the other
+  sample then creates with its counts.
   A lost thermal create blocks Reset until Create with thermal recovers it.
   R9's flip tests (a v3 build resetting a v2 site) are unchanged and pass.
 - Create with no choice still seeds mass-v2 with its existing counts and hash.
+- Self-test passes on a thermal site in both record modes and probes thermal's
+  failed calibration.
 - `jira.ts` accepts any sample instrument record as the event anchor (REF-PRT
   is `instrument` kind; changing it would flip the engine's sign convention).
 - Admin page: a Sample select outside the settings form, preselected with the
@@ -2629,15 +2633,23 @@ sample". Nothing claims a review.
   `export const DEFAULT_SAMPLE_ID: SampleId = "mass-v2";`. Setting it to
   `"thermal"` makes thermal the default and only offered sample; adding
   `"mass-v2"` to `OPTIONAL_SAMPLES` on the next line keeps mass on offer.
-  Tests that assert the default (`R12 the default sample stays mass-v2...`,
-  and every test using `SAMPLE_FAILURE_ID` or `sampleRecords()` with mass
-  counts) move with it.
+  Probe (run, then restored): with `"thermal"` both projects compile,
+  but **141 of 645 Forge tests fail** (remote tests not run). They rely on the
+  default being mass (`SAMPLE_FAILURE_ID`, `sampleRecords()`, BAL-01 and
+  REF-100G fixtures). The code switch is one line; the flip commit must also
+  pin those fixtures to `SAMPLES["mass-v2"]` explicitly. R9's planned v3
+  flip now edits `DEFAULT_SAMPLE_ID`; `r9-b.md` still names `DEFAULT_SAMPLE`.
+  A seeded site keeps its own sample across any flip until Reset.
 - **Review label:** the `name` line of `SAMPLES.thermal` in the same file.
-- **Removal:** `git revert e5a9ab1`, the implementation commit, removes the registry
-  fields, thermal events, `sampleOf`, the Create argument, the `jira.ts`
-  anchor change, the select and the tests. No migration: after removal a
-  thermal site's Lab page refuses until Reset, which the old build already
-  accepts for thermal records. Reset a seeded staging site first if possible.
+- **Removal:** `git revert e5a9ab1 d91021e` (implementation, then follow-up
+  tests) removes the registry fields, thermal events,
+  `sampleOf`, the Create argument, the `jira.ts` anchor change, the select and
+  the tests. **Precondition:** run Reset sample lab on every site seeded with
+  thermal **before** deploying the removal build. The reverted `jira.ts`
+  accepts only a `standard`-kind event anchor, so its Reset would stop at
+  REF-PRT's event ledger, after the resetting flag is set and other records
+  are deleted, leaving neither Create nor Reset able to finish. If that
+  happens, redeploy e5a9ab1, Reset, then deploy the removal.
 
 ## Failing-first evidence and local gates
 
@@ -2651,15 +2663,15 @@ identifies this lab's standard", which led to the anchor change above.
 
 Local gates on the final code (Node 24.22.3, TypeScript 5.9.3):
 
-| Gate                                   | Result                                                           |
-| -------------------------------------- | ---------------------------------------------------------------- |
-| Forge `npm run build`                  | Passed; shared source hashes match generated artifacts           |
-| Forge `npm run check:manifest`         | 16 linters, 45 transport calls, 0 outbound requests              |
-| Forge `npm test`                       | **643 passed**, baseline **632** (+7 service, +2 admin, +2 page) |
-| Remote `npm test`                      | **499 passed**, baseline **497** (+2 engine)                     |
-| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                                |
-| `node scripts/check-notice.mjs`        | 132 remote + 143 Forge runtime entries + 3 browser helpers       |
-| Prettier **3.8.3**, `git diff --check` | Passed                                                           |
+| Gate                                   | Result                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------ |
+| Forge `npm run build`                  | Passed; shared source hashes match generated artifacts                         |
+| Forge `npm run check:manifest`         | 16 linters, 45 transport calls, 0 outbound requests                            |
+| Forge `npm test`                       | **645 passed**, baseline **632** (+7 service, +2 admin, +2 page, +2 self-test) |
+| Remote `npm test`                      | **499 passed**, baseline **497** (+2 engine)                                   |
+| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                                              |
+| `node scripts/check-notice.mjs`        | 132 remote + 143 Forge runtime entries + 3 browser helpers                     |
+| Prettier **3.8.3**, `git diff --check` | Passed                                                                         |
 
 No test was skipped, deleted or weakened; one existing admin-page fixture
 gained the new bootstrap fields. No dependency, scope or manifest change.
@@ -2672,6 +2684,9 @@ gained the new bootstrap fields. No dependency, scope or manifest change.
 - `remote/src/agent.ts` and the bench path (lane D) stay mass-only: the BAL-01
   bench check and the agent's example text do not apply to a thermal site.
   The Lab UI (lane C) was not changed or captured with thermal data.
+- Thermal end to end ran on the in-memory notebook; the SQL `reset` clears
+  every site table generically but was not run with thermal data.
+- Prettier 3.8.3 was fetched with `npx`; it is not a pinned dependency.
 - Fresh-site proof by Sun 13 Dec (plan R12) is owner-only. **forge lint
   deferred.** No cloud lint, login, deployment, push, live test, VPS or
   Marketplace action occurred.
