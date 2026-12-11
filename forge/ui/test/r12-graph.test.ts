@@ -38,10 +38,8 @@ function page(ids: (string | null)[], next?: string) {
 
 test("R12 graph reads the curated hierarchy query as the user from the standard's ARI, 25 a page", async () => {
   assert.match(LINKED_WORK_ITEMS, /jiraWorkItemHierarchy\(/);
-  assert.match(
-    LINKED_WORK_ITEMS,
-    /kinds: \[LINKED, BLOCKS, BLOCKED_BY, PARENT, CHILD\]/,
-  );
+  assert.match(LINKED_WORK_ITEMS, /kinds: \[LINKED, BLOCKS, BLOCKED_BY\]/);
+  assert.doesNotMatch(LINKED_WORK_ITEMS, /PARENT|CHILD/);
   assert.match(LINKED_WORK_ITEMS, /first: 25/);
   assert.doesNotMatch(LINKED_WORK_ITEMS, /customQuery|Confluence|owner/i);
   const { value, calls } = graph([

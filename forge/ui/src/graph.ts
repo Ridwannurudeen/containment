@@ -6,9 +6,12 @@ export interface TeamworkGraph {
   query: typeof requestTeamworkGraph;
 }
 
-/** Curated query; curated queries cap `first` at 25. */
+/**
+ * Curated query; curated queries cap `first` at 25. Link relations only, as
+ * R10's "linked to the failed standard"; parent and child are excluded.
+ */
 export const LINKED_WORK_ITEMS = `query asfound_linkedWorkItems($id: ID!, $after: String) {
-  jiraWorkItemHierarchy(id: $id, kinds: [LINKED, BLOCKS, BLOCKED_BY, PARENT, CHILD], first: 25, after: $after) {
+  jiraWorkItemHierarchy(id: $id, kinds: [LINKED, BLOCKS, BLOCKED_BY], first: 25, after: $after) {
     edges {
       node {
         ... on JiraWorkItem {

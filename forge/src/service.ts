@@ -1081,6 +1081,7 @@ export class LabService {
   ): Promise<{
     onsetCandidates: OnsetCandidate[];
     checkProposals: CheckProposalView[];
+    graphSkipped?: number;
   }> {
     const snapshot = await this.readSnapshot(site);
     await verifySnapshot?.(snapshot);
@@ -1093,6 +1094,7 @@ export class LabService {
         entry.record.data.id === report.failure.instrumentId,
     );
     const onsetCandidates: OnsetCandidate[] = [];
+    let graphSkipped = 0;
     if (standard?.issueId) {
       const root = await readIssue(standard.issueId);
       if (
@@ -1119,14 +1121,38 @@ export class LabService {
       const from = report.exposures.find(
         (entry) => entry.path.length === 1,
       )?.from;
-      const graphOnly = graphIssueIds.filter(
+      const graphNew = graphIssueIds.filter(
         (id) =>
           !links.includes(id) &&
           !snapshot.records.some((entry) => entry.issueId === id),
       );
+      const graphOnly = graphNew.slice(0, Math.max(0, 200 - links.length));
+      graphSkipped = graphNew.length - graphOnly.length;
+      const graphItems = new Map<string, JiraIssue | undefined>();
+      for (let i = 0; i < graphOnly.length; i += 10)
+        await Promise.all(
+          graphOnly.slice(i, i + 10).map(async (id) => {
+            try {
+              graphItems.set(id, await readIssue(id));
+            } catch (error: unknown) {
+              if (
+                !(
+                  error instanceof JiraError &&
+                  [403, 404].includes(error.status)
+                )
+              )
+                throw error;
+              graphItems.set(id, undefined);
+              graphSkipped++;
+            }
+          }),
+        );
       for (const id of [...links, ...graphOnly]) {
-        const item = await readIssue(id);
+        const item = graphItems.has(id)
+          ? graphItems.get(id)
+          : await readIssue(id);
         if (
+          !item ||
           item.id !== id ||
           item.fields.project.id !== snapshot.settings.projectId ||
           item.properties?.asfound !== undefined
@@ -1216,6 +1242,7 @@ export class LabService {
           a.date.localeCompare(b.date) || a.issueKey.localeCompare(b.issueKey),
       ),
       checkProposals,
+      ...(graphIssueIds.length ? { graphSkipped } : {}),
     };
   }
 

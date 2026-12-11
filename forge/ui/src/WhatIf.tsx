@@ -45,7 +45,7 @@ export function useInvestigation(
 ) {
   const [context, setContext] = useState<Context>();
   const [contextError, setContextError] = useState("");
-  const [graph, setGraph] = useState<"read" | "unavailable">();
+  const [graph, setGraph] = useState<"read" | "unavailable" | "unchecked">();
   const [preview, setPreview] = useState<Preview>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -91,14 +91,20 @@ export function useInvestigation(
         });
       const teamworkGraph = config.client.graph;
       if (teamworkGraph && standardIssueId)
-        void linkedIssueIds(teamworkGraph, standardIssueId)
-          .then(async (graphIssueIds) => {
-            const value = graphIssueIds.length
-              ? await config.client.request<Context>("onsetCandidates", {
-                  ...payload,
-                  graphIssueIds,
-                })
-              : undefined;
+        void linkedIssueIds(teamworkGraph, standardIssueId).then(
+          async (graphIssueIds) => {
+            let value: Context | undefined;
+            try {
+              value = graphIssueIds.length
+                ? await config.client.request<Context>("onsetCandidates", {
+                    ...payload,
+                    graphIssueIds,
+                  })
+                : undefined;
+            } catch {
+              if (!cancelled) setGraph("unchecked");
+              return;
+            }
             if (cancelled) return;
             if (value) {
               merged = true;
@@ -106,10 +112,11 @@ export function useInvestigation(
               setContextError("");
             }
             setGraph("read");
-          })
-          .catch(() => {
+          },
+          () => {
             if (!cancelled) setGraph("unavailable");
-          });
+          },
+        );
     }
     return () => {
       cancelled = true;

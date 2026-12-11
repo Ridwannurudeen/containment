@@ -43,6 +43,7 @@ import {
 } from "../src/evidence-handoff.ts";
 import {
   Jira,
+  JiraError,
   SAMPLE_LABEL,
   commentBody,
   type JiraIssue,
@@ -5089,6 +5090,84 @@ test("R12 graph item ids merge with Jira links under the same rules, deduplicate
   assert.ok(["91001", "91002", "91003"].every((id) => seen.includes(id)));
   assert.ok(!seen.includes(issueId));
   assert.deepEqual(merged.checkProposals, linkOnly.checkProposals);
+});
+
+test("R12 graph reads stay within 200 items, run in bounded parallel chunks and skip unreadable graph items", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const records = await db.listRecords(SITE);
+  const root = records.find(
+    (r) => r.record.kind === "instrument" && r.record.data.id === "REF-100G",
+  )!;
+  const standard = fake.issues.get(root.issueId!)!;
+  const add = (id: string, linked: boolean) => {
+    const item = structuredClone(standard);
+    item.id = id;
+    item.key = `LAB-${id}`;
+    Object.assign(item.fields, { summary: `Fictional ${id}` });
+    item.properties = {
+      "asfound-event": { version: 1, at: "2026-10-02T00:00:00.000Z" },
+    } as JiraIssue["properties"];
+    fake.issues.set(id, item);
+    if (linked)
+      standard.fields.issuelinks.push({
+        type: { id: SETTINGS.linkTypeId },
+        inwardIssue: { id },
+      });
+  };
+  for (let i = 0; i < 190; i++) add(String(92000 + i), true);
+  const graph = Array.from({ length: 30 }, (_, i) => String(93000 + i));
+  graph.forEach((id) => add(id, false));
+  const lab = new Set(records.map((r) => r.issueId));
+  let active = 0;
+  let peak = 0;
+  const reads: string[] = [];
+  const read = async (id: string) => {
+    if (!lab.has(id)) reads.push(id);
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active--;
+    if (id === "93001") throw new JiraError(404, "Fictional missing item");
+    if (id === "93002") throw new JiraError(403, "Fictional hidden item");
+    return fake.issues.get(id)!;
+  };
+  const started = Date.now();
+  const context = await service.investigationContext(
+    SITE,
+    issueId,
+    read,
+    undefined,
+    graph,
+  );
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(reads.length, 200);
+  assert.ok(peak > 1 && peak <= 10, `peak ${peak}`);
+  assert.equal(context.graphSkipped, 22);
+  assert.equal(
+    context.onsetCandidates.filter((c) => c.source === "teamwork-graph").length,
+    8,
+  );
+  assert.equal(
+    context.onsetCandidates.filter((c) => c.source === "jira-link").length,
+    190,
+  );
+  assert.equal(
+    (await service.investigationContext(SITE, issueId, read)).graphSkipped,
+    undefined,
+  );
+  await assert.rejects(
+    service.investigationContext(
+      SITE,
+      issueId,
+      async (id) => {
+        if (id === "93000") throw new JiraError(500, "Fictional outage");
+        return fake.issues.get(id)!;
+      },
+      undefined,
+      ["93000"],
+    ),
+    /Fictional outage/,
+  );
 });
 
 test("R10 accepts the stored full proposal, persists source and reruns idempotently", async () => {

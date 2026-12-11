@@ -42,7 +42,8 @@ Promise<TeamworkGraphResult>`, where `TeamworkGraphResult` is
 1. `forge/manifest.yml`: add `read:graph:issue:jira`. No other module,
    scope or egress. No user, page-owner or Confluence query.
 2. `forge/ui/src/graph.ts` (new): the curated query, read as the current user
-   from the standard's ARI with all five hierarchy kinds, `first: 25`,
+   from the standard's ARI with the link kinds only (`LINKED`, `BLOCKS`,
+   `BLOCKED_BY`; review fix: parent and child excluded), `first: 25`,
    following `endCursor` for at most 8 pages (200 items, the existing
    link cap). Only `issueId` is taken from each node; key, summary and dates
    are never trusted from the graph. Any `errors`, a missing cloud id or a

@@ -115,6 +115,7 @@ function Timeline({
   onSelect,
   candidates = [],
   graph,
+  graphSkipped,
   pinnedOnset,
   onPin,
   openIssue,
@@ -124,7 +125,8 @@ function Timeline({
   selectedId: string;
   onSelect(id: string): void;
   candidates?: OnsetCandidate[];
-  graph?: "read" | "unavailable";
+  graph?: "read" | "unavailable" | "unchecked";
+  graphSkipped?: number;
   pinnedOnset?: string;
   onPin?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
@@ -172,7 +174,7 @@ function Timeline({
         )}
       </div>
       <div ref={ref}>
-        {candidates.length > 0 && (
+        {(candidates.length > 0 || graph) && (
           <div className="onset-events">
             <h3>Linked onset candidates</h3>
             {graph && (
@@ -182,8 +184,14 @@ function Timeline({
                       candidates.filter(
                         (entry) => entry.source === "teamwork-graph",
                       ).length
+                    }${
+                      graphSkipped
+                        ? `; ${graphSkipped} graph items not checked`
+                        : ""
                     }; it can omit items without saying so.`
-                  : "Teamwork Graph unavailable; Jira links only."}
+                  : graph === "unchecked"
+                    ? "Teamwork Graph items could not be checked; Jira links only."
+                    : "Teamwork Graph unavailable; Jira links only."}
               </p>
             )}
             <div
@@ -850,6 +858,7 @@ export function LookBack({
           onSelect={setSelectedId}
           candidates={investigationState.context?.onsetCandidates}
           graph={investigationState.graph}
+          graphSkipped={investigationState.context?.graphSkipped}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
           onPin={
             investigation && !investigation.busy
