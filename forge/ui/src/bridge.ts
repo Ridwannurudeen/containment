@@ -1,4 +1,4 @@
-import { invoke, router } from "@forge/bridge";
+import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { Jira, realtime } from "@forge/bridge/realtime";
 import type { Client } from "./client.ts";
 
@@ -34,4 +34,12 @@ export const client: Client = {
   openIssue: (issueKey) => router.open({ target: "issue", issueKey }),
   openLab: () =>
     router.navigate({ target: "module", moduleKey: "asfound-lab" }),
+  graph: {
+    async cloudId() {
+      const { cloudId } = await view.getContext();
+      if (!cloudId) throw new Error("The site id is unavailable.");
+      return cloudId;
+    },
+    query: requestTeamworkGraph,
+  },
 };

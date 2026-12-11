@@ -240,3 +240,4 @@ permissions:
     - write:workflow:jira
     - read:app-user-token
     - read:app-system-token
+    - read:graph:issue:jira

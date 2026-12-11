@@ -42,6 +42,48 @@ test("R10 preview and context require the existing read authorization and never 
   }
 });
 
+test("R12 linked context passes bounded unique numeric graph item ids and refuses anything else", async () => {
+  const app = fixture();
+  const ok = (await app.invoke("onsetCandidates", {
+    graphIssueIds: ["30001", "30002"],
+  })) as { ok: boolean };
+  assert.equal(ok.ok, true);
+  assert.deepEqual(app.calls.find((c) => c.name === "context")!.value, [
+    "30001",
+    "30002",
+  ]);
+  assert.equal(
+    ((await app.invoke("onsetCandidates", {})) as { ok: boolean }).ok,
+    true,
+  );
+  assert.equal(
+    app.calls.filter((c) => c.name === "context").at(-1)!.value,
+    undefined,
+  );
+  for (const graphIssueIds of [
+    "30001",
+    ["30001", "30001"],
+    ["ari:cloud:jira:site:issue/30001"],
+    [30001],
+    Array.from({ length: 201 }, (_, i) => String(30000 + i)),
+  ]) {
+    const before = app.calls.filter((c) => c.name === "context").length;
+    assert.deepEqual(await app.invoke("onsetCandidates", { graphIssueIds }), {
+      ok: false,
+      error: "Reload the linked context.",
+    });
+    assert.equal(app.calls.filter((c) => c.name === "context").length, before);
+  }
+  assert.equal(
+    (
+      (await app.invoke("onsetCandidates", {
+        graphIssueIds: Array.from({ length: 200 }, (_, i) => String(30000 + i)),
+      })) as { ok: boolean }
+    ).ok,
+    true,
+  );
+});
+
 test("R10 read paths use only the read database and reject hidden, moved and newly added items", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
     const app = fixture();
@@ -361,8 +403,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           ranking: [],
         };
       },
-      async investigationContext(site, issueId, _read, verify) {
-        calls.push({ name: "context", site, issueId });
+      async investigationContext(site, issueId, _read, verify, graphIssueIds) {
+        calls.push({ name: "context", site, issueId, value: graphIssueIds });
         onRead?.();
         await verify?.(snapshot);
         return { onsetCandidates: [], checkProposals: [] };

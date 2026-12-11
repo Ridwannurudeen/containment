@@ -5031,6 +5031,66 @@ test("R10 context prefers event then due then created and reads each linked item
   );
 });
 
+test("R12 graph item ids merge with Jira links under the same rules, deduplicated and marked by source", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const records = await db.listRecords(SITE);
+  const root = records.find(
+    (r) => r.record.kind === "instrument" && r.record.data.id === "REF-100G",
+  )!;
+  const standard = fake.issues.get(root.issueId!)!;
+  const add = (id: string, key: string, at: string, project?: string) => {
+    const item = structuredClone(standard);
+    item.id = id;
+    item.key = key;
+    Object.assign(item.fields, {
+      summary: `Fictional context ${key}`,
+      duedate: undefined,
+    });
+    if (project) item.fields.project = { id: project };
+    item.properties = {
+      "asfound-event": { version: 1, at },
+    } as JiraIssue["properties"];
+    fake.issues.set(id, item);
+  };
+  add("91000", "LAB-910", "2026-10-02T00:00:00.000Z");
+  add("91001", "LAB-911", "2026-10-03T00:00:00.000Z");
+  add("91002", "LAB-912", "2026-10-04T00:00:00.000Z", "99999");
+  add("91003", "LAB-913", "2030-01-01T00:00:00.000Z");
+  standard.fields.issuelinks.push({
+    type: { id: SETTINGS.linkTypeId },
+    inwardIssue: { id: "91000" },
+  });
+  const seen: string[] = [];
+  const read = async (id: string) => {
+    seen.push(id);
+    return fake.issues.get(id)!;
+  };
+  const linkOnly = await service.investigationContext(SITE, issueId, read);
+  assert.deepEqual(
+    linkOnly.onsetCandidates.map((c) => [c.issueKey, c.source]),
+    [["LAB-910", "jira-link"]],
+  );
+  seen.length = 0;
+  const merged = await service.investigationContext(
+    SITE,
+    issueId,
+    read,
+    undefined,
+    ["91000", "91001", "91002", "91003", issueId, root.issueId!],
+  );
+  assert.deepEqual(
+    merged.onsetCandidates.map((c) => [c.issueKey, c.dateSource, c.source]),
+    [
+      ["LAB-910", "asfound-event", "jira-link"],
+      ["LAB-911", "asfound-event", "teamwork-graph"],
+    ],
+  );
+  assert.equal(seen.filter((id) => id === "91000").length, 1);
+  assert.ok(["91001", "91002", "91003"].every((id) => seen.includes(id)));
+  assert.ok(!seen.includes(issueId));
+  assert.deepEqual(merged.checkProposals, linkOnly.checkProposals);
+});
+
 test("R10 accepts the stored full proposal, persists source and reruns idempotently", async () => {
   const { db, fake, service, issueId } = await fixture();
   const snapshot = await service.snapshot(SITE);

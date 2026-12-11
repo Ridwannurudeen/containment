@@ -18,6 +18,7 @@ import type {
   OnsetCandidate,
 } from "../../src/service.ts";
 import type { Client } from "./client.ts";
+import { linkedIssueIds } from "./graph.ts";
 import { MODELS, number, ONSETS } from "./Panel.tsx";
 
 export interface InvestigationProps {
@@ -38,9 +39,13 @@ type Preview = Awaited<ReturnType<LabService["whatIf"]>> & {
   citation?: OnsetCandidate;
 };
 
-export function useInvestigation(config: InvestigationProps | undefined) {
+export function useInvestigation(
+  config: InvestigationProps | undefined,
+  standardIssueId?: string,
+) {
   const [context, setContext] = useState<Context>();
   const [contextError, setContextError] = useState("");
+  const [graph, setGraph] = useState<"read" | "unavailable">();
   const [preview, setPreview] = useState<Preview>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -65,25 +70,46 @@ export function useInvestigation(config: InvestigationProps | undefined) {
   ]);
   useEffect(() => {
     let cancelled = false;
+    let merged = false;
     setContext(undefined);
     setContextError("");
+    setGraph(undefined);
     if (config) {
+      const payload = config.issueId ? { issueId: config.issueId } : undefined;
       void config.client
-        .request<Context>(
-          "onsetCandidates",
-          config.issueId ? { issueId: config.issueId } : undefined,
-        )
+        .request<Context>("onsetCandidates", payload)
         .then((value) => {
-          if (!cancelled) setContext(value);
+          if (!cancelled && !merged) setContext(value);
         })
         .catch((problem: unknown) => {
-          if (!cancelled)
+          if (!cancelled && !merged)
             setContextError(
               problem instanceof Error
                 ? problem.message
                 : "Context could not be loaded. Retry context.",
             );
         });
+      const teamworkGraph = config.client.graph;
+      if (teamworkGraph && standardIssueId)
+        void linkedIssueIds(teamworkGraph, standardIssueId)
+          .then(async (graphIssueIds) => {
+            const value = graphIssueIds.length
+              ? await config.client.request<Context>("onsetCandidates", {
+                  ...payload,
+                  graphIssueIds,
+                })
+              : undefined;
+            if (cancelled) return;
+            if (value) {
+              merged = true;
+              setContext(value);
+              setContextError("");
+            }
+            setGraph("read");
+          })
+          .catch(() => {
+            if (!cancelled) setGraph("unavailable");
+          });
     }
     return () => {
       cancelled = true;
@@ -93,6 +119,7 @@ export function useInvestigation(config: InvestigationProps | undefined) {
     config?.issueId,
     config?.revision,
     config?.snapshotEpoch,
+    standardIssueId,
     refresh,
   ]);
 
@@ -133,6 +160,7 @@ export function useInvestigation(config: InvestigationProps | undefined) {
   return {
     context,
     contextError,
+    graph,
     preview,
     error,
     loading,

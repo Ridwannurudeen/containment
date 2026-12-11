@@ -194,6 +194,7 @@ export interface OnsetCandidate {
   date: string;
   dateSource: "asfound-event" | "due date" | "created";
   summary: string;
+  source: "jira-link" | "teamwork-graph";
 }
 
 export interface CheckProposalView {
@@ -1076,6 +1077,7 @@ export class LabService {
     issueId: string,
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    graphIssueIds: string[] = [],
   ): Promise<{
     onsetCandidates: OnsetCandidate[];
     checkProposals: CheckProposalView[];
@@ -1117,7 +1119,12 @@ export class LabService {
       const from = report.exposures.find(
         (entry) => entry.path.length === 1,
       )?.from;
-      for (const id of links) {
+      const graphOnly = graphIssueIds.filter(
+        (id) =>
+          !links.includes(id) &&
+          !snapshot.records.some((entry) => entry.issueId === id),
+      );
+      for (const id of [...links, ...graphOnly]) {
         const item = await readIssue(id);
         if (
           item.id !== id ||
@@ -1155,7 +1162,8 @@ export class LabService {
         if (
           typeof item.fields.summary !== "string" ||
           item.fields.summary.length > 1000 ||
-          !item.fields.summary.trim()
+          !item.fields.summary.trim() ||
+          onsetCandidates.some((entry) => entry.issueKey === item.key)
         )
           continue;
         onsetCandidates.push({
@@ -1167,6 +1175,7 @@ export class LabService {
               ? "due date"
               : "created",
           summary: item.fields.summary,
+          source: links.includes(id) ? "jira-link" : "teamwork-graph",
         });
       }
     }

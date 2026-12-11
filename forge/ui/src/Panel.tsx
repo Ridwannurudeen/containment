@@ -114,6 +114,7 @@ function Timeline({
   selectedId,
   onSelect,
   candidates = [],
+  graph,
   pinnedOnset,
   onPin,
   openIssue,
@@ -123,6 +124,7 @@ function Timeline({
   selectedId: string;
   onSelect(id: string): void;
   candidates?: OnsetCandidate[];
+  graph?: "read" | "unavailable";
   pinnedOnset?: string;
   onPin?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
@@ -173,6 +175,17 @@ function Timeline({
         {candidates.length > 0 && (
           <div className="onset-events">
             <h3>Linked onset candidates</h3>
+            {graph && (
+              <p className="muted">
+                {graph === "read"
+                  ? `Jira links read. Teamwork Graph added ${
+                      candidates.filter(
+                        (entry) => entry.source === "teamwork-graph",
+                      ).length
+                    }; it can omit items without saying so.`
+                  : "Teamwork Graph unavailable; Jira links only."}
+              </p>
+            )}
             <div
               className="timeline-track"
               style={{ height: candidates.length * 44 }}
@@ -210,6 +223,8 @@ function Timeline({
                   <p className="muted">
                     <time dateTime={candidate.date}>{candidate.date}</time> ·{" "}
                     {candidate.dateSource}
+                    {candidate.source === "teamwork-graph" &&
+                      " · Teamwork Graph"}
                   </p>
                 </li>
               ))}
@@ -746,7 +761,14 @@ export function LookBack({
 }) {
   const group = useId();
   const [model, setModel] = useState<Model>(report.policy);
-  const investigationState = useInvestigation(investigation);
+  const investigationState = useInvestigation(
+    investigation,
+    records.find(
+      (entry) =>
+        entry.record.kind === "instrument" &&
+        entry.record.data.id === report.failure.instrumentId,
+    )?.issueId,
+  );
   const exploredReport = investigationState.preview?.report ?? report;
   const [selectedId, setSelectedId] = useState(
     report.results.find((row) => row.overall === "now fails")?.measurementId ??
@@ -827,6 +849,7 @@ export function LookBack({
           selectedId={selected?.measurementId ?? ""}
           onSelect={setSelectedId}
           candidates={investigationState.context?.onsetCandidates}
+          graph={investigationState.graph}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
           onPin={
             investigation && !investigation.busy
