@@ -23,6 +23,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import { evidence } from "../src/report.js";
 import { parseEvidence } from "../../forge/src/records.ts";
+import { verifyFigures } from "../../shared/verify-figures.ts";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const T_MID = "2026-01-11T00:00:00.000Z";
@@ -2378,5 +2379,510 @@ describe("R10: independent checks and conditional ranking", () => {
       );
     }
     assert.deepEqual(rankChecks(workedLab(), REF_FAILURE, []), []);
+  });
+});
+
+describe("R11: figures checked against engine output", () => {
+  const report = lookBack(sampleLab(), SAMPLE_FAILURE);
+  const row = byId(report.results, "BAL01-B-02");
+  const count = { kind: "overall-count", verdict: "now fails", value: 4 };
+  const bias = {
+    kind: "model",
+    measurementId: row.measurementId,
+    model: "step",
+    field: "bias",
+    end: 0,
+    unit: "mg",
+    value: -80.048,
+    decimals: 4,
+  };
+  const draft = (figures: unknown[]) => ({
+    hash: report.hash,
+    policy: report.policy,
+    figures,
+  });
+
+  test("the documented fictional example checks three distinct scalars", () => {
+    assert.deepEqual(
+      verifyFigures(
+        report,
+        draft([
+          count,
+          bias,
+          {
+            kind: "model",
+            measurementId: row.measurementId,
+            model: "step",
+            field: "interval",
+            end: 0,
+            unit: "mg",
+            value: 100139.819,
+            decimals: 3,
+          },
+        ]),
+      ),
+      {
+        ok: true,
+        checked: 3,
+        issues: [],
+        statement: "3 figures checked against engine output",
+      },
+    );
+  });
+
+  test("all samples and policies retain separate overall and per-model populations", () => {
+    for (const [lab, failure] of [
+      [sampleLab(), SAMPLE_FAILURE],
+      [sampleLabV3(), SAMPLE_V3_FAILURE],
+      [sampleLabThermal(), SAMPLE_THERMAL_FAILURE],
+    ] as const) {
+      for (const policy of ["step", "linear", "bounded"] as const) {
+        const current = lookBack(lab, failure, policy);
+        const figures: unknown[] = Object.entries(current.counts).map(
+          ([verdict, value]) => ({
+            kind: "overall-count",
+            verdict,
+            value,
+          }),
+        );
+        for (const model of ["step", "linear", "bounded"] as const)
+          for (const [verdict, value] of Object.entries(
+            modelOnly(current, model),
+          ))
+            figures.push({ kind: "model-count", model, verdict, value });
+        assert.deepEqual(
+          verifyFigures(current, { hash: current.hash, policy, figures }),
+          {
+            ok: true,
+            checked: 14,
+            issues: [],
+            statement: "14 figures checked against engine output",
+          },
+        );
+      }
+    }
+    const v3 = lookBack(sampleLabV3(), SAMPLE_V3_FAILURE, "linear");
+    const swapped = verifyFigures(v3, {
+      hash: v3.hash,
+      policy: "linear",
+      figures: [
+        { kind: "overall-count", verdict: "still conforms", value: 60 },
+        {
+          kind: "model-count",
+          model: "linear",
+          verdict: "conforms",
+          value: 49,
+        },
+      ],
+    });
+    assert.equal(swapped.ok, false);
+    assert.equal(swapped.checked, 0);
+    assert.equal(swapped.issues.length, 2);
+    assert.equal(swapped.statement, undefined);
+  });
+
+  test("totals use unique exposed instruments rather than overlapping scope entries", () => {
+    const lab = workedLab();
+    lab.calibrations.push(cal("c3-more", "BAL-01", day(16), "REF-100G"));
+    const current = lookBack(lab, REF_FAILURE);
+    const instruments = new Set(current.exposures.map((e) => e.instrumentId))
+      .size;
+    assert.ok(current.exposures.length > instruments);
+    const figures = Object.entries({
+      measurements: current.results.length,
+      lots: current.lots.length,
+      customers: current.customers.length,
+      heldLots: current.held.length,
+      instruments,
+    }).map(([field, value]) => ({ kind: "total", field, value }));
+    assert.equal(
+      verifyFigures(current, {
+        hash: current.hash,
+        policy: current.policy,
+        figures,
+      }).checked,
+      5,
+    );
+    assert.equal(
+      verifyFigures(current, {
+        hash: current.hash,
+        policy: current.policy,
+        figures: [
+          {
+            kind: "total",
+            field: "instruments",
+            value: current.exposures.length,
+          },
+        ],
+      }).ok,
+      false,
+    );
+  });
+
+  test("recorded scalars include the agreed guard band and dimensionless coverage factor", () => {
+    const figures = Object.entries({
+      value: row.value,
+      lower: row.lower,
+      upper: row.upper,
+      U: row.U,
+      k: row.k,
+      guardBand:
+        row.decisionRule.kind === "guarded" ? row.decisionRule.guardBand : NaN,
+    }).map(([field, value]) => ({
+      kind: "measurement",
+      measurementId: row.measurementId,
+      field,
+      unit: field === "k" ? "1" : row.unit,
+      value,
+    }));
+    const result = verifyFigures(report, draft(figures));
+    assert.equal(result.ok, true);
+    assert.equal(result.checked, 6);
+    assert.equal(
+      verifyFigures(report, draft([{ ...figures[4], unit: "mg" }])).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(report, draft([{ ...figures[4], decimals: 0 }])).ok,
+      false,
+    );
+  });
+
+  test("all model ranges preserve their model, endpoint and combined uncertainty", () => {
+    const figures = [];
+    for (const model of ["step", "linear", "bounded"] as const)
+      for (const field of ["bias", "corrected", "interval", "U"] as const)
+        for (const end of [0, 1] as const)
+          figures.push({
+            kind: "model",
+            measurementId: row.measurementId,
+            model,
+            field,
+            end,
+            unit: row.unit,
+            value: row.models[model][field][end],
+          });
+    assert.equal(verifyFigures(report, draft(figures)).checked, 24);
+    assert.equal(
+      verifyFigures(report, draft([{ ...bias, model: "linear" }])).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(report, draft([{ ...bias, field: "U", value: row.U }])).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(
+        report,
+        draft([{ ...bias, field: "corrected", value: -bias.value }]),
+      ).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(report, draft([{ ...bias, model: "bounded", end: 1 }])).ok,
+      false,
+    );
+  });
+
+  test("exact and explicitly rounded scalars never gain a free tolerance", () => {
+    const value = row.models.step.interval[0];
+    const exact = { ...bias, field: "interval", value };
+    delete (exact as { decimals?: number }).decimals;
+    assert.equal(verifyFigures(report, draft([exact])).ok, true);
+    assert.equal(
+      verifyFigures(report, draft([{ ...exact, value: value + 1e-8 }])).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(
+        report,
+        draft([{ ...exact, value: Number(value.toFixed(3)) }]),
+      ).ok,
+      false,
+    );
+    for (const decimals of [0, 3, 4, 12])
+      assert.equal(
+        verifyFigures(
+          report,
+          draft([
+            { ...exact, decimals, value: Number(value.toFixed(decimals)) },
+          ]),
+        ).ok,
+        true,
+      );
+    for (const decimals of [-1, 13, 0.5, NaN, Infinity, "3", null, undefined])
+      assert.equal(
+        verifyFigures(report, draft([{ ...exact, decimals }])).ok,
+        false,
+      );
+    assert.equal(
+      verifyFigures(report, draft([{ ...bias, value: -bias.value }])).ok,
+      false,
+    );
+  });
+
+  test("zero values are checked and counts cannot request rounding", () => {
+    const zero = { kind: "overall-count", verdict: "not made worse", value: 0 };
+    assert.equal(verifyFigures(report, draft([zero])).checked, 1);
+    for (const claim of [
+      zero,
+      { kind: "model-count", model: "bounded", verdict: "fails", value: 0 },
+      { kind: "total", field: "measurements", value: report.results.length },
+    ])
+      assert.equal(
+        verifyFigures(report, draft([{ ...claim, decimals: 0 }])).ok,
+        false,
+      );
+    assert.equal(
+      verifyFigures(report, draft([{ ...count, value: 4.01 }])).ok,
+      false,
+    );
+  });
+
+  test("stale hashes and wrong policies fail even when the numeric claims match", () => {
+    for (const extra of [
+      { hash: "0".repeat(64) },
+      { policy: "linear" },
+      { policy: "gradual" },
+      { hash: report.hash.toUpperCase() },
+      { hash: "" },
+    ]) {
+      const result = verifyFigures(report, { ...draft([count]), ...extra });
+      assert.equal(result.ok, false);
+      assert.equal(result.checked, 0);
+      assert.equal(result.statement, undefined);
+    }
+    const tag = SAMPLE_V3_EVENTS.find((event) => event.kind === "asset tag")!;
+    const ordinary = lookBack(sampleLabV3(), SAMPLE_V3_FAILURE);
+    const pinned = lookBack(
+      sampleLabV3(),
+      SAMPLE_V3_FAILURE,
+      "step",
+      undefined,
+      { pinnedOnset: tag.at },
+    );
+    assert.equal(
+      verifyFigures(pinned, {
+        hash: ordinary.hash,
+        policy: "step",
+        figures: [
+          {
+            kind: "total",
+            field: "measurements",
+            value: pinned.results.length,
+          },
+        ],
+      }).ok,
+      false,
+    );
+  });
+
+  test("malformed envelopes, inherited fields and extra keys cannot receive a statement", () => {
+    const inherited = Object.create({
+      hash: report.hash,
+      policy: report.policy,
+      figures: [count],
+    }) as object;
+    for (const input of [
+      null,
+      undefined,
+      true,
+      3,
+      "draft",
+      [],
+      {},
+      inherited,
+      { hash: report.hash, figures: [count] },
+      { ...draft([count]), figures: {} },
+      { ...draft([count]), extra: 1 },
+      { ...draft([count]), [Symbol("extra")]: 1 },
+    ]) {
+      const result = verifyFigures(report, input);
+      assert.equal(result.ok, false);
+      assert.equal(result.checked, 0);
+      assert.equal(result.statement, undefined);
+      assert.ok(result.issues.length > 0);
+    }
+  });
+
+  test("empty and sparse claim lists never pass vacuously", () => {
+    for (const figures of [[], new Array(2)]) {
+      const result = verifyFigures(report, draft(figures));
+      assert.equal(result.ok, false);
+      assert.equal(result.checked, 0);
+      assert.equal(result.statement, undefined);
+    }
+    const figures: unknown[] = [count];
+    figures.length = 2;
+    const partial = verifyFigures(report, draft(figures));
+    assert.equal(partial.ok, false);
+    assert.equal(partial.checked, 1);
+    assert.deepEqual(partial.issues, [{ index: 1, reason: "invalid figure" }]);
+  });
+
+  test("an inherited array entry cannot fill a missing own claim", () => {
+    const figures = new Array(1);
+    const prototype: unknown[] = [];
+    prototype[0] = count;
+    Object.setPrototypeOf(figures, prototype);
+    const result = verifyFigures(report, draft(figures));
+    assert.equal(result.ok, false);
+    assert.equal(result.checked, 0);
+    assert.equal(result.statement, undefined);
+    assert.deepEqual(result.issues, [{ index: 0, reason: "invalid figure" }]);
+  });
+
+  test("unknown identities, fields, unit aliases, models, verdicts and endpoints fail closed", () => {
+    for (const claim of [
+      null,
+      [],
+      1,
+      "4",
+      {},
+      { ...count, kind: "count" },
+      { ...count, verdict: "conforms" },
+      { ...count, verdict: "constructor" },
+      { ...count, extra: 0 },
+      { ...count, unit: "mg" },
+      { kind: "model-count", model: "step", verdict: "now fails", value: 4 },
+      { kind: "model-count", model: "constructor", verdict: "fails", value: 4 },
+      { kind: "total", field: "exposures", value: report.exposures.length },
+      { ...bias, measurementId: "missing" },
+      { ...bias, measurementId: "BAL01-PRE-01" },
+      { ...bias, unit: "g" },
+      { ...bias, unit: "milligrams" },
+      { ...bias, model: "gradual" },
+      { ...bias, field: "verdict" },
+      { ...bias, end: 2 },
+      { ...bias, end: "0" },
+      { ...bias, field: "__proto__" },
+      { ...bias, measurementId: "" },
+      {
+        kind: "measurement",
+        measurementId: row.measurementId,
+        field: "unknown",
+        unit: "mg",
+        value: 0,
+      },
+    ]) {
+      const result = verifyFigures(report, draft([claim]));
+      assert.equal(result.ok, false, JSON.stringify(claim));
+      assert.equal(result.checked, 0);
+      assert.equal(result.statement, undefined);
+    }
+    for (const key of Object.keys(bias)) {
+      if (key === "decimals") continue;
+      const claim: Record<string, unknown> = { ...bias };
+      delete claim[key];
+      assert.equal(verifyFigures(report, draft([claim])).ok, false, key);
+    }
+  });
+
+  test("a simple rule has no numerical guard-band claim", () => {
+    const lab = sampleLab();
+    lab.measurements.find((m) => m.id === row.measurementId)!.decisionRule = {
+      kind: "simple",
+    };
+    const current = lookBack(lab, SAMPLE_FAILURE);
+    assert.equal(
+      verifyFigures(current, {
+        hash: current.hash,
+        policy: current.policy,
+        figures: [
+          {
+            kind: "measurement",
+            measurementId: row.measurementId,
+            field: "guardBand",
+            unit: "mg",
+            value: 0,
+          },
+        ],
+      }).ok,
+      false,
+    );
+  });
+
+  test("nonfinite numbers and numeric strings never match", () => {
+    for (const value of [NaN, Infinity, -Infinity, "4", null, undefined]) {
+      assert.equal(
+        verifyFigures(report, draft([{ ...count, value }])).ok,
+        false,
+      );
+      assert.equal(
+        verifyFigures(report, draft([{ ...bias, value }])).ok,
+        false,
+      );
+    }
+    const corrupted = structuredClone(report);
+    byId(corrupted.results, row.measurementId).models.step.bias[0] = Infinity;
+    assert.equal(
+      verifyFigures(corrupted, draft([{ ...bias, value: Infinity }])).ok,
+      false,
+    );
+    assert.equal(
+      verifyFigures(corrupted, draft([{ ...bias, value: 0 }])).ok,
+      false,
+    );
+  });
+
+  test("duplicate selectors cannot inflate N by changing value, unit or precision", () => {
+    for (const duplicate of [
+      bias,
+      { ...bias, value: 80.048 },
+      { ...bias, unit: "g" },
+      { ...bias, decimals: 3 },
+      { ...bias, value: -80.048, decimals: undefined },
+    ]) {
+      const result = verifyFigures(report, draft([bias, duplicate]));
+      assert.equal(result.ok, false);
+      assert.equal(result.checked, 1);
+      assert.equal(result.statement, undefined);
+      assert.equal(result.issues.length, 1);
+    }
+    const failedFirst = verifyFigures(
+      report,
+      draft([{ ...count, value: 999 }, count]),
+    );
+    assert.equal(failedFirst.checked, 0);
+    assert.equal(failedFirst.ok, false);
+    assert.deepEqual(failedFirst.issues, [
+      { index: 0, reason: "value mismatch" },
+      { index: 1, reason: "duplicate figure" },
+    ]);
+  });
+
+  test("partial matches report indexes without claiming whole-draft verification or echoing input", () => {
+    const result = verifyFigures(
+      report,
+      draft([count, { ...bias, value: 123 }, { kind: "private draft text" }]),
+    );
+    assert.deepEqual(result, {
+      ok: false,
+      checked: 1,
+      issues: [
+        { index: 1, reason: "value mismatch" },
+        { index: 2, reason: "invalid figure" },
+      ],
+    });
+    assert.ok(!JSON.stringify(result).includes("private draft text"));
+  });
+
+  test("verification is deterministic and does not mutate reports or claims", () => {
+    const input = draft([count, bias]);
+    const before = structuredClone({ report, input });
+    assert.deepEqual(
+      verifyFigures(report, input),
+      verifyFigures(report, input),
+    );
+    assert.deepEqual({ report, input }, before);
+    const reordered = {
+      ...report,
+      results: report.results.toReversed(),
+      exposures: report.exposures.toReversed(),
+    };
+    assert.deepEqual(
+      verifyFigures(reordered, input),
+      verifyFigures(report, input),
+    );
   });
 });

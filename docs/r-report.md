@@ -2489,3 +2489,100 @@ after `labHandler` in `index.ts` and its two imports. `read-auth.ts` can stay.
 calls; whether `api.asUser()` works there; and the outside-client
 held-release refusal. No push, deploy, login, live test or VPS/Marketplace
 action occurred.
+
+# R11 lane B: figures checked against engine output
+
+Design [r11-b.md](r11-b.md) was committed before code in **0c33da4**.
+Scope is agreed-plan section 3 R11 B, with section 7 taking precedence.
+Implementation commit subject:
+**`R11 lane B: verify report figures and document agent use; forge lint deferred`**.
+
+## Verified behavior
+
+- Added pure `verifyFigures(report: LookBackReport, draft: unknown)` in
+  `shared/verify-figures.ts`. A strict hash/policy-bound envelope identifies
+  each numerical claim by its engine meaning. Five overall verdict categories
+  stay separate from the three per-model categories. Totals cover report rows,
+  all reported lots, shipped flagged customer groups, flagged unshipped lots
+  and distinct exposed instruments, never overlapping exposure-entry totals.
+- Recorded measurement values, limits, expanded U, dimensionless k and guarded
+  rule bands are selectable, as are individual endpoints of bias, corrected,
+  interval and combined expanded-U ranges under each onset model. Exact unit
+  strings are required; k uses `1`. A simple rule has no guard-band claim.
+- Raw numbers compare exactly. Dimensional scalars can explicitly request
+  0 through 12 decimal places, compared to the same `Number(toFixed(...))`
+  display value without epsilon. Counts and k cannot request rounding. No
+  engine arithmetic, verdict, sample data, default selection or renderer changed.
+- Missing/extra keys, invalid selectors, nonfinite values, wrong units,
+  unknown/unreported rows, sparse lists and stale context withhold the success
+  statement. Duplicate selector identity ignores the claimed value, unit and
+  precision; repetition cannot increase N. `checked` reports successful unique
+  scalar matches, while `statement` exists only for a nonempty list where every
+  claim passes. Indexed diagnostics do not echo arbitrary draft content.
+- Added [SKILL.md](SKILL.md) with the verified pure API, exact claim schema and
+  a runnable fictional three-figure example. Instructions require fresh
+  authorized output, policy/hash/assumptions, explicit hypothetical provenance,
+  and "computed evidence; disposition by a qualified person". They distinguish
+  planned actions from installed tools and numerical agreement from disposition.
+
+## Failing-first evidence and local gates
+
+The tests preceded implementation: TypeScript first failed with
+`TS2307: Cannot find module '../../shared/verify-figures.ts' or its corresponding type declarations.`
+The first 16 new cases passed after implementation. A further sparse-array
+regression then failed with `true !== false`: an inherited numeric array entry
+could fill a missing own claim. Requiring an own array element fixes that case.
+The complete engine file now passes **137/137**, previously **120/120**.
+All 17 additions retain every original test/assertion unchanged.
+
+Node **24.22.3**, both installed TypeScript versions **5.9.3**. Checkpoint-7
+local gates ran against the final code in parallel shards using the unchanged
+complete test globs, `--test-concurrency=1`, and `--test-shard=1/2` and `2/2`:
+
+| Gate                                                | Result                                                                                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Remote suites                                       | **312 + 185 = 497 passed**, baseline **480**                                                                                                                       |
+| Forge/UI suites                                     | **251 + 362 = 613 passed**, unchanged                                                                                                                              |
+| Failed / cancelled / skipped / todo                 | **0 / 0 / 0 / 0**                                                                                                                                                  |
+| Remote and Forge TypeScript checks                  | Passed                                                                                                                                                             |
+| Forge NodeBundler / Vite / admin builds             | Passed; bundler **7.3.0**, Vite **8.4.1**                                                                                                                          |
+| Generated shared/backend source hashes              | Passed, including the new verifier's source map                                                                                                                    |
+| Three-policy SQL-backed shared-engine parity        | Passed in full suites                                                                                                                                              |
+| Verifier parity across remote and Forge compilation | **9 reports / 13,326 scalar matches** in [forge/test/verify-figures.test.ts](../forge/test/verify-figures.test.ts); stale/duplicate/mismatched requests also agree |
+| Actual code example extracted from `docs/SKILL.md`  | Passed; **3 figures checked against engine output**                                                                                                                |
+| Offline manifest/schema/client linters              | **16 linters, 45 transport calls, 0 outbound requests, 5 missing-export self-checks**                                                                              |
+| `node scripts/check-notice.mjs`                     | **132 remote + 143 Forge runtime entries + 3 browser helpers; 125 retained texts**                                                                                 |
+| Local simulation                                    | **12 PASS checks**, then `all checks passed`                                                                                                                       |
+| Prettier **3.8.3** and `git diff --check`           | Passed                                                                                                                                                             |
+
+The simulation explicitly removed `SIM_TARGET`, used fictional loopback APIs,
+and wrote only this lane's isolated ignored simulation log. No browser or UI
+code changed, so no new visual captures were required. No test was skipped,
+deleted, weakened or bypassed. No dependency, scope or manifest change.
+
+Independent final review **PASS**, with no blocking correctness, security,
+numerical-honesty or scope findings. Its separate run passes **137 engine
+tests**, both TypeScript checks and `git diff --check`; source/remote/Forge
+parity passes **9 reports / 13,155 scalar claims**, including guarded bands,
+precision, duplicate handling and zero-row/nonzero-exposure totals. That larger
+claim count includes guard bands omitted from the main parity probe. This lane's
+isolated simulation log was removed after verifying its resolved path stayed
+inside the current worktree. No temporary script or verification folder was
+created; pre-existing artifacts remain untouched.
+
+## Unverified and owner-only
+
+The helper requires a trusted report: it does not authenticate or recompute the
+report hash, check notebook freshness itself, parse prose, establish completeness
+of a declared claim list, or verify verdict text, dates, citations or metrology.
+Failure-level physical quantities have no report unit and are outside its
+schema; ranking counts are also outside this selector set. These limits are
+explicit in the agent instructions. Correct numbers alone authorize no release,
+check acceptance, posting or notice delivery.
+
+Lane A's shared read-auth helper and action/MCP transport integration, public
+SKILL location, G3 technical review and G4 fresh-site acceptance remain outside
+this lane. This commit adds no transport or installed tool and makes no live
+readiness claim. **forge lint deferred.** No cloud lint, login, deployment,
+push, live test, tenant/VPS request or Marketplace action occurred. Protected
+documents and all other lanes remain untouched.
