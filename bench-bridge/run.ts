@@ -48,7 +48,8 @@ try {
     if (supplied.has(token.name)) throw new Error("duplicate flag");
     supplied.add(token.name);
   }
-  const serial = values.serial ?? process.env.BENCH_BRIDGE_SERIAL;
+  const serial =
+    values.serial ?? (process.env.BENCH_BRIDGE_SERIAL || undefined);
   const protocol = values.protocol ?? (serial ? "mt-sics" : "virtual");
   let reading: BenchReading;
   if (serial !== undefined) {
@@ -68,7 +69,7 @@ try {
       handshake: values.handshake,
       timeoutMs: values["timeout-ms"],
     });
-    reading = await serialReading(await openSerialPort(settings), {
+    reading = await serialReading(() => openSerialPort(settings), {
       challenge: values.challenge,
       instrumentId: values["instrument-id"] ?? "BAL-01",
       referenceId: values["reference-id"] ?? "REF-B",

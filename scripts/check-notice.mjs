@@ -91,7 +91,7 @@ const counts = {};
 let embeddedCount = 0;
 let missingCount = 0;
 let contractualCount = 0;
-for (const root of ["remote", "forge"]) {
+for (const root of ["remote", "forge", "bench-bridge"]) {
   const lockText = await read(`${root}/package-lock.json`);
   const lock = JSON.parse(lockText);
   assert.equal(lock.lockfileVersion, 3);
@@ -182,9 +182,9 @@ const content = [
   "Generated from the checked-in lockfiles and installed package archives by scripts/check-notice.mjs --write.",
   "Verify without network access: node scripts/check-notice.mjs",
   "",
-  `Scope: every non-development package entry in remote/package-lock.json (${counts.remote}) and forge/package-lock.json (${counts.forge}); ${counts.remote + counts.forge} runtime installation entries, including nested versions and browser-bundled dependencies. ${embeddedCount} additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: ${inventory.length}.`,
+  `Scope: every non-development package entry in remote/package-lock.json (${counts.remote}), forge/package-lock.json (${counts.forge}) and the optional local bench-bridge/package-lock.json (${counts["bench-bridge"]}); ${counts.remote + counts.forge + counts["bench-bridge"]} runtime installation entries, including nested versions and browser-bundled dependencies. ${embeddedCount} additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: ${inventory.length}.`,
   "This is a conservative production dependency inventory: a package remains listed even if a particular bundle tree-shakes its code. Other development-only build/test tools, the system Node.js/SQLite distribution and Atlassian-hosted platform/runtime components are outside this npm inventory and retain their own supplied licences.",
-  "This file does not license As-Found itself; both application package manifests declare UNLICENSED.",
+  "This file does not license As-Found itself; the remote, Forge and bench-bridge package manifests declare UNLICENSED.",
   "",
   `MIT, ISC, BSD, Blue Oak, Apache and Python licence grants/disclaimers are retained below. No listed SPDX licence imposes a non-commercial-use restriction. The ${contractualCount} Forge SDK packages marked SEE LICENSE IN LICENSE.txt instead retain Atlassian's supplied permission notice and link to the Atlassian Developer Terms; those are contractual terms, not an open-source licence or a blanket permission for unrelated redistribution.`,
   `${missingCount} published package archives omit a separate licence file. Their exact declared licence and published author are retained, with the standard declared grant/disclaimer; iframe-resizer's shipped copyright header is also retained. Statsig's shared ISC notice was matched against its exact published source commit. No missing year or unpublished copyright notice has been invented.`,
@@ -220,5 +220,5 @@ else
     "NOTICE is stale or incomplete. Review dependency/licence changes, then run node scripts/check-notice.mjs --write.",
   );
 console.log(
-  `NOTICE verified: ${counts.remote} remote + ${counts.forge} Forge runtime entries + ${embeddedCount} browser helper packages; ${notices.size} retained texts.`,
+  `NOTICE verified: ${counts.remote} remote + ${counts.forge} Forge + ${counts["bench-bridge"]} bench-bridge runtime entries + ${embeddedCount} browser helper packages; ${notices.size} retained texts.`,
 );

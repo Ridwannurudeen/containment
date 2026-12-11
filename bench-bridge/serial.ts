@@ -12,6 +12,11 @@ export interface SerialSettings {
   timeoutMs: number;
 }
 
+export interface SerialPort extends Duplex {
+  flush(callback: (error: Error | null) => void): void;
+  close(callback: (error: Error | null) => void): void;
+}
+
 const BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
 const MAX_PENDING_BYTES = 258;
 
@@ -68,19 +73,20 @@ export function serialSettings(
 }
 
 export function readStableLine(
-  port: Duplex,
+  port: SerialPort,
   protocol: "mt-sics" | "generic",
   timeoutMs: number,
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let pending = "";
     let done = false;
+    let skipFirst = protocol === "generic";
     const finish = (line?: string) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       port.off("data", onData);
-      port.destroy();
+      port.close(() => port.destroy());
       if (line === undefined) reject(new Error("Invalid serial reading"));
       else resolve(line);
     };
@@ -90,6 +96,10 @@ export function readStableLine(
       while (!done && (end = pending.indexOf("\n")) !== -1) {
         const line = pending.slice(0, end).replace(/\r$/, "");
         pending = pending.slice(end + 1);
+        if (skipFirst) {
+          skipFirst = false;
+          continue;
+        }
         if (line === "") continue;
         if (protocol === "generic" && line.startsWith("US,")) continue;
         try {
@@ -103,16 +113,21 @@ export function readStableLine(
       if (!done && pending.length > MAX_PENDING_BYTES) finish();
     };
     const timer = setTimeout(() => finish(), timeoutMs);
-    port.on("data", onData);
     port.once("end", () => finish());
     port.once("close", () => finish());
     port.on("error", () => finish());
-    if (protocol === "mt-sics") port.write("S\r\n");
+    port.flush((error) => {
+      if (error) return finish();
+      if (done) return;
+      while (port.read() !== null);
+      port.on("data", onData);
+      if (protocol === "mt-sics") port.write("S\r\n");
+    });
   });
 }
 
 export async function serialReading(
-  port: Duplex,
+  open: () => Promise<SerialPort>,
   options: Omit<BenchReading, "at" | "protocol" | "line"> & {
     protocol: "mt-sics" | "generic";
     timeoutMs: number;
@@ -126,11 +141,13 @@ export async function serialReading(
     ![options.instrumentId, options.referenceId].every((id) =>
       /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id),
     )
-  ) {
-    port.destroy();
+  )
     refuse();
-  }
-  const line = await readStableLine(port, options.protocol, options.timeoutMs);
+  const line = await readStableLine(
+    await open(),
+    options.protocol,
+    options.timeoutMs,
+  );
   return {
     challenge: options.challenge,
     instrumentId: options.instrumentId,
@@ -143,7 +160,7 @@ export async function serialReading(
 
 export async function openSerialPort(
   settings: SerialSettings,
-): Promise<Duplex> {
+): Promise<SerialPort> {
   const [{ SerialPortStream }, { autoDetect }] = await Promise.all([
     import("@serialport/stream"),
     import("@serialport/bindings-cpp"),

@@ -2458,3 +2458,52 @@ dependencies, USAGE section, the test-helper line and this section in one
 commit; optionally also revert the design-note commit. Then delete the
 untracked `bench-bridge/node_modules`. The virtual and captured-line bridge
 returns exactly to its R10 lane D state.
+
+## R12-5: review fixes
+
+All five findings of the independent review were real and are fixed in
+`R12-5: review fixes; forge lint deferred`. Each fix had a failing test first
+(6 of 20 bench-bridge tests failed before the code change; the licence check
+failed as "NOTICE is stale" before regeneration).
+
+- **P1, port never closed.** Confirmed: `@serialport/stream` 13.0.0 has no
+  `_destroy`; only `close()` calls `binding.close`. The transport now takes a
+  `SerialPort` (Duplex plus `flush`/`close`) and every outcome calls
+  `close()` then `destroy()`. A fake-port test records exactly one `close` after
+  success, refusal, timeout and disconnect.
+- **P2, stale reading.** The port is flushed before listening; input already
+  buffered in the stream is discarded; only then is `S` sent. Generic mode
+  drops the first line after the flush. A flush failure refuses without
+  sending. Tests cover a stale MT-SICS line, a stale generic line and a failed
+  flush. Residual: a balance left in continuous MT-SICS auto-print (`SIR`)
+  could still send a fresh unsolicited `S S` line just before the reply; the
+  bridge does not reset the balance.
+- **P2, licences.** `scripts/check-notice.mjs` now also covers
+  `bench-bridge/package-lock.json`. `NOTICE` was regenerated: 132 remote + 143
+  Forge + 9 bench-bridge entries, 129 retained texts. `bench-bridge/package.json`
+  declares `UNLICENSED` like the app manifests. This supersedes the earlier
+  "NOTICE excludes the bridge" statement. The notice check now needs
+  `bench-bridge/node_modules` installed (`npm ci` there), like remote and forge.
+- **P3.** Challenge and IDs are validated before the device is opened
+  (`serialReading` takes an opener; a test asserts it is never called). An empty
+  `BENCH_BRIDGE_SERIAL` is treated as unset (CLI test signs the virtual
+  reading). The missing-port test now calls the installed driver directly and
+  asserts the OS refusal (`Opening COM254: File not found` on Windows), never
+  a module-load failure; bench-bridge tests therefore need its `npm ci`.
+
+Four mutations (destroy without close, no stale-buffer drain, no generic
+first-line drop, ignored flush error) are each caught.
+
+| Gate                                         | Result                           |
+| -------------------------------------------- | -------------------------------- |
+| Remote `npm test`                            | **480 passed**, 0 failed/skipped |
+| Bench-bridge `npm test`                      | **20 passed**, 0 failed/skipped  |
+| Forge `npm run build` then `npm test`        | **613 passed**, 0 failed/skipped |
+| `node scripts/check-notice.mjs`              | Passed (129 retained texts)      |
+| Strict `tsc --noEmit` on `bench-bridge/*.ts` | Passed                           |
+| Prettier **3.8.3** and `git diff --check`    | Passed                           |
+
+Hardware remains unverified. **Removal** is now `git revert` of this commit,
+then of `9ea4cc2`, optionally also of `8680350`, and deleting
+`bench-bridge/node_modules`. Reverting this commit also restores
+`check-notice.mjs` and `NOTICE`.

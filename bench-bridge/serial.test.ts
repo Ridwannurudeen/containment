@@ -2,15 +2,22 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { duplexPair, type Duplex } from "node:stream";
+import { duplexPair } from "node:stream";
 import { afterEach, describe, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   createBenchVerifier,
   parseWeightLine,
   signBenchReading,
+  virtualReading,
 } from "../remote/src/bench.ts";
-import { readStableLine, serialReading, serialSettings } from "./serial.ts";
+import {
+  openSerialPort,
+  readStableLine,
+  serialReading,
+  serialSettings,
+  type SerialPort,
+} from "./serial.ts";
 
 const SECRET = randomBytes(32).toString("hex");
 const CHALLENGE = "6e959e2e-872a-4416-9a57-22cd62594768";
@@ -30,12 +37,34 @@ const captures = (
 ).captures;
 
 function fakePort() {
-  const [port, balance] = duplexPair();
+  const [duplex, balance] = duplexPair();
   const received: string[] = [];
-  balance.on("data", (chunk: Buffer) =>
-    received.push(chunk.toString("latin1")),
+  const log: string[] = [];
+  balance.on("data", (chunk: Buffer) => {
+    received.push(chunk.toString("latin1"));
+    log.push(`write ${chunk.toString("latin1")}`);
+  });
+  const port = Object.assign(duplex, {
+    flush(callback: (error: Error | null) => void) {
+      log.push("flush");
+      setImmediate(() => callback(null));
+    },
+    close(callback: (error: Error | null) => void) {
+      log.push("close");
+      setImmediate(() => callback(null));
+    },
+  }) satisfies SerialPort;
+  return { port, balance, received, log };
+}
+
+async function closedOnce(fake: ReturnType<typeof fakePort>): Promise<void> {
+  await settle();
+  assert.deepEqual(
+    fake.log.filter((entry) => entry === "close"),
+    ["close"],
   );
-  return { port, balance, received };
+  await settle();
+  assert.equal(fake.port.destroyed, true);
 }
 
 async function settle(): Promise<void> {
@@ -137,6 +166,7 @@ describe(
           value: capture.value,
           unit: capture.unit,
         });
+        await settle();
         assert.equal(port.destroyed, true);
       }
     });
@@ -145,9 +175,11 @@ describe(
       for (const capture of captures.filter((c) => c.protocol === "generic")) {
         const { port, balance, received } = fakePort();
         const line = readStableLine(port, "generic", 1000);
-        balance.write(`${capture.line}\n`);
+        await settle();
+        balance.write(`US, 0.0 g\n${capture.line}\n`);
         assert.equal(await line, capture.line);
         assert.equal(received.join(""), "");
+        await settle();
         assert.equal(port.destroyed, true);
       }
     });
@@ -155,6 +187,7 @@ describe(
     test("reassembles split lines and split CRLF, skipping leading blank lines", async () => {
       const { port, balance } = fakePort();
       const line = readStableLine(port, "mt-sics", 1000);
+      await settle();
       for (const chunk of [
         "\r\n",
         "S S  ",
@@ -171,11 +204,13 @@ describe(
     test("takes the first of several lines in one chunk and skips unstable generic output", async () => {
       const mt = fakePort();
       const first = readStableLine(mt.port, "mt-sics", 1000);
+      await settle();
       mt.balance.write("S S 1.0 g\r\nS S 2.0 g\r\n");
       assert.equal(await first, "S S 1.0 g");
 
       const generic = fakePort();
       const stable = readStableLine(generic.port, "generic", 1000);
+      await settle();
       generic.balance.write("US, +99999.7 mg\r\nUS, +100000.3 mg\r\n");
       await settle();
       generic.balance.write("ST, +100000.0 mg\r\n");
@@ -200,12 +235,17 @@ describe(
       ] as const) {
         const { port, balance, received } = fakePort();
         const line = readStableLine(port, protocol, 1000);
+        await settle();
         balance.write(
-          Buffer.from(`${reply}\r\nS S 1.0 g\r\nST, 1.0 g\r\n`, "latin1"),
+          Buffer.from(
+            `${protocol === "generic" ? "US, 0.0 g\r\n" : ""}${reply}\r\nS S 1.0 g\r\nST, 1.0 g\r\n`,
+            "latin1",
+          ),
         );
         await assert.rejects(line, /serial/i);
         await settle();
         assert.equal(received.join(""), protocol === "mt-sics" ? "S\r\n" : "");
+        await settle();
         assert.equal(port.destroyed, true);
       }
     });
@@ -214,8 +254,10 @@ describe(
       mock.timers.enable({ apis: ["setTimeout"] });
       const { port, balance } = fakePort();
       const line = readStableLine(port, "generic", 1000);
+      await settle();
       balance.write("ST, " + "1".repeat(255));
       await assert.rejects(line, /serial/i);
+      await settle();
       assert.equal(port.destroyed, true);
     });
 
@@ -229,16 +271,19 @@ describe(
       assert.equal(silent.port.destroyed, false);
       mock.timers.tick(1);
       await assert.rejects(quiet, /serial/i);
+      await settle();
       assert.equal(silent.port.destroyed, true);
 
       const drifting = fakePort();
       const unstable = readStableLine(drifting.port, "generic", 250);
+      await settle();
       for (let i = 0; i < 5; i++) {
         drifting.balance.write("US, +100000.4 mg\r\n");
         await settle();
         mock.timers.tick(50);
       }
       await assert.rejects(unstable, /serial/i);
+      await settle();
       assert.equal(drifting.port.destroyed, true);
     });
 
@@ -246,6 +291,7 @@ describe(
       mock.timers.enable({ apis: ["setTimeout"] });
       const ended = fakePort();
       const end = readStableLine(ended.port, "generic", 1000);
+      await settle();
       ended.balance.end("ST, +100000.0 mg");
       await assert.rejects(end, /serial/i);
 
@@ -269,11 +315,75 @@ describe(
     test("refuses a failed request write", async () => {
       mock.timers.enable({ apis: ["setTimeout"] });
       const { port } = fakePort();
-      const broken = port as Duplex;
-      broken._write = (_chunk, _encoding, callback) =>
+      port._write = (_chunk, _encoding, callback) =>
         callback(new Error("private write failure"));
-      await assert.rejects(readStableLine(broken, "mt-sics", 1000), /serial/i);
-      assert.equal(broken.destroyed, true);
+      await assert.rejects(readStableLine(port, "mt-sics", 1000), /serial/i);
+      await settle();
+      assert.equal(port.destroyed, true);
+    });
+
+    test("closes the OS port once after success, refusal, timeout and disconnect", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      const success = fakePort();
+      const ok = readStableLine(success.port, "mt-sics", 1000);
+      await settle();
+      success.balance.write("S S 1.0 g\r\n");
+      assert.equal(await ok, "S S 1.0 g");
+      await closedOnce(success);
+
+      const refused = fakePort();
+      const bad = readStableLine(refused.port, "mt-sics", 1000);
+      await settle();
+      refused.balance.write("S I\r\n");
+      await assert.rejects(bad, /serial/i);
+      await closedOnce(refused);
+
+      const silent = fakePort();
+      const quiet = readStableLine(silent.port, "mt-sics", 250);
+      await settle();
+      mock.timers.tick(250);
+      await assert.rejects(quiet, /serial/i);
+      await closedOnce(silent);
+
+      const lost = fakePort();
+      const gone = readStableLine(lost.port, "generic", 1000);
+      await settle();
+      lost.port.destroy(new Error("private OS detail"));
+      await assert.rejects(gone, /serial/i);
+      await closedOnce(lost);
+    });
+
+    test("flushes and discards stale input before the request", async () => {
+      const mt = fakePort();
+      mt.balance.write("S S    +999.0 g\r\nS S 5");
+      await settle();
+      const fresh = readStableLine(mt.port, "mt-sics", 1000);
+      await settle();
+      assert.deepEqual(mt.log.slice(0, 2), ["flush", "write S\r\n"]);
+      mt.balance.write("S S     100.0000 g\r\n");
+      assert.equal(await fresh, "S S     100.0000 g");
+
+      const generic = fakePort();
+      generic.balance.write("ST, +999.0 g\r\n");
+      await settle();
+      const stable = readStableLine(generic.port, "generic", 1000);
+      await settle();
+      generic.balance.write("ST, +998.0 g\r\nST, +100000.0 mg\r\n");
+      assert.equal(await stable, "ST, +100000.0 mg");
+      assert.equal(generic.log[0], "flush");
+    });
+
+    test("refuses a failed flush without sending the request", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      const fake = fakePort();
+      fake.port.flush = (callback) =>
+        setImmediate(() => callback(new Error("private flush failure")));
+      await assert.rejects(
+        readStableLine(fake.port, "mt-sics", 1000),
+        /serial/i,
+      );
+      await closedOnce(fake);
+      assert.deepEqual(fake.received, []);
     });
   },
 );
@@ -283,7 +393,7 @@ describe("serial readings are signed exactly like the virtual path", () => {
     const { port, balance } = fakePort();
     let clock = NOW;
     const reading = serialReading(
-      port,
+      async () => port,
       {
         challenge: CHALLENGE,
         instrumentId: "BAL-01",
@@ -312,20 +422,25 @@ describe("serial readings are signed exactly like the virtual path", () => {
     );
   });
 
-  test("refuses invalid identifiers before touching the port", async () => {
-    const { port, received } = fakePort();
-    await assert.rejects(
-      serialReading(port, {
-        challenge: "not-a-uuid",
-        instrumentId: "BAL-01",
-        referenceId: "REF-B",
-        protocol: "mt-sics",
-        timeoutMs: 1000,
-      }),
-    );
-    await settle();
-    assert.equal(received.join(""), "");
-    assert.equal(port.destroyed, true);
+  test("refuses invalid identifiers before opening the port", async () => {
+    for (const ids of [
+      { challenge: "not-a-uuid", instrumentId: "BAL-01", referenceId: "REF-B" },
+      { challenge: CHALLENGE, instrumentId: "bad id", referenceId: "REF-B" },
+      { challenge: CHALLENGE, instrumentId: "BAL-01", referenceId: "" },
+    ]) {
+      let opened = 0;
+      await assert.rejects(
+        serialReading(
+          async () => {
+            opened++;
+            return fakePort().port;
+          },
+          { ...ids, protocol: "mt-sics", timeoutMs: 1000 },
+        ),
+        /serial/i,
+      );
+      assert.equal(opened, 0);
+    }
   });
 });
 
@@ -359,6 +474,38 @@ describe("serial opt-in on the bridge CLI", () => {
       assert.match(result.stderr, /^Invalid bench bridge input\./);
       assert.equal(result.stderr.includes("private"), false);
     }
+  });
+
+  test("an empty BENCH_BRIDGE_SERIAL leaves the virtual default in place", () => {
+    const AT = "2026-12-11T12:00:00.000Z";
+    const result = execute(["--challenge", CHALLENGE, "--at", AT], {
+      BENCH_BRIDGE_SERIAL: "",
+    });
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.deepEqual(
+      createBenchVerifier(SECRET)(result.stdout.trim()),
+      virtualReading(CHALLENGE, AT),
+    );
+  });
+
+  test("the installed driver reaches the OS and is refused for a missing port", async () => {
+    await assert.rejects(
+      openSerialPort(serialSettings({ port: missing })),
+      (error: Error) => {
+        assert.notEqual(
+          (error as { code?: string }).code,
+          "ERR_MODULE_NOT_FOUND",
+        );
+        assert.match(
+          error.message,
+          process.platform === "win32"
+            ? /^Opening COM254: File not found$/
+            : /No such file or directory, cannot open \/dev\/ttyUSB254/,
+        );
+        return true;
+      },
+    );
   });
 
   test("a missing port fails closed by flag or environment without echoing it", () => {

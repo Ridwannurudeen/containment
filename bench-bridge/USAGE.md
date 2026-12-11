@@ -84,12 +84,15 @@ node bench-bridge/run.ts --challenge 6e959e2e-872a-4416-9a57-22cd62594768 --seri
 ```
 
 On Linux the user needs read/write access to the device (usually the
-`dialout` group). With MT-SICS (the serial default) the bridge sends `S` and
+`dialout` group). After opening, the bridge flushes the port and discards any
+buffered input, so an earlier auto-printed line is never signed. With MT-SICS (the serial default) the bridge sends `S` and
 accepts only a stable `S S <weight> <unit>` reply; `S I`, `S D`, overload,
 underload, `ES`/`ET`/`EL` and any other line are refused without retrying.
-With `--protocol generic` nothing is sent; unstable `US,` lines are skipped
+With `--protocol generic` nothing is sent; the first line after the flush is
+dropped (it may be partial or stale), then unstable `US,` lines are skipped
 until a stable `ST,` line arrives, and any other line is refused. A timeout,
-disconnect or a line over 258 bytes is refused. `--at`, `--line` and stdin are
+disconnect or a line over 258 bytes is refused. The OS port is closed on every
+outcome. An empty `BENCH_BRIDGE_SERIAL` is treated as unset. `--at`, `--line` and stdin are
 refused in serial mode: the reading is stamped with the moment its line
 arrived, so sign it and paste the envelope within 120 seconds.
 
@@ -99,6 +102,6 @@ serial reading from a typed one, and the envelope does not prove that a
 balance was connected. Failures print the same fixed usage message and never
 echo the port, OS error or received bytes.
 
-Remove serial support by reverting its single code commit (see
-`docs/r-report.md`, "R12 item 5"); the virtual and captured-line paths are
-unchanged by it.
+Remove serial support by reverting its two code commits (see
+`docs/r-report.md`, "R12-5: review fixes"); the virtual and captured-line
+paths are unchanged by them.
