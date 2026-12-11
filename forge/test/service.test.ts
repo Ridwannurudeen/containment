@@ -4967,6 +4967,8 @@ function assertResetClean(db: MemoryNotebook, fake: FakeJira) {
     db.results,
     db.containment,
     db.eventSetups,
+    db.evidenceInputs,
+    db.evidenceConfirmers,
   ] as Map<string, unknown>[])
     assert.deepEqual(
       [...map.keys()].filter((key) => key.startsWith(`${SITE}:`)),
@@ -5079,9 +5081,17 @@ for (const [seeded, target] of [
     const seededFailure = (await db.listRecords(SITE)).find(
       (entry) => entry.record.data.id === SAMPLES[seeded].failureId,
     )!;
-    assert.deepEqual(
-      counts((await service.run(SITE, seededFailure.issueId!))!),
-      STEP_COUNTS[seeded],
+    const seededReport = (await service.run(SITE, seededFailure.issueId!))!;
+    assert.deepEqual(counts(seededReport), STEP_COUNTS[seeded]);
+    await assertOfflineContainment(
+      db,
+      fake,
+      service,
+      seededFailure.issueId!,
+      seededReport,
+    );
+    assert.ok(
+      [...db.containment.keys()].some((key) => key.startsWith(`${SITE}:`)),
     );
     const before = await db.listRecords(SITE);
     const creates = fake.creates;

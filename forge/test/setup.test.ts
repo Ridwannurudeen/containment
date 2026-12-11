@@ -15,7 +15,8 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import type { SiteSettings } from "../src/records.ts";
-import { sampleRecords, SAMPLE_FAILURE_ID } from "../src/service.ts";
+import { sampleRecords } from "../src/service.ts";
+import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const configured: SiteSettings = {
@@ -27,16 +28,21 @@ const configured: SiteSettings = {
   recordsMode: "jira",
 };
 
-function fixture(mode: SiteSettings["recordsMode"] = "jira") {
-  const records: MappedRecord[] = sampleRecords().map((record, index) => ({
-    record,
-    ready: true,
-    ...(mode === "jira" ||
-    record.kind === "lot" ||
-    (record.kind === "calibration" && record.data.result === "fail")
-      ? { issueId: String(200 + index), issueKey: `DEMO-${index + 1}` }
-      : {}),
-  }));
+function fixture(
+  mode: SiteSettings["recordsMode"] = "jira",
+  sample: Sample = SAMPLES["mass-v2"],
+) {
+  const records: MappedRecord[] = sampleRecords(sample).map(
+    (record, index) => ({
+      record,
+      ready: true,
+      ...(mode === "jira" ||
+      record.kind === "lot" ||
+      (record.kind === "calibration" && record.data.result === "fail")
+        ? { issueId: String(200 + index), issueKey: `DEMO-${index + 1}` }
+        : {}),
+    }),
+  );
   const issues = new Map<string, JiraIssue>();
   for (const entry of records) {
     if (!entry.issueId) continue;
@@ -77,7 +83,7 @@ function fixture(mode: SiteSettings["recordsMode"] = "jira") {
   let settings: SiteSettings | undefined = { ...configured, recordsMode: mode };
   const calls: { action: string; site?: string; target?: string }[] = [];
   const failure = records.find(
-    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    (entry) => entry.record.data.id === sample.failureId,
   )!;
   const project = {
     id: "100",
@@ -218,6 +224,17 @@ describe("admin setup diagnostics", () => {
     );
     assert.equal(app.calls.at(-1)?.action, "unlock");
   });
+  for (const mode of ["jira", "forge-storage"] as const)
+    test(`R12 a thermal site passes and probes thermal's failed calibration (${mode})`, async () => {
+      const app = fixture(mode, SAMPLES.thermal);
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      assert.equal(app.failure.record.data.id, "CAL-PRT-OCT-FAILED");
+      assert.deepEqual(
+        app.calls.filter((call) => call.action === "property"),
+        [{ action: "property", target: app.failure.issueId }],
+      );
+    });
   test("unconfigured installations get all five checks and settings remediation", async () => {
     const app = fixture();
     app.noSettings();
