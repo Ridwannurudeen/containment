@@ -335,15 +335,103 @@ test("R12 impact record shows no hash and offers no download when complete evide
   const record = within(
     view.getByRole("region", { name: "Impact assessment record" }),
   );
-  await waitFor(() => assert(record.getByText(/could not be loaded/)));
   fireEvent.click(record.getByText("Show the record"));
-  await waitFor(() => assert(record.getByText(/Impact assessment record: /)));
+  await waitFor(() => assert(record.getByText(/could not be loaded/)));
+  const article = record
+    .getByText(/Impact assessment record: /)
+    .closest("article")!;
+  assert(within(article).getByText(/could not be loaded/));
   assert.equal(record.queryByText(/Record evidence hash/), null);
   assert.equal(
     (record.getByRole("button", { name: "Download" }) as HTMLButtonElement)
       .disabled,
     true,
   );
+});
+
+test("R12 impact record loads complete evidence only on request", async () => {
+  let loads = 0;
+  const view = render(
+    <Panel
+      data={panelData([
+        {
+          hash: HASH,
+          computed: "Comp",
+          computedShortened: { characters: 12 },
+          inputs: [],
+          confirmers: [],
+        },
+      ])}
+      openIssue={() => {}}
+      loadEvidence={async () => {
+        loads += 1;
+        return { computed: "Computed all" };
+      }}
+    />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(loads, 0);
+  fireEvent.click(record.getByText("Show the record"));
+  await waitFor(() => assert(record.getByText(/Record evidence hash/)));
+  assert.equal(loads, 1);
+});
+
+test("R12 impact record prints only after the evidence hash settles", async () => {
+  let printed = 0;
+  let finish!: (value: FullEvidence) => void;
+  dom.window.print = () => {
+    printed += 1;
+  };
+  const view = render(
+    <Panel
+      data={panelData([
+        {
+          hash: HASH,
+          computed: "Comp",
+          computedShortened: { characters: 12 },
+          inputs: [],
+          confirmers: [],
+        },
+      ])}
+      openIssue={() => {}}
+      loadEvidence={() => new Promise((resolve) => (finish = resolve))}
+    />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  fireEvent.click(record.getByRole("button", { name: "Print" }));
+  await waitFor(() => assert(record.getByText(/Computing the record/)));
+  assert.equal(printed, 0);
+  finish({ computed: "Computed all" });
+  await waitFor(() => assert.equal(printed, 1));
+  assert(record.getByText(/Record evidence hash/));
+  assert(record.getByText("Computed all"));
+});
+
+test("R12 impact record states when no hold has been placed", async () => {
+  const data = panelData();
+  data.containment = {
+    holds: data.containment!.holds.map((hold) => ({
+      ...hold,
+      held: false,
+      approved: false,
+    })),
+  };
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  fireEvent.click(record.getByText("Show the record"));
+  await waitFor(() =>
+    assert(record.getByText("Unshipped lots with a flagged measurement")),
+  );
+  assert(record.getAllByText(/No hold placed/).length);
+  assert.equal(record.queryByText(/second-person approval/), null);
+  assert.equal(record.queryByText(/Not held/), null);
 });
 
 test("R12 impact record prints with the record open", async () => {

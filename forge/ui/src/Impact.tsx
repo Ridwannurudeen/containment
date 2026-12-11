@@ -13,12 +13,12 @@ import {
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 
 type Hashed =
-  | { status: "loading" }
+  | { status: "idle" | "loading" }
   | { status: "ready"; record: ImpactRecordData; hash: string }
   | { status: "failed" };
 
 function approval(hold?: { held: boolean; approved: boolean }) {
-  if (!hold?.held) return "Not held";
+  if (!hold?.held) return "No hold placed";
   return hold.approved
     ? "Held · second-person approval recorded"
     : "Held · awaiting second-person approval";
@@ -49,14 +49,17 @@ export function ImpactRecord({
   const article = useRef<HTMLElement>(null);
   const loader = useRef(loadEvidence);
   loader.current = loadEvidence;
-  const [hashed, setHashed] = useState<Hashed>({ status: "loading" });
+  const [hashed, setHashed] = useState<Hashed>({ status: "idle" });
   const [open, setOpen] = useState(false);
+  // Complete evidence loads on request only: once the record is opened or an action is pressed.
+  const [requested, setRequested] = useState(false);
   const [pending, setPending] = useState<"print" | "download" | "attach">();
   const [attached, setAttached] = useState<
     { status: "busy" | "done" } | { status: "failed"; message: string }
   >();
   const source = canonical({ report, holds, evidence });
   useEffect(() => {
+    if (!requested) return;
     let current = true;
     setHashed({ status: "loading" });
     void (async () => {
@@ -76,15 +79,26 @@ export function ImpactRecord({
       current = false;
     };
     // `source` is the canonical text of every input, so identity changes alone do not recompute.
-  }, [source]);
-  // The record is rendered only while open, so print and download wait for it.
+  }, [source, requested]);
+  // The record is rendered only while open, and actions wait for the hash to settle.
   useEffect(() => {
-    if (!pending || !article.current) return;
+    if (
+      !pending ||
+      !article.current ||
+      hashed.status === "idle" ||
+      hashed.status === "loading"
+    )
+      return;
     setPending(undefined);
     if (pending === "print") window.print();
     else if (pending === "download") download();
     else void attachFile();
   });
+
+  function show() {
+    setOpen(true);
+    setRequested(true);
+  }
 
   function recordFile() {
     if (hashed.status !== "ready" || !article.current) return;
@@ -141,7 +155,7 @@ export function ImpactRecord({
         <button
           type="button"
           onClick={() => {
-            setOpen(true);
+            show();
             setPending("print");
           }}
         >
@@ -149,9 +163,9 @@ export function ImpactRecord({
         </button>
         <button
           type="button"
-          disabled={hashed.status !== "ready"}
+          disabled={hashed.status === "failed"}
           onClick={() => {
-            setOpen(true);
+            show();
             setPending("download");
           }}
         >
@@ -160,9 +174,9 @@ export function ImpactRecord({
         {attach && (
           <button
             type="button"
-            disabled={hashed.status !== "ready" || attached?.status === "busy"}
+            disabled={hashed.status === "failed" || attached?.status === "busy"}
             onClick={() => {
-              setOpen(true);
+              show();
               setPending("attach");
             }}
           >
@@ -177,16 +191,12 @@ export function ImpactRecord({
         </p>
       )}
       {attached?.status === "failed" && <p role="alert">{attached.message}</p>}
-      {hashed.status === "failed" && (
-        <p role="alert">
-          The complete stored evidence could not be loaded, so no record
-          evidence hash is shown and the record cannot be downloaded. Refresh
-          and retry.
-        </p>
-      )}
       <details
         open={open}
-        onToggle={(event) => setOpen(event.currentTarget.open)}
+        onToggle={(event) => {
+          setOpen(event.currentTarget.open);
+          if (event.currentTarget.open) setRequested(true);
+        }}
       >
         <summary>Show the record</summary>
         {open && (
@@ -221,6 +231,13 @@ export function ImpactRecord({
             </dl>
             {hashed.status === "loading" && (
               <p className="muted">Computing the record evidence hash…</p>
+            )}
+            {hashed.status === "failed" && (
+              <p role="alert">
+                The complete stored evidence could not be loaded, so this record
+                has no record evidence hash and no stored evidence, and it
+                cannot be downloaded or attached. Refresh and retry.
+              </p>
             )}
             <h3>Counts under {model}</h3>
             <ul>
@@ -300,7 +317,7 @@ export function ImpactRecord({
                 ))}
               </tbody>
             </table>
-            <h3>Held lots</h3>
+            <h3>Unshipped lots with a flagged measurement</h3>
             {report.held.length === 0 ? (
               <p>No unshipped lot holds a flagged measurement.</p>
             ) : (

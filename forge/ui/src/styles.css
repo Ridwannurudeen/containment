@@ -977,17 +977,25 @@ footer {
   overflow-wrap: anywhere;
 }
 @media print {
-  body * {
-    visibility: hidden;
+  body,
+  .notebook {
+    margin: 0;
+    padding: 0;
+    color: #000;
+    background: #fff;
+  }
+  .notebook > :not(.impact-record),
+  .impact-record > :not(details),
+  .impact-record summary {
+    display: none;
+  }
+  .impact-record {
+    margin: 0;
+    border: 0;
+    padding: 0;
   }
   .impact-document,
   .impact-document * {
-    visibility: visible;
-  }
-  .impact-document {
-    position: absolute;
-    inset: 0 auto auto 0;
-    width: 100%;
     color: #000;
     background: #fff;
   }
