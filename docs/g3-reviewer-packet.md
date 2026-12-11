@@ -29,9 +29,9 @@ As-Found is an out-of-tolerance impact assessment for Jira. When a reference fai
 
 **Assumption (exact evidence text).** "Onset pinned to `<date>`: the last measured pre-pin state and its uncertainty are assumed to persist until this instant. From the pin, step uses the next observation, linear interpolates from that retained state, and bounded keeps their envelope. Actual observations remain evidence; this is screening guidance, not a root-cause finding."
 
-**Lot statement.** Each lot carries "unaffected if the fault began after `<date>`". The date is the latest root use feeding any of that lot's rows: the earliest link leaving the failed item on each path, or a direct measurement on it, plus any later root observation used in that row's calculation. "After" is strict. The statement concerns this fault only, not the lot's release decision.
+**Lot statement.** Each lot carries "unaffected if the fault began after `<date>`". The date is the latest root use feeding any of that lot's rows: the link directly out of the failed item on each path, or a direct measurement on it, plus any later root observation used in that row's calculation. "After" is strict. The statement concerns this fault only, not the lot's release decision.
 
-**Worked example (sample "Mass chain, version 3").** REF-100G, a 100 g weight, failed on 18 Nov 2026 at +80 mg (U 0.1 mg, k = 2). Its last observation before the label was a monthly check against REF-B on 20 Apr: +0.05 mg, U 0.15 mg. BAL-01 was adjusted against REF-100G on 8 Jun (as-left U 0.05 mg). Linked events: case replaced 12 May; adhesive asset label applied to the weight 14 Jul (EV-0714-TAG); air conditioning failure 1 to 2 Aug.
+**Worked example (sample "Mass chain, version 3").** REF-100G, a 100 g weight, failed on 18 Nov 2026 at +80 mg (U 0.1 mg, k = 2). Its last observation before the label was a monthly check on 20 Apr: +0.05 mg, U 0.15 mg, with no reference identity recorded. BAL-01 was adjusted against REF-100G on 8 Jun (as-left U 0.05 mg). Linked events: case replaced 12 May; adhesive asset label applied to the weight 14 Jul (EV-0714-TAG); air conditioning failure 1 to 2 Aug.
 
 Row GP-BAL01-03, 25 Jun, value 100 034 mg, limits 99 900 to 100 100 mg, U 0.2 mg, guard band 0.2 mg, saved policy Step:
 
@@ -42,12 +42,13 @@ Row GP-BAL01-03, 25 Jun, value 100 034 mg, limits 99 900 to 100 100 mg, U 0.2 mg
 
 Pinned arithmetic: the 20 April state is held about 12 weeks to the pin, so BAL-01 inherits b = −0.05 × 100 034 / 100 000 = −0.050 mg. Corrected value 100 034.05 mg lies inside 99 900.2 to 100 099.8 mg. U′ = 2 · √(0.1² + 0.075² + 0.025²) = 0.255 mg. Unpinned Step: corrected 100 114.03 mg exceeds 100 100.2 mg, so it fails.
 
-Across all 65 rows, counts move from 49 still conform / 8 indeterminate / 8 now fail to 54 / 7 / 4. Five BAL-01 rows change to "still conforms". Rows on BAL-03, commissioned against the labelled weight on 31 Aug, still fail. The lot statements are GP-26Q1 after 2 Mar, GP-26Q2 after 8 Jun, and GP-26Q3 and GP-26Q4 after 31 Aug.
+Across all 65 rows, counts move from 49 still conform / 8 indeterminate / 8 now fail to 54 / 7 / 4. Five BAL-01 rows change to "still conforms". The four that still fail (GP-BAL03-03, -05, -08 and GP-DOSE01-03) depend on BAL-03, commissioned against the labelled weight on 31 Aug. The lot statements are GP-26Q1 after 2 Mar, GP-26Q2 after 8 Jun, and GP-26Q3 and GP-26Q4 after 31 Aug.
 
 ### B. Stability since calibration
 
-**Rule.** Every interim check names an independent reference. Its value is the checked item's resolved error in that item's unit, and its U already includes the reference correction and uncertainty, which are not added again. The stability option is off by default. When chosen, a check replaces the inferred state of the checked item before the check only if all of these hold:
+**Rule.** An interim check may name an independent reference. Its value is the checked item's resolved error in that item's unit, and its U already includes the reference correction and uncertainty, which are not added again. The stability option is off by default. When chosen, a check replaces the inferred state of the checked item before the check only if all of these hold:
 
+- the check names a reference;
 - the checked item is not the failed item, and is inside the exposure;
 - a known reset precedes the check, no other observation of the item lies between them, and no other observation shares the check's instant;
 - the time judged lies after the reset and before the check;
