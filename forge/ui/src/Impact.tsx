@@ -61,7 +61,9 @@ export function ImpactRecord({
   const [requested, setRequested] = useState(false);
   const [pending, setPending] = useState<"print" | "download" | "attach">();
   const [attached, setAttached] = useState<
-    { status: "busy" | "done" } | { status: "failed"; message: string }
+    | { status: "busy" }
+    | { status: "done"; hash: string }
+    | { status: "failed"; message: string }
   >();
   const source = canonical({
     report,
@@ -139,11 +141,12 @@ export function ImpactRecord({
 
   async function attachFile() {
     const file = recordFile();
-    if (!file || !attach) return;
+    if (!file || !attach || hashed.status !== "ready") return;
+    const { hash } = hashed;
     setAttached({ status: "busy" });
     try {
       await attach(file);
-      setAttached({ status: "done" });
+      setAttached({ status: "done", hash });
     } catch (problem: unknown) {
       setAttached({
         status: "failed",
@@ -155,6 +158,11 @@ export function ImpactRecord({
     }
   }
 
+  // Only this record counts as attached; a changed record may be attached too.
+  const attachedNow =
+    attached?.status === "done" &&
+    hashed.status === "ready" &&
+    attached.hash === hashed.hash;
   return (
     <section className="impact-record" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>Impact assessment record</h2>
@@ -189,7 +197,7 @@ export function ImpactRecord({
             disabled={
               hashed.status === "failed" ||
               attached?.status === "busy" ||
-              attached?.status === "done"
+              attachedNow
             }
             onClick={() => {
               show();
@@ -200,7 +208,7 @@ export function ImpactRecord({
           </button>
         )}
       </div>
-      {attached?.status === "done" && (
+      {attachedNow && (
         <p role="status">
           Attached to this work item as an HTML file holding the record and its
           record evidence hash.

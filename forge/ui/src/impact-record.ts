@@ -175,6 +175,9 @@ export const MAX_RECORD_BYTES = 10 * 1024 * 1024;
 export const ALREADY_ATTACHED =
   "This record, with the same record evidence hash, is already attached to this work item.";
 
+export const ATTACHMENTS_UNLISTED =
+  "Jira did not list this work item's attachments, so a duplicate cannot be ruled out. Print or download the record instead.";
+
 export const ATTACH_DENIED =
   "You cannot attach files to this work item: Browse projects and Create attachments are required. Print or download the record instead.";
 
@@ -221,7 +224,8 @@ export async function attachRecord(
   const { fields } = (await item.json()) as {
     fields?: { attachment?: { filename?: string }[] };
   };
-  if (fields?.attachment?.some((entry) => entry.filename === file.name))
+  if (!Array.isArray(fields?.attachment)) throw new Error(ATTACHMENTS_UNLISTED);
+  if (fields.attachment.some((entry) => entry.filename === file.name))
     throw new Error(ALREADY_ATTACHED);
   const form = new FormData();
   form.append("file", file);

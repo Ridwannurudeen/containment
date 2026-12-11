@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
+import { flushSync } from "react-dom";
 import {
   canonical as engineCanonical,
   type LookBackReport,
@@ -19,6 +20,7 @@ import { Panel, type PanelData } from "../src/Panel.tsx";
 import {
   ALREADY_ATTACHED,
   ATTACH_DENIED,
+  ATTACHMENTS_UNLISTED,
   attachRecord,
   MAX_RECORD_BYTES,
   canonical,
@@ -51,7 +53,7 @@ Object.defineProperties(globalThis, {
   FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { cleanup, fireEvent, render, waitFor, within } =
+const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
@@ -527,7 +529,11 @@ test("R12 impact record download is one self-contained document with no egress",
   );
 });
 
-async function downloaded(view: ReturnType<typeof render>) {
+/** Downloads the record; `change` commits in the same render as the click. */
+async function downloaded(
+  view: ReturnType<typeof render>,
+  change?: () => void,
+) {
   const blobs: Blob[] = [];
   const original = URL.createObjectURL;
   const revoke = URL.revokeObjectURL;
@@ -537,10 +543,14 @@ async function downloaded(view: ReturnType<typeof render>) {
   };
   URL.revokeObjectURL = () => {};
   try {
-    fireEvent.click(
-      within(
-        view.getByRole("region", { name: "Impact assessment record" }),
-      ).getByRole("button", { name: "Download" }),
+    const button = within(
+      view.getByRole("region", { name: "Impact assessment record" }),
+    ).getByRole("button", { name: "Download" });
+    act(() =>
+      flushSync(() => {
+        change?.();
+        fireEvent.click(button);
+      }),
     );
     await waitFor(() => assert.equal(blobs.length, 1));
   } finally {
@@ -561,7 +571,11 @@ function verifyDocument(document: Document) {
     /SHA-256 of the UTF-8 text of the canonical JSON/,
   );
   assert.equal(sha256(text), shown);
-  return JSON.parse(text) as { unit: string; report: LookBackReport };
+  return JSON.parse(text) as {
+    unit: string;
+    report: LookBackReport;
+    holds: { lotId: string; held: boolean; approved: boolean }[];
+  };
 }
 
 test("R12 impact downloaded record carries its canonical JSON and verifies from the file alone", async () => {
@@ -620,8 +634,16 @@ test("R12 impact download right after a data change matches its own hash", async
     ...hold,
     approved: false,
   }));
-  view.rerender(<Panel data={changed} openIssue={() => {}} />);
-  verifyDocument(await downloaded(view));
+  const parsed = verifyDocument(
+    await downloaded(view, () =>
+      view.rerender(<Panel data={changed} openIssue={() => {}} />),
+    ),
+  );
+  assert(parsed.holds.length > 0);
+  assert(
+    parsed.holds.every((hold) => !hold.approved),
+    "the file reflects the changed approval state",
+  );
 });
 
 test("R12 impact sources load nothing from outside the app", async () => {
@@ -640,6 +662,7 @@ function jira(
   permissions: Record<string, boolean>,
   status = 200,
   existing: string[] = [],
+  listed = true,
 ) {
   const calls: Call[] = [];
   const request = async (path: string, init?: Call["init"]) => {
@@ -659,9 +682,9 @@ function jira(
     if (path.startsWith("/rest/api/3/issue/10011?"))
       return new Response(
         JSON.stringify({
-          fields: {
-            attachment: existing.map((filename) => ({ filename })),
-          },
+          fields: listed
+            ? { attachment: existing.map((filename) => ({ filename })) }
+            : {},
         }),
         { status: 200 },
       );
@@ -726,6 +749,19 @@ test("R12 impact attach never posts a record already attached under the same nam
   );
   await assert.rejects(attachRecord(request, "10011", recordFile()), {
     message: ALREADY_ATTACHED,
+  });
+  assert(calls.every((call) => call.init?.method !== "POST"));
+});
+
+test("R12 impact attach refuses when the item's attachments cannot be listed", async () => {
+  const { calls, request } = jira(
+    { BROWSE_PROJECTS: true, CREATE_ATTACHMENTS: true },
+    200,
+    [],
+    false,
+  );
+  await assert.rejects(attachRecord(request, "10011", recordFile()), {
+    message: ATTACHMENTS_UNLISTED,
   });
   assert(calls.every((call) => call.init?.method !== "POST"));
 });
@@ -807,6 +843,34 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   finish();
   await waitFor(() => assert(record.getByText(/Attached to this work item/)));
   assert.equal(attach.disabled, true, "no second post of the same record");
+});
+
+test("R12 impact attach is offered again once the record changes", async () => {
+  const data = panelData();
+  const attachRecord = async () => {};
+  const view = render(
+    <Panel data={data} openIssue={() => {}} attachRecord={attachRecord} />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  const attach = () =>
+    record.getByRole("button", {
+      name: "Attach to this work item",
+    }) as HTMLButtonElement;
+  fireEvent.click(attach());
+  await waitFor(() => assert(record.getByText(/Attached to this work item/)));
+  assert.equal(attach().disabled, true);
+  const changed = structuredClone(data);
+  changed.containment!.holds = changed.containment!.holds.map((hold) => ({
+    ...hold,
+    approved: false,
+  }));
+  view.rerender(
+    <Panel data={changed} openIssue={() => {}} attachRecord={attachRecord} />,
+  );
+  await waitFor(() => assert.equal(attach().disabled, false));
+  assert(record.queryByText(/Attached to this work item/) === null);
 });
 
 test("R12 impact attach call passes the offline permission check metadata", async () => {
