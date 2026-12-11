@@ -1968,3 +1968,59 @@ verification folders and all protected documents remain untouched.
 tenant/VPS request or Marketplace action occurred. Installed-site Jira/SQL and
 permission behavior, migration/runtime verification and G3 remain owner-only
 and unverified by this local correction.
+
+## R10-A: second-round final snapshot review fix
+
+The remaining P2 in `../codex-runs/r/R10-A-review2-round1.md` is confirmed
+and fixed; no finding is rejected. Design commit **db05f8f** updates
+`docs/r10-a.md` before tests or code. The implementation commit has subject
+**`R10-A: review fixes`**, with **forge lint deferred** in its body.
+
+`persistEdit` now classifies failures of the final snapshot read or its
+authorization check as notebook conflicts, preserving the original cause.
+The existing conflict cleanup removes only newly inserted checks, including
+their atomic stability assessment, revokes registration and invalidates the
+anchor. Previously accepted readings survive. Publication transport errors
+remain outside this classification and retain the existing idempotent retry.
+
+Six new regressions ran **0 passed / 6 failed** before production changes.
+Removing the required calibration link, making its uncertainty invalid, or
+denying final snapshot access during/after the ready-index PUT retained each
+new check and stability choice. Existing-acceptance controls also exposed the
+missing conflict classification and cause preservation. All six now pass,
+including unchanged evidence, revocation, lease release, repaired rerun/preview
+equality with the original report, and a subsequent acceptance without duplication.
+The existing publication-503 recovery test remains unchanged and passes.
+
+Baseline remote TypeScript compilation separately exposed **TS2322** in
+`remote/test/r8-writer.test.ts`: its typed database fixture lacked `deleteCheck`,
+required by the first review fix. Binding that method to the fixture's existing
+unexpected-mutation assertion restores compilation without permitting a new
+mutation. No runtime remote source changes.
+
+Final checkpoint-7 gates used four parallel serialized-file shards over the
+complete unchanged test globs, with no test skipped, deleted or weakened:
+
+- Remote: **266 + 172 = 438 passed**; Forge/UI: **221 + 362 = 583 passed**.
+- Both complete suites: **0 failed, cancelled, skipped or todo**. The complete
+  service suite passes **208/208**; SQL-backed three-policy engine parity passes.
+- Both TypeScript **5.9.3** compilers pass on Node **24.22.3**.
+- Actual Forge NodeBundler **7.3.0**, Vite **8.4.1**, admin build and generated
+  source hashes pass; compiled Forge/remote shared-engine bytes match.
+- Offline YAML/schema and **16** client-side linters pass: **45** transports,
+  **0** outbound requests and **5** missing-export self-checks.
+- `node scripts/check-notice.mjs` passes: **132 remote + 143 Forge + 3 helper
+  entries**, **125** retained texts. Forced-local simulation passes all **12**
+  checks with `SIM_TARGET` removed and an isolated fictional-data log.
+- Independent final review passes with no findings; it separately ran **50**
+  R10 service cases and the remote writer test, all passing with no skips.
+- Prettier **3.8.3** and `git diff --check` pass.
+
+Changed files: the lane design note, this report, Forge service and its tests,
+and the remote writer test fixture. No dependency, scope, manifest, UI, engine
+or dataset change. Protected documents and pre-existing untracked verification
+folders are untouched. This run's temporary logs are removed before commit.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Installed-site behavior and
+G3 technical review remain owner-only and unverified by this local correction.

@@ -1770,8 +1770,16 @@ export class LabService {
     }
     try {
       await this.publishNotebook(site, fresh.settings, fresh);
-      const confirmed = await this.readSnapshot(site);
-      await verifySnapshot?.(confirmed);
+      let confirmed: LabSnapshot;
+      try {
+        confirmed = await this.readSnapshot(site);
+        await verifySnapshot?.(confirmed);
+      } catch (cause: unknown) {
+        throw new NotebookConflictError(
+          "The lab changed or could not be rechecked. Reload before saving your edit.",
+          { cause },
+        );
+      }
       if (confirmed.revision !== fresh.revision)
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",

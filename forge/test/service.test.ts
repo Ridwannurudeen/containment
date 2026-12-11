@@ -5416,6 +5416,140 @@ for (const mode of ["jira", "forge-storage"] as const)
   });
 
 for (const accepted of [false, true])
+  for (const invalid of [
+    "missing link",
+    "metrology",
+    "snapshot access",
+  ] as const)
+    test(`R10 review final snapshot ${invalid} ${accepted ? "retains an accepted" : "rolls back a new"} check and stability choice`, async () => {
+      const app = await proposalFixture();
+      if (accepted)
+        await app.service.acceptCheckProposal(
+          SITE,
+          app.issueId,
+          app.instrument.issueId!,
+          app.snapshot.revision,
+          app.hash,
+          "since-calibration",
+          async () => {},
+        );
+      const checks = await app.db.listChecks(SITE);
+      const baseline = (await app.service.panelUnderLease(SITE, app.issueId))
+        .report!;
+      const before = structuredClone({
+        runs: app.db.runs,
+        results: app.db.results,
+        comments: app.fake.comments,
+        writes: app.fake.writes,
+      });
+      const failure = app.fake.issues.get(app.issueId)!;
+      const original = structuredClone(failure);
+      const accessError = new Error("Final snapshot access denied");
+      const registrations: (string | null)[] = [];
+      let readyWrites = 0;
+      const service = new LabService(
+        app.db,
+        new Jira(async (path, options) => {
+          if (
+            options.method === "PUT" &&
+            path.endsWith("/properties/asfound-notebook") &&
+            options.body?.includes('"ready":true')
+          ) {
+            readyWrites++;
+            if (invalid === "missing link") failure.fields.issuelinks = [];
+            if (invalid === "metrology")
+              (
+                failure.properties!.asfound as Extract<
+                  LabRecord,
+                  { kind: "calibration" }
+                >
+              ).data.asFoundU = -1;
+          }
+          return app.fake.transport(path, options);
+        }),
+        async (_site, _project, revision) => {
+          registrations.push(revision);
+        },
+      );
+      let refusal: unknown;
+      await assert.rejects(
+        service.acceptCheckProposal(
+          SITE,
+          app.issueId,
+          app.instrument.issueId!,
+          app.snapshot.revision,
+          app.hash,
+          "since-calibration",
+          async () => {},
+          async () => {
+            if (readyWrites && invalid === "snapshot access") throw accessError;
+          },
+        ),
+        (error: unknown) => {
+          refusal = error;
+          assert.ok(error instanceof Error);
+          return true;
+        },
+      );
+      assert.equal(readyWrites, 1);
+      assert.deepEqual(await app.db.listChecks(SITE), checks);
+      assert.deepEqual(
+        {
+          runs: app.db.runs,
+          results: app.db.results,
+          comments: app.fake.comments,
+          writes: app.fake.writes,
+        },
+        before,
+      );
+      assert.deepEqual(
+        app.fake.notebookProperties.get(
+          `${notebookIssueId(app.fake)}:asfound-notebook`,
+        ),
+        { version: 1, ready: false },
+      );
+      assert.equal(registrations.at(-1), null);
+      assert.equal(app.db.leases.size, 0);
+      assert.ok(refusal instanceof Error);
+      assert.match(refusal.message, /changed.*reload/i);
+      assert.ok(refusal.cause instanceof Error);
+      if (invalid === "snapshot access")
+        assert.equal(refusal.cause, accessError);
+      else
+        assert.match(
+          refusal.cause.message,
+          invalid === "missing link"
+            ? /Missing issue link/
+            : /Invalid asFoundU/,
+        );
+      app.fake.issues.set(app.issueId, original);
+      assert.equal(
+        (await app.service.run(SITE, app.issueId))!.hash,
+        baseline.hash,
+        "repair and rerun must not reuse a rejected stability assessment",
+      );
+      assert.deepEqual(
+        (await app.service.whatIf(SITE, app.issueId, {})).report,
+        baseline,
+      );
+      await app.service.acceptCheckProposal(
+        SITE,
+        app.issueId,
+        app.instrument.issueId!,
+        app.snapshot.revision,
+        app.hash,
+        "since-calibration",
+        async () => {},
+      );
+      assert.equal(
+        (await app.db.listChecks(SITE)).filter(
+          (check) => check.id === `check-${app.hash}`,
+        ).length,
+        1,
+      );
+    });
+
+for (const accepted of [false, true])
   for (const phase of [
     "final authorization",
     "final proposal read",

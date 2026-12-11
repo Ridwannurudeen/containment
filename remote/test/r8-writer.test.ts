@@ -117,6 +117,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     deleteEvidence: unexpected,
     putMeasurements: unexpected,
     putChecks: unexpected,
+    deleteCheck: unexpected,
     queueNotebookSync: unexpected,
     completeNotebookSync: unexpected,
     reset: unexpected,
