@@ -580,7 +580,7 @@ test("R10 accepting explicit stability excludes the hypothetical onset from save
     name: `Open pinned context ${app.tag.issueKey}`,
   });
   const assumption = view.getByRole("checkbox", {
-    name: "Apply stability since calibration when accepting a check",
+    name: "Assume stability since calibration when accepting a check",
   }) as HTMLInputElement;
   assert.equal(assumption.checked, false);
   fireEvent.click(assumption);
@@ -838,7 +838,7 @@ for (const stable of [false, true])
     const app = fixture();
     const view = render(<App mode="panel" client={app.client} />);
     const assumption = await view.findByRole("checkbox", {
-      name: "Apply stability since calibration when accepting a check",
+      name: "Assume stability since calibration when accepting a check",
     });
     if (stable) fireEvent.click(assumption);
     fireEvent.click(

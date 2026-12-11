@@ -637,13 +637,13 @@ export function WhatIf({
                   setAcceptStable(event.target.checked);
                 }}
               />
-              Apply stability since calibration when accepting a check
+              Assume stability since calibration when accepting a check
             </label>
             <p className="muted">
               Accept stores only the proposed reading and this assessment
               choice, then reruns the saved policy. Hypothetical errors and
               onset pins are not stored. Edit permission is checked when
-              accepting. Stability since calibration applies to every eligible
+              accepting. The stability assumption applies to every eligible
               independent check in this assessment.
             </p>
             {!config.canAccept && (
