@@ -2396,3 +2396,56 @@ untouched. Actual hardware, real uncertainty budgets, production key setup,
 real Jira delivery/writes and G3 technical review remain owner-only. Broader
 reference histories need a resolved calibration state before this screening
 path can use them; refusal does not establish that the reference is faulty.
+
+# R12 lane D: A2UI cards (optional item 3)
+
+Design note: `docs/r12-a2ui.md`, committed before code. Sources: the A2UI
+v0.9 extension spec (`a2ui-project/a2ui`), Atlassian's
+`explore-forge-remote-agent` at `5bddc12` and the `@atlaskit/a2ui-catalog`
+2.9.0 Jira catalog. Where the spec and the starter differ, the starter's
+wire shape is used (one `application/json+a2ui` data part per message).
+
+## Verified behavior
+
+- Cards are offered only when the request declares A2UI: the `A2A-Extensions`
+  (or `X-A2A-Extensions`) header, or `a2uiClientCapabilities` listing
+  `com.atlassian.agentic-jira/v0_9/v1`. They are evaluated per turn and never
+  stored. Capabilities without that catalog mean plain text only.
+- Every question keeps its full text as part 0. A `ToolApproval` card covers
+  the look-back, the Space Instructions confirmation, the measurement check and
+  the sample-lab reset. A `MultipleChoice` card covers the bench check
+  (virtual or stop), replace/add/stop, the instrument and the clause.
+- A click maps to the typed answer and takes the existing path. Typed text
+  wins. A stale surface, an unknown event or an unoffered value answers
+  nothing. `invocationData` skips A2UI parts. The agent card advertises the
+  extension with `required: false`.
+- No dependency, scope, manifest, persistent field or log field was added.
+
+## Failing-first evidence and local gates
+
+`remote/test/a2ui.test.ts`: 12 tests ran red before the code (10 failed; the
+two plain-text fallback tests passed, as intended). After the code all 13
+pass, including a clause-card test added afterwards. Remote suite **493
+passed**; Forge `npm run build` then `npm test` **613 passed**; failed,
+cancelled, skipped and todo all 0. `node scripts/check-notice.mjs` passed
+(132 remote + 143 Forge + 3 browser helpers; 125 retained texts). Prettier and
+`git diff --check` passed. No test was skipped or deleted.
+
+## Removal in one commit
+
+`git revert <the R12-D code commit>` removes all of it, this section
+included. The structural path is the same: delete `remote/src/a2ui.ts` and
+`remote/test/a2ui.test.ts`, then drop the `./a2ui.js` import and its uses
+in `remote/src/agent.ts` (the `a2ui`/`card` session fields, `cardFor` and
+three lines in `setStatus`, the answer fallback, the `invocationData` filter)
+and `remote/src/server.ts` (the card extension).
+
+## Unverified and owner-only
+
+**forge lint deferred.** The starter says Jira needs the extension declared on
+the connector in `forge/manifest.yml` (lane A's file, unchanged here). Until
+the owner adds it, lints and deploys, Jira sends no declaration and the cards
+stay dormant. What Jira sends on a click is not shown by any source read; the
+parser follows the spec's `action` message. Rendering on non-EAP sites is
+unproven. No push, deployment, login, live test, VPS or Marketplace action
+took place.

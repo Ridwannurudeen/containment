@@ -16,6 +16,7 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
+import { A2UI_EXTENSION } from "./a2ui.js";
 import { AsFoundAgent } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
 import {
@@ -82,7 +83,18 @@ export const agentCard: AgentCard = {
   ],
   provider: undefined,
   version: "0.1.0",
-  capabilities: { streaming: true, pushNotifications: false, extensions: [] },
+  capabilities: {
+    streaming: true,
+    pushNotifications: false,
+    extensions: [
+      {
+        uri: A2UI_EXTENSION,
+        description: "A2UI cards on questions; plain text otherwise",
+        required: false,
+        params: undefined,
+      },
+    ],
+  },
   securitySchemes: {},
   securityRequirements: [],
   defaultInputModes: ["text/plain"],
