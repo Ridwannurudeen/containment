@@ -1585,3 +1585,87 @@ remain subject to G3. A current check can leave a verdict indeterminate even
 when its interval narrows. Raw Jira property writers have no atomic cross-system
 comparison here; lane A must revalidate current evidence and permission when a
 person accepts a proposal. R10 A/B/C and later steps are outside this commit.
+
+# R10-D: review fixes
+
+The single P1 in `../codex-runs/r/R10-D-review.md` is confirmed and fixed;
+no finding was rejected. Review design commits `408e13e` and `eff993e` precede
+the implementation. Final implementation commit subject: `R10-D: review fixes`,
+with **forge lint deferred** in its body.
+
+## Calibrated reference and uncertainty
+
+- The agent selects the unique latest direct, unadjusted REF-B calibration at
+  or before the reading time. Error is indication minus (nominal plus recorded
+  material-standard deviation). Passing calibration deviations remain nonzero.
+  Reference id, certificate id/date, calibrated load, deviation, U/k and the
+  stability assumption to the reading time appear in the proposal source.
+- The earlier implementation's fixed total U 0.1 mg was unsupported. The
+  corrected fictional specification declares indication-side expanded U 0.1 mg
+  at k=2, including display resolution, and independent reference uncertainty.
+  Total U is `2 * hypot(0.1 / 2, reference U / reference k)` at k=2. This changes
+  the default proposal U to **0.1414213562 mg**; it is a simulation/screening
+  budget, not evidence that a physical balance meets those specifications.
+- Total U above **0.5 mg**, the declared fictional screening capability ceiling
+  equal to the error-limit halfwidth, refuses before any preview, property or
+  label write. The review's +0.4 mg reference deviation and 100.0004 g indication
+  would give zero corrected error, but reference U=2 mg at k=2 gives combined
+  U **2.0024984395 mg**; the task now fails without any narrowed-interval claim.
+- Linked/adjusted references, simultaneous latest calibrations, future reference
+  calibrations and reference checks at/after the selected calibration refuse
+  because this path cannot resolve their state. The notebook schema requires
+  parent links and as-left values for adjusted certificates; those states are
+  not treated as unadjusted root certificates. Status, expiry, traceability,
+  challenge, replay, permission and privacy boundaries remain intact.
+- On the existing sample, virtual indication 100000 mg now gives **-0.03 mg**
+  observed error, and recorded 100.0002 g gives **+0.17 mg**, because REF-B is
+  calibrated at 100000.03 mg. Two old nominal-only assertions now require that
+  corrected arithmetic and the combined U. No shared engine, sample, scope,
+  dependency, manifest, Forge, UI or authoritative acceptance code changed.
+
+## Failing-first evidence and local gates
+
+The exact reported P1 ran red before production code changed: the original
+agent completed, wrote the under-budget proposal and reported narrowed
+intervals; the new regression requires failure and zero writes/previews.
+Positive/negative deviation, unequal coverage factors, latest-certificate
+selection and unresolved-history cases also ran red before the fix. Ten new
+lifecycle tests cover these boundaries; all original tests remain present.
+Initial adjusted-root and missing-k test fixtures were corrected after the
+notebook schema refused them, rather than weakening that schema.
+
+Node **24.22.3**, TypeScript **5.9.3**. Full unchanged test globs ran as parallel
+local shards with `--test-concurrency=1`, `--test-shard=1/2` and `2/2`:
+
+| Gate                                                        | Result                                                             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| Remote suites                                               | **256 + 185 = 441 passed** (previously 431)                        |
+| Forge/UI suites                                             | **309 + 168 = 477 passed**, unchanged                              |
+| Failed / cancelled / skipped / todo                         | **0 / 0 / 0 / 0**                                                  |
+| Focused bench lifecycle/parser/auth/CLI tests               | **42 passed**                                                      |
+| Remote/Forge TypeScript and standalone CLI type check       | Passed                                                             |
+| Forge NodeBundler / Vite / admin build and generated hashes | Passed                                                             |
+| Three-policy SQL-backed Forge/remote parity                 | Passed in full suites                                              |
+| Offline manifest/schema/client linters                      | **16 linters, 42 transport calls, 0 outbound requests**            |
+| `node scripts/check-notice.mjs`                             | **132 remote + 143 Forge + 3 browser helpers; 125 retained texts** |
+| Local simulation                                            | **12 PASS checks**, then `all checks passed`                       |
+| Prettier **3.8.3** and `git diff --check`                   | Passed                                                             |
+
+Simulation removed `SIM_TARGET` and used fictional local APIs and an isolated
+ignored log. Verification logs are removed before commit. No test was skipped,
+deleted or bypassed. The notice checker ran explicitly alongside the other
+local gates. Independent final review: **PASS, no blocking correctness or
+security findings**; its separate focused rerun passed all **42** tests.
+Five independent in-memory probes also passed: U exactly 0.5 mg accepted,
+larger U refused, an older reference check accepted, a same-time reference check
+refused, and a healthy linked reference refused. The design note's original
+specification now reflects the correction, resolving the review's doc comment.
+
+## Unverified and owner-only
+
+**forge lint deferred**. No push, cloud lint, login, deployment, live test,
+tenant/VPS request or Marketplace action occurred. Protected documentation was
+untouched. Actual hardware, real uncertainty budgets, production key setup,
+real Jira delivery/writes and G3 technical review remain owner-only. Broader
+reference histories need a resolved calibration state before this screening
+path can use them; refusal does not establish that the reference is faulty.

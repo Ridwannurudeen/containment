@@ -1158,7 +1158,7 @@ export class AsFoundAgent implements AgentExecutor {
     };
     session.question = [
       "Take the BAL-01 as-found check against REF-B without adjustment.",
-      "Declared fictional screening spec: assigned load 100000 mg; expanded U 0.1 mg, k 2; error limits -0.5 to +0.5 mg; point 100000 mg.",
+      "Declared fictional screening spec: assigned load 100000 mg; indication expanded U 0.1 mg, k 2, including display resolution; combine independent reference U/k at reading time; total expanded U must not exceed 0.5 mg (the error-limit halfwidth); error limits -0.5 to +0.5 mg; point 100000 mg.",
       "Reply virtual for a deterministic fictional simulation (the default instrument), or paste the signed bench-bridge envelope from a stable recorded line. Reply no to stop.",
       `Challenge: ${session.bench.challenge}.`,
       "The reading produces an unsaved preview and a proposal only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
@@ -1253,13 +1253,49 @@ export class AsFoundAgent implements AgentExecutor {
         throw new Error(
           `Cannot use reference ${reference.id}: ${referenceCheck.reasons.join(" ")}`,
         );
+      const calibrations = notebook.lab.calibrations.filter(
+        (row) => row.instrumentId === reference.id,
+      );
+      const latestTime = Math.max(
+        ...calibrations
+          .filter((row) => Date.parse(row.at) <= Date.parse(reading.at))
+          .map((row) => Date.parse(row.at)),
+      );
+      const latest = calibrations.filter(
+        (row) => Date.parse(row.at) === latestTime,
+      );
+      if (
+        latest.length !== 1 ||
+        latest[0].standardId !== undefined ||
+        latest[0].adjusted !== false ||
+        calibrations.some(
+          (row) => Date.parse(row.at) > Date.parse(reading.at),
+        ) ||
+        notebook.lab.checks?.some(
+          (row) =>
+            row.instrumentId === reference.id &&
+            Date.parse(row.at) >= latestTime,
+        )
+      )
+        throw new Error(
+          `Cannot resolve reference ${reference.id}: a unique direct, unadjusted calibration without later calibrations or reference checks is required.`,
+        );
+      const calibration = latest[0];
+      const referenceK = calibration.k ?? 2;
+      const calibratedLoad = reference.nominal + calibration.asFound;
+      const combinedU =
+        2 * Math.hypot(0.1 / 2, calibration.asFoundU / referenceK);
+      if (!Number.isFinite(combinedU) || combinedU > 0.5)
+        throw new Error(
+          `Combined check uncertainty exceeds the declared fictional screening ceiling of 0.5 mg; reference ${calibration.id} has U ${calibration.asFoundU} mg at k ${referenceK}.`,
+        );
       const proposal = {
         instrumentId: reading.instrumentId,
         referenceId: reading.referenceId,
         at: reading.at,
-        value: Number((indication - reference.nominal).toFixed(9)),
-        source: `${reading.protocol === "virtual" ? "virtual (fictional simulation)" : `${reading.protocol} stable recorded line`}; declared fictional BAL-01 / REF-B screening spec; assigned 100000 mg, expanded U 0.1 mg, k 2, limits -0.5 to +0.5 mg${referenceCheck.missingExpiry.length ? "; reference expiry not recorded, no calibration interval assumed" : ""}`,
-        U: 0.1,
+        value: Number((indication - calibratedLoad).toFixed(9)),
+        source: `${reading.protocol === "virtual" ? "virtual (fictional simulation)" : `${reading.protocol} stable recorded line`}; declared fictional BAL-01 / REF-B screening spec; assigned 100000 mg; reference ${calibration.id} at ${calibration.at}, calibrated load ${calibratedLoad} mg (deviation ${calibration.asFound} mg), reference expanded U ${calibration.asFoundU} mg at k ${referenceK}; reference stability assumed until reading time ${reading.at}; indication expanded U 0.1 mg at k 2 includes display resolution; independent components, combined U = 2 * hypot(0.1 / 2, reference U / reference k) = ${combinedU} mg at k 2; screening ceiling U 0.5 mg, limits -0.5 to +0.5 mg${referenceCheck.missingExpiry.length ? "; reference expiry not recorded, no calibration interval assumed" : ""}`,
+        U: combinedU,
         k: 2,
         lower: -0.5,
         upper: 0.5,

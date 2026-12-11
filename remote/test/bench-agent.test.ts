@@ -138,7 +138,8 @@ test("virtual reading proposes complete check on the instrument with an unsaved 
     );
     assert.equal(proposal.instrumentId, "BAL-01");
     assert.equal(proposal.referenceId, "REF-B");
-    assert.equal(proposal.U, 0.1);
+    assert.equal(proposal.value, -0.03);
+    assert.ok(Math.abs(Number(proposal.U) - Math.sqrt(0.02)) < 1e-12);
     assert.equal(proposal.k, 2);
     assert.equal(proposal.lower, -0.5);
     assert.equal(proposal.upper, 0.5);
@@ -276,8 +277,299 @@ test("signed stable reading converts grams to observed error in mg", async () =>
       "TASK_STATE_COMPLETED",
       text(result),
     );
-    assert.equal((source.writes[0].body as { value: number }).value, 0.2);
+    assert.equal((source.writes[0].body as { value: number }).value, 0.17);
     assert.match(text(result), /mt-sics stable recorded line/);
+  } finally {
+    await harness.close();
+  }
+});
+
+for (const scenario of [
+  {
+    name: "positive unadjusted deviation",
+    deviation: 0.4,
+    U: 0.2,
+    k: 4,
+    line: "100.0004",
+    value: 0,
+  },
+  {
+    name: "negative unadjusted deviation",
+    deviation: -0.4,
+    U: 0.2,
+    k: 1,
+    line: "99.9996",
+    value: 0,
+  },
+  {
+    name: "capable non-default uncertainty",
+    deviation: 0.4,
+    U: 0.2,
+    k: 2,
+    line: "100.0004",
+    value: 0,
+  },
+  {
+    name: "zero reference uncertainty",
+    deviation: 0.4,
+    U: 0,
+    k: 2,
+    line: "100.0004",
+    value: 0,
+  },
+]) {
+  test(`recorded check uses REF-B ${scenario.name} and propagates reference U/k`, async () => {
+    const source = benchFixture();
+    const entry = source.fixture.records.find(
+      (row) =>
+        row.record.kind === "calibration" &&
+        row.record.data.instrumentId === "REF-B",
+    )!;
+    assert.ok(entry.record.kind === "calibration");
+    Object.assign(entry.record.data, {
+      asFound: scenario.deviation,
+      asFoundU: scenario.U,
+      k: scenario.k,
+      adjusted: false,
+    });
+    source.fixture.publish();
+    const original = JSON.stringify(source.fixture.records);
+    const { harness, response } = await open(source);
+    try {
+      const challenge = /Challenge: ([a-f0-9-]+)\./.exec(text(response))![1];
+      const reading = {
+        ...virtualReading(challenge, new Date().toISOString()),
+        protocol: "mt-sics" as const,
+        line: `S S ${scenario.line} g`,
+      };
+      const result = await call(
+        harness,
+        chatReply(
+          "SendMessage",
+          response.result?.task.contextId,
+          signBenchReading(reading, testSecret),
+        ),
+      );
+      assert.equal(
+        result.result?.task.status.state,
+        "TASK_STATE_COMPLETED",
+        text(result),
+      );
+      const proposal = source.writes[0].body as {
+        value: number;
+        U: number;
+        k: number;
+        source: string;
+      };
+      assert.equal(proposal.value, scenario.value);
+      assert.ok(
+        Math.abs(
+          proposal.U - 2 * Math.hypot(0.1 / 2, scenario.U / (scenario.k ?? 2)),
+        ) < 1e-12,
+      );
+      assert.equal(proposal.k, 2);
+      assert.match(proposal.source, /CAL-REFB-2026/);
+      assert.match(proposal.source, /independent|independence/);
+      assert.match(proposal.source, /stability|stable/);
+      assert.equal(JSON.stringify(source.fixture.records), original);
+      assert.equal(source.fixture.comments.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+}
+
+test("REF-B U=2 mg refuses the reported +0.4 mg reading before preview or proposal", async () => {
+  const source = benchFixture();
+  const entry = source.fixture.records.find(
+    (row) =>
+      row.record.kind === "calibration" &&
+      row.record.data.instrumentId === "REF-B",
+  )!;
+  assert.ok(entry.record.kind === "calibration");
+  Object.assign(entry.record.data, {
+    asFound: 0.4,
+    asFoundU: 2,
+    k: 2,
+    adjusted: false,
+  });
+  source.fixture.publish();
+  const { harness, response } = await open(source);
+  try {
+    const challenge = /Challenge: ([a-f0-9-]+)\./.exec(text(response))![1];
+    const result = await call(
+      harness,
+      chatReply(
+        "SendMessage",
+        response.result?.task.contextId,
+        signBenchReading(
+          {
+            ...virtualReading(challenge, new Date().toISOString()),
+            protocol: "mt-sics",
+            line: "S S 100.0004 g",
+          },
+          testSecret,
+        ),
+      ),
+    );
+    assert.equal(
+      result.result?.task.status.state,
+      "TASK_STATE_FAILED",
+      text(result),
+    );
+    assert.match(text(result), /uncertainty.*0\.5 mg/i);
+    assert.doesNotMatch(text(result), /Before:|After:|Intervals narrowed/);
+    assert.equal(source.writes.length, 0);
+    assert.equal(source.fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+for (const scenario of [
+  "simultaneous calibrations",
+  "future calibration",
+  "later reference check",
+  "future reference check",
+] as const) {
+  test(`unresolved REF-B ${scenario} cannot support a narrowed preview`, async () => {
+    const source = benchFixture();
+    const entry = source.fixture.records.find(
+      (row) =>
+        row.record.kind === "calibration" &&
+        row.record.data.instrumentId === "REF-B",
+    )!;
+    assert.ok(entry.record.kind === "calibration");
+    if (
+      scenario === "simultaneous calibrations" ||
+      scenario === "future calibration"
+    ) {
+      const duplicate = {
+        ...entry,
+        issueId: "999",
+        issueKey: "LAB-999",
+        record: {
+          ...entry.record,
+          data: {
+            ...entry.record.data,
+            id: "CAL-REFB-OTHER",
+            asFound: 0.4,
+            at:
+              scenario === "future calibration"
+                ? new Date(Date.now() + 86400000).toISOString()
+                : entry.record.data.at,
+          },
+        },
+      };
+      source.fixture.records.push(duplicate);
+      const issue = structuredClone(source.fixture.issues.get(entry.issueId)!);
+      source.fixture.issues.set(duplicate.issueId, {
+        ...issue,
+        id: duplicate.issueId,
+        key: duplicate.issueKey,
+        properties: { asfound: duplicate.record },
+      });
+    } else {
+      source.fixture.lab.checks!.push({
+        id: "CHECK-REFB-LATER",
+        instrumentId: "REF-B",
+        at:
+          scenario === "future reference check"
+            ? new Date(Date.now() + 86400000).toISOString()
+            : "2026-02-01T00:00:00.000Z",
+        value: 0.4,
+        U: 2,
+        k: 2,
+        lower: -0.5,
+        upper: 0.5,
+        point: 100000,
+      });
+    }
+    source.fixture.publish();
+    const { harness, response } = await open(source);
+    try {
+      const result = await call(
+        harness,
+        chatReply("SendMessage", response.result?.task.contextId, "virtual"),
+      );
+      assert.equal(
+        result.result?.task.status.state,
+        "TASK_STATE_FAILED",
+        text(result),
+      );
+      assert.match(text(result), /reference.*(?:calibration|check)/i);
+      assert.doesNotMatch(text(result), /Before:|Intervals narrowed/);
+      assert.equal(source.writes.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+}
+
+test("the latest direct REF-B certificate replaces older error and uncertainty", async () => {
+  const source = benchFixture();
+  const entry = source.fixture.records.find(
+    (row) =>
+      row.record.kind === "calibration" &&
+      row.record.data.instrumentId === "REF-B",
+  )!;
+  assert.ok(entry.record.kind === "calibration");
+  Object.assign(entry.record.data, { asFound: 0.9, asFoundU: 2 });
+  const latest = {
+    ...entry,
+    issueId: "999",
+    issueKey: "LAB-999",
+    record: {
+      ...entry.record,
+      data: {
+        ...entry.record.data,
+        id: "CAL-REFB-LATEST",
+        at: "2026-02-01T00:00:00.000Z",
+        asFound: 0.4,
+        asFoundU: 0.1,
+      },
+    },
+  };
+  source.fixture.records.push(latest);
+  const issue = structuredClone(source.fixture.issues.get(entry.issueId)!);
+  source.fixture.issues.set(latest.issueId, {
+    ...issue,
+    id: latest.issueId,
+    key: latest.issueKey,
+    properties: { asfound: latest.record },
+  });
+  source.fixture.publish();
+  const { harness, response } = await open(source);
+  try {
+    const challenge = /Challenge: ([a-f0-9-]+)\./.exec(text(response))![1];
+    const result = await call(
+      harness,
+      chatReply(
+        "SendMessage",
+        response.result?.task.contextId,
+        signBenchReading(
+          {
+            ...virtualReading(challenge, new Date().toISOString()),
+            protocol: "generic",
+            line: "ST, 100000.4 mg",
+          },
+          testSecret,
+        ),
+      ),
+    );
+    assert.equal(
+      result.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(result),
+    );
+    const proposal = source.writes[0].body as {
+      value: number;
+      U: number;
+      source: string;
+    };
+    assert.equal(proposal.value, 0);
+    assert.ok(Math.abs(proposal.U - Math.sqrt(0.02)) < 1e-12);
+    assert.match(proposal.source, /CAL-REFB-LATEST/);
   } finally {
     await harness.close();
   }
