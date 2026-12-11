@@ -1472,3 +1472,130 @@ only commit that touches the lozenge modules.
     transition back and expect one comment plus the label; with a Lab save
     running at the same moment, expect the result within the next reconcile
     (5 minutes).
+
+## R10 lane B: pinned onset and conditional check rankings
+
+Design note [r10-b.md](r10-b.md) was committed before code as **89290a5**.
+Implementation: the commit containing this section, subject
+`R10 lane B: onset pins and conditional check rankings; forge lint deferred`.
+Scope is agreed-plan R10 B and section 7 item 5 only.
+
+### Changes and verified behavior
+
+- `shared/engine.ts`: `InterimCheck.referenceId` is optional for legacy data;
+  a supplied identity must be known, different and dimensionally compatible.
+  Its value is the resolved observed error in the checked item's unit and its
+  U already includes the reference uncertainty. Identity is evidence of which
+  reference was used, not proof of its stability or independence.
+- `lookBack` accepts a fifth `LookBackOptions` argument. `pinnedOnset` is a
+  full, real timestamp with timezone, inside `(last reset, failure]`. Within
+  the failed item's interval, pre-pin observations and their uncertainty are
+  retained; subsequent error does not propagate back through the pin. From
+  the pin, step, linear and bounded keep their separate meanings. Actual
+  observations at the pin remain authoritative. Rows and paths are retained.
+  Pinning v3 to its asset-tag event makes `GP-BAL01-03` still conform while
+  the later `GP-BAL03-03` remains a step failure.
+- `checkStability: "since-calibration"` explicitly opts into unchanged
+  offset/span coefficient before a named independent descendant check, within
+  its current reset interval. A known earlier reset, no intervening observation
+  and no competing same-time observation are required. The check's complete
+  error/U is projected backward and reaches deeper children; it is never
+  interpolated against itself or zeroed. References anywhere in this fault's
+  subtree are refused for that inference. Without the option, existing
+  check-knot behavior and sample counts are unchanged. Evidence calls this
+  screening guidance pending technical review and lists applied check ids.
+- `lotOnsets[] = {lot, unaffectedAfter, statement}` supplies the conditional
+  wording "unaffected if the fault began after <date>". It includes every root
+  use contributing to that lot, including later comparisons used to infer a
+  pre-adjustment state; deep paths use the root link, not the product's date.
+  Equality remains potentially affected. Statements concern this fault only.
+  The existing `lots` schema is unchanged, and each lot's statement is also an
+  assumption retained by the existing persisted-summary parser and renderer.
+- Pure `rankChecks` evaluates complete hypothetical checks separately, with
+  their value, reference, U/k, limits and optional comparison point. It invents
+  no reading/specification and mutates no input. `overall` counts initially
+  indeterminate rows, `models` counts them separately per onset model, and
+  `reviewed` covers all previously flagged rows. Counts are conditional on the
+  supplied reading/options; results echo the stability choice and applied ids.
+  Ordering uses settled overall count, model counts and id, deterministically.
+- Verified on the existing sample: a BAL-01 check against REF-B at the failure
+  date, resolved error **+0.1 mg**, **U 0.1 mg**, **k 2**, **100,000 mg** point,
+  under the explicit stability assumption makes **all 15 previously flagged
+  rows conform**. This includes **11 initially indeterminate** under step.
+  Without that assumption, the earlier bounded ambiguity remains. This is a
+  fictional local calculation, not an observed check or technical sign-off.
+
+Normal sample verdicts remain **42/4/11 step**, **42/0/15 linear/bounded**.
+Both R9 candidate datasets retain all their asserted counts. Evidence hashes
+intentionally change because new assumptions and lot statements enter the
+evidence; pin/reference/stability choices also bind the hash. No dataset or
+default flip, dependency, scope, manifest, UI, resolver or remote service change.
+
+### Failing-first evidence and independent review
+
+The new contract tests initially failed compilation against the missing API,
+fields and fifth argument. **25** tests were added (engine **81 to 106**), with
+no existing test, assertion or time limit removed or weakened.
+
+Independent review reproduced three P2 defects, each then reproduced by a new
+failing regression and fixed: a no-reset pin ignored linear interpolation;
+a named reference's later suspect comparison escaped the independence check;
+and a calibration id resembling a check id bypassed intervening-observation
+protection. The last fix tracks actual observation-object provenance rather
+than inferring it from a synthetic id. Main verification also caught normalized
+24:00 timestamps and missing named-reference wording; both regressions ran red
+before correction. All **106/106** engine tests pass independently and in the
+main run; final independent code review has no outstanding P1/P2 findings.
+
+The first full Forge gate failed four tests with `Unknown field unaffectedAfter`:
+the initial nested lot metadata violated the existing strict summary schema.
+Moving it to `lotOnsets` fixed all four without editing Forge files. A new
+regression round-trips the actual six-field summary through `parseEvidence`
+for all three datasets and verifies the lot statements survive in assumptions.
+
+### Final checkpoint-7 local gates
+
+Node **24.22.3**, TypeScript **5.9.3**. Both projects compiled before four
+concurrent serialized-file shards, using their complete unchanged file globs
+with `--test-shard=1/2` and `2/2`. Build, simulation, NOTICE and formatting
+ran concurrently; offline manifest validation followed the completed build.
+
+| Gate                                    | Result                                                                                                                        |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Remote suites                           | **252 + 172 = 424 passed**, baseline 399                                                                                      |
+| Forge/UI suites                         | **309 + 168 = 477 passed**, unchanged                                                                                         |
+| Failed / cancelled / skipped / todo     | **0 / 0 / 0 / 0**                                                                                                             |
+| Both TypeScript checks                  | Passed                                                                                                                        |
+| Local-only simulation                   | **12 PASS checks**, all checks passed                                                                                         |
+| Actual Forge build                      | NodeBundler **7.3.0**, Vite **8.4.1**, admin build passed                                                                     |
+| Shared/generated backend source hashes  | Passed; emitted Forge/remote engine bytes also match                                                                          |
+| Engine parity                           | Existing three-policy SQL-backed suite plus **12** compiled-copy comparisons for pin, reference, stability and ranking passed |
+| Offline manifest/schema/client linters  | **16** linters, **42** transport calls, **0** outbound requests; missing-export self-check passed                             |
+| `node scripts/check-notice.mjs`         | **132 remote + 143 Forge + 3 helper entries**, **125** retained texts                                                         |
+| Prettier **3.8.3** / `git diff --check` | Passed                                                                                                                        |
+| Independent final code review           | Passed, including separate engine and counterfactual-cutoff probes                                                            |
+
+Simulation forcibly removed `SIM_TARGET` and used isolated ignored logs.
+Automatic execution approval rejected removal of this lane's temporary
+`dist/r10-b-verify` folder with the reason `blocked by policy`; no cleanup ran.
+That ignored folder retains fictional simulation and local gate logs for
+owner cleanup. Pre-existing untracked verification folders are preserved.
+Protected documents have no diff. All work for this lane is committed, with
+no tracked modification left behind.
+
+### Unverified and downstream handoff
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Owner G3 technical review,
+onset issue/person provenance and real installed-site behavior remain unverified.
+
+Lanes A/D must carry the complete check proposal fields required by section 7
+item 5. Lane A must extend its strict `parseCheck` for `referenceId`, preserve
+the accepted stability choice in authoritative Forge data and supply it on
+every accepted rerun; otherwise a narrowed preview correctly returns to the
+ordinary wider envelope. Lane D must carry the fields without storing lab data
+on the remote host. The engine's same-input preview/rerun parity passes, but
+no acceptance resolver, parser migration or persistence path is implemented
+by lane B. Lane C joins `lotOnsets` by lot id and must keep the ranking's
+conditional assumptions and distinct row populations visible. Only this lane
+is complete; later lanes and live proof are not claimed.

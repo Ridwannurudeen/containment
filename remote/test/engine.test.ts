@@ -9,6 +9,8 @@ import {
   type Model,
   NO_CUSTOMER,
   type LookBackReport,
+  type InterimCheck,
+  rankChecks,
 } from "../../shared/engine.ts";
 import {
   sampleLab,
@@ -20,6 +22,7 @@ import {
   sampleLabV3,
 } from "../../shared/sample-lab.ts";
 import { evidence } from "../src/report.js";
+import { parseEvidence } from "../../forge/src/records.ts";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const T_MID = "2026-01-11T00:00:00.000Z";
@@ -1514,5 +1517,596 @@ describe("R9 candidate: sampleLabThermal, sterilisation with ice-point checks", 
 
   test("evidence renders the report", () => {
     assert.match(evidence(report, "°C"), /REF-PRT/);
+  });
+});
+
+describe("R10: pinned onset", () => {
+  const tag = SAMPLE_V3_EVENTS.find((event) => event.kind === "asset tag")!;
+
+  test("the asset-tag pin clears pre-tag BAL-01 while retaining all rows and later exposure", () => {
+    const lab = sampleLabV3();
+    const before = structuredClone(lab);
+    const report = lookBack(lab, SAMPLE_V3_FAILURE, "step", undefined, {
+      pinnedOnset: tag.at,
+    });
+    assert.equal(report.pinnedOnset, tag.at);
+    assert.equal(report.results.length, 65);
+    const row = byId(report.results, "GP-BAL01-03");
+    assert.equal(row.overall, "still conforms");
+    for (const model of ["step", "linear", "bounded"] as const) {
+      near(row.models[model].bias[0], (-0.05 * row.value) / 100000);
+      near(row.models[model].bias[1], (-0.05 * row.value) / 100000);
+      near(
+        row.models[model].U[0],
+        Math.hypot(0.2, (Math.hypot(0.15, 0.05) * row.value) / 100000),
+      );
+    }
+    assert.equal(byId(report.results, "GP-BAL03-03").overall, "now fails");
+    assert.deepEqual(lab, before);
+    assert.match(report.assumptions.join("\n"), /pinned.*2026-07-14/i);
+    assert.notEqual(report.hash, lookBack(lab, SAMPLE_V3_FAILURE).hash);
+    assert.equal(
+      report.hash,
+      lookBack(lab, SAMPLE_V3_FAILURE, "step", undefined, {
+        pinnedOnset: tag.at,
+      }).hash,
+    );
+  });
+
+  function directLab(): Lab {
+    return {
+      instruments: [{ id: "G", kind: "instrument", unit: "mm" }],
+      calibrations: [
+        cal("g0", "G", day(1), undefined, {
+          link: "offset",
+          adjusted: false,
+          asFound: 0.2,
+          asFoundU: 0.1,
+        }),
+      ],
+      measurements: [10, 11, 12, 21].map((d) =>
+        measurement(`m${d}`, "G", day(d), 0, { lower: -1, upper: 1, U: 0 }),
+      ),
+    };
+  }
+  const failure = {
+    instrumentId: "G",
+    at: day(21),
+    asFound: 0.8,
+    asFoundU: 0.2,
+    dateSource: "fictional test",
+  };
+
+  test("pin boundaries preserve nonzero baseline, model meaning and the actual failure knot", () => {
+    const report = lookBack(directLab(), failure, "step", undefined, {
+      pinnedOnset: day(11),
+    });
+    for (const model of ["step", "linear", "bounded"] as const) {
+      assert.deepEqual(
+        byId(report.results, "m10").models[model].bias,
+        [0.2, 0.2],
+      );
+      near(byId(report.results, "m10").models[model].U[0], 0.1);
+      assert.deepEqual(
+        byId(report.results, "m21").models[model].bias,
+        [0.8, 0.8],
+      );
+    }
+    const atPin = byId(report.results, "m11");
+    assert.deepEqual(atPin.models.step.bias, [0.8, 0.8]);
+    assert.deepEqual(atPin.models.linear.bias, [0.2, 0.2]);
+    assert.deepEqual(atPin.models.bounded.bias, [0.2, 0.8]);
+    near(byId(report.results, "m12").models.linear.bias[0], 0.26);
+    const atFailure = lookBack(directLab(), failure, "step", undefined, {
+      pinnedOnset: failure.at,
+    });
+    assert.deepEqual(
+      byId(atFailure.results, "m21").models.linear.bias,
+      [0.8, 0.8],
+    );
+  });
+
+  test("a pin with no recorded reset still interpolates from the measured pre-pin check", () => {
+    const lab = directLab();
+    lab.calibrations = [];
+    lab.checks = [
+      {
+        id: "known",
+        instrumentId: "G",
+        at: day(5),
+        value: 0.2,
+        U: 0.1,
+        lower: -1,
+        upper: 1,
+      },
+    ];
+    const report = lookBack(lab, failure, "linear", undefined, {
+      pinnedOnset: day(11),
+    });
+    near(byId(report.results, "m11").models.linear.bias[0], 0.2);
+    near(byId(report.results, "m12").models.linear.bias[0], 0.26);
+  });
+
+  test("actual observations at the pin win, and a later reset is not pinned", () => {
+    const lab = directLab();
+    lab.checks = [
+      {
+        id: "at-pin",
+        instrumentId: "G",
+        at: day(11),
+        value: 0.4,
+        U: 0.05,
+        lower: -1,
+        upper: 1,
+      },
+    ];
+    lab.calibrations.push(
+      cal("g2", "G", day(23), undefined, {
+        link: "offset",
+        asFound: 0.8,
+        adjusted: true,
+        asLeft: 0.1,
+        asLeftU: 0.02,
+      }),
+    );
+    const report = lookBack(lab, failure, "step", undefined, {
+      pinnedOnset: day(11),
+    });
+    for (const model of ["step", "linear", "bounded"] as const) {
+      assert.deepEqual(
+        byId(report.results, "m11").models[model].bias,
+        [0.4, 0.4],
+      );
+    }
+    assert.deepEqual(report.exposures[0].to, day(23));
+  });
+
+  test("invalid or out-of-window pins fail closed", () => {
+    for (const pinnedOnset of [
+      "",
+      "not a date",
+      "2026-02-30T00:00:00.000Z",
+      "2026-01-11T00:00:00",
+      "2026-01-11T24:00:00Z",
+      day(1),
+      day(-1),
+      day(22),
+    ]) {
+      assert.throws(
+        () =>
+          lookBack(directLab(), failure, "step", undefined, { pinnedOnset }),
+        /pinned onset/,
+      );
+    }
+    assert.deepEqual(
+      lookBack(directLab(), failure),
+      lookBack(directLab(), failure, "step", undefined, {}),
+    );
+  });
+
+  test("a link exactly at the pin remains potentially affected", () => {
+    const lab = workedLab();
+    lab.calibrations = lab.calibrations.filter((c) => c.id !== "c5");
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, {
+      pinnedOnset: T_MID,
+    });
+    assert.equal(byId(report.results, "m-fail").overall, "now fails");
+    assert.deepEqual(byId(report.results, "m-fail").models.bounded.bias, [
+      -0.8 * 1.000006,
+      0,
+    ]);
+  });
+
+  test("lot cutoffs follow the first root link, take all paths and distinguish direct uses", () => {
+    const lab = workedLab();
+    lab.measurements = [
+      measurement("deep", "PIP-01", day(15), 1000, {
+        lot: "deep",
+        lower: 990,
+        upper: 1010,
+      }),
+      measurement("direct", "REF-100G", day(17), 100000, { lot: "direct" }),
+    ];
+    const report = lookBack(lab, REF_FAILURE);
+    assert.equal(
+      report.lotOnsets?.find((lot) => lot.lot === "deep")?.unaffectedAfter,
+      T_MID,
+    );
+    assert.equal(
+      report.lotOnsets?.find((lot) => lot.lot === "direct")?.unaffectedAfter,
+      day(17),
+    );
+    assert.equal(
+      report.lotOnsets?.find((lot) => lot.lot === "deep")?.statement,
+      `unaffected if the fault began after ${T_MID}`,
+    );
+    lab.calibrations.push(cal("c3b", "BAL-01", day(16), "REF-100G"));
+    lab.measurements.push(
+      measurement("later", "BAL-01", day(17), 100000, { lot: "deep" }),
+    );
+    assert.equal(
+      lookBack(lab, REF_FAILURE).lotOnsets?.find((lot) => lot.lot === "deep")
+        ?.unaffectedAfter,
+      day(16),
+    );
+  });
+
+  test("lot cutoff includes a later comparison used as a pre-adjustment knot", () => {
+    const lab = workedLab();
+    lab.calibrations.find((c) => c.id === "c5")!.standardId = "REF-100G";
+    lab.measurements = [measurement("early", "BAL-01", day(13), 100000)];
+    const report = lookBack(lab, REF_FAILURE);
+    assert.equal(report.lotOnsets?.[0].unaffectedAfter, day(18));
+    const pinned = lookBack(lab, REF_FAILURE, "step", undefined, {
+      pinnedOnset: day(19),
+    });
+    assert.equal(pinned.results[0].overall, "still conforms");
+  });
+
+  test("per-lot onset evidence preserves the persisted Forge summary schema", () => {
+    for (const [lab, failure] of [
+      [sampleLab(), SAMPLE_FAILURE],
+      [sampleLabV3(), SAMPLE_V3_FAILURE],
+      [sampleLabThermal(), SAMPLE_THERMAL_FAILURE],
+    ] as const) {
+      const report = lookBack(lab, failure);
+      const { hash, policy, counts, lots, customers, assumptions } = report;
+      const summary = { hash, policy, counts, lots, customers, assumptions };
+      assert.deepEqual(parseEvidence(summary), summary);
+      for (const onset of report.lotOnsets!) {
+        assert.ok(
+          assumptions.some((line) =>
+            line.includes(`Lot ${onset.lot}: ${onset.statement}`),
+          ),
+        );
+      }
+    }
+  });
+});
+
+describe("R10: independent checks and conditional ranking", () => {
+  function check(extra: Partial<InterimCheck> = {}): InterimCheck {
+    return {
+      id: "independent",
+      instrumentId: "BAL-01",
+      referenceId: "REF-B",
+      at: day(17),
+      value: 0.1,
+      U: 0.05,
+      k: 2,
+      lower: -0.5,
+      upper: 0.5,
+      point: 100000,
+      ...extra,
+    };
+  }
+  function labWithCheck(): Lab {
+    return { ...workedLab(), checks: [check()] };
+  }
+  const stable = { checkStability: "since-calibration" } as const;
+
+  test("a named check retains its full measured error/U and reference identity without double-counting", () => {
+    const lab = labWithCheck();
+    lab.calibrations[1].asFoundU = 100;
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    const row = byId(report.results, "m-fail");
+    for (const model of ["step", "linear", "bounded"] as const) {
+      near(row.models[model].bias[0], (0.1 * row.value) / 100000);
+      near(row.models[model].bias[1], (0.1 * row.value) / 100000);
+      near(
+        row.models[model].U[0],
+        Math.hypot(0.2, (0.05 * row.value) / 100000),
+      );
+    }
+    assert.equal(row.overall, "still conforms");
+    assert.deepEqual(report.stableChecks, ["independent"]);
+    assert.equal(report.controlCharts[0].points[0].referenceId, "REF-B");
+    assert.match(evidence(report, "mg"), /independent: reference REF-B/);
+    assert.match(
+      report.assumptions.join("\n"),
+      /stability.*since.*calibration/i,
+    );
+    assert.match(report.assumptions.join("\n"), /independent.*reference/i);
+  });
+
+  test("stability is opt-in and does not cross a recalibration or change the source lab", () => {
+    const lab = labWithCheck();
+    const before = structuredClone(lab);
+    const ordinary = lookBack(lab, REF_FAILURE);
+    assert.equal(
+      byId(ordinary.results, "m-fail").models.bounded.verdict,
+      "indeterminate",
+    );
+    assert.equal(ordinary.stableChecks, undefined);
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    assert.notEqual(report.hash, ordinary.hash);
+    assert.ok(
+      !report.results.some((row) => row.measurementId === "m-after-recal"),
+    );
+    assert.deepEqual(lab, before);
+    lab.checks![0].at = day(19);
+    assert.equal(
+      byId(
+        lookBack(lab, REF_FAILURE, "step", undefined, stable).results,
+        "m-fail",
+      ).models.bounded.verdict,
+      "indeterminate",
+    );
+  });
+
+  test("a stable check propagates through a descendant calibrated before the check", () => {
+    const lab = labWithCheck();
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    const row = byId(report.results, "m-pip");
+    for (const model of ["step", "linear", "bounded"] as const) {
+      near(row.models[model].bias[0], 0.001);
+      near(row.models[model].bias[1], 0.001);
+      near(row.models[model].U[0], Math.hypot(2, 0.0005));
+    }
+  });
+
+  test("projecting one observation never interpolates its uncertainty against itself", () => {
+    const lab = labWithCheck();
+    lab.measurements = [12, 14, 16].map((d) =>
+      measurement(`m${d}`, "BAL-01", day(d), 100000),
+    );
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    for (const row of report.results)
+      for (const model of ["step", "linear", "bounded"] as const) {
+        near(row.models[model].bias[0], 0.1);
+        near(row.models[model].U[0], Math.hypot(0.2, 0.05));
+      }
+  });
+
+  test("the sample's independent BAL-01 check can conditionally settle all 15 reviewed rows", () => {
+    const reading = check({ at: SAMPLE_FAILURE.at, U: 0.1 });
+    const [ranking] = rankChecks(
+      sampleLab(),
+      SAMPLE_FAILURE,
+      [reading],
+      "step",
+      undefined,
+      stable,
+    );
+    assert.deepEqual(ranking.reviewed, {
+      conforms: 15,
+      fails: 0,
+      remaining: 0,
+    });
+    assert.deepEqual(ranking.overall, { conforms: 11, fails: 0, remaining: 0 });
+    assert.deepEqual(ranking.models.bounded, {
+      conforms: 15,
+      fails: 0,
+      remaining: 0,
+    });
+    assert.equal(ranking.checkStability, "since-calibration");
+    assert.deepEqual(ranking.stableChecks, [reading.id]);
+    const input = { ...sampleLab(), checks: [...sampleLab().checks!, reading] };
+    const preview = lookBack(input, SAMPLE_FAILURE, "step", undefined, stable);
+    const acceptedRerun = lookBack(
+      structuredClone(input),
+      SAMPLE_FAILURE,
+      "step",
+      undefined,
+      stable,
+    );
+    assert.deepEqual(preview, acceptedRerun);
+    assert.notEqual(preview.hash, lookBack(input, SAMPLE_FAILURE).hash);
+  });
+
+  test("changing only a check's reference identity changes evidence and its hash", () => {
+    const lab = labWithCheck();
+    lab.instruments.push({
+      id: "REF-C",
+      kind: "standard",
+      nominal: 100000,
+      unit: "mg",
+    });
+    const first = lookBack(lab, REF_FAILURE);
+    lab.checks![0].referenceId = "REF-C";
+    const second = lookBack(lab, REF_FAILURE);
+    assert.notEqual(first.hash, second.hash);
+    assert.deepEqual(first.results, second.results);
+  });
+
+  test("an intervening observation prevents projecting a later check over it", () => {
+    const lab = labWithCheck();
+    lab.checks!.push(
+      check({ id: "earlier", at: day(14), value: 0.3, referenceId: undefined }),
+    );
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    assert.equal(
+      byId(report.results, "m-fail").models.bounded.verdict,
+      "indeterminate",
+    );
+    assert.deepEqual(report.stableChecks, []);
+  });
+
+  test("a calibration id resembling a check cannot bypass an intervening observation", () => {
+    const lab = labWithCheck();
+    lab.calibrations.push(
+      cal("check:independent", "BAL-01", day(14), undefined, {
+        result: "fail",
+        asFound: 0.9,
+        asFoundU: 0.4,
+      }),
+    );
+    const ordinary = lookBack(lab, REF_FAILURE);
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    assert.deepEqual(report.stableChecks, []);
+    assert.deepEqual(
+      byId(report.results, "m-fail").models,
+      byId(ordinary.results, "m-fail").models,
+    );
+  });
+
+  test("competing observations at the same check instant stay an envelope", () => {
+    const lab = labWithCheck();
+    lab.checks!.push(check({ id: "conflicting", value: 0.9 }));
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    assert.deepEqual(report.stableChecks, []);
+    assert.ok(byId(report.results, "m-fail").models.bounded.bias[1] > 0.89);
+  });
+
+  test("reference validation rejects unknown, self and incompatible identities; legacy checks still work", () => {
+    for (const referenceId of ["missing", "BAL-01", ""]) {
+      const lab = labWithCheck();
+      lab.checks![0].referenceId = referenceId;
+      assert.throws(
+        () => lookBack(lab, REF_FAILURE),
+        /check independent.*reference/,
+      );
+    }
+    const lab = labWithCheck();
+    lab.instruments[1].unit = "mm";
+    assert.throws(
+      () => lookBack(lab, REF_FAILURE),
+      /check independent.*reference/,
+    );
+    assert.doesNotThrow(() => lookBack(workedLab(), REF_FAILURE));
+  });
+
+  test("a reference inside the suspect subtree cannot support retrospective stability", () => {
+    const lab = labWithCheck();
+    lab.checks![0].referenceId = "REF-100G";
+    assert.throws(
+      () => lookBack(lab, REF_FAILURE, "step", undefined, stable),
+      /independent.*reference/,
+    );
+  });
+
+  test("a reference with a later suspect pre-adjustment knot is not independent before that link", () => {
+    const lab = labWithCheck();
+    lab.instruments.push({ id: "J", kind: "instrument", unit: "mg" });
+    lab.calibrations.push(
+      cal("j0", "J", day(-4), "REF-B"),
+      cal("j1", "J", day(19), "REF-100G"),
+    );
+    lab.checks![0].referenceId = "J";
+    assert.throws(
+      () => lookBack(lab, REF_FAILURE, "step", undefined, stable),
+      /independent.*reference/,
+    );
+  });
+
+  test("a check without a reset or reference never gets retrospective stability", () => {
+    for (const mode of ["no reset", "no reference", "at reset"]) {
+      const lab = labWithCheck();
+      if (mode === "no reset")
+        lab.calibrations = lab.calibrations.filter(
+          (c) => c.instrumentId !== "BAL-01",
+        );
+      if (mode === "no reference") delete lab.checks![0].referenceId;
+      if (mode === "at reset") lab.checks![0].at = T_MID;
+      const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+      assert.deepEqual(report.stableChecks, [], mode);
+    }
+  });
+
+  test("rankings count actual per-row outcomes for separate proposed readings, not pass labels", () => {
+    const lab = workedLab();
+    const before = structuredClone(lab);
+    const checks = [
+      check({ id: "z-pass" }),
+      check({ id: "a-fail", value: 1.5 }),
+      check({
+        id: "unrelated",
+        instrumentId: "REF-B",
+        referenceId: "REF-100G",
+      }),
+    ];
+    const rankings = rankChecks(
+      lab,
+      REF_FAILURE,
+      checks,
+      "bounded",
+      undefined,
+      stable,
+    );
+    const base = lookBack(lab, REF_FAILURE, "bounded");
+    for (const ranking of rankings) {
+      const projected = lookBack(
+        { ...lab, checks: [ranking.check] },
+        REF_FAILURE,
+        "bounded",
+        undefined,
+        stable,
+      );
+      const unresolved = base.results.filter(
+        (row) => row.overall === "indeterminate",
+      );
+      const counts = { conforms: 0, fails: 0, remaining: 0 };
+      for (const row of unresolved) {
+        const after = byId(projected.results, row.measurementId);
+        if (after.overall === "still conforms") counts.conforms++;
+        else if (after.overall === "now fails") counts.fails++;
+        else counts.remaining++;
+      }
+      assert.deepEqual(ranking.overall, counts);
+      assert.deepEqual(ranking.stableChecks, projected.stableChecks);
+      for (const model of ["step", "linear", "bounded"] as const) {
+        const outcomes = { conforms: 0, fails: 0, remaining: 0 };
+        for (const row of base.results.filter(
+          (r) => r.models[model].verdict === "indeterminate",
+        )) {
+          const verdict = byId(projected.results, row.measurementId).models[
+            model
+          ].verdict;
+          if (verdict === "indeterminate") outcomes.remaining++;
+          else outcomes[verdict]++;
+        }
+        assert.deepEqual(ranking.models[model], outcomes);
+      }
+    }
+    assert.ok(rankings[0].overall.conforms + rankings[0].overall.fails > 0);
+    assert.equal(rankings.at(-1)?.check.id, "unrelated");
+    assert.deepEqual(lab, before);
+    assert.deepEqual(
+      rankChecks(
+        lab,
+        REF_FAILURE,
+        checks.toReversed(),
+        "bounded",
+        undefined,
+        stable,
+      ),
+      rankings,
+    );
+  });
+
+  test("without stability the ranking preserves earlier bounded ambiguity", () => {
+    const [ranking] = rankChecks(
+      workedLab(),
+      REF_FAILURE,
+      [check()],
+      "bounded",
+    );
+    assert.equal(ranking.overall.conforms + ranking.overall.fails, 0);
+    assert.deepEqual(ranking.stableChecks, []);
+  });
+
+  test("ranking refuses duplicate candidate ids, existing ids and malformed metrology", () => {
+    assert.throws(
+      () => rankChecks(workedLab(), REF_FAILURE, [check(), check()]),
+      /duplicate.*check/i,
+    );
+    assert.throws(
+      () => rankChecks(labWithCheck(), REF_FAILURE, [check()]),
+      /duplicate.*check/i,
+    );
+    for (const extra of [
+      { U: -1 },
+      { U: NaN },
+      { k: 0 },
+      { lower: 1, upper: -1 },
+      { point: 0 },
+      { at: "not a date" },
+    ]) {
+      assert.throws(
+        () => rankChecks(workedLab(), REF_FAILURE, [check(extra)]),
+        /check independent/,
+      );
+    }
+    assert.deepEqual(rankChecks(workedLab(), REF_FAILURE, []), []);
   });
 });

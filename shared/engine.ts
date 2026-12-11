@@ -85,6 +85,8 @@ export interface Measurement {
 export interface InterimCheck {
   id: string;
   instrumentId: string;
+  /** Independent reference identity; value and U already include its correction and uncertainty. */
+  referenceId?: string;
   at: string;
   /** Observed error, with the same sign convention as a calibration as-found. */
   value: number;
@@ -178,6 +180,7 @@ export interface LookBackReport {
   results: MeasurementResult[];
   counts: Record<Overall, number>;
   lots: { lot: string; verdict: Overall; measurements: number }[];
+  lotOnsets?: { lot: string; unaffectedAfter: string; statement: string }[];
   customers: { customer: string; lots: string[] }[];
   /** Unshipped lots holding a flagged measurement. */
   held: string[];
@@ -186,7 +189,40 @@ export interface LookBackReport {
     unit: string;
     points: InterimCheck[];
   }[];
+  pinnedOnset?: string;
+  /** Checks actually projected backward under the explicit stability assumption. */
+  stableChecks?: string[];
   hash: string;
+}
+
+export interface LookBackOptions {
+  pinnedOnset?: string;
+  checkStability?: "since-calibration";
+}
+
+export interface SettlementCounts {
+  conforms: number;
+  fails: number;
+  remaining: number;
+}
+
+export interface CheckRanking {
+  check: InterimCheck;
+  /** Outcomes of rows that were indeterminate before this candidate. */
+  overall: SettlementCounts;
+  models: Record<Model, SettlementCounts>;
+  /** Outcomes of all previously flagged rows, including existing failures. */
+  reviewed: SettlementCounts;
+  checkStability?: "since-calibration";
+  stableChecks: string[];
+}
+
+interface Evaluation {
+  failure: Failure;
+  scopes: Scope[];
+  options: LookBackOptions;
+  stableChecks: Set<string>;
+  rootUses?: string[];
 }
 
 export const NO_CUSTOMER = "customer not recorded";
@@ -318,6 +354,7 @@ function knotEnds(
   knot: Calibration,
   model: Model,
   expanding: Set<string>,
+  evaluation?: Evaluation,
 ): End[] {
   const r = item.kind === "standard" ? -knot.asFound : knot.asFound;
   const reference = knot.standardId
@@ -345,7 +382,14 @@ function knotEnds(
   // Both components describe the prior state at the same comparison load.
   return transfer(
     lab,
-    stateAt(lab, reference.id, knot.at, model, new Set(expanding).add(knot.id)),
+    stateAt(
+      lab,
+      reference.id,
+      knot.at,
+      model,
+      new Set(expanding).add(knot.id),
+      evaluation,
+    ),
     {
       ...knot,
       link: item.kind === "instrument" ? (reset?.link ?? "offset") : "offset",
@@ -411,13 +455,17 @@ function stateAt(
   t: string,
   model: Model,
   expanding: Set<string> = new Set(),
+  evaluation?: Evaluation,
 ): End[] {
+  if (id === evaluation?.failure.instrumentId) evaluation.rootUses?.push(t);
   const item = instrumentFor(lab, id);
   const ends: End[] = [];
   for (const interval of intervalsOf(lab, id)) {
     if (interval.start && ms(t) < ms(interval.start.at)) continue;
     if (interval.end && ms(t) > ms(interval.end.at)) continue;
-    ends.push(...intervalState(lab, item, interval, t, model, expanding));
+    ends.push(
+      ...intervalState(lab, item, interval, t, model, expanding, evaluation),
+    );
   }
   return unique(ends);
 }
@@ -429,6 +477,7 @@ function intervalState(
   t: string,
   model: Model,
   expanding: Set<string>,
+  evaluation?: Evaluation,
 ): End[] {
   const { start } = interval;
   const base = (m: Model): End[] => {
@@ -443,9 +492,11 @@ function intervalState(
         : start,
       m,
       expanding,
+      evaluation,
     );
   };
-  const knots: { at: string; ends: End[] }[] = [];
+  let knots: { at: string; ends: End[] }[] = [];
+  const checkObservations = new Map<Calibration, InterimCheck>();
   const observations: Calibration[] = [
     ...knotsIn(lab, item.id, interval),
     ...(lab.checks ?? [])
@@ -455,24 +506,73 @@ function intervalState(
           (!start || ms(c.at) >= ms(start.at)) &&
           (!interval.end || ms(c.at) <= ms(interval.end.at)),
       )
-      .map((c) => ({
-        id: `check:${c.id}`,
-        instrumentId: c.instrumentId,
-        at: c.at,
-        link: start?.link ?? "offset",
-        point: c.point,
-        result: "pass" as const,
-        asFound: c.value,
-        asFoundU: c.U,
-        k: c.k,
-        adjusted: false,
-      })),
+      .map((c) => {
+        const observation: Calibration = {
+          id: `check:${c.id}`,
+          instrumentId: c.instrumentId,
+          at: c.at,
+          link: start?.link ?? "offset",
+          point: c.point,
+          result: "pass" as const,
+          asFound: c.value,
+          asFoundU: c.U,
+          k: c.k,
+          adjusted: false,
+        };
+        checkObservations.set(observation, c);
+        return observation;
+      }),
   ].sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id));
+  if (
+    evaluation?.options.checkStability === "since-calibration" &&
+    item.id !== evaluation.failure.instrumentId &&
+    evaluation.scopes.some(
+      (scope) => scope.instrumentId === item.id && inside(scope, t),
+    ) &&
+    start &&
+    ms(t) > ms(start.at)
+  ) {
+    const first = observations[0];
+    const check = checkObservations.get(first);
+    if (
+      check &&
+      ms(check.at) > ms(start.at) &&
+      ms(t) < ms(check.at) &&
+      check.referenceId !== undefined &&
+      observations.filter((c) => ms(c.at) === ms(check.at)).length === 1
+    ) {
+      if (
+        evaluation.scopes.some(
+          (scope) => scope.instrumentId === check.referenceId,
+        )
+      )
+        throw new CalibrationError(
+          `check ${check.id}: stability requires an independent reference outside the suspect subtree`,
+        );
+      evaluation.stableChecks.add(check.id);
+      return knotEnds(lab, item, start, first, model, expanding, evaluation);
+    }
+  }
   for (const c of observations) {
-    const ends = knotEnds(lab, item, start, c, model, expanding);
+    const ends = knotEnds(lab, item, start, c, model, expanding, evaluation);
     const last = knots.at(-1);
     if (last && ms(last.at) === ms(c.at)) last.ends.push(...ends);
     else knots.push({ at: c.at, ends });
+  }
+  let pinnedBase: { at: string; ends: End[] } | undefined;
+  const pin = evaluation?.options.pinnedOnset;
+  if (
+    pin &&
+    item.id === evaluation.failure.instrumentId &&
+    (!start || ms(start.at) < ms(evaluation.failure.at)) &&
+    (!interval.end || ms(interval.end.at) >= ms(evaluation.failure.at))
+  ) {
+    const before = knots.filter((k) => ms(k.at) < ms(pin));
+    if (ms(t) < ms(pin)) knots = before;
+    else {
+      pinnedBase = { at: pin, ends: before.at(-1)?.ends ?? base(model) };
+      knots = knots.filter((k) => ms(k.at) >= ms(pin));
+    }
   }
   const exact = knots.find((k) => ms(k.at) === ms(t));
   if (exact) return unique(exact.ends);
@@ -482,10 +582,11 @@ function intervalState(
   if (next === -1) return knots[j].ends;
   const prev =
     j === 0
-      ? { at: start?.at ?? knots[j].at, ends: base(model) }
+      ? (pinnedBase ?? { at: start?.at ?? knots[j].at, ends: base(model) })
       : knots[j - 1];
   if (model === "bounded") return unique([...prev.ends, ...knots[j].ends]);
-  if (model === "step" || (!start && j === 0)) return knots[j].ends;
+  if (model === "step" || (!start && j === 0 && !pinnedBase))
+    return knots[j].ends;
   const f = (ms(t) - ms(prev.at)) / (ms(knots[j].at) - ms(prev.at));
   return unique(
     prev.ends.flatMap((e1) => knots[j].ends.map((e2) => mix(e1, e2, f))),
@@ -621,10 +722,14 @@ function rejudge(
   m: Measurement,
   paths: string[][],
   policy: Model,
+  evaluation: Evaluation,
 ): MeasurementResult {
   const models = {} as Record<Model, ModelResult>;
   for (const model of MODELS)
-    models[model] = modelResult(m, stateAt(lab, m.instrumentId, m.at, model));
+    models[model] = modelResult(
+      m,
+      stateAt(lab, m.instrumentId, m.at, model, new Set(), evaluation),
+    );
   const accepted = judge(m.value, m.value, m) === "conforms";
   const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
   const [low, high] = models.bounded.corrected;
@@ -718,12 +823,26 @@ function assumptionsFor(
   failure: Failure,
   policy: Model,
   calibration?: Calibration,
+  options: LookBackOptions = {},
+  stableChecks: string[] = [],
 ): string[] {
   return [
     "Sign convention: for a standard the as-found is d = actual − assigned (heavy is +), so items adjusted against it read low by d; for an instrument it is E = indication − true value.",
     `The failure is dated ${failure.at} (${failure.dateSource}). The suspect window runs from the item's last calibration and stays open until it is recalibrated.`,
     loadLine(lab, failure, calibration),
     "The as-found was measured against a good reference.",
+    "An independent check reference is assumed stable and unaffected by the fault; its identity alone does not establish this. Check values are resolved errors in the checked item's unit; their U already includes the reference correction uncertainty, which is not added again. Legacy checks have no recorded reference identity.",
+    "Lot onset statements concern exposure to this fault only, not release disposition. A fault beginning strictly after every root use contributing to a lot's calculation cannot enter those paths; equality remains potentially affected. Later pre-adjustment observations may extend the date beyond the initial adjustment.",
+    ...(options.pinnedOnset
+      ? [
+          `Onset pinned to ${options.pinnedOnset}: the last measured pre-pin state and its uncertainty are assumed to persist until this instant. From the pin, step uses the next observation, linear interpolates from that retained state, and bounded keeps their envelope. Actual observations remain evidence; this is screening guidance, not a root-cause finding.`,
+        ]
+      : []),
+    ...(options.checkStability
+      ? [
+          `Check stability since calibration: unchanged offset/span coefficient, with no intervening adjustment, damage or drift, is assumed before an independent check within the same calibration interval and without an intervening observation. The observed error and full U are projected backward, never zeroed. Applied checks: ${stableChecks.join(", ") || "none"}. Screening guidance pending technical review.`,
+        ]
+      : []),
     "Every pass as-found remains a measured knot with its U. Adjusted links use the recorded as-left residual; if absent, the observed as-found is assumed to persist, not proven to bound the post-adjustment residual. No earlier calibration means an assumed zero baseline with no known uncertainty budget.",
     "step: each recorded as-found existed from just after the previous known state.",
     "linear: the error moved in a straight line between known states (the last calibration, then each recorded as-found).",
@@ -734,6 +853,13 @@ function assumptionsFor(
     "Decision rule per result: reuse the agreed rule at release and look-back. Simple acceptance has zero guard band; guarded uses a fixed absolute band w. Pass inside [lower+w, upper−w], fail beyond [lower−w, upper+w], otherwise indeterminate (ILAC G8:09/2019 conditional outcomes merged). Onset-model ambiguity can also produce indeterminate. Coverage U′ does not change the stored band.",
     "Legacy SQLite records without a decision-rule field are imported with M1's simple-acceptance assumption; historical agreement is unverified and must be checked against the release record.",
     `Overall: 'not accepted at release' if the recorded rule did not pass; 'still conforms' if bounded conforms; 'not made worse' if the bounded corrected range reaches no further past the decision limits than the original value; 'now fails' if the ${policy} model fails; otherwise 'indeterminate'.`,
+    ...(lab.checks ?? [])
+      .filter((c) => c.referenceId !== undefined)
+      .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id))
+      .map(
+        (c) =>
+          `${c.id}: reference ${c.referenceId}; resolved error and total U in ${instrumentFor(lab, c.instrumentId).unit}; reference stability and independence assumed.`,
+      ),
     ...lab.calibrations
       .filter(isReset)
       .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id))
@@ -827,6 +953,18 @@ export function validateCalibrations(lab: Lab): void {
       (c.point !== undefined && (!Number.isFinite(c.point) || c.point <= 0))
     )
       throw new CalibrationError(`check ${c.id}: invalid interim check`);
+    if (c.referenceId !== undefined) {
+      const reference = lab.instruments.find((i) => i.id === c.referenceId);
+      if (
+        !reference ||
+        reference.id === c.instrumentId ||
+        convert(1, reference.unit, instrumentFor(lab, c.instrumentId).unit) ===
+          undefined
+      )
+        throw new CalibrationError(
+          `check ${c.id}: invalid independent reference`,
+        );
+    }
   }
   const visiting = new Set<Calibration>();
   const done = new Set<Calibration>();
@@ -865,6 +1003,7 @@ export function lookBack(
   policy: Model = "step",
   /** Original observation, removed from lab before this call. */
   calibration?: Calibration,
+  options: LookBackOptions = {},
 ): LookBackReport {
   validateCalibrations(
     calibration
@@ -917,15 +1056,56 @@ export function lookBack(
     ...lab,
     calibrations: [...lab.calibrations, observation],
   };
-  const hits = new Map<string, { m: Measurement; paths: string[][] }>();
+  if (options.pinnedOnset !== undefined) {
+    const pin = ms(options.pinnedOnset);
+    const day = options.pinnedOnset.slice(0, 10);
+    const midnight = ms(`${day}T00:00:00.000Z`);
+    const time =
+      /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.exec(
+        options.pinnedOnset,
+      );
+    const reset = lastResetBefore(withFailure, item.id, failure.at);
+    if (
+      !Number.isFinite(pin) ||
+      !Number.isFinite(midnight) ||
+      new Date(midnight).toISOString().slice(0, 10) !== day ||
+      !time ||
+      Number(time[1]) > 23 ||
+      Number(time[2]) > 59 ||
+      Number(time[3]) > 59 ||
+      (reset && pin <= ms(reset.at)) ||
+      pin > ms(failure.at)
+    )
+      throw new CalibrationError(
+        "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
+      );
+  }
+  const scopes = scopesFrom(withFailure, failure, observation.id);
+  const evaluation: Evaluation = {
+    failure,
+    scopes,
+    options,
+    stableChecks: new Set(),
+  };
+  const hits = new Map<
+    string,
+    { m: Measurement; paths: string[][]; rootUses: string[] }
+  >();
   const exposures: ExposureSummary[] = [];
-  for (const scope of scopesFrom(withFailure, failure, observation.id)) {
+  for (const scope of scopes) {
     const found = lab.measurements.filter(
       (m) => m.instrumentId === scope.instrumentId && inside(scope, m.at),
     );
     for (const m of found) {
-      const hit = hits.get(m.id) ?? { m, paths: [] };
+      const hit = hits.get(m.id) ?? { m, paths: [], rootUses: [] };
       hit.paths.push(scope.path);
+      hit.rootUses.push(
+        scope.calibrationIds.length
+          ? withFailure.calibrations.find(
+              (c) => c.id === scope.calibrationIds[0],
+            )!.at
+          : m.at,
+      );
       hits.set(m.id, hit);
     }
     exposures.push({
@@ -939,12 +1119,17 @@ export function lookBack(
   }
   const results = [...hits.values()]
     .sort((x, y) => ms(x.m.at) - ms(y.m.at) || x.m.id.localeCompare(y.m.id))
-    .map(({ m, paths }) => rejudge(withFailure, m, paths, policy));
+    .map(({ m, paths, rootUses }) =>
+      rejudge(withFailure, m, paths, policy, { ...evaluation, rootUses }),
+    );
 
   const counts = Object.fromEntries(
     Object.keys(SEVERITY).map((k) => [k, 0]),
   ) as Record<Overall, number>;
-  const lots = new Map<string, { verdict: Overall; measurements: number }>();
+  const lots = new Map<
+    string,
+    { verdict: Overall; measurements: number; unaffectedAfter: string }
+  >();
   const customers = new Map<string, Set<string>>();
   const held = new Set<string>();
   for (const r of results) {
@@ -952,7 +1137,13 @@ export function lookBack(
     const lot = lots.get(r.lot) ?? {
       verdict: "still conforms",
       measurements: 0,
+      unaffectedAfter: r.at,
     };
+    const cutoff = hits
+      .get(r.measurementId)!
+      .rootUses.reduce((latest, at) => (ms(at) > ms(latest) ? at : latest));
+    if (lot.measurements === 0 || ms(cutoff) > ms(lot.unaffectedAfter))
+      lot.unaffectedAfter = cutoff;
     lot.measurements++;
     if (SEVERITY[r.overall] > SEVERITY[lot.verdict]) lot.verdict = r.overall;
     lots.set(r.lot, lot);
@@ -965,16 +1156,44 @@ export function lookBack(
     } else held.add(r.lot);
   }
 
+  const lotRows = [...lots.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const lotOnsets = lotRows.map(([lot, { unaffectedAfter }]) => ({
+    lot,
+    unaffectedAfter,
+    statement: `unaffected if the fault began after ${unaffectedAfter}`,
+  }));
   const body = {
     failure,
     policy,
-    assumptions: assumptionsFor(withFailure, failure, policy, calibration),
+    assumptions: [
+      ...assumptionsFor(
+        withFailure,
+        failure,
+        policy,
+        calibration,
+        options,
+        [...evaluation.stableChecks].sort(),
+      ),
+      ...lotOnsets.map(
+        ({ lot, statement }) =>
+          `Lot ${lot}: ${statement}; exposure to this fault only, not a release disposition.`,
+      ),
+    ],
+    ...(options.pinnedOnset !== undefined
+      ? { pinnedOnset: options.pinnedOnset }
+      : {}),
+    ...(options.checkStability
+      ? { stableChecks: [...evaluation.stableChecks].sort() }
+      : {}),
     exposures,
     results,
     counts,
-    lots: [...lots.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([lot, v]) => ({ lot, ...v })),
+    lots: lotRows.map(([lot, { verdict, measurements }]) => ({
+      lot,
+      verdict,
+      measurements,
+    })),
+    lotOnsets,
     customers: [...customers.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([customer, set]) => ({ customer, lots: [...set].sort() })),
@@ -994,4 +1213,80 @@ export function lookBack(
     .update(canonical({ lab, input: body }))
     .digest("hex");
   return { ...body, hash };
+}
+
+/** Conditional on each supplied reading and the stated onset/stability assumptions. Saves nothing. */
+export function rankChecks(
+  lab: Lab,
+  failure: Failure,
+  checks: InterimCheck[],
+  policy: Model = "step",
+  calibration?: Calibration,
+  options: LookBackOptions = {},
+): CheckRanking[] {
+  const baseline = lookBack(lab, failure, policy, calibration, options);
+  const ids = new Set((lab.checks ?? []).map((check) => check.id));
+  for (const check of checks) {
+    if (ids.has(check.id))
+      throw new CalibrationError(`duplicate candidate check ${check.id}`);
+    ids.add(check.id);
+  }
+  const rankings = checks.map((check): CheckRanking => {
+    const report = lookBack(
+      { ...lab, checks: [...(lab.checks ?? []), check] },
+      failure,
+      policy,
+      calibration,
+      options,
+    );
+    const overall: SettlementCounts = { conforms: 0, fails: 0, remaining: 0 };
+    const reviewed: SettlementCounts = { conforms: 0, fails: 0, remaining: 0 };
+    const models = Object.fromEntries(
+      MODELS.map((model) => [model, { conforms: 0, fails: 0, remaining: 0 }]),
+    ) as Record<Model, SettlementCounts>;
+    const after = new Map(
+      report.results.map((row) => [row.measurementId, row]),
+    );
+    for (const row of baseline.results) {
+      const result = after.get(row.measurementId)!;
+      for (const counts of [
+        ...(row.overall === "indeterminate" ? [overall] : []),
+        ...(flagged(row) ? [reviewed] : []),
+      ]) {
+        if (result.overall === "still conforms") counts.conforms++;
+        else if (result.overall === "now fails") counts.fails++;
+        else counts.remaining++;
+      }
+      for (const model of MODELS) {
+        if (row.models[model].verdict !== "indeterminate") continue;
+        const verdict = result.models[model].verdict;
+        if (verdict === "indeterminate") models[model].remaining++;
+        else models[model][verdict]++;
+      }
+    }
+    return {
+      check: { ...check },
+      overall,
+      models,
+      reviewed,
+      checkStability: options.checkStability,
+      stableChecks: report.stableChecks ?? [],
+    };
+  });
+  return rankings.sort(
+    (a, b) =>
+      b.overall.conforms +
+        b.overall.fails -
+        (a.overall.conforms + a.overall.fails) ||
+      MODELS.reduce(
+        (total, model) =>
+          total +
+          b.models[model].conforms +
+          b.models[model].fails -
+          a.models[model].conforms -
+          a.models[model].fails,
+        0,
+      ) ||
+      a.check.id.localeCompare(b.check.id),
+  );
 }
