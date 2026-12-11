@@ -509,3 +509,45 @@ test("a clause choice offers numbered clauses; a click picks one", async () => {
     await harness.close();
   }
 });
+
+test("a valid click wins over an accompanying text label, tagged or not", async () => {
+  const harness = await startHarness();
+  try {
+    const first = await confirmQuestion(harness);
+    const request = click(
+      first.result?.task.contextId,
+      surfaceOf(first),
+      "toolsDecided",
+      { decisions: { "run-look-back": "ALLOW" } },
+      { media: "application/json", extra: [{ text: "Allow" }] },
+    );
+    const done = await call(harness, request, DECLARED);
+    assert.equal(status(done).state, "TASK_STATE_COMPLETED");
+    assert.match(parts(done)[0].text, /^REF-100G look-back: /);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("an unmatched click re-asks the open question instead of answering it", async () => {
+  const harness = await startHarness();
+  try {
+    const first = await call(
+      harness,
+      chatReply("SendMessage", undefined, TWO_FAILURES),
+      DECLARED,
+    );
+    const again = await call(
+      harness,
+      click(first.result?.task.contextId, "old-surface", "choiceSelected", {
+        selection: ["REF-100G"],
+      }),
+      DECLARED,
+    );
+    assert.equal(status(again).state, "TASK_STATE_INPUT_REQUIRED");
+    assert.equal(parts(again)[0].text, parts(first)[0].text);
+    assert.notEqual(surfaceOf(again), surfaceOf(first));
+  } finally {
+    await harness.close();
+  }
+});

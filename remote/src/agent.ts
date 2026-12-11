@@ -598,8 +598,21 @@ export class AsFoundAgent implements AgentExecutor {
     }
 
     const answer =
-      messageText(rc.userMessage) ||
-      (cardAnswer(rc.userMessage, existing.card) ?? "");
+      cardAnswer(rc.userMessage, existing.card) ?? messageText(rc.userMessage);
+    if (
+      !answer &&
+      rc.userMessage.parts.some(isA2uiPart) &&
+      existing.task.status
+    ) {
+      await this.publishTask(bus, existing);
+      await this.publishStatus(
+        bus,
+        existing,
+        existing.task.status.state,
+        messageText(existing.task.status.message as Message),
+      );
+      return;
+    }
     await this.publishTask(
       bus,
       existing,

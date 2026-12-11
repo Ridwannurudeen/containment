@@ -61,17 +61,22 @@ under either media type, as one message or an array.
   existing text path; there is no second decision path. Each question gets a
   fresh `surfaceId`; actions for any other surface, unknown events or values
   outside the offered set are ignored, so a stale click cannot answer a
-  re-asked question. Typed text wins when present. `invocationData` skips
-  A2UI parts.
+  re-asked question. Review change: a valid action for the open surface wins
+  over accompanying text (Jira may send a label with the click) and is matched
+  on the surface id, not the part's media tag; otherwise typed text is used. A
+  tagged click that matches nothing re-asks the open question. `invocationData`
+  skips A2UI parts.
 - The agent marks the extension activated on the call context when it sends a
   card, so the response echoes it.
 
 ## Removal
 
-All code lands in one commit after this note (`7e0528b`); `git revert 7e0528b`
-removes it. Structurally: delete `remote/src/a2ui.ts` and
-`remote/test/a2ui.test.ts`, and the seams marked by the `a2ui` import in
-`agent.ts` and `server.ts`.
+All code and report text land in the commits after `f93f16d`. On this
+branch, `git revert --no-commit f93f16d..r12-a2ui && git commit` reverts them
+newest first in one commit; after a merge, use the lane tip's hash for
+`r12-a2ui`. Structurally: delete `remote/src/a2ui.ts` and
+`remote/test/a2ui.test.ts`, the seams marked by the `a2ui` import in
+`agent.ts` and `server.ts`, and the R12 lane D section of `docs/r-report.md`.
 
 ## Open, owner-only
 

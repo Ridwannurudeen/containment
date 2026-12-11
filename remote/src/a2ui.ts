@@ -115,7 +115,8 @@ export function cardAnswer(
 ): string | undefined {
   if (!card) return undefined;
   for (const part of message.parts) {
-    if (!isA2uiPart(part) || part.content?.$case !== "data") continue;
+    // Matched on the unguessable surface id, not the part's media tag.
+    if (part.content?.$case !== "data") continue;
     const value: unknown = part.content.value;
     for (const item of Array.isArray(value) ? value : [value]) {
       const action = record(record(item)?.action);
