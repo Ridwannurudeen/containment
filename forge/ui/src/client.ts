@@ -1,3 +1,5 @@
+import type { TeamworkGraph } from "./graph.ts";
+
 export interface Client {
   request<T>(name: string, payload?: Record<string, unknown>): Promise<T>;
   watch(
@@ -7,4 +9,5 @@ export interface Client {
   notify(): Promise<void>;
   openIssue(key: string): Promise<void>;
   openLab(): Promise<void>;
+  graph?: TeamworkGraph;
 }

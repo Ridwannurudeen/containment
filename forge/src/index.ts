@@ -357,6 +357,18 @@ export function createLabResolver(dependencies: LabDependencies) {
             throw new Error(
               "The lab changed or its revision is missing. Refresh before previewing.",
             );
+          const graphIssueIds = previewInput.graphIssueIds;
+          if (
+            name === "onsetCandidates" &&
+            graphIssueIds !== undefined &&
+            (!Array.isArray(graphIssueIds) ||
+              graphIssueIds.length > 200 ||
+              new Set(graphIssueIds).size !== graphIssueIds.length ||
+              !graphIssueIds.every(
+                (id) => typeof id === "string" && /^\d+$/.test(id),
+              ))
+          )
+            throw new Error("Reload the linked context.");
           const value =
             name === "whatIf"
               ? await dependencies.readService.whatIf(
@@ -376,6 +388,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   panelIssueId!,
                   (id) => dependencies.user.issue(id),
                   verifySnapshot,
+                  graphIssueIds as string[] | undefined,
                 );
           return { ok: true, value };
         }
