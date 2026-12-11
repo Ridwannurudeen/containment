@@ -2079,6 +2079,114 @@ describe("R10: independent checks and conditional ranking", () => {
     );
   });
 
+  function faultIntervalReferenceLab(multiLevel: boolean, at: string): Lab {
+    const lab = recursiveReferenceLab();
+    lab.calibrations.push(
+      cal("r-reset", "R", day(10), undefined, { link: "offset" }),
+      cal("r-end", "R", day(23), undefined, { link: "offset" }),
+    );
+    const link = lab.calibrations.find(
+      (c) => c.id === (multiLevel ? "l1" : "j1"),
+    )!;
+    link.at = at;
+    link.standardId = "R";
+    if (!multiLevel)
+      lab.calibrations = lab.calibrations.filter((c) => c.instrumentId !== "L");
+    return lab;
+  }
+
+  for (const multiLevel of [false, true]) {
+    const depth = multiLevel ? "multi-level" : "direct";
+
+    test(`a ${depth} reference to a closed historical fault-item interval permits stability`, () => {
+      const lab = faultIntervalReferenceLab(multiLevel, day(2));
+      const input = { ...lab, checks: [recursiveCheck] };
+      const before = structuredClone(input);
+      const ordinary = lookBack(lab, recursiveFailure, "bounded");
+      assert.ok(
+        !ordinary.exposures.some((scope) => scope.instrumentId === "J"),
+      );
+      assert.deepEqual(ordinary.results[0].models.bounded.bias, [0, 10]);
+      assert.equal(ordinary.results[0].overall, "indeterminate");
+      for (const policy of ["step", "linear", "bounded"] as const) {
+        const report = lookBack(
+          input,
+          recursiveFailure,
+          policy,
+          undefined,
+          stable,
+        );
+        assert.deepEqual(report.stableChecks, [recursiveCheck.id]);
+        assert.equal(report.results[0].overall, "still conforms");
+        for (const model of ["step", "linear", "bounded"] as const)
+          assert.deepEqual(report.results[0].models[model].bias, [0, 0]);
+      }
+      assert.deepEqual(input, before);
+    });
+
+    test(`ranking accepts a ${depth} historical reference and settles the row`, () => {
+      const lab = faultIntervalReferenceLab(multiLevel, day(2));
+      const before = structuredClone(lab);
+      const [ranking] = rankChecks(
+        lab,
+        recursiveFailure,
+        [recursiveCheck],
+        "bounded",
+        undefined,
+        stable,
+      );
+      assert.deepEqual(ranking.overall, {
+        conforms: 1,
+        fails: 0,
+        remaining: 0,
+      });
+      assert.deepEqual(ranking.models.bounded, ranking.overall);
+      assert.deepEqual(ranking.stableChecks, [recursiveCheck.id]);
+      assert.deepEqual(lab, before);
+    });
+  }
+
+  for (const [at, suspect] of [
+    [day(10), false],
+    ["2026-01-10T00:00:00.001Z", true],
+    [day(23), true],
+    ["2026-01-23T00:00:00.001Z", false],
+  ] as const) {
+    test(`recursive independence respects the fault interval at ${at}`, () => {
+      for (const multiLevel of [false, true]) {
+        const lab = faultIntervalReferenceLab(multiLevel, at);
+        const report = () =>
+          lookBack(
+            { ...lab, checks: [recursiveCheck] },
+            recursiveFailure,
+            "bounded",
+            undefined,
+            stable,
+          );
+        const ranking = () =>
+          rankChecks(
+            lab,
+            recursiveFailure,
+            [recursiveCheck],
+            "bounded",
+            undefined,
+            stable,
+          );
+        if (suspect) {
+          assert.throws(report, /check independent.*independent.*reference/);
+          assert.throws(ranking, /check independent.*independent.*reference/);
+        } else {
+          assert.deepEqual(report().stableChecks, [recursiveCheck.id]);
+          assert.deepEqual(ranking()[0].overall, {
+            conforms: 1,
+            fails: 0,
+            remaining: 0,
+          });
+        }
+      }
+    });
+  }
+
   test("a genuinely independent recursive reference can still settle the row", () => {
     const lab = recursiveReferenceLab();
     delete lab.calibrations.find((c) => c.id === "l1")!.standardId;
@@ -2092,6 +2200,45 @@ describe("R10: independent checks and conditional ranking", () => {
     );
     assert.deepEqual(ranking.overall, { conforms: 1, fails: 0, remaining: 0 });
     assert.deepEqual(ranking.stableChecks, [recursiveCheck.id]);
+  });
+
+  test("an outside-window root state still traces recursive dependencies back into this fault", () => {
+    const lab = recursiveReferenceLab();
+    lab.calibrations = [
+      cal("r0", "R", day(1), undefined, { link: "offset" }),
+      cal("r-end", "R", day(22), undefined, { link: "offset" }),
+      cal("l0", "L", day(11), "R", { link: "offset" }),
+      cal("r-later", "R", day(30), "L", { link: "offset" }),
+      cal("j0", "J", day(23), "R", { link: "offset" }),
+      cal("b0", "B", day(11), "R", { link: "offset" }),
+    ];
+    const reading = { ...recursiveCheck, at: day(27) };
+    const ordinary = lookBack(lab, recursiveFailure, "bounded");
+    assert.ok(!ordinary.exposures.some((scope) => scope.instrumentId === "J"));
+    assert.deepEqual(ordinary.results[0].models.bounded.bias, [0, 10]);
+    assert.throws(
+      () =>
+        lookBack(
+          { ...lab, checks: [reading] },
+          recursiveFailure,
+          "bounded",
+          undefined,
+          stable,
+        ),
+      /check independent.*independent.*reference/,
+    );
+    assert.throws(
+      () =>
+        rankChecks(
+          lab,
+          recursiveFailure,
+          [reading],
+          "bounded",
+          undefined,
+          stable,
+        ),
+      /check independent.*independent.*reference/,
+    );
   });
 
   test("reference dependencies after its containing reset interval do not prevent stability", () => {

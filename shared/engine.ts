@@ -303,10 +303,10 @@ function stateDependsOn(
   lab: Lab,
   id: string,
   at: string,
-  dependencyId: string,
+  dependency: Scope,
   visited: Set<Calibration> = new Set(),
 ): boolean {
-  if (id === dependencyId) return true;
+  if (id === dependency.instrumentId && inside(dependency, at)) return true;
   for (const interval of intervalsOf(lab, id)) {
     if (interval.start && ms(at) < ms(interval.start.at)) continue;
     if (interval.end && ms(at) > ms(interval.end.at)) continue;
@@ -316,7 +316,7 @@ function stateDependsOn(
     ]) {
       if (!knot.standardId || visited.has(knot)) continue;
       visited.add(knot);
-      if (stateDependsOn(lab, knot.standardId, knot.at, dependencyId, visited))
+      if (stateDependsOn(lab, knot.standardId, knot.at, dependency, visited))
         return true;
     }
   }
@@ -570,12 +570,7 @@ function intervalState(
         evaluation.scopes.some(
           (scope) => scope.instrumentId === check.referenceId,
         ) ||
-        stateDependsOn(
-          lab,
-          check.referenceId,
-          check.at,
-          evaluation.failure.instrumentId,
-        )
+        stateDependsOn(lab, check.referenceId, check.at, evaluation.scopes[0])
       )
         throw new CalibrationError(
           `check ${check.id}: stability requires an independent reference outside the suspect subtree`,

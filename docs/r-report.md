@@ -1680,3 +1680,80 @@ lane design note and this report changed; protected documents have no diff.
 tenant/VPS request or Marketplace action occurred. Owner G3 technical review,
 installed-site behavior and other lanes' acceptance/persistence integration
 remain unverified and outside this correction.
+
+## R10-B: second-round review fixes
+
+The P2 in `../codex-runs/r/R10-B-review2-round1.md` is real; none is
+rejected. The earlier recursive fix rejected references to every historical
+state of the failed item, including a closed interval before this fault.
+The correction design was committed before tests/code as **2e3ad90** in
+[r10-b.md](r10-b.md). Final commit subject: `R10-B: review fixes`, with
+**forge lint deferred** in its body.
+
+### Fix and failing-first evidence
+
+`stateDependsOn` now receives this failure's root exposure scope. Reaching
+the failed instrument establishes dependence only when that recursive
+comparison's own timestamp is inside the scope. The existing `inside`
+predicate retains the exclusive last-reset boundary and inclusive next-reset
+boundary. The walk still follows interval starts and later pre-adjustment
+knots, with calibration-object visitation; the forward-subtree refusal stays
+intact. Resolved check values and uncertainties are not recalculated.
+
+Eight new historical/boundary tests first ran against the previous engine:
+**6 failed / 2 passed**, with the unexpected error
+`check independent: stability requires an independent reference outside the suspect subtree`.
+Both direct and multi-level historical references failed in look-back and
+ranking, along with the exact last reset and one millisecond after the next
+reset. The in-window rejection controls already passed. After the correction,
+all eight pass. The multi-level fixture follows J's later comparison against
+L, whose state comes from R's closed 1-10 January interval; it accepts the
+17 January check and conditionally settles the previously indeterminate row.
+
+Independent advice identified a necessary control: an out-of-window visit to
+R can itself depend on an in-window R state through another instrument's
+later pre-adjustment knot. Therefore an out-of-window visit continues the
+walk instead of returning false immediately. A ninth regression preserves
+refusal in both look-back and ranking for this re-entry case. It passed
+against the previous engine and the final correction. Independent read-only
+probes reproduced the unsafe alternative and verified 42 API/policy cases.
+
+Engine tests increased from **111 to 120**, all passing. The historical
+acceptance cases cover all three policies, all three model biases, applied
+check ids and input immutability. Boundary tests exercise both direct and
+multi-level references in both APIs. The original recursive rejection tests
+and every existing test/assertion remain unchanged; none was skipped,
+deleted or weakened. Default and candidate sample counts remain covered and
+unchanged.
+
+### Checkpoint-7 local gates
+
+Node **24.22.3**, installed/lockfile-matched TypeScript **5.9.3** in both
+projects. Both compiled before four parallel serialized-file shards over the
+complete unchanged test globs (`--test-shard=1/2` and `2/2`).
+
+- Remote: **266 + 172 = 438 passed**.
+- Forge/UI: **309 + 168 = 477 passed**, including three-policy SQL-backed
+  engine parity.
+- All suites: **0 failed, cancelled, skipped or todo**.
+- Actual Forge NodeBundler **7.3.0**, Vite **8.4.1** and admin build passed;
+  shared/generated backend source hashes passed. Compiled remote and Forge
+  engine bytes match.
+- Offline YAML/schema and **16** client-side linters passed: **42** transport
+  calls, **0** outbound requests, **5** missing-export self-checks.
+- `node scripts/check-notice.mjs` passed: **132 remote + 143 Forge + 3 helper
+  entries**, **125** retained texts.
+- Local simulation passed all **12** checks with `SIM_TARGET` removed and an
+  isolated ignored log. That log was removed and its absence verified.
+- Source/design formatting with Prettier **3.8.3** and `git diff --check`
+  passed. Independent final review approved with no actionable findings and
+  separately reran **120/120** engine tests without file changes.
+
+Only the engine, its tests, lane design note and this report changed.
+Protected documents and pre-existing untracked verification folders remain
+untouched. No dependency, scope, manifest, UI or other lane change.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Owner G3 review,
+installed-site behavior and downstream acceptance/persistence integration
+remain unverified and outside this correction.
