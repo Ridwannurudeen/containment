@@ -2591,22 +2591,28 @@ documents and all other lanes remain untouched.
 
 Design note: [r12-impact.md](r12-impact.md), committed before code (`4e37150`).
 Commits: `21e25b6` record, evidence hash, print and download; `35f6af0`
-attach to the Calibration item (separate, so it can be reverted alone).
+attach to the Calibration item; `66d5edf` review fixes (complete evidence
+loads only on request, print waits for the hash, print hides the rest of the
+panel, "No hold placed" wording).
 
 ## Verified behavior
 
 - The Look-back panel on a failed Calibration item gains an "Impact assessment
   record" section below the stored evidence: Print, Download and (attach
-  commit) "Attach to this work item". The record shows the failure, saved onset
+  commit) "Attach to this work item". The record is a closed disclosure and
+  complete evidence loads only once it is opened or an action is pressed;
+  actions wait until the hash settles. The record shows the failure, saved onset
   model, counts under that model, look-back window, per-lot verdicts with onset
-  statements, held lots with second-person approval state, customers,
+  statements, unshipped lots with a flagged measurement and their hold and
+  second-person approval state, customers,
   assumptions, the complete stored evidence with confirmers, and "Computed
   evidence; disposition by a qualified person."
 - "Record evidence hash (SHA-256)" is Web Crypto SHA-256 over the canonical
   JSON of `{format: "asfound-impact-record/1", report, holds, evidence}`,
   with holds, runs, inputs and confirmers sorted and the viewer-dependent
   `maySign` excluded. Shortened texts are loaded in full first; a failed load
-  shows no hash and disables download and attach. The engine's value stays
+  shows no hash, says so inside the record (so a printout says so too) and
+  disables download and attach. The engine's value stays
   labelled "Look-back evidence hash".
 - The download is one HTML document: inline system-font CSS, no script, link,
   image, `src`, `href`, `url()` or `@import`. No new network call exists
@@ -2647,22 +2653,27 @@ Red first: the record tests failed to compile with `TS2307: Cannot find
 module '../src/impact.ts'`; the attach tests with `TS2305: ... has no exported
 member 'ATTACH_DENIED'` and `'attachRecord'`. The first green run exposed two
 existing panel tests failing on duplicated text, so the record now renders
-only while opened. `impact.ts` was renamed `impact-record.ts` because it and
+only while opened. Review then found eager evidence loading, a print that
+could run before the hash settled, and "Not held" under "Held lots"; the four
+regressions for these failed against `35f6af0` (4 of 20) and pass at `66d5edf`.
+`impact.ts` was renamed `impact-record.ts` because it and
 `Impact.tsx` compile to one `Impact.js` on a case-insensitive file system.
 
 | Gate                                    | Result                                                        |
 | --------------------------------------- | ------------------------------------------------------------- |
-| Forge/UI `npm test`                     | **649 passed**, baseline **632** (+17); 0 failed or skipped   |
+| Forge/UI `npm test`                     | **652 passed**, baseline **632** (+20); 0 failed or skipped   |
 | Remote `npm test`                       | **497 passed**, unchanged                                     |
 | Forge `npm run build`                   | Passed; shared source hashes match                            |
 | `npm run check:manifest`                | 16 linters, 45 transport calls, 0 outbound requests           |
 | `node scripts/check-notice.mjs`         | 132 remote + 143 Forge entries + 3 browser helpers; 125 texts |
 | Prettier on changed sources, diff check | Passed (the snapshot keeps its existing JSON layout)          |
 
-The 17 tests cover canonical parity with the engine, a pinned hex recomputed
+The 20 tests cover canonical parity with the engine, a pinned hex recomputed
 with `node:crypto` from a literal canonical string, order independence,
 one-character sensitivity, full loading of shortened evidence, no hash after a
-failed load, rendered contents and banned wording, print, the no-egress
+failed load, no evidence load before the record is requested, print only
+after the hash settles, "No hold placed", rendered contents and banned
+wording, print, the no-egress
 download and sources, and attach: denied, 403, success, bad id, panel refusal
 and the offline metadata. No test was skipped, deleted or weakened; no
 dependency, manifest, backend, engine or remote change.
@@ -2678,9 +2689,18 @@ Marketplace action.
 
 ## Removal
 
-Revert in one commit: `git revert --no-commit 35f6af0 21e25b6 && git commit`
-(add `4e37150` and this report's commit to drop the notes too). Attach alone:
-`git revert 35f6af0`, which keeps print and download. The revert removes
-`forge/ui/src/{Impact.tsx,impact-record.ts}` and `forge/ui/test/r12-impact.test.tsx`,
-and the hook lines in `Panel.tsx`, `App.tsx`, `bridge.ts`, `client.ts`,
-`styles.css` and the snapshot entry in `forge/scripts/jira-openapi.json`.
+All of R12 item 2, one commit, clean (checked in a throwaway worktree; the
+forge tree then equals `23e6eaa`):
+`git revert --no-commit 66d5edf 35f6af0 21e25b6 && git commit` (add
+`4e37150` and this report's commits to drop the notes). It removes
+`forge/ui/src/{Impact.tsx,impact-record.ts}`, `forge/ui/test/r12-impact.test.tsx`,
+the hook lines in `Panel.tsx`, `App.tsx`, `bridge.ts`, `client.ts` and
+`styles.css`, and the snapshot entry in `forge/scripts/jira-openapi.json`.
+
+Attach alone, keeping print and download: `git revert 35f6af0` conflicts in
+`forge/ui/src/Impact.tsx` because `66d5edf` edited the same lines. Resolve by
+keeping `requested`, `show()` and `pending` as `"print" | "download"`, and
+dropping `attached`, `recordFile`, `attachFile` and the Attach button (the
+failure notice now lives inside the record). Checked in a throwaway worktree:
+TypeScript builds the UI and the remaining record and panel tests pass
+(**52/52**).
