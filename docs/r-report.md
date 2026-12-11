@@ -2200,6 +2200,7 @@ attempted. These scratch artifacts remain untracked and outside the commit.
 **forge lint deferred.** No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred. G3 technical review and
 installed-site/cloud behavior remain owner-only and unverified.
+
 # R10 lane D: bench readings and unaccepted check proposals
 
 Design note [r10-d.md](r10-d.md) was committed before code in **a044daa**.
@@ -2446,21 +2447,21 @@ Node **24.22.3**, both installed TypeScript versions **5.9.3**. Checkpoint-7
 local gates ran against the final code in parallel shards using the unchanged
 complete test globs, `--test-concurrency=1`, and `--test-shard=1/2` and `2/2`:
 
-| Gate                                                | Result                                                                                |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Remote suites                                       | **312 + 185 = 497 passed**, baseline **480**                                          |
-| Forge/UI suites                                     | **251 + 362 = 613 passed**, unchanged                                                 |
-| Failed / cancelled / skipped / todo                 | **0 / 0 / 0 / 0**                                                                     |
-| Remote and Forge TypeScript checks                  | Passed                                                                                |
-| Forge NodeBundler / Vite / admin builds             | Passed; bundler **7.3.0**, Vite **8.4.1**                                             |
-| Generated shared/backend source hashes              | Passed, including the new verifier's source map                                       |
-| Three-policy SQL-backed shared-engine parity        | Passed in full suites                                                                 |
-| Verifier parity across remote and Forge compilation | **9 reports / 12,834 scalar matches**; stale/duplicate/mismatched requests also agree |
-| Actual code example extracted from `docs/SKILL.md`  | Passed; **3 figures checked against engine output**                                   |
-| Offline manifest/schema/client linters              | **16 linters, 45 transport calls, 0 outbound requests, 5 missing-export self-checks** |
-| `node scripts/check-notice.mjs`                     | **132 remote + 143 Forge runtime entries + 3 browser helpers; 125 retained texts**    |
-| Local simulation                                    | **12 PASS checks**, then `all checks passed`                                          |
-| Prettier **3.8.3** and `git diff --check`           | Passed                                                                                |
+| Gate                                                | Result                                                                                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Remote suites                                       | **312 + 185 = 497 passed**, baseline **480**                                                                                                                       |
+| Forge/UI suites                                     | **251 + 362 = 613 passed**, unchanged                                                                                                                              |
+| Failed / cancelled / skipped / todo                 | **0 / 0 / 0 / 0**                                                                                                                                                  |
+| Remote and Forge TypeScript checks                  | Passed                                                                                                                                                             |
+| Forge NodeBundler / Vite / admin builds             | Passed; bundler **7.3.0**, Vite **8.4.1**                                                                                                                          |
+| Generated shared/backend source hashes              | Passed, including the new verifier's source map                                                                                                                    |
+| Three-policy SQL-backed shared-engine parity        | Passed in full suites                                                                                                                                              |
+| Verifier parity across remote and Forge compilation | **9 reports / 13,326 scalar matches** in [forge/test/verify-figures.test.ts](../forge/test/verify-figures.test.ts); stale/duplicate/mismatched requests also agree |
+| Actual code example extracted from `docs/SKILL.md`  | Passed; **3 figures checked against engine output**                                                                                                                |
+| Offline manifest/schema/client linters              | **16 linters, 45 transport calls, 0 outbound requests, 5 missing-export self-checks**                                                                              |
+| `node scripts/check-notice.mjs`                     | **132 remote + 143 Forge runtime entries + 3 browser helpers; 125 retained texts**                                                                                 |
+| Local simulation                                    | **12 PASS checks**, then `all checks passed`                                                                                                                       |
+| Prettier **3.8.3** and `git diff --check`           | Passed                                                                                                                                                             |
 
 The simulation explicitly removed `SIM_TARGET`, used fictional loopback APIs,
 and wrote only this lane's isolated ignored simulation log. No browser or UI
