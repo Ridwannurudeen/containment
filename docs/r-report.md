@@ -2200,6 +2200,7 @@ attempted. These scratch artifacts remain untracked and outside the commit.
 **forge lint deferred.** No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred. G3 technical review and
 installed-site/cloud behavior remain owner-only and unverified.
+
 # R10 lane D: bench readings and unaccepted check proposals
 
 Design note [r10-d.md](r10-d.md) was committed before code in **a044daa**.
@@ -2396,3 +2397,92 @@ untouched. Actual hardware, real uncertainty budgets, production key setup,
 real Jira delivery/writes and G3 technical review remain owner-only. Broader
 reference histories need a resolved calibration state before this screening
 path can use them; refusal does not establish that the reference is faulty.
+
+## R11 lane A: read-only agent tools and Jira-only MCP server
+
+Implementation commit **35bdbf7** on `codex/r11-a-candidate` (branched at
+ec4b3ea, the same commit as `codex/m2-m3`), after the design note
+`docs/r11-a.md`.
+
+- `forge/src/read-auth.ts`: `trustedSite` and the Lab read checks (configured
+  project, Browse, every mapped item, snapshot recheck) moved out of
+  `labHandler`, which now calls the shared helper. The UI keeps its extension
+  and project checks; `lab-resolver` tests pass unchanged.
+- `forge/src/actions.ts`: `check_fit_for_use`, `run_lookback`,
+  `list_suspect_results` (pages of 100, bound to the evidence hash) and
+  `explain_verdict` (one measurement or lot; for a lot, the recorded hold and
+  second-person approval requirement). Strict inputs; nothing is saved, posted
+  or released.
+- `forge/src/mcp.ts`: handler adapter. Identity and site come only from the
+  function context (`principal.accountId`, a Jira `installContext`); the
+  payload's `context` is discarded. Jira is read as the invoking user through
+  a GET-only transport; SQL through `Database.readOnly()`.
+- `forge/manifest.yml`: four `action` modules (`actionVerb: GET`), four
+  functions and one `rovo:mcp` server listing exactly those tools. No new
+  scope; `app.id`, `asfound-balance` and `a2a-json-rpc` unchanged. Optional
+  `rovo:agent` / `rovo:skill` certificate intake was not built.
+
+### `app.rovo` is not in the manifest
+
+No published manifest schema accepts `app.rovo`: the global CLI 14.2.0
+(`@forge/manifest` 13.7.0), the repo's 13.9.1, npm `latest` 13.10.0 and
+`next` 13.11.0-next.4 all reject it as an additional property. Adding it
+fails `npm run check:manifest`, and the validator was not weakened. Owner, at
+G4: try the block below in cloud `forge lint`. Add it only if lint passes, and
+add a matching assertion to `test/mcp.test.ts`. Enforcement starts 5 Jan 2027.
+
+```yaml
+app:
+  rovo:
+    tag: asfound
+    description: Read calibration fitness, look-back evidence and suspect measurement results in Jira.
+    keywords:
+      - calibration
+      - lookback
+      - metrology
+```
+
+### Failing-first evidence
+
+The tools and tests came from an interrupted build. Before commit, each guard
+was broken in turn and the suite run against it:
+
+| Mutation                                   | Result                |
+| ------------------------------------------ | --------------------- |
+| Browse permission check removed            | 6 tests red           |
+| GET-only Jira transport removed            | 1 red                 |
+| Stale evidence-hash check removed          | 2 red                 |
+| Snapshot item recheck reduced to new items | 1 red                 |
+| Jira `installContext` check removed        | **0 red** (gap found) |
+
+The last gap was closed with a new test: a single installed site never stands
+in for a missing or Confluence function installation. It ran red against the
+mutation and passes on the real code.
+
+### Gates
+
+| Gate                            | Result                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------ |
+| Forge `npm run build`           | Passed                                                                               |
+| Forge `npm run check:manifest`  | Passed; 16 linters, 45 transport calls, 0 outbound; self-check covers all 9 handlers |
+| Forge `npm test`                | **631 passed** (previously 613; 18 new), 0 failed or skipped                         |
+| Remote `npm test`               | **480 passed**, 0 failed or skipped                                                  |
+| `node scripts/check-notice.mjs` | Passed                                                                               |
+
+### Removal if G4 fails
+
+`git revert 35bdbf7` removes every R11 module, the manifest entries and their
+tests, and restores the previous `labHandler` code. This report and the design
+note stay. If later `index.ts` edits make the revert conflict, remove by hand
+in one commit: delete `forge/src/actions.ts`, `forge/src/mcp.ts` and
+`forge/test/mcp.test.ts`; delete the `rovo:mcp` and `action` blocks and the
+four `lab-agent-*` functions from `manifest.yml`; delete the agent wiring block
+after `labHandler` in `index.ts` and its two imports. `read-auth.ts` can stay.
+
+### Unverified (G4, owner only)
+
+**forge lint deferred.** Not verified locally: cloud lint of the `action` and
+`rovo:mcp` blocks; the runtime `(payload, context)` shape for action and MCP
+calls; whether `api.asUser()` works there; and the outside-client
+held-release refusal. No push, deploy, login, live test or VPS/Marketplace
+action occurred.
