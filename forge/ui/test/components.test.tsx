@@ -143,6 +143,8 @@ function fixture() {
       payload?: Record<string, unknown>,
     ): Promise<T> {
       calls.push({ name, payload: structuredClone(payload) });
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [], checkProposals: [] } as T;
       if (["holdLot", "signRelease", "draftNotice"].includes(name)) {
         if (flags.failContainment)
           throw new Error("The evidence changed. Reload before continuing.");
@@ -467,7 +469,9 @@ test("the Lab look-back header keeps the saved policy counts while exploring", a
   fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
   assert.equal(header(), before);
   assert.equal(
-    app.calls.filter((call) => call.name !== "labSnapshot").length,
+    app.calls.filter(
+      (call) => !["labSnapshot", "onsetCandidates"].includes(call.name),
+    ).length,
     0,
   );
 });

@@ -2024,3 +2024,105 @@ folders are untouched. This run's temporary logs are removed before commit.
 **forge lint deferred.** No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred. Installed-site behavior and
 G3 technical review remain owner-only and unverified by this local correction.
+
+## R10 lane C: onset investigation and proposed checks
+
+Design [r10-c.md](r10-c.md) was committed before code as **a326e02**.
+Implementation: the commit containing this section, subject
+`R10 lane C: investigate onset and proposed checks; forge lint deferred`.
+Resolve its hash with `git log -1 --format=%H --grep='^R10 lane C: investigate onset and proposed checks; forge lint deferred$'`.
+Scope is agreed-plan section 3 R10 C, with section 7's complete check fields.
+
+### Implemented behavior and review fixes
+
+- The existing Panel and Lab Look-back show dated linked onset candidates on
+  the timeline; selecting one pins and cites that item in an unsaved preview.
+  The nonmodal **What-if - not saved** drawer accepts an error, ISO onset and
+  complete check/reference/U/k/limits/optional point. The shared parser bounds
+  inputs. Applied inputs and screening assumptions are shown beside the result,
+  including when a candidate or proposal replaces an older drawer draft.
+- Preview changes timeline/arithmetic only. Saved-policy header counts, lot
+  decisions, containment hashes, stored evidence and the control chart remain
+  saved evidence. The chart shows recorded errors, expanded U, reference,
+  timestamp, k, limits and comparison point in an exact table; its marks are
+  recorded limits, not statistical control limits. Per-lot onset statements
+  retain the engine's conditional wording.
+- **What each check would settle** shows conditional overall and per-model
+  populations separately, with all previously flagged rows identified separately.
+  Proposal source and all metrology are visible. Accept submits only the current
+  proposal digest/revision and explicit stability choice, then refreshes saved
+  evidence and notifies other panels. Existing permission checks remain server
+  enforced; record/CSV drafts exclude acceptance. Accepted checks are not offered
+  as new hypothetical readings.
+- Panel investigation requests omit `issueId`, relying on trusted resolver item
+  context. Lab requests use the exact selected failure's numeric issue id.
+  Two failures sharing an instrument and timestamp cannot substitute identity.
+  Saved stability comes from the report's `stableChecks` property, including an
+  empty applied-check list, rather than inferring calibration identity from time.
+- Test-first review fixes clear preview/ranking when proposal stability changes
+  in either direction; retain explicit saved stability; refuse a separately read
+  proposal whose instrument is absent from the displayed notebook with a refresh
+  message and disabled actions; discard late preview/context responses; and keep
+  context retries independent of preview completion. The latter regression first
+  reproduced a permanent Computing preview state. Missing-instrument rendering
+  first reproduced a `reading 'unit'` exception. All are now green.
+
+Files: `forge/ui/src/{App,Lab,Panel,WhatIf}.tsx`, `styles.css`, existing and new
+UI tests, the design note, this report and five local evidence captures. No
+backend, engine, dataset, manifest, dependency or scope change. Existing content,
+tabs, containment controls and both 160 ms animations are retained.
+
+### Final checkpoint-7 local gates
+
+Main verification compiled both projects, then ran four parallel serialized-file
+shards over the complete unchanged test globs, including SQL-backed three-policy
+engine parity. No test was skipped, deleted or weakened.
+
+- Remote: **266 + 172 = 438 passed**, unchanged.
+- Forge/UI: **241 + 362 = 603 passed**, baseline **583**. UI: **59/59**,
+  comprising **39 existing + 20 new R10 regressions**. All suites have **0 failed,
+  cancelled, skipped or todo**. The v3 asset-tag pin settles a formerly flagged
+  row with saved decisions unchanged; full check payloads and ranking counts use
+  the real engine.
+- Both TypeScript **5.9.3** checks pass on Node **24.22.3**. Actual Forge
+  NodeBundler **7.3.0**, Vite **8.4.1**, admin build and generated/shared-source
+  hashes pass. Local simulation passes **12** checks with `SIM_TARGET` removed
+  and a temporary fictional log.
+- Offline YAML/schema and **16** client-side linters pass: **45** transport
+  operations, **0** outbound requests, **5** missing-export self-checks.
+  `node scripts/check-notice.mjs` passes: **132 remote + 143 Forge + 3 helper
+  entries**, **125** retained texts. Prettier **3.8.3** and diff checks pass.
+- Independent final review: **PASS** on the current source. The review fixes
+  above were reproduced before correction; final main verification reran all
+  gates independently.
+
+### Local visual and interaction evidence
+
+Actual production assets, a local mocked bridge and fictional v3 records were
+checked in light/dark at **320, 375, 768 and 1440 px**: all eight combinations
+have no horizontal overflow, zero browser-console errors and no non-loopback
+requests. Keyboard drawer focus and Escape restoration pass. Both existing
+motions remain **160 ms** and become **0** under reduced motion. Minimum fallback
+text contrast is **5.257 light / 7.022 dark**; minimum control-boundary contrast
+across surface/sunken/selected is **3.491 light / 4.438 dark**. The detector's tabs
+3 px border warning is inherited from the unchanged pre-R10 rule; no new warning.
+Mocked browser acceptance refreshes the snapshot and adds a recorded chart row;
+preview alone issues read operations and cannot add one.
+
+Captures: [desktop](../forge/ui/evidence/r10-c/desktop.png),
+[pinned onset](../forge/ui/evidence/r10-c/desktop-pin.png),
+[375 px drawer](../forge/ui/evidence/r10-c/light-375-drawer.png),
+[dark 320 px drawer](../forge/ui/evidence/r10-c/dark-320-drawer.png),
+[dark drawer detail](../forge/ui/evidence/r10-c/dark-320-drawer-detail.png).
+
+The browser returned to `about:blank` and the local preview server is stopped.
+Automatic approval review rejected the verified bulk deletion of this run's
+`forge/ui/.r10c-verify/` and prefix-specific TEMP `asfound-r10c-*` logs with the
+reason **blocked by policy**. No retry or bypass was attempted; those scratch
+artifacts remain untracked/uncommitted. Pre-existing untracked folders are
+untouched. Protected documents have no changes.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+VPS/tenant request or Marketplace action occurred. G3 technical review and real
+installed-site/cloud behavior remain owner-only and unverified. This lane adds
+no claim of a root cause, technical approval or release disposition.

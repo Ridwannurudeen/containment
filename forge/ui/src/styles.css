@@ -591,6 +591,117 @@ summary {
 .failure-links {
   margin-block: 16px;
 }
+.candidate-marker {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+}
+.candidate-marker span {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+.candidate-marker[aria-pressed="true"] {
+  background: var(--selected);
+  outline: 1px solid var(--focus);
+  outline-offset: -3px;
+}
+.onset-events h3 {
+  margin-top: 16px;
+}
+.candidate-list {
+  margin: 8px 0 20px;
+  padding-left: 24px;
+}
+.candidate-list p {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.investigation-actions {
+  margin-block: 24px 16px;
+}
+.whatif-drawer {
+  width: min(100%, 760px);
+  margin: 20px 0 20px auto;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--sunken);
+}
+.whatif-drawer .toolbar {
+  align-items: flex-start;
+}
+.whatif-drawer h2 {
+  margin: 0;
+}
+.whatif-drawer:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.whatif-drawer .problem {
+  margin-top: 16px;
+}
+.preview-summary {
+  margin-block: 20px;
+  padding: 16px;
+  background: var(--selected);
+  border: 1px solid var(--focus);
+  border-radius: 3px;
+}
+.preview-label {
+  font-weight: 600;
+  color: var(--info);
+}
+.check-proposal {
+  padding-block: 16px;
+  border-top: 1px solid var(--line);
+}
+.lot-onset {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 400;
+}
+.control-chart {
+  margin: 24px 0 0;
+}
+.control-chart figcaption {
+  font-weight: 600;
+}
+.control-chart svg {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  margin-block: 12px;
+  overflow: visible;
+}
+.control-chart text {
+  fill: var(--muted);
+  font-size: 12px;
+}
+.chart-axis,
+.chart-limit,
+.chart-error {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+.chart-limit {
+  stroke-dasharray: 4 3;
+}
+.chart-error {
+  stroke: var(--link);
+  stroke-width: 2;
+}
+.chart-point {
+  fill: var(--ink);
+}
 .problem {
   border: 1px solid var(--danger);
   border-radius: 3px;
@@ -660,7 +771,9 @@ footer {
   .measurement-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .model-table thead {
+  .model-table thead,
+  .check-table thead,
+  .ranking-table thead {
     position: absolute;
     clip: rect(0, 0, 0, 0);
     width: 1px;
@@ -672,6 +785,40 @@ footer {
   .model-table th,
   .model-table td {
     display: block;
+  }
+  .check-table tbody,
+  .check-table tr,
+  .check-table th,
+  .check-table td,
+  .ranking-table tbody,
+  .ranking-table tr,
+  .ranking-table th,
+  .ranking-table td {
+    display: block;
+  }
+  .check-table tr,
+  .ranking-table tr {
+    padding-block: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .check-table th,
+  .check-table td,
+  .ranking-table th,
+  .ranking-table td {
+    padding-block: 4px;
+    padding-right: 0;
+    border: 0;
+  }
+  .check-table td,
+  .ranking-table td {
+    display: grid;
+    grid-template-columns: minmax(100px, 1fr) minmax(0, 1.4fr);
+    gap: 12px;
+  }
+  .check-table td::before,
+  .ranking-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
   }
   .model-table tr {
     padding-block: 8px;
@@ -744,6 +891,9 @@ footer {
   }
 }
 @media (max-width: 480px) {
+  .whatif-drawer {
+    padding: 12px;
+  }
   .notebook {
     padding: 16px;
     font-size: 16px;

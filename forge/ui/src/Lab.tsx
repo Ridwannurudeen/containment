@@ -6,7 +6,8 @@ import {
   parseRecord,
   type LabRecord,
 } from "../../src/records.ts";
-import type { LabView } from "../../src/service.ts";
+import type { CheckProposalView, LabView } from "../../src/service.ts";
+import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack, number } from "./Panel.tsx";
 
@@ -31,6 +32,13 @@ interface Props {
   saveRecord(record: LabRecord): Promise<void>;
   saveMeasurements(rows: Measurement[]): Promise<void>;
   openIssue(key: string): void;
+  client?: Client;
+  canAccept?: boolean;
+  acceptCheck?(
+    issueId: string,
+    proposal: CheckProposalView,
+    stability?: "since-calibration",
+  ): Promise<void>;
 }
 
 function numeric(
@@ -84,6 +92,9 @@ export function Lab({
   saveRecord,
   saveMeasurements,
   openIssue,
+  client,
+  canAccept = false,
+  acceptCheck,
 }: Props) {
   const ids = useId();
   const [tab, setTab] = useState<Tab>("lookback");
@@ -129,6 +140,9 @@ export function Lab({
   const lookBack =
     data.lookBacks.find((entry) => entry.failureId === failureId) ??
     data.lookBacks[0];
+  const failure = data.failures.find(
+    (entry) => entry.id === lookBack?.failureId,
+  );
 
   function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const target = KEYS[event.key];
@@ -341,6 +355,19 @@ export function Lab({
                 records={data.records}
                 heading="h2"
                 openIssue={openIssue}
+                investigation={
+                  client && failure && acceptCheck
+                    ? {
+                        client,
+                        issueId: failure.issueId,
+                        revision: data.revision,
+                        busy,
+                        canAccept,
+                        onAccept: (proposal, stability) =>
+                          acceptCheck(failure.issueId, proposal, stability),
+                      }
+                    : undefined
+                }
                 lotsNote={
                   <p className="muted">
                     Holds, customer notices and second-person approval are on

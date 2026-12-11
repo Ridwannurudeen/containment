@@ -14,6 +14,12 @@ import type {
   StoredEvidence,
 } from "../../src/service.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
+import type { OnsetCandidate } from "../../src/service.ts";
+import {
+  WhatIf,
+  useInvestigation,
+  type InvestigationProps,
+} from "./WhatIf.tsx";
 
 export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
@@ -107,11 +113,19 @@ function Timeline({
   model,
   selectedId,
   onSelect,
+  candidates = [],
+  pinnedOnset,
+  onPin,
+  openIssue,
 }: {
   report: LookBackReport;
   model: Model;
   selectedId: string;
   onSelect(id: string): void;
+  candidates?: OnsetCandidate[];
+  pinnedOnset?: string;
+  onPin?(candidate: OnsetCandidate): void;
+  openIssue(key: string): void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
@@ -128,9 +142,14 @@ function Timeline({
       entry.from ? [Date.parse(entry.from)] : [],
     ),
     ...times,
+    ...candidates.map((entry) => Date.parse(entry.date)),
     Date.parse(report.failure.at),
   );
-  const to = Math.max(Date.parse(report.failure.at), ...times);
+  const to = Math.max(
+    Date.parse(report.failure.at),
+    ...times,
+    ...candidates.map((entry) => Date.parse(entry.date)),
+  );
   const position = (time: number) =>
     ((time - from) / (to - from || 1)) * Math.max(0, width - 44);
   const instruments = [
@@ -151,6 +170,52 @@ function Timeline({
         )}
       </div>
       <div ref={ref}>
+        {candidates.length > 0 && (
+          <div className="onset-events">
+            <h3>Linked onset candidates</h3>
+            <div
+              className="timeline-track"
+              style={{ height: candidates.length * 44 }}
+            >
+              {candidates.map((candidate, index) => (
+                <button
+                  type="button"
+                  className="candidate-marker"
+                  key={candidate.issueKey}
+                  style={{
+                    left: position(Date.parse(candidate.date)),
+                    top: index * 44,
+                  }}
+                  aria-label={`Pin onset to ${candidate.issueKey}`}
+                  aria-pressed={pinnedOnset === candidate.date}
+                  disabled={!onPin}
+                  onClick={() => onPin?.(candidate)}
+                >
+                  <span aria-hidden="true">{index + 1}</span>
+                </button>
+              ))}
+            </div>
+            <ol className="candidate-list">
+              {candidates.map((candidate) => (
+                <li key={candidate.issueKey}>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => openIssue(candidate.issueKey)}
+                    aria-label={`Open context ${candidate.issueKey}`}
+                  >
+                    {candidate.issueKey}
+                  </button>
+                  : {candidate.summary}
+                  <p className="muted">
+                    <time dateTime={candidate.date}>{candidate.date}</time> ·{" "}
+                    {candidate.dateSource}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
         {instruments.map((id) => {
           const rows = report.results
             .filter((row) => row.instrumentId === id)
@@ -220,6 +285,128 @@ function Timeline({
           ))}
         </select>
       </label>
+    </section>
+  );
+}
+
+function ControlCharts({ report }: { report: LookBackReport }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={`${id}-charts`}>
+      <h2 id={`${id}-charts`}>Control chart</h2>
+      <p className="muted">
+        Recorded check errors with expanded uncertainty U. Dashed marks are each
+        check's recorded limits, not statistical control limits. Points at
+        different comparison loads are not joined.
+      </p>
+      {report.controlCharts.length === 0 && (
+        <p>No interim checks recorded for this look-back.</p>
+      )}
+      {report.controlCharts.map((chart) => {
+        const from = Math.min(
+          ...chart.points.map((point) => Date.parse(point.at)),
+        );
+        const to = Math.max(
+          ...chart.points.map((point) => Date.parse(point.at)),
+        );
+        const low = Math.min(
+          ...chart.points.flatMap((point) => [
+            point.lower,
+            point.value - point.U,
+          ]),
+        );
+        const high = Math.max(
+          ...chart.points.flatMap((point) => [
+            point.upper,
+            point.value + point.U,
+          ]),
+        );
+        const span = high - low || 1;
+        const y = (value: number) => 155 - ((value - low) / span) * 130;
+        const x = (at: string) =>
+          30 + ((Date.parse(at) - from) / (to - from || 1)) * 540;
+        return (
+          <figure className="control-chart" key={chart.instrumentId}>
+            <figcaption>
+              {chart.instrumentId} · resolved error in {chart.unit}
+            </figcaption>
+            <svg
+              viewBox="0 0 600 180"
+              role="img"
+              aria-label={`${chart.instrumentId} check errors and expanded uncertainty; exact readings in the table below`}
+            >
+              <text x="4" y="14">
+                {number(high)}
+              </text>
+              <text x="4" y="176">
+                {number(low)}
+              </text>
+              <path className="chart-axis" d="M20 20V160H580" />
+              {chart.points.map((point) => (
+                <g key={point.id}>
+                  <title>
+                    {point.id}: {point.at}, {number(point.value)} ±{" "}
+                    {number(point.U)} {chart.unit}
+                  </title>
+                  <path
+                    className="chart-limit"
+                    d={`M${x(point.at) - 12} ${y(point.lower)}h24 M${x(point.at) - 12} ${y(point.upper)}h24`}
+                  />
+                  <path
+                    className="chart-error"
+                    d={`M${x(point.at)} ${y(point.value - point.U)}V${y(point.value + point.U)} M${x(point.at) - 5} ${y(point.value - point.U)}h10 M${x(point.at) - 5} ${y(point.value + point.U)}h10`}
+                  />
+                  <circle
+                    className="chart-point"
+                    cx={x(point.at)}
+                    cy={y(point.value)}
+                    r="4"
+                  />
+                </g>
+              ))}
+            </svg>
+            <table className="check-table">
+              <caption>
+                Exact check readings in {chart.unit}; timestamps are ISO
+                instants
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Check</th>
+                  <th scope="col">Timestamp</th>
+                  <th scope="col">Reference</th>
+                  <th scope="col">Error ± U; k</th>
+                  <th scope="col">Recorded limits</th>
+                  <th scope="col">Comparison point</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chart.points.map((point) => (
+                  <tr key={point.id}>
+                    <th scope="row">{point.id}</th>
+                    <td data-label="Timestamp">{point.at}</td>
+                    <td data-label="Reference">
+                      {point.referenceId ?? "Not recorded"}
+                    </td>
+                    <td data-label="Error ± U; k">
+                      {number(point.value)} ± {number(point.U)}; k ={" "}
+                      {number(point.k ?? 2)}
+                    </td>
+                    <td data-label="Recorded limits">
+                      {number(point.lower)} to {number(point.upper)}
+                    </td>
+                    <td data-label="Comparison point">
+                      {point.point === undefined
+                        ? "Not recorded"
+                        : number(point.point)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </figure>
+        );
+      })}
     </section>
   );
 }
@@ -545,6 +732,7 @@ export function LookBack({
   openIssue,
   disposition,
   lotsNote,
+  investigation,
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -554,24 +742,28 @@ export function LookBack({
   /** Disposition cell content per lot; the column is omitted without it. */
   disposition?(lotId: string): ReactNode;
   lotsNote: ReactNode;
+  investigation?: InvestigationProps;
 }) {
   const group = useId();
   const [model, setModel] = useState<Model>(report.policy);
+  const investigationState = useInvestigation(investigation);
+  const exploredReport = investigationState.preview?.report ?? report;
   const [selectedId, setSelectedId] = useState(
     report.results.find((row) => row.overall === "now fails")?.measurementId ??
       report.results[0]?.measurementId ??
       "",
   );
   const selected =
-    report.results.find((row) => row.measurementId === selectedId) ??
-    report.results.find((row) => row.overall === "now fails") ??
-    report.results[0];
+    exploredReport.results.find((row) => row.measurementId === selectedId) ??
+    exploredReport.results.find((row) => row.overall === "now fails") ??
+    exploredReport.results[0];
   const instrument = lab.instruments.find(
     (item) => item.id === report.failure.instrumentId,
   )!;
   const tally = (verdict: Verdict) =>
-    report.results.filter((row) => row.models[model].verdict === verdict)
-      .length;
+    exploredReport.results.filter(
+      (row) => row.models[model].verdict === verdict,
+    ).length;
   return (
     <>
       <header className="failure-heading">
@@ -617,6 +809,12 @@ export function LookBack({
         Under this assumption alone: {tally("conforms")} conform,{" "}
         {tally("fails")} fail, {tally("indeterminate")} undetermined
       </p>
+      {investigationState.preview && (
+        <p className="preview-label">
+          Timeline and arithmetic: preview, not saved. Saved lot decisions
+          remain below.
+        </p>
+      )}
       <p className="muted">
         Exploring is not saved; the counts above, holds and notices use the
         saved policy.
@@ -624,10 +822,22 @@ export function LookBack({
       <div className="lookback-grid">
         <Chain report={report} />
         <Timeline
-          report={report}
+          report={exploredReport}
           model={model}
           selectedId={selected?.measurementId ?? ""}
           onSelect={setSelectedId}
+          candidates={investigationState.context?.onsetCandidates}
+          pinnedOnset={investigationState.preview?.report.pinnedOnset}
+          onPin={
+            investigation && !investigation.busy
+              ? (candidate) =>
+                  void investigationState.run(
+                    { pinnedOnset: candidate.date },
+                    candidate,
+                  )
+              : undefined
+          }
+          openIssue={openIssue}
         />
       </div>
       {selected ? (
@@ -635,6 +845,17 @@ export function LookBack({
       ) : (
         <p>No measurements fall in this look-back window.</p>
       )}
+      {investigation && (
+        <WhatIf
+          key={`${investigation.issueId}:${investigation.revision}`}
+          state={investigationState}
+          config={investigation}
+          report={report}
+          lab={lab}
+          openIssue={openIssue}
+        />
+      )}
+      <ControlCharts report={report} />
       <section aria-labelledby={`${group}-lots`}>
         <h2 id={`${group}-lots`}>Lots and customers</h2>
         <table className="lots-table">
@@ -677,6 +898,16 @@ export function LookBack({
                   <td data-label="Measurements">{lot.measurements}</td>
                   <td data-label="Verdict" className={classes[lot.verdict]}>
                     {lot.verdict}
+                    {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
+                      ?.statement && (
+                      <p className="muted lot-onset">
+                        {
+                          report.lotOnsets.find(
+                            (entry) => entry.lot === lot.lot,
+                          )!.statement
+                        }
+                      </p>
+                    )}
                   </td>
                   {disposition && (
                     <td data-label="Disposition">{disposition(lot.lot)}</td>
@@ -707,12 +938,14 @@ export function Panel({
   busy = false,
   onContainment,
   loadEvidence,
+  investigation,
 }: {
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
   loadEvidence?: EvidenceLoader;
+  investigation?: InvestigationProps;
 }) {
   if (!data.report)
     return (
@@ -735,6 +968,7 @@ export function Panel({
         records={data.records}
         heading="h1"
         openIssue={openIssue}
+        investigation={investigation}
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,

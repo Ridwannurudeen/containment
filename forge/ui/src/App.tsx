@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
-import type { FullEvidence, LabView, PanelView } from "../../src/service.ts";
+import type {
+  CheckProposalView,
+  FullEvidence,
+  LabView,
+  PanelView,
+} from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
@@ -170,6 +175,45 @@ export function App({
     }
   }
 
+  async function acceptCheck(
+    issueId: string | undefined,
+    proposal: CheckProposalView,
+    checkStability?: "since-calibration",
+  ) {
+    if (!data || saving.current || dirtyRef.current) return;
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await client.request("acceptCheckProposal", {
+        ...(issueId ? { issueId } : {}),
+        instrumentIssueId: proposal.issueId,
+        revision: data.revision,
+        proposalHash: proposal.hash,
+        ...(checkStability ? { checkStability } : {}),
+      });
+      setStatus(
+        "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
+      );
+      await load(true);
+      try {
+        await client.notify();
+      } catch {
+        setLiveWarning(
+          "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        );
+      }
+    } finally {
+      saving.current = false;
+      setBusy(false);
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate(true);
+      }
+    }
+  }
+
   return (
     <main className="notebook" style={theme} aria-busy={busy}>
       <div className="toolbar">
@@ -215,6 +259,18 @@ export function App({
           <Panel
             data={data as PanelData}
             busy={busy}
+            investigation={
+              (data as PanelData).report
+                ? {
+                    client,
+                    revision: data.revision,
+                    busy,
+                    canAccept: !dirty,
+                    onAccept: (proposal, stability) =>
+                      acceptCheck(undefined, proposal, stability),
+                  }
+                : undefined
+            }
             onContainment={(action, lotId) => void contain(action, lotId)}
             loadEvidence={(hash, receipt) =>
               client.request<FullEvidence>(
@@ -239,6 +295,9 @@ export function App({
             epoch={editorVersion}
             data={data as LabView}
             busy={busy}
+            client={client}
+            canAccept={!dirty}
+            acceptCheck={acceptCheck}
             onDirty={markDirty}
             saveRecord={(record: LabRecord) => save("saveRecord", { record })}
             saveMeasurements={(rows: Measurement[]) =>
