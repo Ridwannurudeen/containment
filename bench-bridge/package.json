@@ -1,4 +1,12 @@
 {
   "private": true,
-  "type": "module"
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "node --test serial.test.ts"
+  },
+  "dependencies": {
+    "@serialport/bindings-cpp": "13.0.0",
+    "@serialport/stream": "13.0.0"
+  }
 }

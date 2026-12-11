@@ -3,9 +3,9 @@ AS-FOUND THIRD-PARTY NOTICES
 Generated from the checked-in lockfiles and installed package archives by scripts/check-notice.mjs --write.
 Verify without network access: node scripts/check-notice.mjs
 
-Scope: every non-development package entry in remote/package-lock.json (132) and forge/package-lock.json (143); 275 runtime installation entries, including nested versions and browser-bundled dependencies. 3 additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: 278.
+Scope: every non-development package entry in remote/package-lock.json (132), forge/package-lock.json (143) and the optional local bench-bridge/package-lock.json (9); 284 runtime installation entries, including nested versions and browser-bundled dependencies. 3 additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: 287.
 This is a conservative production dependency inventory: a package remains listed even if a particular bundle tree-shakes its code. Other development-only build/test tools, the system Node.js/SQLite distribution and Atlassian-hosted platform/runtime components are outside this npm inventory and retain their own supplied licences.
-This file does not license As-Found itself; both application package manifests declare UNLICENSED.
+This file does not license As-Found itself; the remote, Forge and bench-bridge package manifests declare UNLICENSED.
 
 MIT, ISC, BSD, Blue Oak, Apache and Python licence grants/disclaimers are retained below. No listed SPDX licence imposes a non-commercial-use restriction. The 9 Forge SDK packages marked SEE LICENSE IN LICENSE.txt instead retain Atlassian's supplied permission notice and link to the Atlassian Developer Terms; those are contractual terms, not an open-source licence or a blanket permission for unrelated redistribution.
 12 published package archives omit a separate licence file. Their exact declared licence and published author are retained, with the standard declared grant/disclaimer; iframe-resizer's shipped copyright header is also retained. Statsig's shared ISC notice was matched against its exact published source commit. No missing year or unpublished copyright notice has been invented.
@@ -14,6 +14,7 @@ Carry this NOTICE with distributed browser/backend artifacts because the admin b
 
 remote/package-lock.json sha256 3f8cc16519f2aa069859cb5a8637be4a29ea8bf1926dde43e777dcaca558e5f0
 forge/package-lock.json sha256 38f0f332947e2142cb98d0617649d607452effb0c4dc4935fa5b0337e96b020e
+bench-bridge/package-lock.json sha256 cd029585cee99be3b6b3db9ac8ce6e31cb6204903992ea500fb06504d73795df
 
 RUNTIME INVENTORY
 component | package@version | declared licence | installed archive path | retained text
@@ -295,6 +296,15 @@ forge | w3c-keyname@2.2.8 | MIT | forge/node_modules/w3c-keyname | T068
 forge | whatwg-encoding@3.1.1 | MIT | forge/node_modules/whatwg-encoding | T124
 forge | whatwg-mimetype@4.0.0 | MIT | forge/node_modules/whatwg-mimetype | T124
 forge | yaml@2.9.1 | ISC | forge/node_modules/yaml | T125
+bench-bridge | @serialport/bindings-cpp@13.0.0 | MIT | bench-bridge/node_modules/@serialport/bindings-cpp | T126
+bench-bridge | @serialport/bindings-interface@1.2.2 | MIT | bench-bridge/node_modules/@serialport/bindings-interface | T127
+bench-bridge | @serialport/parser-delimiter@12.0.0 | MIT | bench-bridge/node_modules/@serialport/parser-delimiter | T126
+bench-bridge | @serialport/parser-readline@12.0.0 | MIT | bench-bridge/node_modules/@serialport/parser-readline | T126
+bench-bridge | @serialport/stream@13.0.0 | MIT | bench-bridge/node_modules/@serialport/stream | T126
+bench-bridge | debug@4.4.0 | MIT | bench-bridge/node_modules/debug | T027
+bench-bridge | ms@2.1.3 | MIT | bench-bridge/node_modules/ms | T063
+bench-bridge | node-addon-api@8.3.0 | MIT | bench-bridge/node_modules/node-addon-api | T128
+bench-bridge | node-gyp-build@4.8.4 | MIT | bench-bridge/node_modules/node-gyp-build | T129
 
 RETAINED LICENCE AND NOTICE TEXTS
 
@@ -1801,6 +1811,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ===== T027 =====
 Source: remote/node_modules/debug/LICENSE
 Source: forge/node_modules/debug/LICENSE
+Source: bench-bridge/node_modules/debug/LICENSE
 
 (The MIT License)
 
@@ -2788,6 +2799,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ===== T063 =====
 Source: remote/node_modules/ms/license.md
 Source: forge/node_modules/ms/license.md
+Source: bench-bridge/node_modules/ms/license.md
 
 The MIT License (MIT)
 
@@ -7686,3 +7698,94 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+
+===== T126 =====
+Source: bench-bridge/node_modules/@serialport/bindings-cpp/LICENSE
+Source: bench-bridge/node_modules/@serialport/parser-delimiter/LICENSE
+Source: bench-bridge/node_modules/@serialport/parser-readline/LICENSE
+Source: bench-bridge/node_modules/@serialport/stream/LICENSE
+
+The MIT License (MIT)
+
+Copyright 2010 Christopher Williams. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+===== T127 =====
+Source: bench-bridge/node_modules/@serialport/bindings-interface/LICENSE
+
+MIT License
+
+Copyright (c) 2021 Francis Gulotta
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===== T128 =====
+Source: bench-bridge/node_modules/node-addon-api/LICENSE.md
+
+The MIT License (MIT)
+
+Copyright (c) 2017 [Node.js API collaborators](https://github.com/nodejs/node-addon-api#collaborators)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+===== T129 =====
+Source: bench-bridge/node_modules/node-gyp-build/LICENSE
+
+The MIT License (MIT)
+
+Copyright (c) 2017 Mathias Buus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
