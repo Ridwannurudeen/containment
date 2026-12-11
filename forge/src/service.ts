@@ -1032,7 +1032,7 @@ export class LabService {
     };
   }
 
-  private async readSnapshot(site: string): Promise<LabSnapshot> {
+  async readSnapshot(site: string): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
       throw new Error("Finish the sample reset before opening the lab.");
     const settings = await this.settings(site);

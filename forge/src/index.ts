@@ -2,10 +2,11 @@ import api, {
   assumeTrustedRoute,
   getAppContext,
   invokeRemote,
-  type AppContext,
 } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
+import { createAgentActions } from "./actions.ts";
+import { createAgentHandler, readOnlyJira } from "./mcp.ts";
 import { DEFAULT_SAMPLE } from "../../shared/sample-lab.ts";
 import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
@@ -25,50 +26,16 @@ import {
   sampleRecords,
   SAMPLE_FAILURE_ID,
   type FullEvidence,
-  type LabSnapshot,
 } from "./service.ts";
 
+import {
+  authorizeLabRead,
+  trustedSite,
+  type InstallationContext,
+} from "./read-auth.ts";
+export { trustedSite } from "./read-auth.ts";
+
 type Context = Record<string, unknown>;
-type InstallationContext = Pick<AppContext, "installation">;
-
-export function trustedSite(
-  context: unknown,
-  runtime: InstallationContext,
-): string {
-  const trusted =
-    context !== null && typeof context === "object" ? (context as Context) : {};
-  const supplied = trusted.cloudId;
-  const installationSite =
-    typeof trusted.installContext === "string"
-      ? /^ari:cloud:jira::site\/([A-Za-z0-9-]+)$/.exec(
-          trusted.installContext,
-        )?.[1]
-      : undefined;
-  const installed = [
-    ...new Set(
-      runtime.installation?.contexts.flatMap((entry) =>
-        entry.cloudId ? [entry.cloudId] : [],
-      ) ?? [],
-    ),
-  ];
-  const site =
-    typeof supplied === "string"
-      ? supplied
-      : (installationSite ??
-        (installed.length === 1 ? installed[0] : undefined));
-  if (
-    !site ||
-    !/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(site) ||
-    (installationSite && installationSite !== site) ||
-    (installed.length > 0 && !installed.includes(site))
-  ) {
-    throw new Error(
-      "The Jira installation context could not be verified. Reload the page and retry.",
-    );
-  }
-  return site;
-}
-
 interface AdminDependencies {
   db: Pick<
     Database,
@@ -329,83 +296,23 @@ export function createLabResolver(dependencies: LabDependencies) {
         const panelIssueId = issueScoped
           ? (contextIssue ?? (investigation ? selectedIssue : undefined))
           : undefined;
-        if (issueScoped) {
-          if (!panelIssueId)
-            throw new Error(
-              "The current work item could not be verified. Reload the panel.",
-            );
-          const issue = await dependencies.user.issue(panelIssueId);
-          if (
-            issue.id !== panelIssueId ||
-            issue.fields.project.id !== settings.projectId ||
-            (extension.project !== undefined &&
-              contextId(extension.project) !== issue.fields.project.id)
-          )
-            throw new Error("Open the lab in its configured software space.");
-        } else if (contextId(extension.project) !== settings.projectId)
-          throw new Error("Open the lab in its configured software space.");
-        await dependencies.user.requirePermission(
-          settings.projectId,
-          "BROWSE_PROJECTS",
-        );
-        const records = await database.listRecords(site);
-        if (
-          investigation &&
-          !records.some(
-            (entry) =>
-              entry.issueId === panelIssueId &&
-              entry.record.kind === "calibration",
-          )
-        )
-          throw new Error("Choose a mapped failed Calibration from this lab.");
-        const issueIds = [
-          ...new Set(
-            records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
-          ),
-        ];
-        if (panelIssueId && !issueIds.includes(panelIssueId))
-          issueIds.push(panelIssueId);
-        await Promise.all(
-          issueIds
-            .filter((issueId) => issueId !== panelIssueId)
-            .map(async (issueId) => {
-              const issue = await dependencies.user.issue(issueId);
-              if (
-                issue.id !== issueId ||
-                issue.fields.project.id !== settings.projectId
-              )
-                throw new Error(
-                  "A lab item is outside the configured software space.",
-                );
-            }),
-        );
-        const verifySnapshot = async (value: LabSnapshot) => {
-          if (value.settings.projectId !== settings.projectId)
-            throw new Error(
-              "The configured software space changed. Reload the page.",
-            );
-          const added = [
-            ...new Set(
-              value.records.flatMap((entry) =>
-                entry.issueId && !issueIds.includes(entry.issueId)
-                  ? [entry.issueId]
-                  : [],
-              ),
-            ),
-          ];
-          await Promise.all(
-            added.map(async (issueId) => {
-              const issue = await dependencies.user.issue(issueId);
-              if (
-                issue.id !== issueId ||
-                issue.fields.project.id !== settings.projectId
-              )
-                throw new Error(
-                  "A lab item is outside the configured software space.",
-                );
-            }),
+        if (issueScoped && !panelIssueId)
+          throw new Error(
+            "The current work item could not be verified. Reload the panel.",
           );
-        };
+        if (
+          (!issueScoped || extension.project !== undefined) &&
+          contextId(extension.project) !== settings.projectId
+        )
+          throw new Error("Open the lab in its configured software space.");
+        const { records, verifySnapshot } = await authorizeLabRead(
+          database,
+          dependencies.user,
+          site,
+          settings,
+          panelIssueId,
+          investigation,
+        );
         const actor =
           typeof context.accountId === "string" && context.accountId.trim()
             ? context.accountId
@@ -841,6 +748,38 @@ export const labHandler = createLabResolver({
   appContext: getAppContext,
   containment,
 });
+
+const agentJira = new Jira(
+  readOnlyJira((path, options) =>
+    api.asUser().requestJira(assumeTrustedRoute(path), options),
+  ),
+);
+const agentActions = createAgentActions({
+  db: db.readOnly(),
+  user: agentJira,
+  service: new LabService(db.readOnly(), agentJira),
+  now: () => new Date().toISOString(),
+});
+export const agentCheckFitForUse = createAgentHandler(
+  "check_fit_for_use",
+  agentActions,
+  getAppContext,
+);
+export const agentRunLookback = createAgentHandler(
+  "run_lookback",
+  agentActions,
+  getAppContext,
+);
+export const agentListSuspectResults = createAgentHandler(
+  "list_suspect_results",
+  agentActions,
+  getAppContext,
+);
+export const agentExplainVerdict = createAgentHandler(
+  "explain_verdict",
+  agentActions,
+  getAppContext,
+);
 
 export function createReleaseValidator(dependencies: {
   appContext(): InstallationContext;

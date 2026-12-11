@@ -3,6 +3,89 @@ app:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52
 modules:
+  rovo:mcp:
+    - key: asfound-tools
+      name: As-Found
+      tools:
+        - check_fit_for_use
+        - run_lookback
+        - list_suspect_results
+        - explain_verdict
+  action:
+    - key: check_fit_for_use
+      name: Check fitness for use
+      function: lab-agent-fit
+      actionVerb: GET
+      description: Read recorded calibration refusal conditions and suspect ancestry. Does not take a reading or establish fitness for a particular measurement.
+      inputs:
+        instrumentId:
+          title: Instrument ID
+          type: string
+          required: true
+          description: Recorded lab instrument identifier.
+        at:
+          title: Assessment time
+          type: string
+          required: false
+          description: ISO 8601 instant. Defaults to the invocation time; Jira statuses are current.
+    - key: run_lookback
+      name: Run look-back
+      function: lab-agent-lookback
+      actionVerb: GET
+      description: Compute current evidence for a failed Calibration using the saved onset policy. Saves and posts nothing. Returns the evidence hash for subsequent explanations.
+      inputs:
+        issueId:
+          title: Calibration issue ID
+          type: string
+          required: true
+          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+    - key: list_suspect_results
+      name: List suspect results
+      function: lab-agent-suspects
+      actionVerb: GET
+      description: Read failed, indeterminate and originally unaccepted measurement results under the saved policy, in pages of at most 100.
+      inputs:
+        issueId:
+          title: Calibration issue ID
+          type: string
+          required: true
+          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+        hash:
+          title: Evidence hash
+          type: string
+          required: false
+          description: Current evidence hash. Required for every page after the initial page.
+        offset:
+          title: Result offset
+          type: string
+          required: false
+          description: Decimal result offset returned as nextOffset by the previous page. Defaults to zero.
+    - key: explain_verdict
+      name: Explain verdict
+      function: lab-agent-explain
+      actionVerb: GET
+      description: Explain one measurement or lot from current engine evidence, including recorded hold and second-person approval requirements. Does not authorize or execute release.
+      inputs:
+        issueId:
+          title: Calibration issue ID
+          type: string
+          required: true
+          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+        hash:
+          title: Evidence hash
+          type: string
+          required: true
+          description: Current evidence hash returned by run_lookback or list_suspect_results.
+        measurementId:
+          title: Measurement ID
+          type: string
+          required: false
+          description: One measurement identifier from current evidence. Supply this or lotId, never both.
+        lotId:
+          title: Lot ID
+          type: string
+          required: false
+          description: One lot identifier from current evidence. Supply this or measurementId, never both.
   jira:workflowValidator:
     - key: asfound-release-gate
       name: As-Found release gate
@@ -73,6 +156,14 @@ modules:
         function: lab-resolver
       useAsConfig: true
   function:
+    - key: lab-agent-fit
+      handler: generated/forge/src/index.agentCheckFitForUse
+    - key: lab-agent-lookback
+      handler: generated/forge/src/index.agentRunLookback
+    - key: lab-agent-suspects
+      handler: generated/forge/src/index.agentListSuspectResults
+    - key: lab-agent-explain
+      handler: generated/forge/src/index.agentExplainVerdict
     - key: lab-release-validator
       handler: generated/forge/src/index.releaseValidator
     - key: lab-ui-resolver
