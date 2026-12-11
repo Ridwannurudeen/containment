@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { lookBack } from "../../shared/engine.ts";
-import { SAMPLE_FAILURE, sampleLab } from "../../shared/sample-lab.ts";
+import { SAMPLE_FAILURE, SAMPLES, sampleLab } from "../../shared/sample-lab.ts";
 import { createAdminResolver, trustedSite } from "../src/index.ts";
 import type { MappedRecord } from "../src/database.ts";
 import { parseSettings, type SiteSettings } from "../src/records.ts";
@@ -28,6 +28,7 @@ function fixture() {
     { record: failure, issueId: "200", issueKey: "DEMO-1", ready: true },
   ];
   let measurements = sampleLab().measurements;
+  let storedChecks = sampleLab().checks ?? [];
   const report = lookBack(sampleLab(), SAMPLE_FAILURE, "bounded");
   const resolver = createAdminResolver({
     db: {
@@ -45,7 +46,7 @@ function fixture() {
       },
       async listChecks(site) {
         calls.push({ name: "checks", site });
-        return sampleLab().checks ?? [];
+        return storedChecks;
       },
     },
     jira: {
@@ -89,8 +90,12 @@ function fixture() {
       async configure(site, input) {
         calls.push({ name: "configure", site, input: parseSettings(input) });
       },
-      async createSample(site) {
-        calls.push({ name: "create", site });
+      async createSample(site, sample) {
+        calls.push({
+          name: "create",
+          site,
+          ...(sample ? { input: sample } : {}),
+        });
         return { done: true, message: "Ready" };
       },
       async resetSample(site) {
@@ -135,6 +140,16 @@ function fixture() {
     },
     withoutMeasurements: () => {
       measurements = [];
+    },
+    thermal: () => {
+      records = sampleRecords(SAMPLES.thermal).map((record, index) => ({
+        record,
+        issueId: String(300 + index),
+        issueKey: `DEMO-${300 + index}`,
+        ready: true,
+      }));
+      measurements = SAMPLES.thermal.lab().measurements;
+      storedChecks = SAMPLES.thermal.lab().checks ?? [];
     },
   };
 }
@@ -251,6 +266,79 @@ describe("admin invocation boundary", () => {
       value: { sample: { ready: boolean } };
     };
     assert.equal(interrupted.value.sample.ready, false);
+  });
+  test("R12 Create passes only a listed sample choice to the service", async () => {
+    const app = fixture();
+    assert.equal(
+      (
+        (await app.invoke("createSample", { sample: "thermal" })) as {
+          ok: boolean;
+        }
+      ).ok,
+      true,
+    );
+    assert.equal(
+      ((await app.invoke("createSample", {})) as { ok: boolean }).ok,
+      true,
+    );
+    assert.deepEqual(
+      app.calls.filter((call) => call.name === "create"),
+      [
+        { name: "create", site: "site-a", input: SAMPLES.thermal },
+        { name: "create", site: "site-a" },
+      ],
+    );
+    for (const sample of ["mass-v3", "constructor", "__proto__", 1, null]) {
+      assert.deepEqual(await app.invoke("createSample", { sample }), {
+        ok: false,
+        error: "Choose a listed sample.",
+      });
+    }
+    assert.equal(app.calls.filter((call) => call.name === "create").length, 2);
+  });
+  test("R12 bootstrap and look-back follow the site's thermal sample", async () => {
+    const app = fixture();
+    const empty = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: {
+        samples: { id: string; name: string }[];
+        defaultSample: string;
+      };
+    };
+    assert.deepEqual(empty.value.samples, [
+      { id: "mass-v2", name: SAMPLES["mass-v2"].name },
+      { id: "thermal", name: SAMPLES.thermal.name },
+    ]);
+    assert.equal(empty.value.defaultSample, "mass-v2");
+    app.thermal();
+    const response = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: {
+        sample: { count: number; ready: boolean; id: string };
+        failure: { id: string; key: string };
+      };
+    };
+    const failure = sampleRecords(SAMPLES.thermal).findIndex(
+      (record) => record.data.id === SAMPLES.thermal.failureId,
+    );
+    assert.deepEqual(response.value.sample, {
+      count: sampleRecords(SAMPLES.thermal).length,
+      ready: true,
+      id: "thermal",
+    });
+    assert.deepEqual(response.value.failure, {
+      id: String(300 + failure),
+      key: `DEMO-${300 + failure}`,
+    });
+    assert.equal(
+      ((await app.invoke("runLookBack")) as { ok: boolean }).ok,
+      true,
+    );
+    assert.deepEqual(app.calls.at(-1), {
+      name: "run",
+      site: "site-a",
+      input: String(300 + failure),
+    });
   });
   test("server chooses deployment record mode and rejects injected settings fields", async () => {
     const app = fixture();

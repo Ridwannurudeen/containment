@@ -15,7 +15,7 @@ import {
 import {
   DEFAULT_SAMPLE,
   SAMPLES,
-  SAMPLE_V3_EVENTS,
+  OPTIONAL_SAMPLES,
   type Sample,
 } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
@@ -64,6 +64,26 @@ const sampleIdentities = () =>
       sampleRecords(sample).map(identity),
     ),
   );
+/** The records of `existing` that `sample` does not seed. */
+const outside = (existing: MappedRecord[], sample: Sample) => {
+  const target = new Set(sampleRecords(sample).map(identity));
+  return existing.filter((entry) => !target.has(identity(entry.record)));
+};
+
+/**
+ * The registered sample whose records the notebook holds: `preferred` when it
+ * holds all of them, else the first sample that does, else `preferred`.
+ */
+export function sampleOf(
+  records: MappedRecord[],
+  preferred: Sample = DEFAULT_SAMPLE,
+): Sample {
+  return (
+    [preferred, ...Object.values(SAMPLES)].find(
+      (sample) => !outside(records, sample).length,
+    ) ?? preferred
+  );
+}
 const identityLabel = (record: LabRecord) =>
   `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
 
@@ -363,12 +383,6 @@ export class LabService {
     private readonly sample: Sample = DEFAULT_SAMPLE,
   ) {}
 
-  private sampleEvents() {
-    return this.sample.failureId === SAMPLES["mass-v3"].failureId
-      ? SAMPLE_V3_EVENTS
-      : [];
-  }
-
   private eventStore(site: string) {
     const get = this.db.getSampleEvents?.bind(this.db);
     const put = this.db.putSampleEvents?.bind(this.db);
@@ -536,6 +550,7 @@ export class LabService {
 
   async createSample(
     site: string,
+    sample: Sample = this.sample,
   ): Promise<{ done: boolean; message: string; failureIssueKey?: string }> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -547,13 +562,13 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
-      if (this.holdsAnotherSample(existing)) {
+      if (this.holdsAnotherSample(existing, sample)) {
         await this.recoverLostCreates(site, settings, existing, false);
         throw new Error(
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
-      const records = sampleRecords(this.sample).map(
+      const records = sampleRecords(sample).map(
         (record) =>
           existing.find((entry) => identity(entry.record) === identity(record))
             ?.record ?? record,
@@ -659,9 +674,9 @@ export class LabService {
           message: `Created ${next.kind} ${next.data.id}.`,
         };
       }
-      const lab = this.sample.lab();
+      const lab = sample.lab();
       for (const instrumentId of new Set(
-        this.sampleEvents().map((event) => event.instrumentId),
+        sample.events.map((event) => event.instrumentId),
       )) {
         const standard = existing.find(
           (entry) =>
@@ -677,9 +692,7 @@ export class LabService {
           settings.projectId,
           settings.issueTypeId,
           settings.linkTypeId,
-          this.sampleEvents().filter(
-            (event) => event.instrumentId === instrumentId,
-          ),
+          sample.events.filter((event) => event.instrumentId === instrumentId),
           this.eventStore(site),
         );
       }
@@ -708,7 +721,7 @@ export class LabService {
         (lab.checks ?? []).filter((row) => !checks.has(row.id)),
       );
       const failure = existing.find(
-        (entry) => entry.record.data.id === this.sample.failureId,
+        (entry) => entry.record.data.id === sample.failureId,
       );
       await this.publishNotebook(site, settings);
       return {
@@ -733,7 +746,11 @@ export class LabService {
         throw new Error(
           "Reset stopped: the notebook contains records outside the app's samples.",
         );
-      if (this.holdsAnotherSample(existing))
+      if (
+        [this.sample, ...OPTIONAL_SAMPLES.map((id) => SAMPLES[id])].every(
+          (sample) => this.holdsAnotherSample(existing, sample),
+        )
+      )
         existing = await this.recoverLostCreates(
           site,
           settings,
@@ -773,14 +790,14 @@ export class LabService {
     }
   }
 
-  /** The notebook holds records of a registered sample other than this one. */
-  private holdsAnotherSample(existing: MappedRecord[]): boolean {
-    const target = new Set(sampleRecords(this.sample).map(identity));
+  /** The notebook holds records of a registered sample other than `sample`. */
+  private holdsAnotherSample(
+    existing: MappedRecord[],
+    sample: Sample,
+  ): boolean {
     const known = sampleIdentities();
-    return existing.some(
-      (entry) =>
-        known.has(identity(entry.record)) &&
-        !target.has(identity(entry.record)),
+    return outside(existing, sample).some((entry) =>
+      known.has(identity(entry.record)),
     );
   }
 
@@ -845,10 +862,11 @@ export class LabService {
       this.db.listMeasurements(site),
       this.db.listChecks(site),
     ]);
-    const sample = this.sample.lab();
+    const held = sampleOf(records, this.sample);
+    const sample = held.lab();
     if (
       records.some((entry) => !entry.ready) ||
-      sampleRecords(this.sample).some(
+      sampleRecords(held).some(
         (expected) =>
           !records.some(
             (entry) => identity(entry.record) === identity(expected),
@@ -993,7 +1011,7 @@ export class LabService {
       row.customer = lot.record.data.customer;
       row.shipped = lot.record.data.shipped;
     }
-    const sample = this.sample.lab();
+    const sample = sampleOf(mappings, this.sample).lab();
     if (
       sample.measurements.some(
         (expected) => !lab.measurements.some((row) => row.id === expected.id),

@@ -9,8 +9,12 @@ import type {
 } from "../../shared/engine.ts";
 import { canonical } from "../../shared/engine.ts";
 import {
+  DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
+  SAMPLE_THERMAL_EVENTS,
+  SAMPLE_V3_EVENTS,
   SAMPLES,
+  SELECTABLE_SAMPLES,
   sampleLab,
   type Sample,
 } from "../../shared/sample-lab.ts";
@@ -57,6 +61,7 @@ import {
   eventIssueId,
   LabService,
   SAMPLE_FAILURE_ID,
+  sampleOf,
   sampleRecords,
 } from "../src/service.ts";
 
@@ -4941,6 +4946,210 @@ test("R9 limit: with Jira search stale, Reset drops another sample's lost create
   await untilDone(() => service.resetSample(SITE));
   assert.deepEqual(await db.listRecords(SITE), []);
   assert.equal(fake.issues.size, 1);
+});
+
+function counts(report: LookBackReport) {
+  return [
+    report.counts["still conforms"],
+    report.counts["now fails"],
+    report.counts.indeterminate,
+  ];
+}
+
+/** Nothing of a reset sample remains in SQL or Jira for the site. */
+function assertResetClean(db: MemoryNotebook, fake: FakeJira) {
+  assert.equal(fake.issues.size, 0);
+  assert.equal(db.records.get(SITE)?.length ?? 0, 0);
+  assert.equal(db.measurements.get(SITE)?.length ?? 0, 0);
+  assert.equal(db.checks.get(SITE)?.length ?? 0, 0);
+  for (const map of [
+    db.runs,
+    db.results,
+    db.containment,
+    db.eventSetups,
+  ] as Map<string, unknown>[])
+    assert.deepEqual(
+      [...map.keys()].filter((key) => key.startsWith(`${SITE}:`)),
+      [],
+    );
+}
+
+test("R12 the default sample stays mass-v2 and Create without a choice seeds it", async () => {
+  assert.equal(DEFAULT_SAMPLE, SAMPLES["mass-v2"]);
+  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v2", "thermal"]);
+  assert.match(SAMPLES.thermal.name, /unreviewed sample/);
+  assert.doesNotMatch(SAMPLES["mass-v2"].name, /review/i);
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  await untilDone(() => service.createSample(SITE));
+  const records = await db.listRecords(SITE);
+  assert.equal(sampleOf(records), SAMPLES["mass-v2"]);
+  const explicit = await fixture();
+  const failure = records.find(
+    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+  )!;
+  const report = (await service.run(SITE, failure.issueId!))!;
+  assert.deepEqual(counts(report), STEP_COUNTS["mass-v2"]);
+  assert.equal(
+    report.hash,
+    (await explicit.service.run(SITE, explicit.issueId))!.hash,
+  );
+});
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`R12 a default service seeds thermal from the Create choice; a second default instance reads it (${mode})`, async () => {
+    const db = new MemoryNotebook();
+    db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
+    const fake = new FakeJira();
+    const jira = new Jira(fake.transport);
+    const service = new LabService(db, jira);
+    await untilDone(() => service.createSample(SITE, SAMPLES.thermal));
+    const records = await db.listRecords(SITE);
+    assert.equal(sampleOf(records), SAMPLES.thermal);
+    assert.ok(
+      !records.some((entry) =>
+        sampleRecords(SAMPLES["mass-v2"]).some(
+          (record) => record.data.id === entry.record.data.id,
+        ),
+      ),
+    );
+    const failure = records.find(
+      (entry) => entry.record.data.id === SAMPLES.thermal.failureId,
+    )!;
+    const ready = records.filter(
+      (entry) =>
+        (
+          fake.notebookProperties.get(`${entry.issueId}:asfound-notebook`) as
+            | { ready?: boolean }
+            | undefined
+        )?.ready,
+    );
+    assert.equal(ready.length, 1);
+    const report = (await service.run(SITE, failure.issueId!))!;
+    assert.deepEqual(counts(report), STEP_COUNTS.thermal);
+    const reader = new LabService(db, jira);
+    const panel = await reader.panel(SITE, failure.issueId!);
+    assert.equal(panel.report?.failure.instrumentId, "REF-PRT");
+    assert.equal(panel.report?.hash, report.hash);
+    const context = await reader.investigationContext(
+      SITE,
+      failure.issueId!,
+      (id) => jira.issue(id),
+    );
+    assert.deepEqual(
+      context.onsetCandidates.map((c) => [c.date, c.dateSource, c.summary]),
+      SAMPLE_THERMAL_EVENTS.map((e) => [e.at, "asfound-event", e.summary]),
+    );
+    const deviation = SAMPLE_THERMAL_EVENTS.find(
+      (e) => e.kind === "deviation",
+    )!;
+    const preview = await reader.whatIf(SITE, failure.issueId!, {
+      pinnedOnset: deviation.at,
+    });
+    assert.equal(preview.saved, false);
+    assert.ok(
+      preview.report.counts["still conforms"] > report.counts["still conforms"],
+    );
+    await service.configure(
+      SITE,
+      { ...SETTINGS, recordsMode: mode, policy: "linear" },
+      mode,
+    );
+    assert.deepEqual(
+      counts((await reader.run(SITE, failure.issueId!))!),
+      [21, 1, 3],
+    );
+    const creates = fake.creates;
+    await service.createSample(SITE, SAMPLES.thermal);
+    assert.equal(fake.creates, creates);
+    await untilDone(() => service.resetSample(SITE));
+    assertResetClean(db, fake);
+  });
+
+for (const [seeded, target] of [
+  ["mass-v2", "thermal"],
+  ["thermal", "mass-v2"],
+] as const)
+  test(`R12 a default service refuses ${target} on a ${seeded} site; Reset clears it and Create gives ${target}`, async () => {
+    const db = new MemoryNotebook();
+    const fake = new FakeJira();
+    const service = new LabService(db, new Jira(fake.transport));
+    await untilDone(() => service.createSample(SITE, SAMPLES[seeded]));
+    const seededFailure = (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLES[seeded].failureId,
+    )!;
+    assert.deepEqual(
+      counts((await service.run(SITE, seededFailure.issueId!))!),
+      STEP_COUNTS[seeded],
+    );
+    const before = await db.listRecords(SITE);
+    const creates = fake.creates;
+    await assert.rejects(
+      service.createSample(SITE, SAMPLES[target]),
+      /records of another sample\. Reset sample lab/,
+    );
+    assert.deepEqual(await db.listRecords(SITE), before);
+    assert.equal(fake.creates, creates);
+    await untilDone(() => service.resetSample(SITE));
+    assertResetClean(db, fake);
+    await untilDone(() => service.createSample(SITE, SAMPLES[target]));
+    const failure = (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLES[target].failureId,
+    )!;
+    assert.deepEqual(
+      counts((await service.run(SITE, failure.issueId!))!),
+      STEP_COUNTS[target],
+    );
+  });
+
+test("R12 a lost thermal create blocks Reset until Create with thermal recovers it", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  for (let i = 0; i < 4; i++) await service.createSample(SITE, SAMPLES.thermal);
+  fake.ambiguousCreate = true;
+  await assert.rejects(
+    service.createSample(SITE, SAMPLES.thermal),
+    /response interrupted/,
+  );
+  await assert.rejects(service.resetSample(SITE), /unknown outcome/);
+  assert.equal(
+    (await db.listRecords(SITE)).filter((entry) => !entry.issueId).length,
+    1,
+  );
+  await untilDone(() => service.createSample(SITE, SAMPLES.thermal));
+  assert.equal(
+    fake.issues.size,
+    sampleRecords(SAMPLES.thermal).length + SAMPLE_THERMAL_EVENTS.length,
+  );
+  await untilDone(() => service.resetSample(SITE));
+  assertResetClean(db, fake);
+});
+
+test("R12 thermal shares no record, label, row, lot, event or failure id with either mass sample", () => {
+  const keys = (sample: Sample) => {
+    const lab = sample.lab();
+    return new Set([
+      ...sampleRecords(sample).map(
+        (record) => `${record.kind}:${record.data.id}`,
+      ),
+      ...lab.measurements.map((row) => `measurement:${row.id}`),
+      ...lab.measurements.map((row) => `lot:${row.lot}`),
+      ...(lab.checks ?? []).map((row) => `check:${row.id}`),
+      ...sample.events.map((event) => `event:${event.id}`),
+      `failure:${sample.failureId}`,
+    ]);
+  };
+  const thermal = keys(SAMPLES.thermal);
+  for (const mass of [SAMPLES["mass-v2"], SAMPLES["mass-v3"]])
+    assert.deepEqual(
+      [...keys(mass)].filter((key) => thermal.has(key)),
+      [],
+    );
+  assert.deepEqual(SAMPLES["mass-v3"].events, SAMPLE_V3_EVENTS);
+  assert.deepEqual(SAMPLES.thermal.events, SAMPLE_THERMAL_EVENTS);
+  assert.deepEqual(SAMPLES["mass-v2"].events, []);
 });
 
 test("R10 preview changes the actual failed observation and performs no mutation or registration", async () => {

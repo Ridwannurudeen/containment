@@ -6,7 +6,9 @@ interface Bootstrap {
   projects: { id: string; key: string; name: string }[];
   linkTypes: { id: string; name: string }[];
   recordsMode: SiteSettings["recordsMode"];
-  sample: { count: number; ready: boolean };
+  sample: { count: number; ready: boolean; id?: string };
+  samples: { id: string; name: string }[];
+  defaultSample: string;
   failure: { id: string; key?: string } | null;
 }
 interface Progress {
@@ -34,6 +36,7 @@ const policy = element<HTMLSelectElement>("policy");
 const writeBack = element<HTMLSelectElement>("write-back");
 const releaseStatus = element<HTMLInputElement>("release-status");
 const installGate = element<HTMLButtonElement>("install-gate");
+const sampleChoice = element<HTMLSelectElement>("sample-choice");
 const create = element<HTMLButtonElement>("create");
 const run = element<HTMLButtonElement>("run");
 const reset = element<HTMLButtonElement>("reset");
@@ -64,6 +67,7 @@ async function request<T>(
 function controls(): void {
   fields.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
+  sampleChoice.disabled = busy || !state?.settings || !!state.sample.count;
   create.disabled = busy || !state?.settings || dirty;
   run.disabled = busy || !state?.sample.ready || !state.failure || dirty;
   reset.disabled =
@@ -178,6 +182,12 @@ async function load(preserve = false): Promise<void> {
     dirty = false;
   }
   state = next;
+  sampleChoice.replaceChildren(
+    ...next.samples.map((entry) => new Option(entry.name, entry.id)),
+  );
+  sampleChoice.value = next.sample.count
+    ? (next.sample.id ?? "")
+    : next.defaultSample;
   sampleState();
   status.textContent = "";
 }
@@ -254,7 +264,9 @@ async function progress(name: "createSample" | "resetSample"): Promise<void> {
   do {
     result = await request<Progress>(
       name,
-      name === "resetSample" ? { confirmation: confirmation.value } : undefined,
+      name === "resetSample"
+        ? { confirmation: confirmation.value }
+        : { sample: sampleChoice.value },
     );
     status.textContent = result.message;
   } while (!result.done);

@@ -7,7 +7,12 @@ import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
-import { DEFAULT_SAMPLE } from "../../shared/sample-lab.ts";
+import {
+  DEFAULT_SAMPLE_ID,
+  SAMPLES,
+  SELECTABLE_SAMPLES,
+  type SampleId,
+} from "../../shared/sample-lab.ts";
 import { Database } from "./database.ts";
 import { Jira } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
@@ -23,8 +28,8 @@ import {
   eventIssueId,
   labView,
   LabService,
+  sampleOf,
   sampleRecords,
-  SAMPLE_FAILURE_ID,
   type FullEvidence,
 } from "./service.ts";
 
@@ -114,15 +119,16 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         dependencies.db.listMeasurements(site),
         dependencies.db.listChecks(site),
       ]);
+    const sample = sampleOf(records);
     const failure = records.find(
       (entry) =>
         entry.record.kind === "calibration" &&
-        entry.record.data.id === SAMPLE_FAILURE_ID &&
+        entry.record.data.id === sample.failureId &&
         entry.ready,
     );
-    const expected = DEFAULT_SAMPLE.lab();
+    const expected = sample.lab();
     const ready =
-      sampleRecords().every((record) =>
+      sampleRecords(sample).every((record) =>
         records.some(
           (entry) =>
             entry.ready &&
@@ -141,7 +147,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       projects,
       linkTypes,
       recordsMode: dependencies.recordsMode,
-      sample: { count: records.length, ready },
+      sample: {
+        count: records.length,
+        ready,
+        id: (Object.keys(SAMPLES) as SampleId[]).find(
+          (id) => SAMPLES[id] === sample,
+        ),
+      },
+      samples: SELECTABLE_SAMPLES.map((id) => ({
+        id,
+        name: SAMPLES[id].name,
+      })),
+      defaultSample: DEFAULT_SAMPLE_ID,
       failure: failure?.issueId
         ? { id: failure.issueId, key: failure.issueKey }
         : null,
@@ -170,7 +187,15 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     return { message: "Settings saved." };
   });
-  define("createSample", (site) => dependencies.service.createSample(site));
+  define("createSample", (site, input) => {
+    const { sample } = payloadObject(input);
+    if (sample !== undefined && !SELECTABLE_SAMPLES.some((id) => id === sample))
+      throw new Error("Choose a listed sample.");
+    return dependencies.service.createSample(
+      site,
+      sample === undefined ? undefined : SAMPLES[sample as SampleId],
+    );
+  });
   define("installReleaseGate", (site) => dependencies.installGate(site));
   define("selfTest", (site) => dependencies.selfTest(site));
   define("resetSample", async (site, input) => {
@@ -183,7 +208,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     const failure = records.find(
       (entry) =>
         entry.record.kind === "calibration" &&
-        entry.record.data.id === SAMPLE_FAILURE_ID &&
+        entry.record.data.id === sampleOf(records).failureId &&
         entry.ready,
     );
     if (!failure?.issueId)

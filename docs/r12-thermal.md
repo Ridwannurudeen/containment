@@ -105,3 +105,17 @@ refuses until Reset; the old build's Reset already accepts thermal records.
 
 **forge lint deferred.** No deploy, login, live test, VPS or Marketplace
 action. `remote/src/agent.ts` and the bench path stay mass-only (lane D).
+
+## Implementation corrections
+
+- **Selectable list.** `SELECTABLE_SAMPLES` is derived: the default first,
+  then `OPTIONAL_SAMPLES = ["thermal"]`. Reset's reachable set is the
+  constructor's sample plus `OPTIONAL_SAMPLES`, so R9's flip tests (a v3
+  build resetting a v2 site) keep their recover-and-drop behaviour unchanged.
+  Setting `DEFAULT_SAMPLE_ID = "thermal"` then offers thermal alone; keeping
+  mass on offer is a second line, adding `"mass-v2"` to `OPTIONAL_SAMPLES`.
+- **Event anchor.** REF-PRT is an `instrument`-kind reference: the engine
+  signs a `standard`'s as-found differently, so its kind cannot change.
+  `jira.ts` `eventSetup` now accepts any sample instrument record as the
+  event anchor, instead of only `standard` kind. Project, sample label, SQL
+  ledger and ownership checks are unchanged.
