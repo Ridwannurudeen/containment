@@ -2586,3 +2586,68 @@ this lane. This commit adds no transport or installed tool and makes no live
 readiness claim. **forge lint deferred.** No cloud lint, login, deployment,
 push, live test, tenant/VPS request or Marketplace action occurred. Protected
 documents and all other lanes remain untouched.
+
+# R12 item 1, lanes A and C: graph onset candidates
+
+Design: [docs/r12-graph.md](r12-graph.md) (commit `8916e9b`, before code).
+Implementation: one commit, `bfbb7d1`, including the manifest scope.
+
+## Verified behavior
+
+- The Custom UI reads the curated `jiraWorkItemHierarchy` query
+  (`LINKED`, `BLOCKS`, `BLOCKED_BY`, `PARENT`, `CHILD`) through
+  `@forge/bridge` 7.4.0 `requestTeamworkGraph(query, variables)`, as the
+  current user, from the standard's ARI, 25 a page, at most 8 pages. Only
+  numeric `issueId` values are taken from the graph.
+- The Jira-link context request is unchanged and shows first. Graph ids go
+  back to `onsetCandidates` as `graphIssueIds` (at most 200, unique, numeric;
+  anything else is refused). Each is read through the invoking user's Jira
+  access under the R10 rules (configured space, not a lab record, suspect
+  window, event/due/created dating). Candidates are deduplicated by issue key
+  and carry `source: "jira-link" | "teamwork-graph"`.
+- Graph errors, partial data, malformed replies, a missing cloud id or a failed
+  merged request keep the Jira-link candidates and show "Teamwork Graph
+  unavailable; Jira links only." A successful read shows "Jira links read.
+  Teamwork Graph added N; it can omit items without saying so." Nothing claims
+  the graph was complete. No page-owner, user or Confluence query; no egress.
+
+## Scope changes
+
+- `read:graph:issue:jira`: the only object type the query starts from and
+  returns (Teamwork Graph scopes page). Installing needs an organisation admin;
+  existing installs must consent again (a major version).
+
+## Dependencies
+
+None added. `@forge/bridge` 7.4.0 was already pinned.
+
+## Failing-first evidence and local gates
+
+The 9 new tests (service merge/dedupe/source, resolver bounds, three `graph.ts`
+cases, four UI cases) failed to compile before the implementation (missing
+`graph.ts`, `source`, `graph` client member, fifth service parameter). One
+existing UI fixture gained `source: "jira-link"` on its candidates.
+
+| Gate                            | Result                                          |
+| ------------------------------- | ----------------------------------------------- |
+| Forge `npm run build`           | Passed                                          |
+| Forge `npm run check:manifest`  | Passed; 45 transport calls, 0 outbound requests |
+| Forge `npm test`                | **641/641** (baseline 632), 0 skipped           |
+| Remote `npm test`               | **497/497** (baseline 497), 0 skipped           |
+| `node scripts/check-notice.mjs` | Passed                                          |
+| Prettier and `git diff --check` | Passed on changed files                         |
+
+## Removal
+
+`git revert bfbb7d1` removes the scope, `forge/ui/src/graph.ts`, the client
+member, the merge path and its tests, and restores R10 behavior exactly. The
+design note and this section may stay as history.
+
+## Unverified and owner-only
+
+Not proven live: that `LINKED` returns the seeded event links on a demo site
+(a live thread reports seeded demo data missing from the graph), the org-admin
+install, and the re-consent. Up to 200 graph-only Jira reads add to the
+existing 200-link reads inside the 25 s resolver limit. Preview API: may
+change with one month's notice. **forge lint deferred.** No cloud lint, login,
+deployment, push, live test, VPS or Marketplace action.
