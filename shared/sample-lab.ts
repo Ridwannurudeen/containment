@@ -454,6 +454,30 @@ export const SAMPLE_THERMAL_FAILURE: Failure = {
   dateSource: "fictional in-house comparison at 121 °C",
 };
 
+/**
+ * Dated work items linked to REF-PRT inside its suspect window, after the
+ * passing July ice point. The deviation follows TP-AC2's 12 August
+ * adjustment. Each summary states what was recorded, not a cause.
+ */
+export const SAMPLE_THERMAL_EVENTS: SampleEvent[] = [
+  {
+    id: "EV-PRT-0721-MAINT",
+    instrumentId: "REF-PRT",
+    at: at(7, 21),
+    kind: "maintenance",
+    summary:
+      "Stirred calibration bath fluid replaced; REF-PRT sheath and readout cable inspected, no damage recorded.",
+  },
+  {
+    id: "EV-PRT-0902-DEV",
+    instrumentId: "REF-PRT",
+    at: at(9, 2),
+    kind: "deviation",
+    summary:
+      "REF-PRT slipped from its stand onto the bench during a bath transfer. Visual check only; no ice point was taken before the October quarterly check.",
+  },
+];
+
 /** Hold-phase minimum temperatures of AC-1 cycles, probe adjusted on 10 June. */
 const THERMAL_AC1 = [
   121.62, 121.48, 121.85, 121.37, 121.56, 121.71, 121.29, 121.64, 121.52, 121.9,
@@ -543,32 +567,53 @@ export function sampleLabThermal(): Lab {
 
 /** A sample Create can seed: its lab, its failure and the failure item's id. */
 export interface Sample {
+  name: string;
   lab: () => Lab;
   failure: Failure;
   failureId: string;
   failureLink: Link;
+  /** Dated work items Create links to the failed standard. */
+  events: readonly SampleEvent[];
 }
 
 export const SAMPLES = {
   "mass-v2": {
+    name: "Mass chain (balances, mg)",
     lab: sampleLab,
     failure: SAMPLE_FAILURE,
     failureId: "CAL-REF100G-FAILED",
     failureLink: "relative",
+    events: [],
   },
   "mass-v3": {
+    name: "Mass chain, version 3 (balances, mg)",
     lab: sampleLabV3,
     failure: SAMPLE_V3_FAILURE,
     failureId: "CAL-REF100G-NOV-FAILED",
     failureLink: "relative",
+    events: SAMPLE_V3_EVENTS,
   },
   thermal: {
+    // R12 item 6: drop "unreviewed sample" only when the review covers it.
+    name: "Sterilisation temperature chain (°C), unreviewed sample",
     lab: sampleLabThermal,
     failure: SAMPLE_THERMAL_FAILURE,
     failureId: "CAL-PRT-OCT-FAILED",
     failureLink: "offset",
+    events: SAMPLE_THERMAL_EVENTS,
   },
 } as const satisfies Record<string, Sample>;
 
-/** The sample Create seeds; the flip to mass-v3 changes this line. */
-export const DEFAULT_SAMPLE: Sample = SAMPLES["mass-v2"];
+export type SampleId = keyof typeof SAMPLES;
+
+/** The sample Create seeds; switching the default changes this one line. */
+export const DEFAULT_SAMPLE_ID: SampleId = "mass-v2";
+export const DEFAULT_SAMPLE: Sample = SAMPLES[DEFAULT_SAMPLE_ID];
+
+/** Samples Create offers besides the default (R12 item 6). */
+export const OPTIONAL_SAMPLES: readonly SampleId[] = ["thermal"];
+
+/** The samples an administrator can choose at Create, default first. */
+export const SELECTABLE_SAMPLES: readonly SampleId[] = [
+  ...new Set([DEFAULT_SAMPLE_ID, ...OPTIONAL_SAMPLES]),
+];

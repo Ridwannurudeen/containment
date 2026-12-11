@@ -36,6 +36,11 @@ async function fixture(
   configured = true,
   loadError?: "SQL" | "Jira" | "types",
   saved: Record<string, string> = {},
+  sample: { count: number; ready: boolean; id?: string } = {
+    count: 16,
+    ready: true,
+    id: "mass-v2",
+  },
 ) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
@@ -44,7 +49,9 @@ async function fixture(
   windows.push(dom);
   const calls: string[] = [];
   const flags = { fail: false, needsFix: false, unsafe: false, loadError };
-  const mutation: { run?: (name: string) => Promise<unknown> } = {};
+  const mutation: {
+    run?: (name: string, payload?: unknown) => Promise<unknown>;
+  } = {};
   const names = [
     "App permissions",
     "Software space",
@@ -55,7 +62,7 @@ async function fixture(
   Object.assign(dom.window, {
     testBridge: {
       router: { open: async () => {} },
-      async invoke(name: string) {
+      async invoke(name: string, payload?: unknown) {
         calls.push(name);
         if (
           (name === "bootstrap" &&
@@ -74,7 +81,7 @@ async function fixture(
               "installReleaseGate",
             ].includes(name)
           )
-            return mutation.run(name);
+            return mutation.run(name, payload);
         }
         if (name === "selfTest") {
           if (flags.fail)
@@ -132,7 +139,15 @@ async function fixture(
                 { id: "3", name: "Relates" },
               ],
               recordsMode: "jira",
-              sample: { count: 16, ready: true },
+              sample,
+              samples: [
+                { id: "mass-v2", name: "Mass chain (balances, mg)" },
+                {
+                  id: "thermal",
+                  name: "Sterilisation temperature chain (°C), unreviewed sample",
+                },
+              ],
+              defaultSample: "mass-v2",
               failure: { id: "4", key: "DEMO-4" },
             },
           };
@@ -480,4 +495,50 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.results.hidden, true);
   assert.equal(f.results.children.length, 0);
   assert.equal(f.document.getElementById("problem")!.hidden, false);
+});
+
+test("R12 Create sends the chosen sample; the default is preselected and thermal is labelled unreviewed", async () => {
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false });
+  const choice = f.document.getElementById(
+    "sample-choice",
+  ) as HTMLSelectElement;
+  assert.equal(choice.disabled, false);
+  assert.equal(choice.value, "mass-v2");
+  assert.deepEqual(
+    [...choice.options].map((option) => [option.value, option.textContent]),
+    [
+      ["mass-v2", "Mass chain (balances, mg)"],
+      ["thermal", "Sterilisation temperature chain (°C), unreviewed sample"],
+    ],
+  );
+  assert.equal(choice.closest("form"), null);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    return { ok: true, value: { done: true, message: "Ready." } };
+  };
+  choice.value = "thermal";
+  choice.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal"}]');
+});
+
+test("R12 a seeded site shows its sample and locks the choice until Reset", async () => {
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    {
+      count: 13,
+      ready: true,
+      id: "thermal",
+    },
+  );
+  const choice = f.document.getElementById(
+    "sample-choice",
+  ) as HTMLSelectElement;
+  assert.equal(choice.value, "thermal");
+  assert.equal(choice.disabled, true);
 });

@@ -157,8 +157,7 @@ function eventSetup(
   if (
     issue.fields.project.id !== projectId ||
     !issue.fields.labels.includes(SAMPLE_LABEL) ||
-    record.kind !== "instrument" ||
-    record.data.kind !== "standard"
+    record.kind !== "instrument"
   )
     throw new Error(
       "The sample event standard no longer identifies this lab's standard.",

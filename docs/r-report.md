@@ -2887,3 +2887,115 @@ graph-only ones 10 at a time; real Jira latency on a dense standard is
 unmeasured. Preview API: may
 change with one month's notice. **forge lint deferred.** No cloud lint, login,
 deployment, push, live test, VPS or Marketplace action.
+
+# R12 item 6: thermal sample selectable at Create (lanes B and A)
+
+Design [r12-thermal.md](r12-thermal.md) was committed before code in
+**181f6cb**. Implementation commit subject:
+**`R12 item 6: thermal sample selectable at Create; forge lint deferred`** (e5a9ab1).
+The metrology review has not happened: mass (`mass-v2`) stays the default and
+thermal is offered as "Sterilisation temperature chain (°C), unreviewed
+sample". Nothing claims a review.
+
+## Verified behavior
+
+- Create takes the admin's choice (`{ sample }`, strict allowlist, absent
+  means the default). A default-constructed service seeds thermal end to end
+  in both record modes: 13 records, 25 rows, two checks, two dated event items
+  on REF-PRT, one published anchor, step counts 21/4/0, linear 21/1/3 after a
+  settings save.
+- Every other path resolves the site's sample from its stored records
+  (`sampleOf`): notebook publication, look-back, panel, what-if, onset
+  candidates, admin bootstrap, `runLookBack` and Self-test. A second default
+  instance (standing in for the read-only and agent services) reads a thermal
+  site; its candidates are exactly the two events, and pinning onset at the
+  2 September deviation moves AC2-03 to "still conforms" (preview not saved).
+- No collision: thermal shares no record identity, identity label, row, check,
+  lot, event or failure id with either mass sample (tested). Event labels and
+  the SQL event ledger are keyed by the standard's own issue id.
+- Mixing is refused both ways with nothing written. After a run and a held,
+  second-person-signed lot, Reset clears either sample with no Jira item and
+  no residue in the test notebook (records, rows, checks, runs, results,
+  containment, event ledger, evidence inputs and confirmers); the other
+  sample then creates with its counts.
+  A lost thermal create blocks Reset until Create with thermal recovers it.
+  R9's flip tests (a v3 build resetting a v2 site) are unchanged and pass.
+- Create with no choice still seeds mass-v2 with its existing counts and hash.
+- Self-test passes on a thermal site in both record modes and probes thermal's
+  failed calibration.
+- `jira.ts` accepts any sample instrument record as the event anchor (REF-PRT
+  is `instrument` kind; changing it would flip the engine's sign convention).
+- Admin page: a Sample select outside the settings form, preselected with the
+  default, showing and locked to the site's sample while records exist.
+
+## Switching the default and removal
+
+- **Default:** `shared/sample-lab.ts`, the line
+  `export const DEFAULT_SAMPLE_ID: SampleId = "mass-v2";`. Setting it to
+  `"thermal"` makes thermal the default and only offered sample; adding
+  `"mass-v2"` to `OPTIONAL_SAMPLES` on the next line keeps mass on offer.
+  Probe (run, then restored): with `"thermal"` both projects compile,
+  but **141 of 645 Forge tests fail** (remote tests not run). They rely on the
+  default being mass (`SAMPLE_FAILURE_ID`, `sampleRecords()`, BAL-01 and
+  REF-100G fixtures). The code switch is one line; the flip commit must also
+  pin those fixtures to `SAMPLES["mass-v2"]` explicitly. R9's planned v3
+  flip now edits `DEFAULT_SAMPLE_ID`; `r9-b.md` still names `DEFAULT_SAMPLE`.
+  A seeded site keeps its own sample across any flip until Reset.
+- **Review label:** the `name` line of `SAMPLES.thermal` in the same file.
+- **Removal (supported, one line):** set
+  `export const OPTIONAL_SAMPLES: readonly SampleId[] = [];` in
+  `shared/sample-lab.ts`. Create then offers mass only and refuses
+  `thermal`; `sampleOf`, Reset and the relaxed `jira.ts` event anchor stay,
+  so an already seeded thermal site still runs and resets cleanly, with or
+  without a lost create (tested by injecting an empty list into the admin
+  resolver and `LabService`). Nothing needs resetting before deploy.
+- **Full code revert (not recommended):** `git revert --no-commit e5a9ab1
+d91021e <"R12-6: review fixes" commit>`, then `git checkout HEAD -- forge/src/jira.ts`
+  before committing, so the instrument-kind event anchor survives. Without
+  that hunk, Reset on a missed thermal site sets the resetting flag, deletes
+  other records, then stops at REF-PRT's event ledger and neither Create nor
+  Reset can finish.
+
+## Failing-first evidence and local gates
+
+Tests were written first. TypeScript failed in both projects, for example
+`TS2305: Module '"../../shared/sample-lab.ts"' has no exported member
+'SAMPLE_THERMAL_EVENTS'`, `... 'SELECTABLE_SAMPLES'`, `'"../src/service.ts"'
+has no exported member 'sampleOf'` and `TS2554: Expected 1 arguments, but got
+2` for `createSample(SITE, SAMPLES.thermal)`. After the registry change alone,
+the existing R9 thermal test failed with "The sample event standard no longer
+identifies this lab's standard", which led to the anchor change above.
+
+Local gates on the final code (Node 24.22.3, TypeScript 5.9.3):
+
+| Gate                                   | Result                                                     |
+| -------------------------------------- | ---------------------------------------------------------- |
+| Forge `npm run build`                  | Passed; shared source hashes match generated artifacts     |
+| Forge `npm run check:manifest`         | 16 linters, 45 transport calls, 0 outbound requests        |
+| Forge `npm test`                       | **649 passed** after review fixes, baseline **632**        |
+| Remote `npm test`                      | **499 passed**, baseline **497** (+2 engine)               |
+| Failed / cancelled / skipped / todo    | **0 / 0 / 0 / 0**                                          |
+| `node scripts/check-notice.mjs`        | 132 remote + 143 Forge runtime entries + 3 browser helpers |
+| Prettier **3.8.3**, `git diff --check` | Passed                                                     |
+
+No test was skipped, deleted or weakened; one existing admin-page fixture
+gained the new bootstrap fields. No dependency, scope or manifest change.
+
+## Unverified and owner-only
+
+- The thermal metrology and its two events are fictional and unreviewed; the
+  R9-B list of unverified values (IEC 60751 coefficients, ice-point U, shift
+  size, probe U) stands.
+- `remote/src/agent.ts` and the bench path (lane D) stay mass-only: the BAL-01
+  bench check and the agent's example text do not apply to a thermal site.
+  The Lab UI (lane C) was not changed or captured with thermal data.
+- Thermal end to end ran on the in-memory notebook; the SQL-backed test
+  covers `reset` on a thermal site's records, rows, checks and event ledger
+  (and leaves another site intact), not a full SQL Create.
+- Lane D parser: `remote/src/request.ts` does not read the degree sign, so
+  "+0.60 °C ± 0.05 °C" is `unreadable` and the agent's reply suggests the mass
+  example. Not changed (lane D; the bench gate stays mass-only).
+- Prettier 3.8.3 was fetched with `npx`; it is not a pinned dependency.
+- Fresh-site proof by Sun 13 Dec (plan R12) is owner-only. **forge lint
+  deferred.** No cloud lint, login, deployment, push, live test, VPS or
+  Marketplace action occurred.

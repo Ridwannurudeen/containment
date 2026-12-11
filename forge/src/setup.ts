@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
-import { sampleRecords, SAMPLE_FAILURE_ID } from "./service.ts";
+import { sampleOf, sampleRecords } from "./service.ts";
 
 export interface SetupCheck {
   name: string;
@@ -184,7 +184,7 @@ export class SetupSelfTest {
       let mappings: Promise<MappedRecord[]> | undefined;
       const readMappings = () =>
         (mappings ??= this.db.listRecords(site).then((records) => {
-          const expected = sampleRecords();
+          const expected = sampleRecords(sampleOf(records));
           if (
             records.some(
               (entry) =>
@@ -315,7 +315,7 @@ export class SetupSelfTest {
           const sample = records.find(
             (entry) =>
               entry.record.kind === "calibration" &&
-              entry.record.data.id === SAMPLE_FAILURE_ID,
+              entry.record.data.id === sampleOf(records).failureId,
           )!;
           if (!(await this.db.acquireLease(site, "sample", owner, 300)))
             throw new SetupError(

@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, test } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { lookBack, rankChecks, type Lab } from "../../shared/engine.ts";
-import { sampleLab, SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import { sampleLab, SAMPLE_FAILURE, SAMPLES } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { ContainmentService } from "../src/containment.ts";
@@ -2403,6 +2403,50 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
     });
   }
 }
+
+test("R12 SQL reset clears a thermal site's records, rows, checks and event ledger and keeps another site", async () => {
+  const { database } = fixture();
+  for (const [site, sample] of [
+    ["site-thermal", SAMPLES.thermal],
+    ["site-mass", SAMPLES["mass-v2"]],
+  ] as const) {
+    for (const [index, record] of sampleRecords(sample).entries())
+      await database.putRecord(
+        site,
+        record,
+        String(500 + index),
+        `LAB-${index}`,
+        true,
+      );
+    const lab = sample.lab();
+    await database.putMeasurements(
+      site,
+      lab.measurements.map((row) => ({ lotIssueId: "999", row })),
+    );
+    await database.putChecks(site, lab.checks ?? []);
+    await database.putSampleEvents(site, "500", {
+      version: 1,
+      standardIssueId: "500",
+      projectId: "10000",
+      instrumentId: lab.instruments[0].id,
+      events: [],
+    });
+  }
+  await database.reset("site-thermal");
+  assert.deepEqual(await database.listRecords("site-thermal"), []);
+  assert.deepEqual(await database.listMeasurements("site-thermal"), []);
+  assert.deepEqual(await database.listChecks("site-thermal"), []);
+  assert.equal(
+    await database.getSampleEvents("site-thermal", "500"),
+    undefined,
+  );
+  assert.equal(await database.isResetting("site-thermal"), false);
+  assert.equal(
+    (await database.listRecords("site-mass")).length,
+    sampleRecords(SAMPLES["mass-v2"]).length,
+  );
+  assert.ok(await database.getSampleEvents("site-mass", "500"));
+});
 
 test("sample event ownership ledger survives lost acknowledgements and stays site and standard isolated", async () => {
   const { adapter, database } = fixture();

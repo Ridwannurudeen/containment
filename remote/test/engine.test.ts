@@ -15,6 +15,7 @@ import {
 import {
   sampleLab,
   SAMPLE_FAILURE,
+  SAMPLE_THERMAL_EVENTS,
   SAMPLE_THERMAL_FAILURE,
   SAMPLE_V3_EVENTS,
   SAMPLE_V3_FAILURE,
@@ -1518,6 +1519,46 @@ describe("R9 candidate: sampleLabThermal, sterilisation with ice-point checks", 
 
   test("evidence renders the report", () => {
     assert.match(evidence(report, "°C"), /REF-PRT/);
+  });
+
+  test("R12: two dated events are linked to REF-PRT inside its suspect window", () => {
+    const lab = sampleLabThermal();
+    const at = (id: string) =>
+      Date.parse(lab.calibrations.find((c) => c.id === id)?.at ?? "");
+    const lastPass = Date.parse(
+      lab.checks?.find((c) => c.id === "ICE-PRT-JUL")?.at ?? "",
+    );
+    assert.deepEqual(
+      SAMPLE_THERMAL_EVENTS.map((e) => e.kind),
+      ["maintenance", "deviation"],
+    );
+    for (const e of SAMPLE_THERMAL_EVENTS) {
+      assert.equal(e.instrumentId, SAMPLE_THERMAL_FAILURE.instrumentId);
+      assert.ok(Date.parse(e.at) > lastPass, e.id);
+      assert.ok(Date.parse(e.at) < Date.parse(SAMPLE_THERMAL_FAILURE.at), e.id);
+      assert.ok(e.summary.length <= 255, e.id);
+      assert.ok(!SAMPLE_V3_EVENTS.some((v3) => v3.id === e.id), e.id);
+    }
+    const deviation = SAMPLE_THERMAL_EVENTS.find(
+      (e) => e.kind === "deviation",
+    )!;
+    assert.ok(at("CAL-TPAC2-AUG") < Date.parse(deviation.at));
+  });
+
+  test("R12: pinning onset at the deviation clears AC2-03 and keeps every row", () => {
+    const deviation = SAMPLE_THERMAL_EVENTS.find(
+      (e) => e.kind === "deviation",
+    )!;
+    const pinned = lookBack(
+      sampleLabThermal(),
+      SAMPLE_THERMAL_FAILURE,
+      "step",
+      undefined,
+      { pinnedOnset: deviation.at },
+    );
+    assert.equal(pinned.results.length, 25);
+    assert.equal(byId(report.results, "AC2-03").overall, "now fails");
+    assert.equal(byId(pinned.results, "AC2-03").overall, "still conforms");
   });
 });
 
