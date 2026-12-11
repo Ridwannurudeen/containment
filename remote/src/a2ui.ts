@@ -1,10 +1,10 @@
 import type { Message, Part } from "@a2a-js/sdk";
-import { STATE_HEADERS_KEY, type ServerCallContext } from "@a2a-js/sdk/server";
+import { type RequestContext, STATE_HEADERS_KEY } from "@a2a-js/sdk/server";
 
 /** A2UI v0.9 cards on INPUT_REQUIRED questions; see docs/r12-a2ui.md. */
 export const A2UI_EXTENSION = "https://a2ui.org/a2a-extension/a2ui/v0.9";
 const CATALOG = "com.atlassian.agentic-jira/v0_9/v1";
-/** What Atlassian's starter sends; the a2ui.org spec writes the other. */
+/** What Atlassian's starter sends; the a2ui.org spec writes the other, accepted on input. */
 const MEDIA_TYPE = "application/json+a2ui";
 const MEDIA_TYPES = [MEDIA_TYPE, "application/a2ui+json"];
 const SELECTION = "/choice/selection";
@@ -29,28 +29,38 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-/** Declared on this request only: the extensions header, or capabilities listing the Jira catalog. */
-export function a2uiDeclared(
-  message: Message,
-  context: ServerCallContext,
-): boolean {
+/** Declared on this request only: the extensions header or request metadata, or capabilities listing the Jira catalog. */
+export function a2uiDeclared(rc: RequestContext): boolean {
+  const { userMessage: message, context } = rc;
   const capabilities = record(message.metadata?.a2uiClientCapabilities);
   if (capabilities) {
     const ids = record(capabilities["v0.9"])?.supportedCatalogIds;
     return Array.isArray(ids) && ids.includes(CATALOG);
   }
   const headers = record(context.state.get(STATE_HEADERS_KEY));
-  const legacy = headers?.["x-a2a-extensions"];
+  const listed = [
+    headers?.["x-a2a-extensions"],
+    rc.request.metadata?.["X-A2A-Extensions"],
+  ].flatMap((value) => (typeof value === "string" ? value.split(",") : []));
   return [
     ...(context.requestedExtensions ?? []),
     ...message.extensions,
-    ...(typeof legacy === "string" ? legacy.split(",") : []),
+    ...listed,
   ].some((uri) => uri.trim() === A2UI_EXTENSION);
 }
 
+/** Tagged as A2UI, or carrying an A2UI action whatever its tag. */
 export function isA2uiPart(part: Part): boolean {
-  return [part.mediaType, part.metadata?.mimeType].some((type) =>
-    MEDIA_TYPES.includes(type),
+  if (
+    [part.mediaType, part.metadata?.mimeType].some((type) =>
+      MEDIA_TYPES.includes(type),
+    )
+  )
+    return true;
+  if (part.content?.$case !== "data") return false;
+  const value: unknown = part.content.value;
+  return (Array.isArray(value) ? value : [value]).some(
+    (item) => record(record(item)?.action) !== undefined,
   );
 }
 

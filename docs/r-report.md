@@ -2436,6 +2436,22 @@ Changed source, test and note files pass Prettier 3.10.2 (run via `npx`;
 earlier lanes used 3.8.3); `docs/r-report.md` already failed that check at
 base. `git diff --check` passed. No test was skipped or deleted.
 
+## R12-3: review fixes
+
+- P2 (real): a click that matches no open card now answers nothing even when
+  it carries label text, so a stale "Replace the earlier record" or old
+  instrument click re-asks instead of answering a question the user never saw.
+  A part counts as a click when it has an A2UI media type or an `action`.
+- P3 (real): `X-A2A-Extensions` in the request's `params.metadata` now also
+  declares A2UI. `invocationData` skips untagged parts carrying an `action`,
+  so `confirmedBy` keeps the real invocation's account.
+- P3 media type: already handled. Input accepts both `application/json+a2ui`
+  (starter) and `application/a2ui+json` (spec); output stays the starter's.
+- Three failing-first tests, all red before the fix. `a2ui.test.ts` 18 tests.
+  Remote **498 passed**, Forge **613 passed**, 0 failed or skipped; the notice
+  check passed. The removal range below is unchanged and still covers this
+  commit.
+
 ## Removal in one commit
 
 On branch `r12-a2ui`: `git revert --no-commit f93f16d..r12-a2ui && git commit`

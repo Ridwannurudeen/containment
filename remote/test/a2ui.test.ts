@@ -551,3 +551,100 @@ test("an unmatched click re-asks the open question instead of answering it", asy
     await harness.close();
   }
 });
+
+test("a stale click carrying a label text re-asks instead of answering", async () => {
+  const harness = await startHarness();
+  const failure = "BAL-02 failed calibration, as-found +0.5 mg ± 0.1 mg";
+  try {
+    const first = await call(
+      harness,
+      chatReply("SendMessage", undefined, TWO_FAILURES),
+      DECLARED,
+    );
+    const again = await call(
+      harness,
+      click(
+        first.result?.task.contextId,
+        "old-surface",
+        "choiceSelected",
+        { selection: ["REF-100G"] },
+        { media: "application/json", extra: [{ text: "REF-100G" }] },
+      ),
+      DECLARED,
+    );
+    assert.equal(status(again).state, "TASK_STATE_INPUT_REQUIRED");
+    assert.equal(parts(again)[0].text, parts(first)[0].text);
+
+    const earlier = await call(
+      harness,
+      chatReply("SendMessage", undefined, failure),
+    );
+    await call(
+      harness,
+      chatReply("SendMessage", earlier.result?.task.contextId, "yes"),
+    );
+    const ask = await call(
+      harness,
+      chatReply("SendMessage", undefined, failure),
+      DECLARED,
+    );
+    const stale = await call(
+      harness,
+      click(
+        ask.result?.task.contextId,
+        "old-surface",
+        "choiceSelected",
+        { selection: ["replace"] },
+        { extra: [{ text: "Replace the earlier record" }] },
+      ),
+      DECLARED,
+    );
+    assert.equal(status(stale).state, "TASK_STATE_INPUT_REQUIRED");
+    assert.equal(parts(stale)[0].text, parts(ask)[0].text);
+    assert.equal(harness.jira.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("request metadata X-A2A-Extensions declares cards", async () => {
+  const harness = await startHarness();
+  try {
+    const request = chatReply("SendMessage", undefined, FAILED_REF);
+    Object.assign(request.params, { metadata: { "X-A2A-Extensions": URI } });
+    const response = await call(harness, request);
+    assert.equal(parts(response).length, 3);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("invocation data skips an untagged action part", () => {
+  const invocation = invocationData({
+    messageId: "m",
+    contextId: "c",
+    taskId: "t",
+    role: Role.ROLE_USER,
+    parts: [
+      {
+        content: {
+          $case: "data",
+          value: [{ version: "v0.9", action: { name: "choiceSelected" } }],
+        },
+        mediaType: "application/json",
+        filename: "",
+        metadata: {},
+      },
+      {
+        content: { $case: "data", value: { userAccountId: "22222" } },
+        mediaType: "",
+        filename: "",
+        metadata: {},
+      },
+    ],
+    metadata: {},
+    extensions: [],
+    referenceTaskIds: [],
+  });
+  assert.equal(invocation?.userAccountId, "22222");
+});

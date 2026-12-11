@@ -584,7 +584,7 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
     existing.ctx = rc.context;
-    existing.a2ui = a2uiDeclared(rc.userMessage, rc.context);
+    existing.a2ui = a2uiDeclared(rc);
     if (user?.userToken) existing.userToken = user.userToken;
     if (user?.systemToken && user.systemToken !== existing.systemToken) {
       existing.systemToken = user.systemToken;
@@ -597,13 +597,12 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
 
+    // A click that matches no open card answers nothing, even with label text.
+    const clicked = rc.userMessage.parts.some(isA2uiPart);
     const answer =
-      cardAnswer(rc.userMessage, existing.card) ?? messageText(rc.userMessage);
-    if (
-      !answer &&
-      rc.userMessage.parts.some(isA2uiPart) &&
-      existing.task.status
-    ) {
+      cardAnswer(rc.userMessage, existing.card) ??
+      (clicked ? "" : messageText(rc.userMessage));
+    if (!answer && clicked && existing.task.status) {
       await this.publishTask(bus, existing);
       await this.publishStatus(
         bus,
@@ -938,7 +937,7 @@ export class AsFoundAgent implements AgentExecutor {
       apiBaseUrl: user?.fit.app?.apiBaseUrl,
       userToken: user?.userToken,
       systemToken: user?.systemToken,
-      a2ui: a2uiDeclared(rc.userMessage, rc.context),
+      a2ui: a2uiDeclared(rc),
       canceled: false,
       done,
       finish,

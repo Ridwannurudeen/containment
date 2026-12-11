@@ -64,7 +64,9 @@ under either media type, as one message or an array.
   re-asked question. Review change: a valid action for the open surface wins
   over accompanying text (Jira may send a label with the click) and is matched
   on the surface id, not the part's media tag; otherwise typed text is used. A
-  tagged click that matches nothing re-asks the open question. `invocationData`
+  click (an A2UI media type or an `action` part) that matches nothing re-asks
+  the open question, even with label text (R12-3 review fix). The request
+  metadata `X-A2A-Extensions` also declares A2UI. `invocationData`
   skips A2UI parts.
 - The agent marks the extension activated on the call context when it sends a
   card, so the response echoes it.
