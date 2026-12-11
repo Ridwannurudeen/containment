@@ -6,7 +6,7 @@
   "description": "Forge app registering the calibration look-back remote agent connector",
   "license": "UNLICENSED",
   "scripts": {
-    "build": "tsc --noEmit && node scripts/build.mjs",
+    "build": "tsc -p tsconfig.backend.json && tsc --noEmit && node scripts/build.mjs",
     "test": "tsc && node --test \"dist/forge/test/*.test.js\" \"dist/forge/ui/test/*.test.js\"",
     "test:ui": "tsc && node --test \"dist/forge/ui/test/*.test.js\"",
     "check:manifest": "node scripts/check-manifest.mjs"
