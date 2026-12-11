@@ -233,6 +233,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
 
 interface LabDependencies {
   db: Pick<Database, "getSettings" | "listRecords">;
+  readDb: Pick<Database, "getSettings" | "listRecords">;
+  readService: Pick<LabService, "whatIf" | "investigationContext">;
   user: Pick<Jira, "requirePermission" | "issue">;
   service: Pick<
     LabService,
@@ -243,6 +245,7 @@ interface LabDependencies {
     | "saveRecord"
     | "saveMeasurements"
     | "agentSync"
+    | "acceptCheckProposal"
   >;
   appContext(): InstallationContext;
   containment: Pick<
@@ -272,11 +275,16 @@ export function createLabResolver(dependencies: LabDependencies) {
     "holdLot",
     "draftNotice",
     "signRelease",
+    "whatIf",
+    "onsetCandidates",
+    "acceptCheckProposal",
   ]) {
     handlers[name] = async ({ context, payload }) => {
       try {
         const site = trustedSite(context, dependencies.appContext());
-        const settings = await dependencies.db.getSettings(site);
+        const readOnly = name === "whatIf" || name === "onsetCandidates";
+        const database = readOnly ? dependencies.readDb : dependencies.db;
+        const settings = await database.getSettings(site);
         if (!settings)
           throw new Error(
             "Choose a software space and save the lab settings first.",
@@ -290,9 +298,36 @@ export function createLabResolver(dependencies: LabDependencies) {
         const issueScoped =
           name === "panelSnapshot" ||
           name === "storedEvidence" ||
+          readOnly ||
+          name === "acceptCheckProposal" ||
           isContainment;
+        const investigation = readOnly || name === "acceptCheckProposal";
+        const investigationInput = investigation
+          ? payloadObject(payload)
+          : undefined;
+        const selectedIssue =
+          typeof investigationInput?.issueId === "string" &&
+          /^\d+$/.test(investigationInput.issueId)
+            ? investigationInput.issueId
+            : undefined;
+        const contextIssue = contextId(extension.issue);
+        if (
+          investigation &&
+          investigationInput?.issueId !== undefined &&
+          contextIssue &&
+          selectedIssue !== contextIssue
+        )
+          throw new Error(
+            "Open the selected failed Calibration in its own panel.",
+          );
+        if (
+          investigation &&
+          !contextIssue &&
+          contextId(extension.project) !== settings.projectId
+        )
+          throw new Error("Open the lab in its configured software space.");
         const panelIssueId = issueScoped
-          ? contextId(extension.issue)
+          ? (contextIssue ?? (investigation ? selectedIssue : undefined))
           : undefined;
         if (issueScoped) {
           if (!panelIssueId)
@@ -313,7 +348,16 @@ export function createLabResolver(dependencies: LabDependencies) {
           settings.projectId,
           "BROWSE_PROJECTS",
         );
-        const records = await dependencies.db.listRecords(site);
+        const records = await database.listRecords(site);
+        if (
+          investigation &&
+          !records.some(
+            (entry) =>
+              entry.issueId === panelIssueId &&
+              entry.record.kind === "calibration",
+          )
+        )
+          throw new Error("Choose a mapped failed Calibration from this lab.");
         const issueIds = [
           ...new Set(
             records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
@@ -394,6 +438,85 @@ export function createLabResolver(dependencies: LabDependencies) {
               issueId,
             );
         };
+        if (readOnly) {
+          const previewInput = { ...investigationInput };
+          delete previewInput.issueId;
+          const value =
+            name === "whatIf"
+              ? await dependencies.readService.whatIf(
+                  site,
+                  panelIssueId!,
+                  previewInput,
+                  verifySnapshot,
+                )
+              : await dependencies.readService.investigationContext(
+                  site,
+                  panelIssueId!,
+                  (id) => dependencies.user.issue(id),
+                  verifySnapshot,
+                );
+          return { ok: true, value };
+        }
+        if (name === "acceptCheckProposal") {
+          const input = payloadObject(payload);
+          if (!actor)
+            throw new Error(
+              "The invoking Jira user could not be verified. Reload and retry.",
+            );
+          if (
+            Object.keys(input).some(
+              (key) =>
+                ![
+                  "issueId",
+                  "instrumentIssueId",
+                  "revision",
+                  "proposalHash",
+                  "checkStability",
+                ].includes(key),
+            ) ||
+            typeof input.instrumentIssueId !== "string" ||
+            !/^\d+$/.test(input.instrumentIssueId) ||
+            typeof input.revision !== "string" ||
+            !/^[a-f0-9]{64}$/.test(input.revision) ||
+            typeof input.proposalHash !== "string" ||
+            !/^[a-f0-9]{64}$/.test(input.proposalHash) ||
+            (input.checkStability !== undefined &&
+              input.checkStability !== "since-calibration")
+          )
+            throw new Error("Reload the current proposal before accepting it.");
+          const instrument = records.find(
+            (entry) =>
+              entry.issueId === input.instrumentIssueId &&
+              entry.record.kind === "instrument",
+          );
+          if (!instrument)
+            throw new Error("Choose a mapped instrument proposal.");
+          const authorize = async (id: string) => {
+            const item = await dependencies.user.issue(id);
+            if (item.id !== id || item.fields.project.id !== settings.projectId)
+              throw new Error(
+                "A proposal item is outside the configured software space.",
+              );
+            await dependencies.user.requirePermission(
+              settings.projectId,
+              "EDIT_ISSUES",
+              id,
+            );
+          };
+          await authorize(panelIssueId!);
+          await authorize(input.instrumentIssueId);
+          const value = await dependencies.service.acceptCheckProposal(
+            site,
+            panelIssueId!,
+            input.instrumentIssueId,
+            input.revision,
+            input.proposalHash,
+            input.checkStability,
+            authorize,
+            verifySnapshot,
+          );
+          return await withAgentSync(value, site, dependencies.service);
+        }
         if (isContainment) {
           const input = payloadObject(payload);
           if (!actor)
@@ -696,6 +819,8 @@ export const handler = createAdminResolver({
 
 export const labHandler = createLabResolver({
   db,
+  readDb: db.readOnly(),
+  readService: new LabService(db.readOnly(), jira),
   user,
   service,
   appContext: getAppContext,

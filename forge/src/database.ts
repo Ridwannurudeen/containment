@@ -1,12 +1,9 @@
 import { errorCodes, ForgeSQLAPIError, migrationRunner, sql } from "@forge/sql";
 import { randomUUID } from "node:crypto";
-import type {
-  InterimCheck,
-  LookBackReport,
-  Measurement,
-} from "../../shared/engine.ts";
+import type { LookBackReport, Measurement } from "../../shared/engine.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import {
+  type AcceptedCheck,
   type LabRecord,
   type SiteSettings,
   parseCheck,
@@ -232,6 +229,15 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, issue_id, change_id)
     )`,
   },
+  {
+    name: "asfound_018_sample_events",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_sample_events (
+      site_id VARCHAR(128) NOT NULL,
+      standard_issue_id VARCHAR(128) NOT NULL,
+      setup_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, standard_issue_id)
+    )`,
+  },
 ];
 
 const forgeSql: SqlAdapter = {
@@ -258,8 +264,24 @@ interface RecordRow {
 
 export class Database {
   private schema?: Promise<void>;
+  private readOnlyView = false;
 
   constructor(private readonly adapter: SqlAdapter = forgeSql) {}
+
+  readOnly(): Database {
+    const view = new Database({
+      async migrate() {
+        throw new Error("Database is read-only");
+      },
+      execute: async (statement, parameters) => {
+        if (!/^\s*SELECT\b/i.test(statement))
+          throw new Error("Database is read-only");
+        return this.adapter.execute(statement, parameters);
+      },
+    });
+    view.readOnlyView = true;
+    return view;
+  }
 
   async ensureSchema(): Promise<void> {
     this.schema ??= this.initializeSchema().catch((error: unknown) => {
@@ -277,7 +299,23 @@ export class Database {
       );
       if (!Array.isArray(rows))
         throw new Error("SQL schema probe did not return rows");
+      if (this.readOnlyView) {
+        if (
+          !rows.some(
+            (row: unknown) =>
+              row !== null &&
+              typeof row === "object" &&
+              "version" in row &&
+              row.version === 4,
+          )
+        )
+          throw new Error(
+            "SQL schema version 4 is unavailable for read-only access",
+          );
+        return;
+      }
     } catch (error) {
+      if (this.readOnlyView) throw error;
       const debug =
         error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
       if (
@@ -328,6 +366,30 @@ export class Database {
     return row === undefined
       ? undefined
       : parseSettings(JSON.parse(row.settings_json));
+  }
+
+  async getSampleEvents(
+    site: string,
+    standardIssueId: string,
+  ): Promise<unknown | undefined> {
+    const [row] = await this.rows<{ setup_json: string }>(
+      "SELECT setup_json FROM asfound_sample_events WHERE site_id = ? AND standard_issue_id = ?",
+      [site, standardIssueId],
+    );
+    return row === undefined ? undefined : JSON.parse(row.setup_json);
+  }
+
+  async putSampleEvents(
+    site: string,
+    standardIssueId: string,
+    setup: unknown,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_sample_events (site_id, standard_issue_id, setup_json) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE setup_json = VALUES(setup_json)`,
+      [site, standardIssueId, JSON.stringify(setup)],
+    );
   }
 
   async getContainment(
@@ -555,7 +617,7 @@ export class Database {
     );
   }
 
-  async listChecks(site: string): Promise<InterimCheck[]> {
+  async listChecks(site: string): Promise<AcceptedCheck[]> {
     const rows = await this.rows<{ row_json: string }>(
       "SELECT row_json FROM asfound_checks WHERE site_id = ? ORDER BY row_id",
       [site],
@@ -563,7 +625,7 @@ export class Database {
     return rows.map((row) => parseCheck(JSON.parse(row.row_json)));
   }
 
-  async putChecks(site: string, checks: InterimCheck[]): Promise<void> {
+  async putChecks(site: string, checks: AcceptedCheck[]): Promise<void> {
     const values = checks.map(parseCheck);
     if (values.length === 0) return;
     await this.ensureSchema();
@@ -933,6 +995,7 @@ export class Database {
       "asfound_runs",
       "asfound_measurements",
       "asfound_checks",
+      "asfound_sample_events",
       "asfound_records",
     ]) {
       await this.adapter.execute(`DELETE FROM ${table} WHERE site_id = ?`, [

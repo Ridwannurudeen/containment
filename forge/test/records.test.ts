@@ -5,10 +5,12 @@ import { sampleLab, SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import {
   type LabRecord,
   parseCheck,
+  parseCheckProposal,
   parseEvidence,
   parseMeasurement,
   parseRecord,
   parseSettings,
+  parseWhatIf,
 } from "../src/records.ts";
 
 const lab = sampleLab();
@@ -340,4 +342,160 @@ test("release status is optional for existing settings and configurable without 
   assert.equal(Object.hasOwn(parseSettings(settings), "releaseStatus"), false);
   for (const releaseStatus of ["", "   ", "x".repeat(256), 1])
     assert.throws(() => parseSettings({ ...settings, releaseStatus }));
+});
+
+test("independent check identity and accepted provenance round trip strictly", () => {
+  const check = {
+    ...lab.checks![0],
+    referenceId: "REFERENCE-1",
+    source: "Independent reference certificate 42",
+    assessment: {
+      calibrationId: calibration.id,
+      checkStability: "since-calibration",
+    },
+  };
+  assert.deepEqual(parseCheck(check), check);
+  for (const referenceId of ["", "a b", "../ref", "a".repeat(129), 1])
+    assert.throws(() => parseCheck({ ...check, referenceId }), /referenceId/);
+  assert.throws(
+    () => parseCheck({ ...check, referenceId: check.instrumentId }),
+    /own reference/,
+  );
+  for (const source of ["", " ", "s".repeat(1001), 42])
+    assert.throws(() => parseCheck({ ...check, source }), /source/);
+  for (const assessment of [
+    null,
+    {},
+    { calibrationId: "a b", checkStability: "since-calibration" },
+    { calibrationId: calibration.id, checkStability: "stable" },
+    { ...check.assessment, extra: true },
+  ])
+    assert.throws(() => parseCheck({ ...check, assessment }));
+  assert.throws(
+    () => parseCheck({ ...check, referenceId: undefined }),
+    /referenceId/,
+  );
+  assert.equal(Object.hasOwn(parseCheck(lab.checks![0]), "assessment"), false);
+});
+
+test("proposals require complete bounded metrology, independent identity and a source", () => {
+  const proposal = {
+    instrumentId: "BAL-01",
+    referenceId: "REFERENCE-1",
+    at: "2026-01-06T10:00:00.000Z",
+    value: 0.2,
+    U: 0.1,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100_000,
+    source: "Reference certificate 42",
+  };
+  assert.deepEqual(parseCheckProposal(proposal), proposal);
+  assert.deepEqual(
+    parseCheckProposal({ ...proposal, source: "s".repeat(1000) }),
+    {
+      ...proposal,
+      source: "s".repeat(1000),
+    },
+  );
+  for (const field of Object.keys(proposal).filter(
+    (field) => field !== "point",
+  ))
+    assert.throws(() =>
+      parseCheckProposal({ ...proposal, [field]: undefined }),
+    );
+  for (const change of [
+    { id: "client-controlled" },
+    {
+      assessment: {
+        calibrationId: "failed",
+        checkStability: "since-calibration",
+      },
+    },
+    { referenceId: proposal.instrumentId },
+    { source: "s".repeat(1001) },
+    { source: " " },
+    { at: "2026-02-30T10:00:00Z" },
+    { lower: 1 },
+    { U: -1 },
+    { k: 0 },
+  ])
+    assert.throws(() => parseCheckProposal({ ...proposal, ...change }));
+  for (const field of ["value", "U", "k", "lower", "upper", "point"])
+    for (const value of [Infinity, NaN, 1e12 + 1, -1e12 - 1])
+      assert.throws(() => parseCheckProposal({ ...proposal, [field]: value }));
+  assert.equal(parseCheckProposal({ ...proposal, value: -1e12 }).value, -1e12);
+  assert.equal(parseCheckProposal({ ...proposal, value: 1e12 }).value, 1e12);
+});
+
+test("what-if inputs are bounded complete observations and never accept persistence metadata", () => {
+  const check = { ...lab.checks![0], referenceId: "REFERENCE-1" };
+  const input = {
+    error: -1e12,
+    pinnedOnset: "2026-01-06T10:00:00+01:00",
+    check,
+    checkStability: "since-calibration",
+  };
+  assert.deepEqual(parseWhatIf({}), {});
+  assert.deepEqual(parseWhatIf(input), input);
+  assert.equal(parseWhatIf({ error: 1e12 }).error, 1e12);
+  for (const change of [
+    { error: 1e12 + 1 },
+    { error: -1e12 - 1 },
+    { error: Infinity },
+    { error: "1" },
+    { pinnedOnset: "2026-01-06" },
+    { pinnedOnset: "2026-02-30T10:00:00Z" },
+    { checkStability: "stable" },
+    { unexpected: true },
+    { check: { ...check, id: undefined } },
+    { check: { ...check, k: undefined } },
+    { check: { ...check, source: "client source" } },
+    {
+      check: {
+        ...check,
+        assessment: {
+          calibrationId: "failed",
+          checkStability: "since-calibration",
+        },
+      },
+    },
+  ])
+    assert.throws(() => parseWhatIf({ ...input, ...change }));
+  for (const field of ["value", "U", "k", "lower", "upper", "point"])
+    for (const value of [1e12 + 1, -1e12 - 1])
+      assert.throws(() => parseWhatIf({ check: { ...check, [field]: value } }));
+});
+
+test("preview and proposal denominators exclude subnormal coverage and nonpositive or subnormal loads", () => {
+  const check = { ...lab.checks![0], referenceId: "REFERENCE-1" };
+  const proposal = {
+    instrumentId: check.instrumentId,
+    referenceId: check.referenceId,
+    at: check.at,
+    value: check.value,
+    U: check.U,
+    k: check.k,
+    lower: check.lower,
+    upper: check.upper,
+    point: check.point,
+    source: "Reference certificate 42",
+  };
+  for (const k of [Number.MIN_VALUE, 1e-300, 1e-13]) {
+    assert.throws(() => parseWhatIf({ check: { ...check, k } }), /k/);
+    assert.throws(() => parseCheckProposal({ ...proposal, k }), /k/);
+  }
+  for (const point of [-1, 0, Number.MIN_VALUE, 1e-300, 1e-13]) {
+    assert.throws(() => parseWhatIf({ check: { ...check, point } }), /point/);
+    assert.throws(() => parseCheckProposal({ ...proposal, point }), /point/);
+  }
+  assert.equal(
+    parseWhatIf({ check: { ...check, k: 1e-12, point: 1e-12 } }).check?.k,
+    1e-12,
+  );
+  assert.equal(
+    parseCheckProposal({ ...proposal, k: 1e-12, point: 1e-12 }).point,
+    1e-12,
+  );
 });

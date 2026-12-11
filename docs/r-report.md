@@ -1757,3 +1757,127 @@ untouched. No dependency, scope, manifest, UI or other lane change.
 tenant/VPS request or Marketplace action occurred. Owner G3 review,
 installed-site behavior and downstream acceptance/persistence integration
 remain unverified and outside this correction.
+
+## R10 lane A: linked onset context and accepted checks
+
+Implemented agreed-plan section 3 R10 A and section 7 item 5 only. Design
+commits precede implementation: **c7a3df0**, atomic acceptance refinement
+**e3be20b**, and independent-review correction design **c2be97c**. The final
+implementation commit contains this report, with subject
+`R10 lane A: linked onset context and accepted checks; forge lint deferred`.
+
+### Verified behavior
+
+- Mass-v3 Create seeds its three dated event work items, each carrying
+  `asfound-event` and a link to REF-100G. The default remains mass-v2. In
+  forge-storage mode only the event-target standard gains the required mirror.
+  Create and Reset use authoritative SQL create intents/mappings; the Jira
+  setup property is a mirror. Unknown create outcomes wait for search recovery,
+  and copied/rewritten Jira metadata cannot replace a recorded event issue id.
+  Lost create, link, ledger, delete and SQL acknowledgements have recovery tests.
+  A search-recovered event remains explicitly unconfirmed for deletion: Create
+  can finish without duplicating it, but Reset refuses while that item exists.
+  A person must verify ownership and remove the confirmed sample item, or repair
+  its mapping; Reset then verifies absence before clearing the ledger. A missing
+  standard with unresolved events also refuses cleanup and preserves recovery
+  state. No unverified Jira history/creator guarantee is assumed.
+- `onsetCandidates` returns `{onsetCandidates, checkProposals}`. Candidates are
+  non-lab work items linked to the failed instrument/standard, strictly after
+  its last reset and no later than failure. Dates prefer the explicit event
+  property, then due date, then created; compact Jira timezone offsets normalize
+  before strict calendar validation. Invalid explicit event dates do not fall
+  back to a different source. Context is read as the invoking Jira user.
+- `whatIf` accepts `{error?, pinnedOnset?, check?, checkStability?}` and returns
+  `{saved:false, report, ranking}`. Its read-only SQL view performs SELECT only,
+  even on a cold instance; it never initializes schema, takes a lease, retries
+  registration, writes Jira/SQL, posts evidence or calls the remote. Six real
+  SQL resolver cases cover both storage modes and allowed, Browse-denied and
+  hidden-item access. Preview error replaces the actual selected observation.
+  Complete check metrology and finite derived evidence are required.
+- `acceptCheckProposal` accepts `{instrumentIssueId, revision, proposalHash,
+checkStability?}`. It requires a backend-verified person and Edit permission
+  on both the proposal instrument and failed Calibration. It reads the stored
+  labeled property, checks the notebook revision and canonical proposal digest,
+  rechecks the proposal before storing, and reauthorizes the lease-held and
+  refreshed snapshots. It stores the complete reading, reference id and source,
+  republishes and reruns. Deterministic check ids make interrupted publication
+  retryable without a second check. It leaves the proposal property intact,
+  preserving any newer proposal.
+- All three resolvers work from an issue panel or the Lab project page. On
+  the project page add `issueId` for the selected mapped failed Calibration;
+  issue-panel context remains authoritative and rejects target substitution.
+  Installation, configured-space, Browse and per-item visibility checks apply.
+- An accepted stability choice is stored atomically with the check as
+  `assessment: {calibrationId, checkStability: "since-calibration"}`. The shared
+  core applies it only for that assessment, in Forge and the existing remote
+  reader. It applies assessment-wide to eligible reference checks, never merely
+  because a reference id exists. Ordinary acceptance retains the wider envelope.
+  Tests compare preview/accepted arithmetic, Panel, rerun and authenticated
+  remote-notebook hashes after interrupted publication. Source/assessment
+  provenance participates in accepted evidence hashes.
+
+### Contract for the UI and proposal writer
+
+The instrument label and property are both `asfound-check-proposal`. The
+property contains `{instrumentId, referenceId, at, value, source, U, k, lower,
+upper, point?}`; uncertainty is never invented. `value` is the resolved error
+in the checked instrument's unit, and U includes the independent reference's
+correction uncertainty. `at` is a full ISO timestamp. `source` is bounded text.
+Preview checks additionally need an `id`; they carry no accepted metadata.
+Proposal and preview magnitudes are at most 1e12; coverage factors and supplied
+comparison loads are at least 1e-12. Derived non-finite evidence is refused.
+
+Proposal views provide `{issueId, issueKey, hash, proposal, accepted}`. Use the
+returned hash as `proposalHash`; do not submit replacement metrology to Accept.
+The optional stability control must state its assessment-wide assumption.
+Onset pins remain unsaved screening assumptions; candidate provenance is not
+a root-cause finding. Lane C owns the drawer/timeline/Accept UI; lane D owns
+writing the proposal. Neither lane was modified here.
+
+### Tests and review
+
+Baseline: **438 remote / 477 Forge/UI**, all passing. New service and resolver
+paths ran red before implementation. Independent review reproduced the editable
+event-ledger deletion risk and non-finite numerical inputs; their regressions
+ran red before correction. The two project-page/acceptance-auth regressions also
+ran red. No test was skipped, deleted or weakened. Existing v3 issue-count tests
+now expect 21 rather than 18 because its three required events are real items;
+all existing measurement/verdict assertions remain. Migration-history assertions
+include the new migration rather than omitting a check.
+
+Latest complete checkpoint-7 local gates, run in parallel serialized-file shards:
+
+- Remote: **266 + 172 = 438 passed**.
+- Forge/UI: **221 + 312 = 533 passed**.
+- Both complete suites: **0 failed, cancelled, skipped or todo**.
+- Both TypeScript compilers passed, installed/lockfile TypeScript **5.9.3**;
+  Node **24.22.3**. Three-policy SQL-backed engine parity remains in the suite.
+- Actual Forge NodeBundler **7.3.0**, Vite **8.4.1** and admin build passed.
+  Generated/shared source hashes passed; compiled remote and Forge engine
+  SHA-256 bytes match.
+- Offline manifest/schema and **16** client-side linters passed: **45** transport
+  calls, **0** outbound requests, **5** missing-export self-checks.
+- `node scripts/check-notice.mjs` passed: **132 remote + 143 Forge + 3 helper
+  entries**, **125** retained texts. Local simulation passed all **12** checks
+  with `SIM_TARGET` removed and an isolated fictional-data log.
+
+Independent final review passed with no remaining actionable findings, and
+separately ran all **20** current Jira event regressions with zero failures or
+skips. Prettier **3.8.3** and `git diff --check` pass. The six task-specific
+ignored log paths were checked inside the workspace, removed and verified
+absent. Generated build outputs remain available; pre-existing untracked
+verification folders are untouched.
+
+### Scope and owner gates
+
+Files: Forge `src/{core,database,index,jira,records,service}.ts`, their affected
+tests and new `test/r10-jira.test.ts`, `docs/r10-a.md`, and this report. SQL
+migration **018** adds the site/standard-scoped event-ownership ledger. No
+dependency, scope, manifest, UI, engine, shared dataset or remote-source change. Existing
+untracked verification folders and protected documents are preserved.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Unverified/owner-only: actual
+Jira/SQL/property behavior, upgrade migration on an installed site, event search
+indexing and permissions, and G3 technical review of onset/stability/ranking.
+This local lane does not establish those gates or implement the other R10 lanes.

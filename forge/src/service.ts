@@ -4,11 +4,18 @@ import type {
   LookBackReport,
   Measurement,
   Model,
+  CheckRanking,
+  LookBackOptions,
 } from "../../shared/engine.ts";
-import { canonical, validateCalibrations } from "../../shared/engine.ts";
+import {
+  canonical,
+  rankChecks,
+  validateCalibrations,
+} from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLES,
+  SAMPLE_V3_EVENTS,
   type Sample,
 } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
@@ -17,7 +24,13 @@ import type {
   MappedRecord,
   NotebookRegistration,
 } from "./database.ts";
-import { Jira, JiraError, SAMPLE_LABEL } from "./jira.ts";
+import {
+  Jira,
+  JiraError,
+  SAMPLE_LABEL,
+  CHECK_PROPOSAL_LABEL,
+  type JiraIssue,
+} from "./jira.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
   evidenceHash,
@@ -33,6 +46,10 @@ import {
   parseRecord,
   parseMeasurement,
   parseSettings,
+  parseCheckProposal,
+  parseWhatIf,
+  type AcceptedCheck,
+  type CheckProposal,
   type LabRecord,
   type SiteSettings,
 } from "./records.ts";
@@ -172,6 +189,33 @@ export interface PanelView extends PanelSnapshot {
   evidence: StoredEvidence[];
 }
 
+export interface OnsetCandidate {
+  issueKey: string;
+  date: string;
+  dateSource: "asfound-event" | "due date" | "created";
+  summary: string;
+}
+
+export interface CheckProposalView {
+  issueId: string;
+  issueKey: string;
+  hash: string;
+  proposal: CheckProposal;
+  accepted: boolean;
+}
+
+const proposalHash = (proposal: CheckProposal) =>
+  createHash("sha256").update(canonical(proposal)).digest("hex");
+
+function assertFiniteEvidence(value: unknown): void {
+  if (typeof value === "number" && !Number.isFinite(value))
+    throw new Error(
+      "The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load.",
+    );
+  if (value && typeof value === "object")
+    for (const entry of Object.values(value)) assertFiniteEvidence(entry);
+}
+
 export function sampleRecords(sample: Sample = DEFAULT_SAMPLE): LabRecord[] {
   const lab = sample.lab();
   const { failure } = sample;
@@ -276,7 +320,8 @@ type Notebook = Pick<
   | "pendingNotebookSync"
   | "completeNotebookSync"
   | "reset"
->;
+> &
+  Partial<Pick<Database, "getSampleEvents" | "putSampleEvents">>;
 
 function targets(record: LabRecord): string[] {
   if (record.kind === "calibration")
@@ -314,6 +359,25 @@ export class LabService {
     ) => Promise<string[]>,
     private readonly sample: Sample = DEFAULT_SAMPLE,
   ) {}
+
+  private sampleEvents() {
+    return this.sample.failureId === SAMPLES["mass-v3"].failureId
+      ? SAMPLE_V3_EVENTS
+      : [];
+  }
+
+  private eventStore(site: string) {
+    const get = this.db.getSampleEvents?.bind(this.db);
+    const put = this.db.putSampleEvents?.bind(this.db);
+    if (!get || !put)
+      throw new Error(
+        "SQL event ownership storage is unavailable. No event work items were changed.",
+      );
+    return {
+      get: (issueId: string) => get(site, issueId),
+      put: (issueId: string, setup: unknown) => put(site, issueId, setup),
+    };
+  }
 
   private async attemptNotebookSync(
     site: string,
@@ -504,6 +568,10 @@ export class LabService {
         const mirror =
           settings.recordsMode === "jira" ||
           next.kind === "lot" ||
+          (next.kind === "instrument" &&
+            this.sampleEvents().some(
+              (event) => event.instrumentId === next.data.id,
+            )) ||
           (next.kind === "calibration" && next.data.result === "fail");
         let issueId = previous?.issueId;
         let issueKey = previous?.issueKey;
@@ -577,6 +645,29 @@ export class LabService {
         };
       }
       const lab = this.sample.lab();
+      for (const instrumentId of new Set(
+        this.sampleEvents().map((event) => event.instrumentId),
+      )) {
+        const standard = existing.find(
+          (entry) =>
+            entry.record.kind === "instrument" &&
+            entry.record.data.id === instrumentId,
+        );
+        if (!standard?.issueId)
+          throw new Error(
+            "The event standard has no work item. Retry sample setup.",
+          );
+        await this.jira.seedEvents(
+          standard.issueId,
+          settings.projectId,
+          settings.issueTypeId,
+          settings.linkTypeId,
+          this.sampleEvents().filter(
+            (event) => event.instrumentId === instrumentId,
+          ),
+          this.eventStore(site),
+        );
+      }
       const stored = new Set(
         (await this.db.listMeasurements(site)).map((row) => row.id),
       );
@@ -645,6 +736,12 @@ export class LabService {
       const next = existing.at(-1);
       if (next) {
         if (next.issueId) {
+          if (next.record.kind === "instrument")
+            await this.jira.removeEvents(
+              next.issueId,
+              settings.projectId,
+              this.eventStore(site),
+            );
           await this.jira.removeSample(next.issueId, next.record);
           await this.db.deleteEvidence(site, next.issueId);
         }
@@ -949,6 +1046,326 @@ export class LabService {
     };
   }
 
+  async investigationContext(
+    site: string,
+    issueId: string,
+    readIssue: (id: string) => Promise<JiraIssue>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+  ): Promise<{
+    onsetCandidates: OnsetCandidate[];
+    checkProposals: CheckProposalView[];
+  }> {
+    const snapshot = await this.readSnapshot(site);
+    await verifySnapshot?.(snapshot);
+    const report = this.panelSnapshot(snapshot, issueId).report;
+    if (!report)
+      throw new Error("Open a failed Calibration to investigate it.");
+    const standard = snapshot.records.find(
+      (entry) =>
+        entry.record.kind === "instrument" &&
+        entry.record.data.id === report.failure.instrumentId,
+    );
+    const onsetCandidates: OnsetCandidate[] = [];
+    if (standard?.issueId) {
+      const root = await readIssue(standard.issueId);
+      if (
+        root.id !== standard.issueId ||
+        root.fields.project.id !== snapshot.settings.projectId
+      )
+        throw new Error(
+          "The standard moved outside the configured software space.",
+        );
+      const links = [
+        ...new Set(
+          root.fields.issuelinks.flatMap((link) => {
+            const id = link.outwardIssue?.id ?? link.inwardIssue?.id;
+            return id && !snapshot.records.some((entry) => entry.issueId === id)
+              ? [id]
+              : [];
+          }),
+        ),
+      ];
+      if (links.length > 200)
+        throw new Error(
+          "The standard has too many context links. Narrow its linked context before investigating.",
+        );
+      const from = report.exposures.find(
+        (entry) => entry.path.length === 1,
+      )?.from;
+      for (const id of links) {
+        const item = await readIssue(id);
+        if (
+          item.id !== id ||
+          item.fields.project.id !== snapshot.settings.projectId ||
+          item.properties?.asfound !== undefined
+        )
+          continue;
+        const event = item.properties?.["asfound-event"];
+        const explicit = event !== undefined;
+        const rawDate =
+          explicit && event && typeof event === "object" && "at" in event
+            ? event.at
+            : explicit
+              ? undefined
+              : item.fields.duedate
+                ? `${item.fields.duedate}T00:00:00.000Z`
+                : item.fields.created;
+        const raw =
+          !explicit && !item.fields.duedate && typeof rawDate === "string"
+            ? rawDate.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")
+            : rawDate;
+        let date: string;
+        try {
+          date = parseWhatIf({ pinnedOnset: raw }).pinnedOnset!;
+          if (!date) continue;
+        } catch (error: unknown) {
+          if (!(error instanceof Error)) throw error;
+          continue;
+        }
+        if (
+          (from && Date.parse(date) <= Date.parse(from)) ||
+          Date.parse(date) > Date.parse(report.failure.at)
+        )
+          continue;
+        if (
+          typeof item.fields.summary !== "string" ||
+          item.fields.summary.length > 1000 ||
+          !item.fields.summary.trim()
+        )
+          continue;
+        onsetCandidates.push({
+          issueKey: item.key,
+          date,
+          dateSource: explicit
+            ? "asfound-event"
+            : item.fields.duedate
+              ? "due date"
+              : "created",
+          summary: item.fields.summary,
+        });
+      }
+    }
+    const checkProposals: CheckProposalView[] = [];
+    for (const mapped of snapshot.records.filter(
+      (entry) => entry.record.kind === "instrument" && entry.issueId,
+    )) {
+      const item = await readIssue(mapped.issueId!);
+      if (
+        item.id !== mapped.issueId ||
+        item.fields.project.id !== snapshot.settings.projectId
+      )
+        throw new Error(
+          "A proposal item is outside the configured software space.",
+        );
+      if (!item.fields.labels.includes(CHECK_PROPOSAL_LABEL)) continue;
+      const proposal = parseCheckProposal(
+        item.properties?.["asfound-check-proposal"],
+      );
+      if (proposal.instrumentId !== mapped.record.data.id)
+        throw new Error(
+          "The check proposal identifies a different instrument.",
+        );
+      const hash = proposalHash(proposal);
+      checkProposals.push({
+        issueId: item.id,
+        issueKey: item.key,
+        hash,
+        proposal,
+        accepted:
+          snapshot.lab.checks?.some((check) => check.id === `check-${hash}`) ??
+          false,
+      });
+    }
+    return {
+      onsetCandidates: onsetCandidates.sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) || a.issueKey.localeCompare(b.issueKey),
+      ),
+      checkProposals,
+    };
+  }
+
+  async whatIf(
+    site: string,
+    issueId: string,
+    input: unknown,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+  ): Promise<{
+    saved: false;
+    report: LookBackReport;
+    ranking: CheckRanking[];
+  }> {
+    const options = parseWhatIf(input);
+    const snapshot = await this.readSnapshot(site);
+    await verifySnapshot?.(snapshot);
+    const failure = snapshot.failures.find(
+      (entry) => entry.issueId === issueId,
+    );
+    const original = snapshot.lab.calibrations.find(
+      (entry) => entry.id === failure?.id,
+    );
+    if (!original || snapshot.records.some((entry) => !entry.ready))
+      throw new Error(
+        "Open a ready failed Calibration to preview its evidence.",
+      );
+    const calibration = {
+      ...original,
+      ...(options.error === undefined ? {} : { asFound: options.error }),
+    };
+    const lab = {
+      ...snapshot.lab,
+      calibrations: snapshot.lab.calibrations.map((entry) =>
+        entry.id === calibration.id ? calibration : entry,
+      ),
+    };
+    const baseline = reportForCalibration(
+      lab,
+      calibration,
+      snapshot.settings.policy,
+      options,
+    );
+    const savedStability = (
+      snapshot.lab.checks as AcceptedCheck[] | undefined
+    )?.some((check) => check.assessment?.calibrationId === calibration.id);
+    const ranking = options.check
+      ? rankChecks(
+          {
+            ...lab,
+            calibrations: lab.calibrations.filter(
+              (entry) => entry.id !== calibration.id,
+            ),
+          },
+          baseline.failure,
+          [options.check],
+          snapshot.settings.policy,
+          calibration,
+          {
+            ...options,
+            ...(savedStability && options.checkStability === undefined
+              ? { checkStability: "since-calibration" as const }
+              : {}),
+          },
+        )
+      : [];
+    const report = options.check
+      ? reportForCalibration(
+          { ...lab, checks: [...(lab.checks ?? []), options.check] },
+          calibration,
+          snapshot.settings.policy,
+          options,
+        )
+      : baseline;
+    assertFiniteEvidence({ report, ranking });
+    return { saved: false, report, ranking };
+  }
+
+  async acceptCheckProposal(
+    site: string,
+    issueId: string,
+    instrumentIssueId: string,
+    revision: string,
+    hash: string,
+    checkStability: LookBackOptions["checkStability"],
+    authorize: (id: string) => Promise<void>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+  ): Promise<{ report: LookBackReport; revision: string }> {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error("Another lab operation is running. Retry shortly.");
+    try {
+      const snapshot = await this.readSnapshot(site);
+      await verifySnapshot?.(snapshot);
+      const failure = snapshot.failures.find(
+        (entry) => entry.issueId === issueId,
+      );
+      const instrument = snapshot.records.find(
+        (entry) =>
+          entry.issueId === instrumentIssueId &&
+          entry.record.kind === "instrument",
+      );
+      if (!failure || !instrument)
+        throw new Error(
+          "Choose a mapped instrument proposal and failed Calibration.",
+        );
+      await authorize(issueId);
+      await authorize(instrumentIssueId);
+      const item = await this.jira.issue(instrumentIssueId);
+      if (
+        item.id !== instrumentIssueId ||
+        item.fields.project.id !== snapshot.settings.projectId ||
+        !item.fields.labels.includes(CHECK_PROPOSAL_LABEL)
+      )
+        throw new Error(
+          "Reload the current instrument proposal before accepting it.",
+        );
+      const proposal = parseCheckProposal(
+        item.properties?.["asfound-check-proposal"],
+      );
+      if (
+        proposal.instrumentId !== instrument.record.data.id ||
+        proposalHash(proposal) !== hash
+      )
+        throw new Error("The proposal changed. Reload before accepting it.");
+      const check: AcceptedCheck = {
+        id: `check-${hash}`,
+        ...proposal,
+        ...(checkStability
+          ? { assessment: { calibrationId: failure.id, checkStability } }
+          : {}),
+      };
+      const existing = snapshot.lab.checks?.find(
+        (entry) => entry.id === check.id,
+      );
+      if (existing && canonical(existing) !== canonical(check))
+        throw new Error(
+          "This reading was accepted with a different assessment choice. Reload its evidence.",
+        );
+      if (!existing && snapshot.revision !== revision)
+        throw new Error(
+          "The lab changed. Reload before accepting the proposal.",
+        );
+      if (!existing)
+        snapshot.lab.checks = [...(snapshot.lab.checks ?? []), check];
+      this.validateEdit(snapshot);
+      const fresh = await this.persistEdit(
+        site,
+        snapshot,
+        undefined,
+        undefined,
+        undefined,
+        existing ? [] : [check],
+        async () => {
+          await authorize(issueId);
+          await authorize(instrumentIssueId);
+          const current = await this.jira.issue(instrumentIssueId);
+          if (
+            current.id !== instrumentIssueId ||
+            current.fields.project.id !== snapshot.settings.projectId ||
+            !current.fields.labels.includes(CHECK_PROPOSAL_LABEL) ||
+            proposalHash(
+              parseCheckProposal(
+                current.properties?.["asfound-check-proposal"],
+              ),
+            ) !== hash
+          )
+            throw new Error(
+              "The proposal changed. Reload before accepting it.",
+            );
+        },
+        verifySnapshot,
+      );
+      await verifySnapshot?.(fresh);
+      const report = await this.runUnderLease(site, issueId);
+      if (!report)
+        throw new Error("The failed Calibration changed. Reload its evidence.");
+      const confirmed = await this.readSnapshot(site);
+      await verifySnapshot?.(confirmed);
+      return { report, revision: confirmed.revision };
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
   private async storedEvidence(
     site: string,
     issueId: string,
@@ -1126,7 +1543,13 @@ export class LabService {
   private validateEdit(snapshot: LabSnapshot): void {
     validateCalibrations(snapshot.lab);
     for (const calibration of snapshot.lab.calibrations)
-      reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy);
+      assertFiniteEvidence(
+        reportForCalibration(
+          snapshot.lab,
+          calibration,
+          snapshot.settings.policy,
+        ),
+      );
   }
 
   private async failureMirror(
@@ -1207,6 +1630,9 @@ export class LabService {
     record?: LabRecord,
     rows?: Measurement[],
     authorizeMirror?: (issueId: string) => Promise<void>,
+    checks?: AcceptedCheck[],
+    beforeChecks?: () => Promise<void>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const measurements = new Map(
       (await this.db.listMeasurements(site)).map((row) => [row.id, row]),
@@ -1227,6 +1653,7 @@ export class LabService {
     );
     await this.jira.invalidateNotebook(anchor);
     const current = await this.readSnapshot(site);
+    await verifySnapshot?.(current);
     if (current.revision !== snapshot.revision)
       throw new Error("The lab changed. Reload before saving your edit.");
     if (record) {
@@ -1275,7 +1702,10 @@ export class LabService {
           return { lotIssueId: lot.issueId!, row };
         }),
       );
+    await beforeChecks?.();
+    if (checks?.length) await this.db.putChecks(site, checks);
     const fresh = await this.readSnapshot(site);
+    await verifySnapshot?.(fresh);
     this.validateEdit(fresh);
     for (const entry of fresh.records)
       await this.db.putRecord(
@@ -1288,6 +1718,7 @@ export class LabService {
     try {
       await this.publishNotebook(site, fresh.settings, fresh);
       const confirmed = await this.readSnapshot(site);
+      await verifySnapshot?.(confirmed);
       if (confirmed.revision !== fresh.revision)
         throw new Error("The lab changed. Reload before saving your edit.");
       return confirmed;
@@ -1464,75 +1895,81 @@ export class LabService {
         "Lab setup or another look-back is running; retry shortly.",
       );
     try {
-      const settings = await this.db.getSettings(site);
-      if (!settings || (await this.db.isResetting(site))) return undefined;
-      const mappings = await this.db.listRecords(site);
-      const mapped = mappings.find(
-        (entry) =>
-          entry.issueId === issueId && entry.record.kind === "calibration",
-      );
-      if (!mapped || mappings.some((entry) => !entry.ready)) return undefined;
-      const issue = await this.jira.issue(issueId);
-      if (issue.fields.project.id !== settings.projectId) return undefined;
-      const property =
-        settings.recordsMode === "jira"
-          ? parseRecord(issue.properties?.asfound)
-          : mapped.record;
-      if (
-        property.kind !== "calibration" ||
-        identity(property) !== identity(mapped.record)
-      )
-        return undefined;
-      if (
-        property.data.result !== "fail" &&
-        issue.fields.status.name.toLowerCase() !== "failed"
-      ) {
-        await this.recoverEvidence(site, settings, issueId);
-        return undefined;
-      }
-      const { lab } = await this.notebook(site, settings);
-      const calibration = lab.calibrations.find(
-        (entry) => entry.id === property.data.id,
-      );
-      if (!calibration)
-        throw new Error(
-          "The failed calibration is missing from the loaded notebook.",
-        );
-      if (
-        calibration.result !== "fail" &&
-        issue.fields.status.name.toLowerCase() !== "failed"
-      ) {
-        await this.recoverEvidence(site, settings, issueId);
-        return undefined;
-      }
-      const report = reportForCalibration(lab, calibration, settings.policy);
-      const previous = await this.db.getRun(site, issueId, report.hash);
-      if (!previous) {
-        await this.db.putResults(site, issueId, report);
-        await this.db.saveRun(site, issueId, report);
-      }
-      const evidence = {
-        hash: report.hash,
-        policy: report.policy,
-        counts: report.counts,
-        lots: report.lots,
-        customers: report.customers,
-        assumptions: report.assumptions,
-      };
-      if (
-        canonical(issue.properties?.["asfound-lookback"]) !==
-        canonical(evidence)
-      )
-        await this.jira.setEvidence(issueId, evidence);
-      if (settings.writeBack === "system") {
-        const commentId = await this.writeEvidence(site, issueId, report);
-        if (commentId && commentId !== previous?.commentId)
-          await this.db.saveRun(site, issueId, report, commentId);
-      }
-      return report;
+      return await this.runUnderLease(site, issueId);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
+  }
+
+  private async runUnderLease(
+    site: string,
+    issueId: string,
+  ): Promise<LookBackReport | undefined> {
+    const settings = await this.db.getSettings(site);
+    if (!settings || (await this.db.isResetting(site))) return undefined;
+    const mappings = await this.db.listRecords(site);
+    const mapped = mappings.find(
+      (entry) =>
+        entry.issueId === issueId && entry.record.kind === "calibration",
+    );
+    if (!mapped || mappings.some((entry) => !entry.ready)) return undefined;
+    const issue = await this.jira.issue(issueId);
+    if (issue.fields.project.id !== settings.projectId) return undefined;
+    const property =
+      settings.recordsMode === "jira"
+        ? parseRecord(issue.properties?.asfound)
+        : mapped.record;
+    if (
+      property.kind !== "calibration" ||
+      identity(property) !== identity(mapped.record)
+    )
+      return undefined;
+    if (
+      property.data.result !== "fail" &&
+      issue.fields.status.name.toLowerCase() !== "failed"
+    ) {
+      await this.recoverEvidence(site, settings, issueId);
+      return undefined;
+    }
+    const { lab } = await this.notebook(site, settings);
+    const calibration = lab.calibrations.find(
+      (entry) => entry.id === property.data.id,
+    );
+    if (!calibration)
+      throw new Error(
+        "The failed calibration is missing from the loaded notebook.",
+      );
+    if (
+      calibration.result !== "fail" &&
+      issue.fields.status.name.toLowerCase() !== "failed"
+    ) {
+      await this.recoverEvidence(site, settings, issueId);
+      return undefined;
+    }
+    const report = reportForCalibration(lab, calibration, settings.policy);
+    const previous = await this.db.getRun(site, issueId, report.hash);
+    if (!previous) {
+      await this.db.putResults(site, issueId, report);
+      await this.db.saveRun(site, issueId, report);
+    }
+    const evidence = {
+      hash: report.hash,
+      policy: report.policy,
+      counts: report.counts,
+      lots: report.lots,
+      customers: report.customers,
+      assumptions: report.assumptions,
+    };
+    if (
+      canonical(issue.properties?.["asfound-lookback"]) !== canonical(evidence)
+    )
+      await this.jira.setEvidence(issueId, evidence);
+    if (settings.writeBack === "system") {
+      const commentId = await this.writeEvidence(site, issueId, report);
+      if (commentId && commentId !== previous?.commentId)
+        await this.db.saveRun(site, issueId, report, commentId);
+    }
+    return report;
   }
 
   /** Queued remote evidence is merged even after the failure was corrected. */

@@ -3,6 +3,7 @@ import type {
   DecisionRule,
   Instrument,
   InterimCheck,
+  LookBackOptions,
   LookBackReport,
   Measurement,
   Model,
@@ -28,6 +29,27 @@ export type LookBackSummary = Pick<
   LookBackReport,
   "hash" | "policy" | "counts" | "lots" | "customers" | "assumptions"
 >;
+
+export type AcceptedCheck = InterimCheck & {
+  source?: string;
+  assessment?: {
+    calibrationId: string;
+    checkStability: "since-calibration";
+  };
+};
+
+export interface CheckProposal extends Omit<
+  InterimCheck,
+  "id" | "referenceId"
+> {
+  referenceId: string;
+  source: string;
+}
+
+export interface WhatIfInput extends LookBackOptions {
+  error?: number;
+  check?: InterimCheck;
+}
 
 export type LabRecord =
   | { version: 1; kind: "instrument"; sample: true; data: Instrument }
@@ -441,10 +463,11 @@ export function parseMeasurement(input: unknown): Measurement {
   };
 }
 
-export function parseCheck(input: unknown): InterimCheck {
+export function parseCheck(input: unknown): AcceptedCheck {
   const value = object(input, [
     "id",
     "instrumentId",
+    "referenceId",
     "at",
     "value",
     "U",
@@ -452,16 +475,137 @@ export function parseCheck(input: unknown): InterimCheck {
     "lower",
     "upper",
     "point",
+    "source",
+    "assessment",
   ]);
+  const instrumentId = id(value.instrumentId, "instrumentId");
+  const referenceId =
+    value.referenceId === undefined
+      ? undefined
+      : id(value.referenceId, "referenceId");
+  if (instrumentId === referenceId)
+    throw new Error("An instrument cannot be its own reference");
+  let assessment: AcceptedCheck["assessment"];
+  if (value.assessment !== undefined) {
+    if (referenceId === undefined)
+      throw new Error("An accepted assessment requires referenceId");
+    const recorded = object(value.assessment, [
+      "calibrationId",
+      "checkStability",
+    ]);
+    assessment = {
+      calibrationId: id(recorded.calibrationId, "calibrationId"),
+      checkStability: choice(
+        recorded.checkStability,
+        ["since-calibration"],
+        "checkStability",
+      ),
+    };
+  }
   return {
     id: id(value.id, "id"),
-    instrumentId: id(value.instrumentId, "instrumentId"),
+    instrumentId,
+    ...(referenceId === undefined ? {} : { referenceId }),
     at: at(value.at),
     value: number(value.value, "value"),
     ...limits(value),
     ...(value.point === undefined
       ? {}
       : { point: number(value.point, "point") }),
+    ...(value.source === undefined
+      ? {}
+      : { source: text(value.source, "source", 1000) }),
+    ...(assessment === undefined ? {} : { assessment }),
+  };
+}
+
+function boundedCheck(check: Omit<InterimCheck, "id">): void {
+  for (const field of ["value", "U", "k", "lower", "upper", "point"] as const) {
+    const value = check[field];
+    if (value !== undefined && Math.abs(value) > 1e12)
+      throw new Error(`Invalid ${field}: maximum magnitude is 1e12`);
+  }
+  if (check.k !== undefined && check.k < 1e-12)
+    throw new Error("Invalid k: minimum coverage factor is 1e-12");
+  if (check.point !== undefined && check.point < 1e-12)
+    throw new Error("Invalid point: minimum comparison load is 1e-12");
+}
+
+export function parseCheckProposal(input: unknown): CheckProposal {
+  const value = object(input, [
+    "instrumentId",
+    "referenceId",
+    "at",
+    "value",
+    "U",
+    "k",
+    "lower",
+    "upper",
+    "point",
+    "source",
+  ]);
+  const instrumentId = id(value.instrumentId, "instrumentId");
+  const referenceId = id(value.referenceId, "referenceId");
+  if (instrumentId === referenceId)
+    throw new Error("An instrument cannot be its own reference");
+  const proposal = {
+    instrumentId,
+    referenceId,
+    at: at(value.at),
+    value: number(value.value, "value"),
+    ...limits(value),
+    source: text(value.source, "source", 1000),
+    ...(value.point === undefined
+      ? {}
+      : { point: number(value.point, "point") }),
+  };
+  boundedCheck(proposal);
+  return proposal;
+}
+
+export function parseWhatIf(input: unknown): WhatIfInput {
+  const value = object(input, [
+    "error",
+    "pinnedOnset",
+    "check",
+    "checkStability",
+  ]);
+  const error =
+    value.error === undefined ? undefined : number(value.error, "error");
+  if (error !== undefined && Math.abs(error) > 1e12)
+    throw new Error("Invalid error: maximum magnitude is 1e12");
+  let check: InterimCheck | undefined;
+  if (value.check !== undefined) {
+    const row = object(value.check, [
+      "id",
+      "instrumentId",
+      "referenceId",
+      "at",
+      "value",
+      "U",
+      "k",
+      "lower",
+      "upper",
+      "point",
+    ]);
+    check = parseCheck(row);
+    boundedCheck(check);
+  }
+  return {
+    ...(error === undefined ? {} : { error }),
+    ...(value.pinnedOnset === undefined
+      ? {}
+      : { pinnedOnset: at(value.pinnedOnset) }),
+    ...(check === undefined ? {} : { check }),
+    ...(value.checkStability === undefined
+      ? {}
+      : {
+          checkStability: choice(
+            value.checkStability,
+            ["since-calibration"] as const,
+            "checkStability",
+          ),
+        }),
   };
 }
 

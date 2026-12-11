@@ -24,6 +24,192 @@ const SETTINGS: SiteSettings = {
   writeBack: "system",
   recordsMode: "jira",
 };
+
+test("R10 preview and context require the existing read authorization and never request Edit", async () => {
+  for (const name of ["whatIf", "onsetCandidates"]) {
+    const app = fixture();
+    const value = (await app.invoke(name, {})) as { ok: boolean };
+    assert.equal(value.ok, true);
+    assert.ok(app.calls.some((c) => c.name === "BROWSE_PROJECTS"));
+    assert.ok(!app.calls.some((c) => c.name === "EDIT_ISSUES"));
+    app.browse(false);
+    assert.deepEqual(await app.invoke(name), {
+      ok: false,
+      error: "Browse denied",
+    });
+  }
+});
+
+test("R10 read paths use only the read database and reject hidden, moved and newly added items", async () => {
+  for (const name of ["whatIf", "onsetCandidates"]) {
+    const app = fixture();
+    assert.equal(((await app.invoke(name)) as { ok: boolean }).ok, true);
+    assert.ok(
+      !app.calls.some((call) =>
+        ["settings", "records", "snapshot", "panel"].includes(call.name),
+      ),
+    );
+    app.hide(app.records[0].issueId!);
+    assert.match(
+      ((await app.invoke(name)) as { error: string }).error,
+      /hidden/,
+    );
+    app.hide("none");
+    app.move(app.records[0].issueId!);
+    assert.match(
+      ((await app.invoke(name)) as { error: string }).error,
+      /outside/,
+    );
+    app.move("none");
+    app.onRead(() => {
+      app.snapshot.records = [
+        ...app.records,
+        { ...app.records[0], issueId: "99990" },
+      ];
+      app.hide("99990");
+    });
+    assert.match(
+      ((await app.invoke(name)) as { error: string }).error,
+      /hidden/,
+    );
+    assert.ok(
+      !app.calls.some(
+        (call) =>
+          ["what-if", "context"].includes(call.name) && call.site !== "site-a",
+      ),
+    );
+  }
+});
+
+test("R10 accepting a proposal requires the real person and Edit on both mapped targets", async () => {
+  const app = fixture();
+  const instrument = app.records.find(
+    (entry) => entry.record.kind === "instrument",
+  )!;
+  const payload = {
+    instrumentIssueId: instrument.issueId!,
+    revision: app.snapshot.revision,
+    proposalHash: "a".repeat(64),
+    checkStability: "since-calibration",
+  };
+  assert.equal(
+    ((await app.invoke("acceptCheckProposal", payload)) as { ok: boolean }).ok,
+    true,
+  );
+  assert.ok(
+    [app.failure.issueId, instrument.issueId].every((id) =>
+      app.calls.some(
+        (call) => call.name === "EDIT_ISSUES" && call.issueId === id,
+      ),
+    ),
+  );
+  app.setActor(undefined);
+  assert.match(
+    ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
+      .error,
+    /invoking Jira user/,
+  );
+  app.setActor("person-a");
+  app.itemEdit(false);
+  assert.match(
+    ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
+      .error,
+    /Edit denied/,
+  );
+  app.itemEdit(true);
+  for (const invalid of [
+    { ...payload, instrumentIssueId: "99999" },
+    { ...payload, actor: "forged" },
+    { ...payload, checkStability: "always" },
+    { ...payload, proposalHash: "bad" },
+  ]) {
+    const before = app.calls.filter(
+      (call) => call.name === "accept-check",
+    ).length;
+    assert.equal(
+      ((await app.invoke("acceptCheckProposal", invalid)) as { ok: boolean })
+        .ok,
+      false,
+    );
+    assert.equal(
+      app.calls.filter((call) => call.name === "accept-check").length,
+      before,
+    );
+  }
+});
+
+test("R10 project-page operations authorize the selected failure and panels reject target substitution", async () => {
+  const app = fixture();
+  const project = { project: { id: SETTINGS.projectId } };
+  const selected = { issueId: app.failure.issueId! };
+  for (const name of ["whatIf", "onsetCandidates"]) {
+    assert.equal(
+      ((await app.invoke(name, selected, project)) as { ok: boolean }).ok,
+      true,
+    );
+    assert.equal(
+      ((await app.invoke(name, {}, project)) as { ok: boolean }).ok,
+      false,
+    );
+    assert.equal(
+      (
+        (await app.invoke(
+          name,
+          { issueId: app.records[0].issueId! },
+          project,
+        )) as { ok: boolean }
+      ).ok,
+      false,
+    );
+    assert.equal(
+      (
+        (await app.invoke(name, { issueId: app.records[0].issueId! })) as {
+          ok: boolean;
+        }
+      ).ok,
+      false,
+    );
+  }
+  const payload = {
+    ...selected,
+    instrumentIssueId: app.records.find(
+      (entry) => entry.record.kind === "instrument",
+    )!.issueId!,
+    revision: app.snapshot.revision,
+    proposalHash: "a".repeat(64),
+  };
+  assert.equal(
+    (
+      (await app.invoke("acceptCheckProposal", payload, project)) as {
+        ok: boolean;
+      }
+    ).ok,
+    true,
+  );
+});
+
+test("R10 acceptance reauthorizes lease-held and refreshed snapshots", async () => {
+  const app = fixture();
+  const payload = {
+    instrumentIssueId: app.records.find(
+      (entry) => entry.record.kind === "instrument",
+    )!.issueId!,
+    revision: app.snapshot.revision,
+    proposalHash: "a".repeat(64),
+  };
+  app.onRead(() => {
+    app.snapshot.records = [
+      ...app.records,
+      { ...app.records[0], issueId: "99991" },
+    ];
+    app.hide("99991");
+  });
+  assert.match(
+    ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
+      .error,
+    /hidden/,
+  );
+});
 const STORED_EVIDENCE: StoredEvidence[] = [
   {
     hash: "b".repeat(64),
@@ -77,6 +263,34 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     | ((authorize?: (issueId: string) => Promise<void>) => Promise<void>)
     | undefined;
   const resolver = createLabResolver({
+    readDb: {
+      async getSettings(site) {
+        calls.push({ name: "readonly-settings", site });
+        return settings;
+      },
+      async listRecords(site) {
+        calls.push({ name: "readonly-records", site });
+        return records;
+      },
+    },
+    readService: {
+      async whatIf(site, issueId, _input, verify) {
+        calls.push({ name: "what-if", site, issueId });
+        onRead?.();
+        await verify?.(snapshot);
+        return {
+          saved: false,
+          report: lookBack(sampleLab(), SAMPLE_FAILURE),
+          ranking: [],
+        };
+      },
+      async investigationContext(site, issueId, _read, verify) {
+        calls.push({ name: "context", site, issueId });
+        onRead?.();
+        await verify?.(snapshot);
+        return { onsetCandidates: [], checkProposals: [] };
+      },
+    },
     db: {
       async getSettings(site) {
         calls.push({ name: "settings", site });
@@ -117,6 +331,32 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
     },
     service: {
+      async acceptCheckProposal(
+        site,
+        issueId,
+        instrumentIssueId,
+        revision,
+        proposalHash,
+        checkStability,
+        authorize,
+        verify,
+      ) {
+        onRead?.();
+        await verify?.(snapshot);
+        await authorize(issueId);
+        await authorize(instrumentIssueId);
+        await onSave?.(authorize);
+        calls.push({
+          name: "accept-check",
+          site,
+          issueId,
+          value: { instrumentIssueId, revision, proposalHash, checkStability },
+        });
+        return {
+          report: lookBack(sampleLab(), SAMPLE_FAILURE),
+          revision: snapshot.revision,
+        };
+      },
       async agentSync() {
         return agentPending ? "pending" : "ready";
       },

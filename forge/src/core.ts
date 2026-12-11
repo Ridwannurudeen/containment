@@ -2,14 +2,24 @@ import {
   lookBack,
   type Calibration,
   type Lab,
+  type LookBackOptions,
   type Model,
 } from "../../shared/engine.ts";
+import type { AcceptedCheck } from "./records.ts";
 
 export function reportForCalibration(
   lab: Lab,
   calibration: Calibration,
   policy: Model,
+  options: LookBackOptions = {},
 ) {
+  const storedStability = lab.checks?.some((check) => {
+    const assessment = (check as AcceptedCheck).assessment;
+    return (
+      assessment?.calibrationId === calibration.id &&
+      assessment.checkStability === "since-calibration"
+    );
+  });
   return lookBack(
     {
       ...lab,
@@ -26,5 +36,11 @@ export function reportForCalibration(
     },
     policy,
     calibration,
+    {
+      ...(storedStability
+        ? { checkStability: "since-calibration" as const }
+        : {}),
+      ...options,
+    },
   );
 }

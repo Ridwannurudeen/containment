@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { SampleEvent } from "../../shared/sample-lab.ts";
 import {
   notebookExport,
   type NotebookIndex,
@@ -41,6 +43,9 @@ export interface JiraIssue {
     status: { name: string };
     labels: string[];
     description?: unknown;
+    summary?: string;
+    duedate?: string | null;
+    created?: string;
     issuelinks: {
       type: { id: string };
       outwardIssue?: { id: string };
@@ -52,6 +57,9 @@ export interface JiraIssue {
     "asfound-lookback"?: LookBackSummary;
     "asfound-containment"?: unknown;
     "asfound-notice"?: unknown;
+    "asfound-event"?: unknown;
+    "asfound-event-setup"?: unknown;
+    "asfound-check-proposal"?: unknown;
   };
 }
 
@@ -64,7 +72,212 @@ export interface Project {
 }
 
 export const SAMPLE_LABEL = "asfound-sample-v1";
+export const CHECK_PROPOSAL_LABEL = "asfound-check-proposal";
 const segment = (id: string) => encodeURIComponent(id);
+
+interface EventSetupEntry {
+  event: SampleEvent;
+  label: string;
+  pending: boolean;
+  issueId?: string;
+  removed?: true;
+  recovered?: true;
+}
+
+interface EventSetup {
+  version: 1;
+  standardIssueId: string;
+  projectId: string;
+  instrumentId: string;
+  events: EventSetupEntry[];
+}
+
+export interface EventSetupStore {
+  get(standardIssueId: string): Promise<unknown | undefined>;
+  put(standardIssueId: string, setup: unknown): Promise<void>;
+}
+
+const eventLabel = (standardIssueId: string, event: SampleEvent) =>
+  `asfound-event-${createHash("sha256")
+    .update(JSON.stringify([standardIssueId, event.instrumentId, event.id]))
+    .digest("hex")
+    .slice(0, 24)}`;
+
+function eventObject(
+  input: unknown,
+  fields: string[],
+): Record<string, unknown> {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).some((key) => !fields.includes(key))
+  )
+    throw new Error(
+      "The sample event ledger is invalid. Repair it before retrying.",
+    );
+  return input as Record<string, unknown>;
+}
+
+function sampleEvent(input: unknown): SampleEvent {
+  const value = eventObject(input, [
+    "id",
+    "instrumentId",
+    "at",
+    "kind",
+    "summary",
+  ]);
+  if (
+    typeof value.id !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.id) ||
+    typeof value.instrumentId !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.instrumentId) ||
+    typeof value.at !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      value.at,
+    ) ||
+    !Number.isFinite(Date.parse(value.at)) ||
+    (value.kind !== "asset tag" &&
+      value.kind !== "maintenance" &&
+      value.kind !== "deviation") ||
+    typeof value.summary !== "string" ||
+    !value.summary.trim() ||
+    value.summary.length > 255
+  )
+    throw new Error("The sample event ledger contains an invalid event.");
+  return value as unknown as SampleEvent;
+}
+
+function eventSetup(
+  issue: JiraIssue,
+  projectId: string,
+  input: unknown,
+): EventSetup {
+  const record = parseRecord(issue.properties?.asfound);
+  if (
+    issue.fields.project.id !== projectId ||
+    !issue.fields.labels.includes(SAMPLE_LABEL) ||
+    record.kind !== "instrument" ||
+    record.data.kind !== "standard"
+  )
+    throw new Error(
+      "The sample event standard no longer identifies this lab's standard.",
+    );
+  if (input === undefined)
+    return {
+      version: 1,
+      standardIssueId: issue.id,
+      projectId,
+      instrumentId: record.data.id,
+      events: [],
+    };
+  const setup = storedEventSetup(input, issue.id, projectId);
+  if (setup.instrumentId !== record.data.id)
+    throw new Error("The sample event ledger does not identify this standard.");
+  return setup;
+}
+
+function storedEventSetup(
+  input: unknown,
+  standardIssueId: string,
+  projectId: string,
+): EventSetup {
+  const value = eventObject(input, [
+    "version",
+    "standardIssueId",
+    "projectId",
+    "instrumentId",
+    "events",
+  ]);
+  if (
+    value.version !== 1 ||
+    value.standardIssueId !== standardIssueId ||
+    value.projectId !== projectId ||
+    typeof value.instrumentId !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.instrumentId) ||
+    !Array.isArray(value.events)
+  )
+    throw new Error("The sample event ledger does not identify this standard.");
+  const instrumentId = value.instrumentId;
+  const events = value.events.map((input): EventSetupEntry => {
+    const entry = eventObject(input, [
+      "event",
+      "label",
+      "pending",
+      "issueId",
+      "removed",
+      "recovered",
+    ]);
+    const event = sampleEvent(entry.event);
+    if (
+      event.instrumentId !== instrumentId ||
+      entry.label !== eventLabel(standardIssueId, event) ||
+      typeof entry.pending !== "boolean" ||
+      (entry.issueId !== undefined &&
+        (typeof entry.issueId !== "string" ||
+          !entry.issueId.trim() ||
+          entry.issueId === standardIssueId ||
+          entry.pending)) ||
+      (entry.removed !== undefined &&
+        (entry.removed !== true || !entry.issueId)) ||
+      (entry.recovered !== undefined &&
+        (entry.recovered !== true || !entry.issueId))
+    )
+      throw new Error(
+        "The sample event ledger contains an invalid event identity.",
+      );
+    return {
+      event,
+      label: entry.label,
+      pending: entry.pending,
+      ...(entry.issueId === undefined
+        ? {}
+        : { issueId: entry.issueId as string }),
+      ...(entry.removed === undefined ? {} : { removed: true }),
+      ...(entry.recovered === undefined ? {} : { recovered: true }),
+    };
+  });
+  const mapped = events.flatMap((entry) =>
+    entry.issueId ? [entry.issueId] : [],
+  );
+  if (
+    new Set(events.map((entry) => entry.event.id)).size !== events.length ||
+    new Set(mapped).size !== mapped.length
+  )
+    throw new Error(
+      "The sample event ledger contains duplicate event identities.",
+    );
+  return {
+    version: 1,
+    standardIssueId,
+    projectId,
+    instrumentId,
+    events,
+  };
+}
+
+function assertEventOwnership(
+  issue: JiraIssue,
+  setup: EventSetup,
+  entry: EventSetupEntry,
+): void {
+  if (
+    issue.id === setup.standardIssueId ||
+    (entry.issueId !== undefined && issue.id !== entry.issueId) ||
+    issue.properties?.asfound !== undefined ||
+    issue.fields.project.id !== setup.projectId ||
+    !issue.fields.labels.includes(SAMPLE_LABEL) ||
+    !issue.fields.labels.includes("asfound-event") ||
+    !issue.fields.labels.includes(entry.label) ||
+    !isDeepStrictEqual(issue.properties?.["asfound-event"], {
+      version: 1,
+      ...entry.event,
+    })
+  )
+    throw new Error(
+      "The sample event work item no longer identifies this owned event.",
+    );
+}
 
 export class JiraError extends Error {
   constructor(
@@ -218,7 +431,7 @@ export class Jira {
 
   issue(id: string): Promise<JiraIssue> {
     return this.json(
-      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description&properties=asfound,asfound-lookback,asfound-containment,asfound-notice`,
+      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-event,asfound-event-setup,asfound-check-proposal`,
     );
   }
 
@@ -232,7 +445,12 @@ export class Jira {
       {
         jql: `project = ${Number(projectId)} AND labels = "${identityLabel}"`,
         fields: ["project", "status", "labels", "issuelinks"],
-        properties: ["asfound", "asfound-notice"],
+        properties: [
+          "asfound",
+          "asfound-notice",
+          "asfound-event",
+          "asfound-event-setup",
+        ],
         maxResults: 2,
       },
     );
@@ -241,6 +459,223 @@ export class Jira {
         "Duplicate sample records were found. Resolve the duplicate before retrying setup.",
       );
     return result.issues[0];
+  }
+
+  private async setEventSetup(
+    setup: EventSetup,
+    store: EventSetupStore,
+  ): Promise<void> {
+    if (Buffer.byteLength(JSON.stringify(setup), "utf8") > 32768)
+      throw new Error(
+        "The sample event ledger exceeds Jira's entity-property limit.",
+      );
+    try {
+      await store.put(setup.standardIssueId, setup);
+    } catch (error: unknown) {
+      if (!isDeepStrictEqual(await store.get(setup.standardIssueId), setup))
+        throw error;
+    }
+    try {
+      await this.json(
+        `/rest/api/3/issue/${segment(setup.standardIssueId)}/properties/asfound-event-setup`,
+        "PUT",
+        setup,
+      );
+    } catch (error: unknown) {
+      const current = await this.issue(setup.standardIssueId);
+      if (
+        !isDeepStrictEqual(current.properties?.["asfound-event-setup"], setup)
+      )
+        throw error;
+    }
+  }
+
+  async seedEvents(
+    standardIssueId: string,
+    projectId: string,
+    issueTypeId: string,
+    linkTypeId: string,
+    events: SampleEvent[],
+    store: EventSetupStore,
+  ): Promise<void> {
+    const standard = await this.issue(standardIssueId);
+    const stored = await store.get(standardIssueId);
+    if (
+      stored === undefined &&
+      standard.properties?.["asfound-event-setup"] !== undefined
+    )
+      throw new Error(
+        "The authoritative sample event ledger is missing. Editable Jira metadata cannot establish event ownership.",
+      );
+    const setup = eventSetup(standard, projectId, stored);
+    const requested = events.map(sampleEvent);
+    if (
+      new Set(requested.map((event) => event.id)).size !== requested.length ||
+      requested.some((event) => event.instrumentId !== setup.instrumentId) ||
+      setup.events.some(
+        (entry) =>
+          entry.removed ||
+          !requested.some((event) => isDeepStrictEqual(event, entry.event)),
+      )
+    )
+      throw new Error(
+        "The sample events changed or their reset is unfinished. Repair the event ledger before retrying.",
+      );
+    for (const event of requested) {
+      let entry = setup.events.find((entry) => entry.event.id === event.id);
+      if (!entry) {
+        entry = {
+          event,
+          label: eventLabel(standardIssueId, event),
+          pending: false,
+        };
+        setup.events.push(entry);
+      }
+      if (!entry.issueId) {
+        const found = await this.findSample(projectId, entry.label);
+        if (found) {
+          if (!entry.pending)
+            throw new Error(
+              "The event has no authoritative pending create intent. Editable Jira metadata cannot establish event ownership.",
+            );
+          assertEventOwnership(found, setup, entry);
+          entry.issueId = found.id;
+          entry.pending = false;
+          entry.recovered = true;
+        } else {
+          if (entry.pending)
+            throw new Error(
+              "The previous sample event create has an unknown outcome. Wait for Jira search to index it and retry.",
+            );
+          entry.pending = true;
+          try {
+            await this.setEventSetup(setup, store);
+          } catch (error: unknown) {
+            if (isDeepStrictEqual(await store.get(standardIssueId), setup)) {
+              entry.pending = false;
+              await this.setEventSetup(setup, store);
+            }
+            throw error;
+          }
+          let created: { id: string; key: string };
+          try {
+            created = await this.json("/rest/api/3/issue", "POST", {
+              fields: {
+                project: { id: projectId },
+                issuetype: { id: issueTypeId },
+                summary: event.summary,
+                labels: [SAMPLE_LABEL, "asfound-event", entry.label],
+              },
+              properties: [
+                { key: "asfound-event", value: { version: 1, ...event } },
+              ],
+            });
+          } catch (error: unknown) {
+            if (
+              error instanceof JiraError &&
+              [400, 401, 403, 422].includes(error.status)
+            ) {
+              entry.pending = false;
+              await this.setEventSetup(setup, store);
+            }
+            throw error;
+          }
+          if (
+            typeof created?.id !== "string" ||
+            !created.id.trim() ||
+            created.id === standardIssueId
+          )
+            throw new Error(
+              "The sample event create acknowledgement is invalid and its outcome is unknown. Retry recovery after Jira search indexes it.",
+            );
+          entry.issueId = created.id;
+          entry.pending = false;
+        }
+        await this.setEventSetup(setup, store);
+      }
+      const issue = await this.issue(entry.issueId);
+      assertEventOwnership(issue, setup, entry);
+      await this.link(issue, standardIssueId, linkTypeId);
+    }
+  }
+
+  async removeEvents(
+    standardIssueId: string,
+    projectId: string,
+    store: EventSetupStore,
+  ): Promise<void> {
+    const stored = await store.get(standardIssueId);
+    let standard: JiraIssue;
+    try {
+      standard = await this.issue(standardIssueId);
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 404) {
+        if (
+          stored !== undefined &&
+          storedEventSetup(stored, standardIssueId, projectId).events.some(
+            (entry) => !entry.removed,
+          )
+        )
+          throw new Error(
+            "Reset stopped: the standard is missing while sample event ownership is unresolved. The authoritative ledger has been retained.",
+          );
+        return;
+      }
+      throw error;
+    }
+    if (stored === undefined) {
+      if (standard.properties?.["asfound-event-setup"] !== undefined)
+        throw new Error(
+          "The authoritative sample event ledger is missing. Reset cannot establish event ownership from editable Jira metadata.",
+        );
+      return;
+    }
+    const setup = eventSetup(standard, projectId, stored);
+    for (const entry of setup.events) {
+      if (entry.removed) continue;
+      if (!entry.issueId) {
+        if (!entry.pending) continue;
+        const found = await this.findSample(projectId, entry.label);
+        if (!found)
+          throw new Error(
+            "Reset stopped: a sample event create has an unknown outcome. Wait for Jira search to index it and retry.",
+          );
+        assertEventOwnership(found, setup, entry);
+        entry.issueId = found.id;
+        entry.pending = false;
+        entry.recovered = true;
+        await this.setEventSetup(setup, store);
+      }
+      let issue: JiraIssue | undefined;
+      try {
+        issue = await this.issue(entry.issueId);
+      } catch (error: unknown) {
+        if (!(error instanceof JiraError && error.status === 404)) throw error;
+      }
+      if (issue) {
+        assertEventOwnership(issue, setup, entry);
+        if (entry.recovered)
+          throw new Error(
+            `Reset stopped: recovered event ownership is unconfirmed for ${issue.key}. Verify ownership and remove only a confirmed sample event manually, or repair the mapping, then retry.`,
+          );
+        try {
+          await this.json(`/rest/api/3/issue/${segment(issue.id)}`, "DELETE");
+        } catch (error: unknown) {
+          if (!(error instanceof JiraError && error.status === 404)) {
+            try {
+              await this.issue(issue.id);
+            } catch (readError: unknown) {
+              if (!(readError instanceof JiraError && readError.status === 404))
+                throw readError;
+              entry.removed = true;
+            }
+            if (!entry.removed) throw error;
+          }
+        }
+      }
+      entry.removed = true;
+      await this.setEventSetup(setup, store);
+    }
   }
 
   create(

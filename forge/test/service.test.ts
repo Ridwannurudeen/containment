@@ -66,6 +66,13 @@ const SETTINGS: SiteSettings = {
 };
 
 class MemoryNotebook {
+  eventSetups = new Map<string, unknown>();
+  async getSampleEvents(site: string, issueId: string) {
+    return structuredClone(this.eventSetups.get(`${site}:${issueId}`));
+  }
+  async putSampleEvents(site: string, issueId: string, setup: unknown) {
+    this.eventSetups.set(`${site}:${issueId}`, structuredClone(setup));
+  }
   settings = new Map<string, SiteSettings>([[SITE, SETTINGS]]);
   records = new Map<string, MappedRecord[]>();
   measurements = new Map<string, Measurement[]>();
@@ -392,6 +399,8 @@ class MemoryNotebook {
       this.leases.delete(`${site}:${name}`);
   }
   async reset(site: string) {
+    for (const key of this.eventSetups.keys())
+      if (key.startsWith(`${site}:`)) this.eventSetups.delete(key);
     this.records.delete(site);
     this.measurements.delete(site);
     this.checks.delete(site);
@@ -476,7 +485,7 @@ class FakeJira {
       if (this.rejectedCreate) return response(undefined, 400);
       this.creates++;
       const data = body as {
-        fields: { project: { id: string }; labels: string[] };
+        fields: { project: { id: string }; labels: string[]; summary?: string };
         properties: { key: string; value: LabRecord }[];
       };
       const id = String(20000 + this.creates);
@@ -488,8 +497,11 @@ class FakeJira {
           labels: data.fields.labels,
           status: { name: "To Do" },
           issuelinks: [],
+          summary: data.fields.summary,
         },
-        properties: { asfound: data.properties[0].value },
+        properties: Object.fromEntries(
+          data.properties.map((property) => [property.key, property.value]),
+        ),
       });
       if (this.ambiguousCreate) {
         this.ambiguousCreate = false;
@@ -506,6 +518,10 @@ class FakeJira {
       this.issues.get(link.inwardIssue.id)!.fields.issuelinks.push({
         type: link.type,
         outwardIssue: link.outwardIssue,
+      });
+      this.issues.get(link.outwardIssue.id)!.fields.issuelinks.push({
+        type: link.type,
+        inwardIssue: link.inwardIssue,
       });
       return response(undefined, 201);
     }
@@ -573,6 +589,13 @@ class FakeJira {
       }
       if (match[2] === "/properties/asfound") {
         issue.properties = { ...issue.properties, asfound: body };
+        return response(undefined, 201);
+      }
+      if (
+        match[2] === "/properties/asfound-event-setup" &&
+        options.method === "PUT"
+      ) {
+        issue.properties = { ...issue.properties, "asfound-event-setup": body };
         return response(undefined, 201);
       }
       const removal = /^\/comment\/([^/]+)$/.exec(match[2]);
@@ -4847,7 +4870,7 @@ test("R9 after the flip, Create and Reset recover an old-sample create whose res
   await untilDone(() => service.resetSample(SITE));
   assert.equal(fake.issues.size, 0);
   await assertV3Created(service, db);
-  assert.equal(fake.issues.size, 18);
+  assert.equal(fake.issues.size, 21);
 });
 
 test("R9 after the flip, Reset drops an old-sample create that left no Jira item", async () => {
@@ -4863,7 +4886,7 @@ test("R9 after the flip, Reset drops an old-sample create that left no Jira item
   assert.equal(fake.issues.size, 0);
   assert.deepEqual(await db.listRecords(SITE), []);
   await assertV3Created(service, db);
-  assert.equal(fake.issues.size, 18);
+  assert.equal(fake.issues.size, 21);
 });
 
 test("R9 limit: with Jira search stale, Reset drops another sample's lost create and its item stays", async () => {
@@ -4875,3 +4898,471 @@ test("R9 limit: with Jira search stale, Reset drops another sample's lost create
   assert.deepEqual(await db.listRecords(SITE), []);
   assert.equal(fake.issues.size, 1);
 });
+
+test("R10 preview changes the actual failed observation and performs no mutation or registration", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const before = structuredClone({
+    records: db.records,
+    checks: db.checks,
+    runs: db.runs,
+    sync: db.notebookSync,
+  });
+  const start = fake.requests.length;
+  const preview = await service.whatIf(SITE, issueId, { error: 0 });
+  assert.equal(preview.saved, false);
+  assert.equal(preview.report.failure.asFound, 0);
+  assert.notEqual(
+    preview.report.hash,
+    (await service.panelUnderLease(SITE, issueId)).report!.hash,
+  );
+  assert.deepEqual(
+    {
+      records: db.records,
+      checks: db.checks,
+      runs: db.runs,
+      sync: db.notebookSync,
+    },
+    before,
+  );
+  assert.equal(db.leases.size, 0);
+  assert.ok(fake.requests.slice(start).every((r) => r.method === "GET"));
+});
+
+test("R10 context prefers event then due then created and reads each linked item as the user", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const root = (await db.listRecords(SITE)).find(
+    (r) => r.record.kind === "instrument" && r.record.data.id === "REF-100G",
+  )!;
+  const standard = fake.issues.get(root.issueId!)!;
+  const dates = [
+    "2026-10-02T00:00:00.000Z",
+    "2026-10-03T00:00:00.000Z",
+    "2026-10-04T00:00:00.000Z",
+  ];
+  for (let i = 0; i < 3; i++) {
+    const id = String(90000 + i);
+    const item = structuredClone(standard);
+    item.id = id;
+    item.key = `LAB-${90 + i}`;
+    Object.assign(item.fields, {
+      summary: `Fictional event ${i}`,
+      created: dates[2].replace("Z", "+0000"),
+      duedate: i < 2 ? dates[1].slice(0, 10) : undefined,
+    });
+    item.properties =
+      i === 0
+        ? ({
+            "asfound-event": { version: 1, at: dates[0] },
+          } as JiraIssue["properties"])
+        : {};
+    fake.issues.set(id, item);
+    standard.fields.issuelinks.push({
+      type: { id: SETTINGS.linkTypeId },
+      inwardIssue: { id },
+    });
+  }
+  const seen: string[] = [];
+  const context = await service.investigationContext(
+    SITE,
+    issueId,
+    async (id: string) => {
+      seen.push(id);
+      return fake.issues.get(id)!;
+    },
+  );
+  assert.deepEqual(
+    context.onsetCandidates.map((c: { date: string }) => c.date),
+    [dates[0], dates[1], dates[2].replace("Z", "+00:00")],
+  );
+  assert.deepEqual(
+    context.onsetCandidates.map((c: { dateSource: string }) => c.dateSource),
+    ["asfound-event", "due date", "created"],
+  );
+  assert.ok(["90000", "90001", "90002"].every((id) => seen.includes(id)));
+  await assert.rejects(
+    service.investigationContext(SITE, issueId, async () => {
+      throw new Error("Hidden context");
+    }),
+    /Hidden context/,
+  );
+});
+
+test("R10 accepts the stored full proposal, persists source and reruns idempotently", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const snapshot = await service.snapshot(SITE);
+  const instrument = snapshot.records.find(
+    (r) => r.record.kind === "instrument" && r.record.data.id === "BAL-01",
+  )!;
+  const proposal = {
+    instrumentId: "BAL-01",
+    referenceId: "REF-B",
+    at: "2026-11-18T00:00:00.000Z",
+    value: 0,
+    U: 0.2,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100000,
+    source: "fictional virtual balance",
+  };
+  const item = fake.issues.get(instrument.issueId!)!;
+  item.fields.labels.push("asfound-check-proposal");
+  Object.assign(item.properties!, { "asfound-check-proposal": proposal });
+  const hash = createHash("sha256").update(canonical(proposal)).digest("hex");
+  const authorized: string[] = [];
+  const accept = () =>
+    service.acceptCheckProposal(
+      SITE,
+      issueId,
+      instrument.issueId!,
+      snapshot.revision,
+      hash,
+      undefined,
+      async (id: string) => {
+        authorized.push(id);
+      },
+    );
+  const result = await accept();
+  assert.equal(result.report.hash, (await service.run(SITE, issueId))!.hash);
+  assert.ok(
+    authorized.includes(issueId) && authorized.includes(instrument.issueId!),
+  );
+  const stored = (await db.listChecks(SITE)).filter(
+    (c) => c.id === `check-${hash}`,
+  );
+  assert.equal(stored.length, 1);
+  assert.deepEqual(stored[0], { id: `check-${hash}`, ...proposal });
+  assert.equal((await accept()).report.hash, result.report.hash);
+  assert.equal(
+    (await db.listChecks(SITE)).filter((c) => c.id === `check-${hash}`).length,
+    1,
+  );
+  assert.deepEqual(
+    item.properties![
+      "asfound-check-proposal" as keyof NonNullable<JiraIssue["properties"]>
+    ],
+    proposal,
+  );
+});
+
+async function proposalFixture() {
+  const app = await fixture();
+  const snapshot = await app.service.snapshot(SITE);
+  const instrument = snapshot.records.find(
+    (r) => r.record.kind === "instrument" && r.record.data.id === "BAL-01",
+  )!;
+  const proposal = {
+    instrumentId: "BAL-01",
+    referenceId: "REF-B",
+    at: "2026-11-18T00:00:00.000Z",
+    value: 0,
+    U: 0.2,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100000,
+    source: "fictional virtual balance",
+  };
+  const item = app.fake.issues.get(instrument.issueId!)!;
+  item.fields.labels.push("asfound-check-proposal");
+  item.properties!["asfound-check-proposal"] = proposal;
+  const hash = createHash("sha256").update(canonical(proposal)).digest("hex");
+  return { ...app, snapshot, instrument, proposal, item, hash };
+}
+
+test("R10 accepted stability matches preview arithmetic and survives interrupted publication/retry", async () => {
+  const app = await proposalFixture();
+  const check = { id: `check-${app.hash}`, ...app.proposal };
+  const previewCheck = { ...check };
+  Reflect.deleteProperty(previewCheck, "source");
+  const preview = await app.service.whatIf(SITE, app.issueId, {
+    check: previewCheck,
+    checkStability: "since-calibration",
+  });
+  app.fake.failNotebookIndex = true;
+  const accept = () =>
+    app.service.acceptCheckProposal(
+      SITE,
+      app.issueId,
+      app.instrument.issueId!,
+      app.snapshot.revision,
+      app.hash,
+      "since-calibration",
+      async () => {},
+    );
+  await assert.rejects(accept(), /503/);
+  assert.equal(
+    (await app.db.listChecks(SITE)).filter((c) => c.id === check.id).length,
+    1,
+  );
+  app.fake.failNotebookIndex = false;
+  const accepted = await accept();
+  assert.deepEqual(accepted.report.results, preview.report.results);
+  assert.deepEqual(accepted.report.stableChecks, preview.report.stableChecks);
+  assert.deepEqual(
+    (await app.service.whatIf(SITE, app.issueId, {})).report,
+    accepted.report,
+  );
+  assert.deepEqual(
+    (await app.service.panel(SITE, app.issueId)).report,
+    accepted.report,
+  );
+  assert.equal(
+    (await app.service.run(SITE, app.issueId))!.hash,
+    accepted.report.hash,
+  );
+  const remote = await readNotebook(
+    async (input, options) => {
+      const url = new URL(String(input));
+      const property = /^\/rest\/api\/3\/issue\/(\d+)\/properties\/(.+)$/.exec(
+        url.pathname,
+      );
+      if (property)
+        return Response.json({
+          value: app.fake.notebookProperties.get(
+            `${property[1]}:${decodeURIComponent(property[2])}`,
+          ),
+        });
+      const response = await app.fake.transport(url.pathname + url.search, {
+        method: options?.method ?? "GET",
+        headers: {},
+        ...(typeof options?.body === "string" ? { body: options.body } : {}),
+      });
+      return new Response(await response.text(), { status: response.status });
+    },
+    "https://fictional.invalid",
+    "fictional-token",
+    app.issueId,
+    undefined,
+    SETTINGS.projectId,
+    () => notebookAnchor(app.snapshot.records),
+  );
+  assert.ok(remote?.calibration);
+  assert.equal(
+    reportForCalibration(
+      remote.lab,
+      remote.calibration.data,
+      remote.settings.policy,
+    ).hash,
+    accepted.report.hash,
+  );
+});
+
+for (const change of [
+  "stale revision",
+  "changed proposal",
+  "missing uncertainty",
+  "denied edit",
+  "suspect reference",
+] as const)
+  test(`R10 acceptance refuses ${change} before saving a check`, async () => {
+    const app = await proposalFixture();
+    const before = await app.db.listChecks(SITE);
+    if (change === "changed proposal")
+      app.item.properties!["asfound-check-proposal"] = {
+        ...app.proposal,
+        value: 0.5,
+      };
+    if (change === "missing uncertainty")
+      app.item.properties!["asfound-check-proposal"] = {
+        ...app.proposal,
+        U: undefined,
+      };
+    if (change === "suspect reference") {
+      app.proposal.referenceId = "REF-100G";
+      app.hash = createHash("sha256")
+        .update(canonical(app.proposal))
+        .digest("hex");
+    }
+    await assert.rejects(
+      app.service.acceptCheckProposal(
+        SITE,
+        app.issueId,
+        app.instrument.issueId!,
+        change === "stale revision" ? "0".repeat(64) : app.snapshot.revision,
+        app.hash,
+        change === "suspect reference" ? "since-calibration" : undefined,
+        async () => {
+          if (change === "denied edit") throw new Error("Edit denied");
+        },
+      ),
+    );
+    assert.deepEqual(await app.db.listChecks(SITE), before);
+  });
+
+test("R10 proposal replacement during invalidation cannot accept a stale reading", async () => {
+  const app = await proposalFixture();
+  const before = await app.db.listChecks(SITE);
+  const service = new LabService(
+    app.db,
+    new Jira(async (path, options) => {
+      if (
+        options.method === "PUT" &&
+        path.endsWith("/properties/asfound-notebook") &&
+        options.body?.includes('"ready":false')
+      )
+        app.item.properties!["asfound-check-proposal"] = {
+          ...app.proposal,
+          value: 1,
+        };
+      return app.fake.transport(path, options);
+    }),
+  );
+  await assert.rejects(
+    service.acceptCheckProposal(
+      SITE,
+      app.issueId,
+      app.instrument.issueId!,
+      app.snapshot.revision,
+      app.hash,
+      undefined,
+      async () => {},
+    ),
+    /proposal changed/,
+  );
+  assert.deepEqual(await app.db.listChecks(SITE), before);
+});
+
+test("R10 existing-check retries reject newly hidden mapped items before publication", async () => {
+  const app = await proposalFixture();
+  await app.service.acceptCheckProposal(
+    SITE,
+    app.issueId,
+    app.instrument.issueId!,
+    app.snapshot.revision,
+    app.hash,
+    undefined,
+    async () => {},
+  );
+  const start = app.fake.requests.length;
+  let verified = 0;
+  await assert.rejects(
+    app.service.acceptCheckProposal(
+      SITE,
+      app.issueId,
+      app.instrument.issueId!,
+      app.snapshot.revision,
+      app.hash,
+      undefined,
+      async () => {},
+      async (snapshot) => {
+        verified++;
+        assert.equal(snapshot.records.length, app.snapshot.records.length);
+        throw new Error("New item hidden by issue security");
+      },
+    ),
+    /hidden/,
+  );
+  assert.equal(verified, 1);
+  assert.ok(
+    app.fake.requests.slice(start).every((request) => request.method === "GET"),
+  );
+});
+
+test("R10 previews refuse non-finite derived evidence without changing the lab", async () => {
+  const app = await fixture();
+  const root = (await app.db.listRecords(SITE)).find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const item = app.fake.issues.get(root.issueId!)!;
+  const record = structuredClone(root.record);
+  if (record.kind !== "instrument") assert.fail("Expected instrument");
+  record.data.nominal = Number.MIN_VALUE;
+  item.properties!.asfound = record;
+  const start = app.fake.requests.length;
+  await assert.rejects(
+    app.service.whatIf(SITE, app.issueId, {}),
+    /non-finite|comparison|calibration/,
+  );
+  assert.ok(
+    app.fake.requests.slice(start).every((request) => request.method === "GET"),
+  );
+  assert.equal(app.db.runs.size, 0);
+});
+
+test("R10 context excludes lab records, invalid explicit dates and dates outside the suspect window", async () => {
+  const app = await fixture();
+  const root = (await app.db.listRecords(SITE)).find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const standard = app.fake.issues.get(root.issueId!)!;
+  const dates = [
+    "2026-05-04T09:00:00.000Z",
+    "2026-11-19T00:00:00.000Z",
+    "2026-02-30T00:00:00Z",
+    "bad",
+    "2026-10-01T00:00:00Z",
+  ];
+  for (const [index, at] of dates.entries()) {
+    const item = structuredClone(standard);
+    item.id = String(95000 + index);
+    item.key = `LAB-${95000 + index}`;
+    Object.assign(item.fields, {
+      summary: "Fictional context",
+      created: "2026-10-01T00:00:00.000+0000",
+      duedate: "2026-10-02",
+    });
+    item.properties = {
+      "asfound-event": { at },
+      ...(index === 4 ? { asfound: root.record } : {}),
+    };
+    app.fake.issues.set(item.id, item);
+    standard.fields.issuelinks.push({
+      type: { id: SETTINGS.linkTypeId },
+      outwardIssue: { id: item.id },
+    });
+  }
+  assert.deepEqual(
+    (
+      await app.service.investigationContext(
+        SITE,
+        app.issueId,
+        async (id) => app.fake.issues.get(id)!,
+      )
+    ).onsetCandidates,
+    [],
+  );
+});
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`R10 v3 events are dated linked context and reset with their standard (${mode})`, async () => {
+    const db = new MemoryNotebook();
+    db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
+    const fake = new FakeJira();
+    const jira = new Jira(fake.transport);
+    const service = new LabService(
+      db,
+      jira,
+      undefined,
+      undefined,
+      SAMPLES["mass-v3"],
+    );
+    await untilDone(() => service.createSample(SITE));
+    const failure = (await db.listRecords(SITE)).find(
+      (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+    )!;
+    const context = await service.investigationContext(
+      SITE,
+      failure.issueId!,
+      (id) => jira.issue(id),
+    );
+    assert.equal(context.onsetCandidates.length, 3);
+    const tag = context.onsetCandidates.find((c) =>
+      c.summary.includes("adhesive"),
+    )!;
+    assert.equal(tag.date, "2026-07-14T09:00:00.000Z");
+    const preview = await service.whatIf(SITE, failure.issueId!, {
+      pinnedOnset: tag.date,
+    });
+    assert.ok(
+      preview.report.counts["still conforms"] >
+        (await service.run(SITE, failure.issueId!))!.counts["still conforms"],
+    );
+    const creates = fake.creates;
+    await service.createSample(SITE);
+    assert.equal(fake.creates, creates);
+    await untilDone(() => service.resetSample(SITE));
+    assert.equal(fake.issues.size, 0);
+  });

@@ -218,3 +218,79 @@ test("a selected comparison whose parent and instrument units cannot convert is 
     /calibration failed.*mm.*mg.*convert/,
   );
 });
+
+test("accepted stability applies only to its assessment and explicit preview options override without mutation", () => {
+  const { lab, calibration } = calibrationLab();
+  lab.instruments.push({ id: "C", kind: "instrument", unit: "mg" });
+  lab.calibrations.push({
+    id: "child",
+    instrumentId: "C",
+    standardId: "B",
+    at: "2026-01-04T00:00:00.000Z",
+    link: "relative",
+    point: 100_000,
+    result: "pass",
+    asFound: 0,
+    asFoundU: 0.1,
+    k: 2,
+    adjusted: true,
+    asLeft: 0,
+    asLeftU: 0.1,
+  });
+  lab.measurements[0].instrumentId = "C";
+  lab.checks = [
+    {
+      id: "accepted",
+      instrumentId: "C",
+      referenceId: "R100",
+      at: "2026-01-08T00:00:00.000Z",
+      value: 0,
+      U: 0.1,
+      k: 2,
+      lower: -1,
+      upper: 1,
+      point: 100_000,
+    },
+  ];
+  Object.assign(lab.checks[0], {
+    source: "Independent reference certificate",
+    assessment: {
+      calibrationId: "another",
+      checkStability: "since-calibration",
+    },
+  });
+  const ordinary = reportForCalibration(lab, calibration, "bounded");
+  assert.doesNotMatch(
+    ordinary.assumptions.join("\n"),
+    /Check stability since calibration/,
+  );
+  Object.assign(lab.checks[0], {
+    assessment: {
+      calibrationId: calibration.id,
+      checkStability: "since-calibration",
+    },
+  });
+  const before = structuredClone(lab);
+  const stored = reportForCalibration(lab, calibration, "bounded");
+  assert.match(
+    stored.assumptions.join("\n"),
+    /Check stability since calibration/,
+  );
+  assert.deepEqual(stored.stableChecks, ["accepted"]);
+  assert.deepEqual(
+    reportForCalibration(lab, calibration, "bounded", {}),
+    stored,
+  );
+  const overridden = reportForCalibration(lab, calibration, "bounded", {
+    checkStability: undefined,
+    pinnedOnset: BEFORE,
+  });
+  assert.equal(overridden.pinnedOnset, BEFORE);
+  assert.doesNotMatch(
+    overridden.assumptions.join("\n"),
+    /Check stability since calibration/,
+  );
+  assert.notEqual(overridden.hash, stored.hash);
+  assert.deepEqual(lab, before);
+  assert.deepEqual(reportForCalibration(lab, calibration, "bounded"), stored);
+});
