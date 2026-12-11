@@ -5,6 +5,7 @@ import {
   virtualReading,
   type BenchReading,
 } from "../remote/src/bench.ts";
+import { openSerialPort, serialReading, serialSettings } from "./serial.ts";
 
 async function stdinLine(): Promise<string> {
   let input = "";
@@ -28,10 +29,17 @@ try {
     options: {
       challenge: { type: "string" },
       at: { type: "string" },
-      protocol: { type: "string", default: "virtual" },
+      protocol: { type: "string" },
       "instrument-id": { type: "string" },
       "reference-id": { type: "string" },
       line: { type: "string" },
+      serial: { type: "string" },
+      baud: { type: "string" },
+      "data-bits": { type: "string" },
+      parity: { type: "string" },
+      "stop-bits": { type: "string" },
+      handshake: { type: "string" },
+      "timeout-ms": { type: "string" },
     },
   });
   const supplied = new Set<string>();
@@ -40,9 +48,47 @@ try {
     if (supplied.has(token.name)) throw new Error("duplicate flag");
     supplied.add(token.name);
   }
-  if (!values.challenge || !values.at) throw new Error("missing flags");
+  const serial = values.serial ?? process.env.BENCH_BRIDGE_SERIAL;
+  const protocol = values.protocol ?? (serial ? "mt-sics" : "virtual");
   let reading: BenchReading;
-  if (values.protocol === "virtual") {
+  if (serial !== undefined) {
+    if (
+      !values.challenge ||
+      values.at !== undefined ||
+      values.line !== undefined ||
+      (protocol !== "mt-sics" && protocol !== "generic")
+    )
+      throw new Error("invalid serial flags");
+    const settings = serialSettings({
+      port: serial,
+      baud: values.baud,
+      dataBits: values["data-bits"],
+      parity: values.parity,
+      stopBits: values["stop-bits"],
+      handshake: values.handshake,
+      timeoutMs: values["timeout-ms"],
+    });
+    reading = await serialReading(await openSerialPort(settings), {
+      challenge: values.challenge,
+      instrumentId: values["instrument-id"] ?? "BAL-01",
+      referenceId: values["reference-id"] ?? "REF-B",
+      protocol,
+      timeoutMs: settings.timeoutMs,
+    });
+  } else if (
+    [
+      "baud",
+      "data-bits",
+      "parity",
+      "stop-bits",
+      "handshake",
+      "timeout-ms",
+    ].some((name) => supplied.has(name)) ||
+    !values.challenge ||
+    !values.at
+  ) {
+    throw new Error("missing flags");
+  } else if (protocol === "virtual") {
     if (
       values.line !== undefined ||
       values["instrument-id"] !== undefined ||
@@ -50,13 +96,13 @@ try {
     )
       throw new Error("virtual input is fixed");
     reading = virtualReading(values.challenge, values.at);
-  } else if (values.protocol === "mt-sics" || values.protocol === "generic") {
+  } else if (protocol === "mt-sics" || protocol === "generic") {
     reading = {
       challenge: values.challenge,
       instrumentId: values["instrument-id"] ?? "BAL-01",
       referenceId: values["reference-id"] ?? "REF-B",
       at: values.at,
-      protocol: values.protocol,
+      protocol,
       line: values.line ?? (await stdinLine()),
     };
   } else {
@@ -65,7 +111,7 @@ try {
   process.stdout.write(`${signBenchReading(reading, secret)}\n`);
 } catch {
   process.stderr.write(
-    "Invalid bench bridge input. Set BENCH_BRIDGE_SECRET (at least 32 UTF-8 bytes); use --challenge UUID --at UTC-ISO [--protocol virtual|mt-sics|generic] [--instrument-id ID --reference-id ID] [--line 'stable weight line']. Captured lines may be supplied on stdin.\n",
+    "Invalid bench bridge input. Set BENCH_BRIDGE_SECRET (at least 32 UTF-8 bytes); use --challenge UUID --at UTC-ISO [--protocol virtual|mt-sics|generic] [--instrument-id ID --reference-id ID] [--line 'stable weight line']. Captured lines may be supplied on stdin. Serial: --challenge UUID --serial COMn|/dev/ttyUSBn (or BENCH_BRIDGE_SERIAL) [--protocol mt-sics|generic] [--baud N --data-bits 7|8 --parity none|even|odd --stop-bits 1|2 --handshake none|xon-xoff --timeout-ms N].\n",
   );
   process.exitCode = 1;
 }

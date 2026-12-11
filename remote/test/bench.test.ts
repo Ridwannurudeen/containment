@@ -50,6 +50,7 @@ function execute(
 ) {
   const env = { ...process.env };
   delete env.BENCH_BRIDGE_SECRET;
+  delete env.BENCH_BRIDGE_SERIAL;
   if (secret !== null) env.BENCH_BRIDGE_SECRET = secret;
   return spawnSync(process.execPath, [join(BRIDGE, "run.ts"), ...args], {
     env,

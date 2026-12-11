@@ -2200,6 +2200,7 @@ attempted. These scratch artifacts remain untracked and outside the commit.
 **forge lint deferred.** No cloud lint, login, deployment, push, live test,
 tenant/VPS request or Marketplace action occurred. G3 technical review and
 installed-site/cloud behavior remain owner-only and unverified.
+
 # R10 lane D: bench readings and unaccepted check proposals
 
 Design note [r10-d.md](r10-d.md) was committed before code in **a044daa**.
@@ -2396,3 +2397,64 @@ untouched. Actual hardware, real uncertainty budgets, production key setup,
 real Jira delivery/writes and G3 technical review remain owner-only. Broader
 reference histories need a resolved calibration state before this screening
 path can use them; refusal does not establish that the reference is faulty.
+
+## R12 item 5: real serial balance (optional)
+
+Design note `docs/r12-serial.md` was committed before code. The code commit
+adds an opt-in serial transport to `bench-bridge/` (`serial.ts`, `run.ts`
+flags, `serial.test.ts`, its own pinned `package.json`/`package-lock.json`)
+and one line in `remote/test/bench.test.ts` so existing CLI tests ignore an
+inherited `BENCH_BRIDGE_SERIAL`. `remote/src`, Forge, the manifest, scopes,
+both app lockfiles and `NOTICE` are unchanged. forge lint deferred.
+
+- Virtual stays the default. `--serial <port>` or `BENCH_BRIDGE_SERIAL` opts
+  in; ports are allowlisted (`COM1`-`COM255`, `/dev/tty{USB,ACM,S}<n>`) and
+  baud, data bits, parity, stop bits, handshake and timeout are enumerated,
+  defaulting to 9600 8N1, no flow control, 5 s.
+- MT-SICS sends `S\r\n` and accepts only a stable `S S` reply parsed by the
+  existing `parseWeightLine`; generic listens, skips `US,` lines and needs
+  a stable `ST,` line. Unstable, overload, error and garbage replies, timeouts,
+  `end`/`close`/`error` disconnects and over-long lines are refused with no
+  retry; the port is destroyed on every path. The reading is stamped with its
+  arrival time and signed by the unchanged `signBenchReading`.
+- The driver is imported dynamically only in the serial branch, so the virtual
+  path and every test run without `bench-bridge/node_modules` (verified by
+  moving it aside: 15/15 pass).
+
+**Dependencies** (bridge only, exact pins, lockfile committed; all MIT):
+`@serialport/stream` 13.0.0, `@serialport/bindings-cpp` 13.0.0, and
+transitively `@serialport/bindings-interface` 1.2.2,
+`@serialport/parser-readline` 12.0.0, `@serialport/parser-delimiter` 12.0.0,
+`debug` 4.4.0, `ms` 2.1.3, `node-addon-api` 8.3.0, `node-gyp-build` 4.8.4.
+All are in `check-notice.mjs`'s allowed set, but that script covers only
+`remote` and `forge`, so `NOTICE` excludes the bridge; ship the packages' own
+licence files if the bridge is distributed. The native binding loads from the
+package's N-API prebuilds (win32/linux/darwin); its install script was not run.
+
+**Failing-first.** `serial.test.ts` failed before `serial.ts` existed. Nine
+mutations of the transport (no `US,` skip, 10x timeout, no length cap, no
+`end`/`close`/`error` handler, no `S` request, no CR strip, no destroy) each
+fail or cancel tests; one redundant write-callback branch whose mutation no
+test caught was removed (a failed write already emits `error`).
+
+| Gate                                                    | Result                                          |
+| ------------------------------------------------------- | ----------------------------------------------- |
+| Remote `npm test`                                       | **480 passed**, 0 failed/cancelled/skipped      |
+| Bench-bridge `npm test`                                 | **15 passed**, with and without `node_modules`  |
+| Forge `npm run build` then `npm test`                   | **613 passed**, 0 failed/cancelled/skipped      |
+| `node scripts/check-notice.mjs`                         | Passed, `NOTICE` unchanged                      |
+| Strict `tsc --noEmit` on `bench-bridge/*.ts`            | Passed                                          |
+| Driver smoke: open missing `COM254` through the binding | Refused by the OS ("File not found"), no output |
+| Prettier **3.8.3** and `git diff --check`               | Passed                                          |
+
+**Unverified and owner-only.** No balance was connected: real open/read/close
+behaviour on Windows and Linux, the instrument's actual interface defaults and
+handshake, and reply framing on real hardware remain unproven. Per plan R12,
+prove it on a fresh setup by Sun 13 Dec or remove it.
+
+**Removal.** `git revert <code-commit>` (subject `R12 serial balance: opt-in
+serial transport for the bench bridge`) removes the transport, its tests,
+dependencies, USAGE section, the test-helper line and this section in one
+commit; optionally also revert the design-note commit. Then delete the
+untracked `bench-bridge/node_modules`. The virtual and captured-line bridge
+returns exactly to its R10 lane D state.
