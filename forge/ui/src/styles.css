@@ -947,3 +947,56 @@ footer {
     transition: none;
   }
 }
+.impact-record {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.impact-document table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.impact-document th,
+.impact-document td {
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 8px 4px 0;
+}
+.impact-document dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+}
+.impact-document dd {
+  margin: 0;
+}
+.impact-document pre {
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media print {
+  body,
+  .notebook {
+    margin: 0;
+    padding: 0;
+    color: #000;
+    background: #fff;
+  }
+  .notebook > :not(.impact-record),
+  .impact-record > :not(details),
+  .impact-record summary {
+    display: none;
+  }
+  .impact-record {
+    margin: 0;
+    border: 0;
+    padding: 0;
+  }
+  .impact-document,
+  .impact-document * {
+    color: #000;
+    background: #fff;
+  }
+}

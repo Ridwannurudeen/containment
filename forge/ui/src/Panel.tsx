@@ -15,6 +15,7 @@ import type {
 } from "../../src/service.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
+import { ImpactRecord } from "./Impact.tsx";
 import {
   WhatIf,
   useInvestigation,
@@ -971,6 +972,7 @@ export function Panel({
   onContainment,
   loadEvidence,
   investigation,
+  attachRecord,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -978,6 +980,7 @@ export function Panel({
   onContainment?(action: ContainmentAction, lotId: string): void;
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
+  attachRecord?(file: File): Promise<void>;
 }) {
   if (!data.report)
     return (
@@ -1063,6 +1066,14 @@ export function Panel({
         evidence={data.evidence}
         currentHash={data.report.hash}
         loadEvidence={loadEvidence}
+      />
+      <ImpactRecord
+        report={data.report}
+        lab={data.lab}
+        holds={data.containment?.holds ?? []}
+        evidence={data.evidence}
+        loadEvidence={loadEvidence}
+        attach={attachRecord}
       />
     </>
   );

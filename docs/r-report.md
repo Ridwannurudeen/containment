@@ -2999,3 +2999,177 @@ gained the new bootstrap fields. No dependency, scope or manifest change.
 - Fresh-site proof by Sun 13 Dec (plan R12) is owner-only. **forge lint
   deferred.** No cloud lint, login, deployment, push, live test, VPS or
   Marketplace action occurred.
+
+# R12 item 2, lane C: impact assessment record
+
+Design note: [r12-impact.md](r12-impact.md), committed before code (`4e37150`).
+Commits: `21e25b6` record, evidence hash, print and download; `35f6af0`
+attach to the Calibration item; `66d5edf` review fixes (complete evidence
+loads only on request, print waits for the hash, print hides the rest of the
+panel, "No hold placed" wording).
+
+## Verified behavior
+
+- The Look-back panel on a failed Calibration item gains an "Impact assessment
+  record" section below the stored evidence: Print, Download and (attach
+  commit) "Attach to this work item". The record is a closed disclosure and
+  complete evidence loads only once it is opened or an action is pressed;
+  actions wait until the hash settles. The record shows the failure, saved onset
+  model, counts under that model, look-back window, per-lot verdicts with onset
+  statements, unshipped lots with a flagged measurement and their hold and
+  second-person approval state, customers,
+  assumptions, the complete stored evidence with confirmers, and "Computed
+  evidence; disposition by a qualified person."
+- "Record evidence hash (SHA-256)" is Web Crypto SHA-256 over the canonical
+  JSON of `{format: "asfound-impact-record/1", report, holds, evidence}`,
+  with holds, runs, inputs and confirmers sorted and the viewer-dependent
+  `maySign` excluded. Shortened texts are loaded in full first; a failed load
+  shows no hash, says so inside the record (so a printout says so too) and
+  disables download and attach. The engine's value stays
+  labelled "Look-back evidence hash".
+- The download is one HTML document: inline system-font CSS, no script, link,
+  image, `src`, `href`, `url()` or `@import`. No new network call exists
+  except the attach.
+- Attach runs in the Custom UI as the current user: `GET mypermissions`
+  (BROWSE_PROJECTS, CREATE_ATTACHMENTS) on the issue id from the trusted
+  Forge context, then `POST /rest/api/3/issue/{id}/attachments` with one
+  `file` field. A missing permission or a 403 shows a plain refusal and keeps
+  Print and Download; success is reported only after Jira accepts it.
+
+## Primary sources
+
+Official Jira OpenAPI (`swagger-v3.v3.json`, retrieved 11 Dec 2026, SHA-256
+`1b096ebd…eccf7`), `addAttachment`: current scope `write:jira-work` (already in
+the manifest, so **no scope change**); Browse Projects and Create attachments
+project permissions; field `file`; `X-Atlassian-Token: no-check`; 403 for a
+missing permission. Installed `@forge/bridge` 7.4.0 `out/fetch/fetch.js` sends
+`FormData` as multipart with the `file` field and sets the token header.
+Atlassian's bridge `requestJira` page: front-end calls run with the current
+user's permissions and return 403 without them. The Custom UI iframe page
+lists `allow-downloads` and `allow-modals` as default sandbox attributes.
+
+## Offline permission check
+
+`npm run check:manifest` runs Forge's permission linter on `ui/src` against
+`scripts/jira-openapi.json`, which silently skips paths it does not hold. The
+attach commit adds `addAttachment`'s official `operationId`, `security` and
+`x-atlassian-oauth2-scopes`, with provenance. Negative proof: with that
+path's scope changed to one the manifest lacks, the check failed with
+`ui\src\impact-record.ts:192:4 Jira endpoint: POST
+/rest/api/3/issue/{issueIdOrKey}/attachments requires
+"write:attachment-proof:jira" scope` and `1 local lint errors`; restored, it
+passes. A unit test pins the snapshot scope, the manifest scope and the call.
+
+## Failing-first evidence and local gates
+
+Red first: the record tests failed to compile with `TS2307: Cannot find
+module '../src/impact.ts'`; the attach tests with `TS2305: ... has no exported
+member 'ATTACH_DENIED'` and `'attachRecord'`. The first green run exposed two
+existing panel tests failing on duplicated text, so the record now renders
+only while opened. Review then found eager evidence loading, a print that
+could run before the hash settled, and "Not held" under "Held lots"; the four
+regressions for these failed against `35f6af0` (4 of 20) and pass at `66d5edf`.
+`impact.ts` was renamed `impact-record.ts` because it and
+`Impact.tsx` compile to one `Impact.js` on a case-insensitive file system.
+
+| Gate                                    | Result                                                        |
+| --------------------------------------- | ------------------------------------------------------------- |
+| Forge/UI `npm test`                     | **652 passed**, baseline **632** (+20); 0 failed or skipped   |
+| Remote `npm test`                       | **497 passed**, unchanged                                     |
+| Forge `npm run build`                   | Passed; shared source hashes match                            |
+| `npm run check:manifest`                | 16 linters, 45 transport calls, 0 outbound requests           |
+| `node scripts/check-notice.mjs`         | 132 remote + 143 Forge entries + 3 browser helpers; 125 texts |
+| Prettier on changed sources, diff check | Passed (the snapshot keeps its existing JSON layout)          |
+
+The 20 tests cover canonical parity with the engine, a pinned hex recomputed
+with `node:crypto` from a literal canonical string, order independence,
+one-character sensitivity, full loading of shortened evidence, no hash after a
+failed load, no evidence load before the record is requested, print only
+after the hash settles, "No hold placed", rendered contents and banned
+wording, print, the no-egress
+download and sources, and attach: denied, 403, success, bad id, panel refusal
+and the offline metadata. No test was skipped, deleted or weakened; no
+dependency, manifest, backend, engine or remote change.
+
+## Unverified and owner-only
+
+Fresh-site checks: print and download in the Jira iframe, the attach upload and
+its 403 path with a user lacking Create attachments, and the print layout in
+both themes (no visual capture was taken). The OpenAPI fetch was read-only
+public documentation on developer.atlassian.com, nothing from a tenant.
+**forge lint deferred.** No cloud lint, login, deploy, push, live test, VPS or
+Marketplace action.
+
+## R12-2 review fixes (`5af301c`)
+
+An independent review returned FIX; every finding was accepted, none
+rejected. Red first: TypeScript failed with `TS2305: ... no exported member
+'ALREADY_ATTACHED'` and `'MAX_RECORD_BYTES'`, `TS2554: Expected 3 arguments,
+but got 4` (unit) and `TS2339: Property 'unit' does not exist`.
+
+- P2-1: the unit is part of the hashed record and the article renders only
+  from the hashed record; a unit change gives a new hash and figure together.
+- P2-2: the file carries the escaped canonical JSON and the recipe ("SHA-256
+  of the UTF-8 text of the canonical JSON"); tests recompute the hash from the
+  downloaded file alone, including evidence containing `</pre><script>`.
+- P2-3: attach lists the item's attachments first (`GET issue?fields=attachment`,
+  `read:jira-work`, in the snapshot) and refuses a file of the same
+  full-hash name; the button stays disabled after success.
+- P3: the record states that the hash covers containment and approval state
+  when the record was made and is not timestamped; actions wait until the
+  hash was made from the current inputs; attach refuses files over 10 MiB
+  before any request and explains Jira's 413; the download has a
+  `default-src 'none'; style-src 'unsafe-inline'` CSP meta.
+
+One new assertion first ran out of memory: `assert.equal(element, null)` on
+a found DOM node made Node inspect the whole jsdom tree. It now asserts a
+boolean.
+
+Gates, run one at a time: Forge build passed; `check:manifest` 16 linters, 45
+transport calls, 0 outbound; Forge/UI **657/657** (+5, r12 file 25 tests);
+remote **497/497**; NOTICE 132 + 143 + 3, 125 texts; Prettier and diff check
+passed. Nothing skipped.
+
+**Doc reads.** The earlier rounds fetched developer.atlassian.com pages and the
+public Jira OpenAPI document, read-only, while GOAL line 41 forbade calls to
+any Atlassian site (the brief conflicted with it). This round, under the owner's
+updated rule (public docs and specs read-only allowed), one more read of the
+public OpenAPI confirmed `Attachment.filename` and the issue `fields`
+parameter. No tenant, login, VPS or Marketplace call was made.
+
+## R12-2 second review fixes (`a1d8e4f`)
+
+Re-review confirmed the fixes and found three gaps; all accepted.
+
+- The stale-hash test could not fail. It now changes the data and clicks
+  Download in one commit (`flushSync`) and asserts that the file shows the new
+  approval state. It fails with the source guard removed and passes with it.
+- A 200 reply with no `attachment` field (hidden field) passed the duplicate
+  check. Attach now refuses with "a duplicate cannot be ruled out" and posts
+  nothing.
+- Attach stayed disabled after the record changed. It is disabled only for
+  the hash it attached; a new record re-enables it, and the hash-named
+  duplicate check still applies.
+
+Red first: the two new tests failed (`ATTACHMENTS_UNLISTED` not refused;
+button still disabled); the race test failed without the guard. Gates, one
+at a time: build passed; `check:manifest` 0 outbound; Forge/UI **659/659**
+(r12 file 27); remote **497/497**; NOTICE passed. Nothing skipped.
+
+## Removal
+
+All of R12 item 2, one commit, clean (checked in a throwaway worktree; the
+forge tree then equals `23e6eaa`):
+`git revert --no-commit a1d8e4f 5af301c 66d5edf 35f6af0 21e25b6 && git commit` (add
+`4e37150` and this report's commits to drop the notes). It removes
+`forge/ui/src/{Impact.tsx,impact-record.ts}`, `forge/ui/test/r12-impact.test.tsx`,
+the hook lines in `Panel.tsx`, `App.tsx`, `bridge.ts`, `client.ts` and
+`styles.css`, and the snapshot entry in `forge/scripts/jira-openapi.json`.
+
+Attach alone, keeping print and download: `git revert 35f6af0` now conflicts
+in three files because `66d5edf`, `5af301c` and `a1d8e4f` edited the same
+lines. Revert
+it and resolve by removing the `attach` prop and the `attachRecord` wiring in
+`Panel.tsx`, `App.tsx`, `bridge.ts` and `client.ts`, plus `attached`,
+`attachFile`, the Attach button and the attach tests, and keep everything
+else. Prefer the full revert if R12 item 2 is cut.

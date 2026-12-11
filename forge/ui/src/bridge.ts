@@ -1,6 +1,13 @@
-import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
+import {
+  invoke,
+  requestJira,
+  requestTeamworkGraph,
+  router,
+  view,
+} from "@forge/bridge";
 import { Jira, realtime } from "@forge/bridge/realtime";
 import type { Client } from "./client.ts";
+import { attachRecord } from "./impact-record.ts";
 
 type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 const CHANNEL = "asfound-notebook";
@@ -41,5 +48,11 @@ export const client: Client = {
       return cloudId;
     },
     query: requestTeamworkGraph,
+  },
+  async attachRecord(file) {
+    const { extension } = await view.getContext();
+    if (extension.issue?.id === undefined)
+      throw new Error("This view has no work item to attach the record to.");
+    await attachRecord(requestJira, String(extension.issue.id), file);
   },
 };

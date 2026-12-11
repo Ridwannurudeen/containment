@@ -1246,7 +1246,11 @@ test("R12 graph-only candidates join the Jira links, are marked, and the graph i
     ),
   );
   assert.equal(view.getAllByText(/· Teamwork Graph/).length, 1);
-  assert.doesNotMatch(view.container.textContent!, /complete|all linked/i);
+  const onset = view
+    .getByRole("heading", { name: "Linked onset candidates" })
+    .closest(".onset-events");
+  assert(onset);
+  assert.doesNotMatch(onset.textContent!, /complete|all linked/i);
   assert.deepEqual(variables, [
     { id: `ari:cloud:jira:fictional-cloud:issue/${standardIssueId(app)}` },
   ]);

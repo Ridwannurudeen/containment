@@ -14,6 +14,11 @@
         "path": "/rest/api/3/myself",
         "retrievedAt": "2026-12-06T10:20:40.082Z",
         "sourceSha256": "3f5b8b78eca07ac682597fa0d76d00877f1856322ee834b2aa181f7fbe0ea307"
+      },
+      {
+        "path": "/rest/api/3/issue/{issueIdOrKey}/attachments",
+        "retrievedAt": "2026-12-11T17:34:00.000Z",
+        "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
       }
     ]
   },
@@ -857,6 +862,41 @@
               "read:application-role:jira",
               "read:group:jira",
               "read:user:jira",
+              "read:avatar:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/attachments": {
+      "post": {
+        "operationId": "addAttachment",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "write:jira-work"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:jira-work"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "read:user:jira",
+              "write:attachment:jira",
+              "read:attachment:jira",
               "read:avatar:jira"
             ],
             "state": "Beta"

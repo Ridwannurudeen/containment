@@ -273,6 +273,7 @@ export function App({
                 : undefined
             }
             onContainment={(action, lotId) => void contain(action, lotId)}
+            attachRecord={client.attachRecord}
             loadEvidence={(hash, receipt) =>
               client.request<FullEvidence>(
                 "storedEvidence",
