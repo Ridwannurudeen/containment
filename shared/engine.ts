@@ -298,6 +298,31 @@ function knotsIn(lab: Lab, id: string, interval: Interval): Calibration[] {
   );
 }
 
+/** Includes later pre-adjustment knots used to infer the reference's earlier state. */
+function stateDependsOn(
+  lab: Lab,
+  id: string,
+  at: string,
+  dependencyId: string,
+  visited: Set<Calibration> = new Set(),
+): boolean {
+  if (id === dependencyId) return true;
+  for (const interval of intervalsOf(lab, id)) {
+    if (interval.start && ms(at) < ms(interval.start.at)) continue;
+    if (interval.end && ms(at) > ms(interval.end.at)) continue;
+    for (const knot of [
+      ...(interval.start ? [interval.start] : []),
+      ...knotsIn(lab, id, interval),
+    ]) {
+      if (!knot.standardId || visited.has(knot)) continue;
+      visited.add(knot);
+      if (stateDependsOn(lab, knot.standardId, knot.at, dependencyId, visited))
+        return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Load at which an instrument's as-found applies, in its own unit, when its
  * error is a span error; undefined means a constant offset.
@@ -544,6 +569,12 @@ function intervalState(
       if (
         evaluation.scopes.some(
           (scope) => scope.instrumentId === check.referenceId,
+        ) ||
+        stateDependsOn(
+          lab,
+          check.referenceId,
+          check.at,
+          evaluation.failure.instrumentId,
         )
       )
         throw new CalibrationError(

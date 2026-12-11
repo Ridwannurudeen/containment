@@ -1599,3 +1599,84 @@ no acceptance resolver, parser migration or persistence path is implemented
 by lane B. Lane C joins `lotOnsets` by lot id and must keep the ranking's
 conditional assumptions and distinct row populations visible. Only this lane
 is complete; later lanes and live proof are not claimed.
+
+## R10-B: review fixes
+
+The sole P2 finding in `../codex-runs/r/R10-B-review.md` is real and fixed;
+none is rejected. Review-correction design was committed before test/code
+changes as **c956af2**, in [r10-b.md](r10-b.md). Final commit subject:
+`R10-B: review fixes`, with **forge lint deferred** in its body.
+
+### Fix and failing-first evidence
+
+Forward exposure scopes omit J in the reported offset chain: R fails on
+21 January, L compares against R on 20 January, J against L on 19 January,
+and B against R on 11 January and J on 18 January. Nevertheless J's inferred
+17 January state depends recursively on R through those later pre-adjustment
+knots. The ordinary 13 January B row retains bounded bias **[0, 10]** and is
+indeterminate under the bounded policy.
+
+Two new regressions first failed with **`Missing expected exception.`**:
+look-back accepted B's 17 January check naming J as independent, and ranking
+accepted the same candidate. The two initial independent-reference/reset
+controls passed before the fix. After the fix, both rejection regressions and
+all controls pass. No existing test, assertion or time limit was changed,
+skipped or deleted.
+
+`shared/engine.ts:stateDependsOn` walks the reference's containing reset
+intervals, their start records and every pre-adjustment knot, recursively
+following each recorded standard at that calibration's own instant. Exact
+reset boundaries include both adjacent intervals, matching `stateAt`.
+Calibration-object visitation bounds repeated traversal without collapsing
+different times for the same instrument. Before any backward projection,
+the guard rejects a dependency reaching the failed item, in addition to the
+existing forward-subtree rejection. `rankChecks` inherits the same refusal.
+Ordinary check behavior is unchanged.
+
+Independent advisory review improved the initial approach: evaluating the
+reference's numeric error would impose extra comparison-load requirements on
+an already resolved check. Structural dependency tracing avoids that change.
+Five new tests cover the recursive look-back refusal under all three policies,
+ranking refusal, a genuinely independent multi-level reference, a later
+dependency outside the reference's containing interval, and an independent
+resolved reference whose numeric calibration history lacks a comparison load.
+Engine tests increased from **106 to 111**, all passing. Existing default and
+candidate sample counts remain covered and unchanged.
+
+### Checkpoint-7 local gates
+
+Node **24.22.3**, installed/lockfile-matched TypeScript **5.9.3**.
+Both projects compiled before four parallel serialized-file shards over the
+complete unchanged test globs (`--test-shard=1/2` and `2/2`). Build, NOTICE
+and formatting ran concurrently; simulation used only local fictional APIs
+with `SIM_TARGET` removed. Offline manifest validation followed the build.
+
+| Gate                                    | Result                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Remote suites                           | **257 + 172 = 429 passed**                                                                              |
+| Forge/UI suites                         | **309 + 168 = 477 passed**                                                                              |
+| Failed / cancelled / skipped / todo     | **0 / 0 / 0 / 0**                                                                                       |
+| Both TypeScript checks                  | Passed                                                                                                  |
+| Local simulation                        | **12 PASS checks**, all checks passed                                                                   |
+| Actual Forge build                      | NodeBundler **7.3.0**, Vite **8.4.1**, admin build passed                                               |
+| Shared/generated backend hashes         | Passed; compiled Forge/remote engine bytes match                                                        |
+| Three-policy SQL-backed engine parity   | Passed in the complete Forge suite                                                                      |
+| Offline manifest/schema/client linters  | **16** linters, **42** transport calls, **0** outbound requests; five missing-export self-checks passed |
+| `node scripts/check-notice.mjs`         | **132 remote + 143 Forge + 3 helper entries**, **125** retained texts                                   |
+| Prettier **3.8.3** / `git diff --check` | Passed                                                                                                  |
+
+Independent final review passed with no actionable findings. It separately
+reran **111/111** engine tests and seven source-only probes covering recursive
+refusal, unchanged opt-in behavior, exact reset boundaries, one millisecond
+before a reset, distinct-time ancestor visits, reversed record order and
+isolated later intervals with ranking/input immutability. It changed no files.
+
+The simulation's isolated `remote/dist/r10-b-review-simulate.jsonl` was removed
+and its absence verified. No other temporary files were created. Pre-existing
+untracked verification folders remain untouched. Only the engine, its tests,
+lane design note and this report changed; protected documents have no diff.
+
+**forge lint deferred.** No cloud lint, login, deployment, push, live test,
+tenant/VPS request or Marketplace action occurred. Owner G3 technical review,
+installed-site behavior and other lanes' acceptance/persistence integration
+remain unverified and outside this correction.

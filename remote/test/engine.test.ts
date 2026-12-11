@@ -2003,6 +2003,129 @@ describe("R10: independent checks and conditional ranking", () => {
     }
   });
 
+  function recursiveReferenceLab(): Lab {
+    return {
+      instruments: ["R", "L", "J", "B"].map((id) => ({
+        id,
+        kind: "instrument" as const,
+        unit: "mg",
+      })),
+      calibrations: [
+        cal("r0", "R", day(1), undefined, { link: "offset" }),
+        cal("l0", "L", day(1), undefined, { link: "offset" }),
+        cal("l1", "L", day(20), "R", { link: "offset" }),
+        cal("j0", "J", day(1), undefined, { link: "offset" }),
+        cal("j1", "J", day(19), "L", { link: "offset" }),
+        cal("b0", "B", day(11), "R", { link: "offset" }),
+        cal("b1", "B", day(18), "J", { link: "offset" }),
+      ],
+      measurements: [
+        measurement("recursive", "B", day(13), 0, {
+          lower: -5,
+          upper: 5,
+          U: 0,
+          decisionRule: { kind: "simple" },
+        }),
+      ],
+    };
+  }
+  const recursiveFailure = {
+    instrumentId: "R",
+    at: day(21),
+    asFound: 10,
+    asFoundU: 0,
+    dateSource: "fictional test",
+  };
+  const recursiveCheck = check({
+    instrumentId: "B",
+    referenceId: "J",
+    value: 0,
+    U: 0,
+    point: undefined,
+  });
+
+  test("recursive later pre-adjustment knots cannot make a check reference independent", () => {
+    const lab = recursiveReferenceLab();
+    const ordinary = lookBack(lab, recursiveFailure, "bounded");
+    assert.ok(!ordinary.exposures.some((scope) => scope.instrumentId === "J"));
+    assert.deepEqual(ordinary.results[0].models.bounded.bias, [0, 10]);
+    assert.equal(ordinary.results[0].overall, "indeterminate");
+    for (const policy of ["step", "linear", "bounded"] as const)
+      assert.throws(
+        () =>
+          lookBack(
+            { ...lab, checks: [recursiveCheck] },
+            recursiveFailure,
+            policy,
+            undefined,
+            stable,
+          ),
+        /check independent.*independent.*reference/,
+      );
+  });
+
+  test("ranking refuses a check with recursive fault dependencies instead of claiming a settled row", () => {
+    assert.throws(
+      () =>
+        rankChecks(
+          recursiveReferenceLab(),
+          recursiveFailure,
+          [recursiveCheck],
+          "bounded",
+          undefined,
+          stable,
+        ),
+      /check independent.*independent.*reference/,
+    );
+  });
+
+  test("a genuinely independent recursive reference can still settle the row", () => {
+    const lab = recursiveReferenceLab();
+    delete lab.calibrations.find((c) => c.id === "l1")!.standardId;
+    const [ranking] = rankChecks(
+      lab,
+      recursiveFailure,
+      [recursiveCheck],
+      "bounded",
+      undefined,
+      stable,
+    );
+    assert.deepEqual(ranking.overall, { conforms: 1, fails: 0, remaining: 0 });
+    assert.deepEqual(ranking.stableChecks, [recursiveCheck.id]);
+  });
+
+  test("reference dependencies after its containing reset interval do not prevent stability", () => {
+    const lab = recursiveReferenceLab();
+    lab.calibrations.push(
+      cal("j-end", "J", day(18), undefined, { link: "offset" }),
+    );
+    const report = lookBack(
+      { ...lab, checks: [recursiveCheck] },
+      recursiveFailure,
+      "bounded",
+      undefined,
+      stable,
+    );
+    assert.deepEqual(report.stableChecks, [recursiveCheck.id]);
+    assert.deepEqual(report.results[0].models.bounded.bias, [0, 0]);
+  });
+
+  test("independence tracing does not require recalculating a resolved check reference's numeric error", () => {
+    const lab = labWithCheck();
+    lab.instruments.push(
+      { id: "J", kind: "instrument", unit: "mg" },
+      { id: "K", kind: "instrument", unit: "mg" },
+    );
+    lab.calibrations.push(
+      cal("k0", "K", day(1), undefined, { link: "offset", asFound: 1 }),
+      cal("j0", "J", day(2), "K"),
+    );
+    lab.checks![0].referenceId = "J";
+    const report = lookBack(lab, REF_FAILURE, "step", undefined, stable);
+    assert.deepEqual(report.stableChecks, ["independent"]);
+    assert.equal(byId(report.results, "m-fail").overall, "still conforms");
+  });
+
   test("rankings count actual per-row outcomes for separate proposed readings, not pass labels", () => {
     const lab = workedLab();
     const before = structuredClone(lab);
