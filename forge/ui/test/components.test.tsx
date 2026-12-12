@@ -229,18 +229,15 @@ for (const mode of ["lab", "panel"] as const)
         return () => listeners.delete(listener);
       },
     });
-    const view = render(<App mode={mode} client={app.client} />);
-    await waitFor(() =>
-      assert.match(
-        view.container.textContent!,
-        /Agent synchronization is pending/,
-      ),
+    const view = await act(async () =>
+      render(<App mode={mode} client={app.client} />),
     );
-    const refresh = view.getByRole("button", { name: "Refresh" });
-    await waitFor(() =>
-      assert.equal((refresh as HTMLButtonElement).disabled, false),
+    assert.match(view.container.textContent!, /Agent synchronization is pending/);
+    assert.equal(
+      (view.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled,
+      false,
     );
-    assert.match(view.container.textContent!, /CAL-REF-A-FAIL|Worst case/);
+    assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
     await act(async () =>
       listeners.forEach((listener) => listener("unverified")),
     );
@@ -957,16 +954,15 @@ test("the panel app loads a complete stored input through the storedEvidence res
   });
   fireEvent.click(computed);
   assert(await view.findByText("Complete computed evidence"));
-  assert.deepEqual(app.calls.at(-1), {
-    name: "storedEvidence",
-    payload: { hash },
-  });
+  assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
+    { name: "storedEvidence", payload: { hash } },
+  ]);
   fireEvent.click(input);
   assert(await view.findByText("Complete remote evidence"));
-  assert.deepEqual(app.calls.at(-1), {
-    name: "storedEvidence",
-    payload: { hash, receipt },
-  });
+  assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
+    { name: "storedEvidence", payload: { hash } },
+    { name: "storedEvidence", payload: { hash, receipt } },
+  ]);
 });
 
 test("containment controls fail closed without an action handler", () => {
