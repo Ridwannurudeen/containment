@@ -312,6 +312,10 @@ type Notebook = Pick<
   Database,
   | "getSettings"
   | "saveSettings"
+  | "getSampleChoice"
+  | "setSampleChoice"
+  | "isSampleCreating"
+  | "finishSampleCreation"
   | "isResetting"
   | "setResetting"
   | "listRecords"
@@ -553,7 +557,7 @@ export class LabService {
 
   async createSample(
     site: string,
-    sample: Sample = this.sample,
+    requested?: Sample,
   ): Promise<{ done: boolean; message: string; failureIssueKey?: string }> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -565,20 +569,74 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const existing = await this.db.listRecords(site);
-      if (this.holdsAnotherSample(existing, sample)) {
+      const savedChoice = await this.db.getSampleChoice(site);
+      if (savedChoice && !Object.hasOwn(SAMPLES, savedChoice))
+        throw new Error(
+          "The saved sample is unavailable. Reset the sample lab before choosing another.",
+        );
+      const sample =
+        requested ??
+        (savedChoice
+          ? SAMPLES[savedChoice as SampleId]
+          : sampleOf(existing, this.sample));
+      const sampleId = Object.entries(SAMPLES).find(
+        ([, value]) => value.failureId === sample.failureId,
+      )?.[0];
+      if (!sampleId) throw new Error("Choose a registered sample lab.");
+      if (
+        (existing.length && savedChoice && savedChoice !== sampleId) ||
+        this.holdsAnotherSample(existing, sample)
+      ) {
         await this.recoverLostCreates(site, settings, existing, false);
         throw new Error(
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
+      if (savedChoice !== sampleId)
+        await this.db.setSampleChoice(site, sampleId);
       const records = sampleRecords(sample).map(
         (record) =>
           existing.find((entry) => identity(entry.record) === identity(record))
             ?.record ?? record,
       );
       const anchor = notebookAnchor(existing);
-      await this.registerNotebook(site, settings.projectId, null, anchor);
-      await this.jira.invalidateNotebook(anchor);
+      const registration = (await this.db.pendingNotebookSync(site, true)).find(
+        (entry) => entry.projectId === settings.projectId,
+      );
+      const currentExport = registration?.revision
+        ? notebookExport({
+            settings,
+            records: existing,
+            measurements: await this.db.listMeasurements(site),
+            checks: await this.db.listChecks(site),
+          }).index.revision
+        : undefined;
+      if (
+        !registration ||
+        registration.revision === null ||
+        registration.revision !== currentExport
+      ) {
+        if (
+          registration?.anchorIssueId &&
+          registration.anchorIssueId !== anchor
+        )
+          await this.jira.invalidateNotebook(registration.anchorIssueId);
+        await this.jira.invalidateNotebook(anchor);
+        if (
+          registration?.revision ||
+          (!registration &&
+            existing.length &&
+            !(await this.db.isSampleCreating(site)))
+        )
+          await this.registerNotebook(site, settings.projectId, null, anchor);
+        else if (!registration && this.remoteRegister)
+          await this.db.queueNotebookSync(
+            site,
+            settings.projectId,
+            null,
+            anchor,
+          );
+      }
       const next = records.find(
         (record) =>
           !existing.some(
@@ -619,7 +677,30 @@ export class LabService {
               throw new Error(
                 "A previous work-item create has an unknown outcome. Wait for Jira search to index it and retry Create sample lab before resetting.",
               );
-            await this.db.putRecord(site, next);
+            try {
+              await this.db.putRecord(site, next);
+            } catch (error: unknown) {
+              const claim = (await this.db.listRecords(site)).find(
+                (entry) => identity(entry.record) === identity(next),
+              );
+              if (
+                claim &&
+                !claim.ready &&
+                !claim.issueId &&
+                canonical(claim.record) === canonical(next)
+              ) {
+                if (previous)
+                  await this.db.putRecord(
+                    site,
+                    previous.record,
+                    previous.issueId,
+                    previous.issueKey,
+                    previous.ready,
+                  );
+                else await this.db.deleteRecord(site, next.kind, next.data.id);
+              }
+              throw error;
+            }
             let created: { id: string; key: string };
             try {
               created = await this.jira.create(
@@ -726,7 +807,8 @@ export class LabService {
       const failure = existing.find(
         (entry) => entry.record.data.id === sample.failureId,
       );
-      await this.publishNotebook(site, settings);
+      await this.publishNotebook(site, settings, undefined, true);
+      await this.db.finishSampleCreation(site);
       return {
         done: true,
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
@@ -859,7 +941,9 @@ export class LabService {
     site: string,
     settings: SiteSettings,
     snapshot?: LabSnapshot,
+    completingSample = false,
   ): Promise<void> {
+    if (!completingSample && (await this.db.isSampleCreating(site))) return;
     const [records, measurements, checks] = await Promise.all([
       snapshot ? Promise.resolve(snapshot.records) : this.db.listRecords(site),
       this.db.listMeasurements(site),
@@ -888,7 +972,27 @@ export class LabService {
       anchor,
       { settings, records, measurements, checks },
       async (revision) => {
-        await this.registerNotebook(site, settings.projectId, revision, anchor);
+        const desired = completingSample
+          ? (await this.db.pendingNotebookSync(site, true)).find(
+              (entry) =>
+                entry.projectId === settings.projectId &&
+                entry.revision === revision &&
+                entry.anchorIssueId === anchor,
+            )
+          : undefined;
+        if (!desired)
+          await this.registerNotebook(
+            site,
+            settings.projectId,
+            revision,
+            anchor,
+          );
+        else if (
+          (await this.db.pendingNotebookSync(site)).some(
+            (entry) => entry.generation === desired.generation,
+          )
+        )
+          await this.attemptNotebookSync(site, desired);
         if (snapshot) {
           let current: LabSnapshot;
           try {
@@ -2034,7 +2138,12 @@ export class LabService {
     issueId: string,
   ): Promise<LookBackReport | undefined> {
     const settings = await this.db.getSettings(site);
-    if (!settings || (await this.db.isResetting(site))) return undefined;
+    if (
+      !settings ||
+      (await this.db.isResetting(site)) ||
+      (await this.db.isSampleCreating(site))
+    )
+      return undefined;
     const mappings = await this.db.listRecords(site);
     const mapped = mappings.find(
       (entry) =>

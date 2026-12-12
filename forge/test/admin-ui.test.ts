@@ -36,17 +36,30 @@ async function fixture(
   configured = true,
   loadError?: "SQL" | "Jira" | "types",
   saved: Record<string, string> = {},
-  sample: { count: number; ready: boolean; id?: string } = {
+  sample: {
+    count: number;
+    ready: boolean;
+    id?: string;
+    creating?: boolean;
+    resetting?: boolean;
+  } = {
     count: 16,
     ready: true,
     id: "mass-v2",
   },
+  respond?: (name: string, payload?: unknown) => unknown | Promise<unknown>,
 ) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
     url: "http://localhost",
   });
   windows.push(dom);
+  const delays: number[] = [];
+  const setTimeout = dom.window.setTimeout.bind(dom.window);
+  dom.window.setTimeout = (handler, timeout, ...args) => {
+    if (timeout === 3000) delays.push(timeout);
+    return setTimeout(handler, timeout === 3000 ? 0 : timeout, ...args);
+  };
   const calls: string[] = [];
   const flags = { fail: false, needsFix: false, unsafe: false, loadError };
   const mutation: {
@@ -64,6 +77,8 @@ async function fixture(
       router: { open: async () => {} },
       async invoke(name: string, payload?: unknown) {
         calls.push(name);
+        const response = await respond?.(name, payload);
+        if (response !== undefined) return response;
         if (
           (name === "bootstrap" &&
             flags.loadError &&
@@ -182,6 +197,7 @@ async function fixture(
     flags,
     mutation,
     settled,
+    delays,
   };
 }
 
@@ -541,4 +557,296 @@ test("R12 a seeded site shows its sample and locks the choice until Reset", asyn
   ) as HTMLSelectElement;
   assert.equal(choice.value, "thermal");
   assert.equal(choice.disabled, true);
+});
+
+test("agent synchronization remains visible after a successful local action and clears after reconciliation", async () => {
+  let agentSync = "pending";
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "installReleaseGate"
+      ? { ok: true, value: { message: "Installed." }, agentSync }
+      : undefined,
+  );
+  const button = f.document.getElementById("install-gate") as HTMLButtonElement;
+  button.click();
+  await f.settled();
+  const notice = f.document.getElementById("agent-sync")!;
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent!, /Agent synchronization is pending/);
+  assert.match(f.status.textContent!, /Installed/);
+  agentSync = "unverified";
+  button.click();
+  await f.settled();
+  assert.equal(notice.hidden, false);
+  assert.match(
+    notice.textContent!,
+    /Agent synchronization could not be verified/,
+  );
+  agentSync = "ready";
+  button.click();
+  await f.settled();
+  assert.equal(notice.hidden, true);
+});
+
+test("optional integration checks remain separate while core setup passes", async () => {
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "selfTest"
+      ? {
+          ok: true,
+          value: {
+            ok: true,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            optional: [
+              {
+                name: "Remote agent",
+                ok: false,
+                message:
+                  "Synchronization pending. Native investigation is available.",
+              },
+              {
+                name: "MCP",
+                ok: false,
+                checked: false,
+                message: "Not checked here. Use Lab.",
+              },
+            ],
+          },
+        }
+      : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const integrations = f.document.getElementById("optional-results")!;
+  assert.equal(f.results.children.length, 1);
+  assert.equal(integrations.children.length, 2);
+  assert.equal(integrations.hidden, false);
+  assert.match(integrations.textContent!, /Remote agent/);
+  assert.match(integrations.textContent!, /Native investigation/);
+  assert.match(integrations.textContent!, /MCP: not checked/);
+  assert.match(f.status.textContent!, /Core setup self-test passed/);
+  f.document
+    .getElementById("project")!
+    .dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.equal(integrations.hidden, true);
+  assert.equal(integrations.children.length, 0);
+});
+
+test("reloading an interrupted sample resumes its persisted choice before any records exist", async () => {
+  const sample = { count: 0, ready: false, id: "thermal", creating: true };
+  const payloads: unknown[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "createSample") return undefined;
+    payloads.push(payload);
+    sample.count = 13;
+    sample.ready = true;
+    sample.creating = false;
+    return {
+      ok: true,
+      value: { done: true, message: "Resumed sample ready." },
+    };
+  });
+  assert.equal(JSON.stringify(payloads), "[{}]");
+  assert.match(f.status.textContent!, /Resumed sample ready/);
+  assert.equal(
+    (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
+    "thermal",
+  );
+});
+
+test("cold SQL preparation advances separately from bootstrap and then loads settings", async () => {
+  let ready = false;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap" && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 8 of 18 ready.",
+      };
+    if (name === "prepareStorage") {
+      ready = true;
+      return { ok: true, value: {} };
+    }
+    return undefined;
+  });
+  assert.equal(f.calls.filter((name) => name === "prepareStorage").length, 1);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    false,
+  );
+  assert.deepEqual(f.delays, [3000]);
+});
+
+test("SQL preparation reports each pending batch and retries a failed batch only on Retry", async () => {
+  let ready = false;
+  let attempts = 0;
+  let failed = true;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap" && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 8 of 18 ready.",
+      };
+    if (name === "prepareStorage") {
+      attempts++;
+      if (attempts === 1)
+        return {
+          ok: false,
+          pending: "storage",
+          error: "Preparing lab storage. 16 of 18 ready.",
+        };
+      if (failed)
+        return { ok: false, error: "Storage is provisioning. Choose Retry." };
+      ready = true;
+      return { ok: true, value: {} };
+    }
+    return undefined;
+  });
+  assert.equal(attempts, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(
+    f.document.getElementById("error")!.textContent!,
+    /Storage is provisioning/,
+  );
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    true,
+  );
+  assert.deepEqual(f.delays, [3000, 3000]);
+  failed = false;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 3);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    false,
+  );
+});
+
+test("an interrupted reset with no remaining records stays recoverable and never starts Create", async () => {
+  const sample = {
+    count: 0,
+    ready: false,
+    id: "thermal",
+    creating: true,
+    resetting: true,
+  };
+  const f = await fixture(true, undefined, {}, sample, (name) => {
+    if (name !== "resetSample") return undefined;
+    sample.creating = false;
+    sample.resetting = false;
+    return { ok: true, value: { done: true, message: "Reset completed." } };
+  });
+  assert.equal(f.calls.includes("createSample"), false);
+  assert.equal(
+    (f.document.getElementById("create") as HTMLButtonElement).disabled,
+    true,
+  );
+  assert.equal(
+    (f.document.getElementById("run") as HTMLButtonElement).disabled,
+    true,
+  );
+  assert.match(
+    f.document.getElementById("sample-state")!.textContent!,
+    /Reset sample lab resumes/,
+  );
+  const confirmation = f.document.getElementById(
+    "confirmation",
+  ) as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(
+    new f.dom.window.Event("input", { bubbles: true }),
+  );
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(reset.disabled, false);
+  reset.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "resetSample").length, 1);
+  assert.match(f.status.textContent!, /Reset completed/);
+  assert.equal(
+    (f.document.getElementById("create") as HTMLButtonElement).disabled,
+    false,
+  );
+});
+
+test("a failed persisted Create with zero records keeps its choice and offers confirmed Reset", async () => {
+  const sample = { count: 0, ready: false, id: "thermal", creating: true };
+  const f = await fixture(true, undefined, {}, sample, (name) =>
+    name === "createSample"
+      ? { ok: false, error: "Jira work item creation is unavailable. Retry." }
+      : undefined,
+  );
+  assert.equal(f.calls.filter((name) => name === "createSample").length, 1);
+  const choice = f.document.getElementById(
+    "sample-choice",
+  ) as HTMLSelectElement;
+  assert.equal(choice.disabled, true);
+  assert.equal(choice.value, "thermal");
+  const confirmation = f.document.getElementById(
+    "confirmation",
+  ) as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(
+    new f.dom.window.Event("input", { bubbles: true }),
+  );
+  assert.equal(
+    (f.document.getElementById("reset") as HTMLButtonElement).disabled,
+    false,
+  );
+});
+
+test("an interrupted saved sample absent from the selector resumes without sending an empty choice", async () => {
+  const sample = { count: 4, ready: false, id: "mass-v3", creating: true };
+  const payloads: unknown[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "createSample") return undefined;
+    payloads.push(payload);
+    sample.creating = false;
+    sample.ready = true;
+    return {
+      ok: true,
+      value: { done: true, message: "Saved sample resumed." },
+    };
+  });
+  assert.equal(JSON.stringify(payloads), "[{}]");
+  assert.equal(
+    (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
+    "mass-v3",
+  );
+  assert.match(f.status.textContent!, /Saved sample resumed/);
+});
+
+test("SQL preparation that makes no progress yields to manual Retry", async () => {
+  let ready = false;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (["bootstrap", "prepareStorage"].includes(name) && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 0 of 18 ready. Retry shortly.",
+      };
+    if (name === "prepareStorage") return { ok: true, value: {} };
+    return undefined;
+  });
+  assert.equal(f.calls.filter((name) => name === "prepareStorage").length, 3);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(
+    f.document.getElementById("error")!.textContent!,
+    /Retry shortly/,
+  );
+  assert.equal(
+    (f.document.getElementById("retry") as HTMLButtonElement).disabled,
+    false,
+  );
+  ready = true;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
 });

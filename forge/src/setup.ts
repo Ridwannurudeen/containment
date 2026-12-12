@@ -3,16 +3,19 @@ import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
 import { sampleOf, sampleRecords } from "./service.ts";
+import type { WorkflowSetupResult } from "./workflow.ts";
 
 export interface SetupCheck {
   name: string;
   ok: boolean;
   message: string;
+  checked?: boolean;
 }
 
 export interface SetupResult {
   ok: boolean;
   checks: SetupCheck[];
+  optional: SetupCheck[];
 }
 
 type Notebook = Pick<
@@ -23,6 +26,8 @@ type Notebook = Pick<
   | "getSettings"
   | "isResetting"
   | "listRecords"
+  | "pendingNotebookSync"
+  | "isSampleCreating"
 >;
 type App = Pick<
   Jira,
@@ -44,6 +49,9 @@ export class SetupSelfTest {
   constructor(
     private readonly db: Notebook,
     private readonly jira: App,
+    private readonly inspectGate?: (
+      settings: SiteSettings,
+    ) => Promise<WorkflowSetupResult>,
   ) {}
 
   async run(site: string): Promise<SetupResult> {
@@ -53,7 +61,39 @@ export class SetupSelfTest {
       message:
         "Save the software space settings, then run the self-test again.",
     }));
-    const result = () => ({ ok: checks.every((check) => check.ok), checks });
+    const optional: SetupCheck[] = [
+      {
+        name: "Remote agent",
+        ok: false,
+        message:
+          "Save settings and finish sample creation to check the stored agent registration. Native Forge investigation remains available.",
+      },
+      {
+        name: "Release validator",
+        ok: false,
+        message:
+          "Save settings, then check the release gate on the configured workflow. Native investigation remains available before workflow protection is installed.",
+      },
+      {
+        name: "Teamwork Graph",
+        ok: false,
+        checked: false,
+        message:
+          "Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available.",
+      },
+      {
+        name: "MCP",
+        ok: false,
+        checked: false,
+        message:
+          "MCP exposure is not checked here. A site administrator can enable the app's tools in Connected apps. Panel and Lab remain available.",
+      },
+    ];
+    const result = () => ({
+      ok: checks.every((check) => check.ok),
+      checks,
+      optional,
+    });
     const set = (name: CheckName, ok: boolean, message: string) => {
       Object.assign(checks.find((check) => check.name === name)!, {
         ok,
@@ -89,6 +129,7 @@ export class SetupSelfTest {
     );
     const owner = randomUUID();
     let locked = false;
+    let settings: SiteSettings | undefined;
     try {
       locked = await this.db.acquireLease(site, "sample", owner, 300);
       if (!locked) {
@@ -100,7 +141,6 @@ export class SetupSelfTest {
           );
         return result();
       }
-      let settings: SiteSettings | undefined;
       try {
         settings = await this.db.getSettings(site);
         if (await this.db.isResetting(site)) {
@@ -351,6 +391,79 @@ export class SetupSelfTest {
         }
       }
     }
+    if (!settings) return result();
+    const configured = settings;
+    const probe = async (
+      fallback: SetupCheck,
+      operation: () => Promise<SetupCheck>,
+    ): Promise<SetupCheck> => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          operation().catch(() => fallback),
+          new Promise<SetupCheck>((resolve) => {
+            timeout = setTimeout(() => resolve(fallback), 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+    const inspectGate = this.inspectGate;
+    const [remote, gate] = await Promise.all([
+      probe(
+        {
+          name: "Remote agent",
+          ok: false,
+          message:
+            "Agent registration was not confirmed. Retry this check after restoring SQL access. Native Forge investigation remains available.",
+        },
+        async () => {
+          const [creating, registrations, pending] = await Promise.all([
+            this.db.isSampleCreating(site),
+            this.db.pendingNotebookSync(site, true),
+            this.db.pendingNotebookSync(site),
+          ]);
+          const registration = registrations.find(
+            (entry) => entry.projectId === configured.projectId,
+          );
+          const syncing = pending.some(
+            (entry) => entry.projectId === configured.projectId,
+          );
+          const ok = Boolean(!creating && registration?.revision && !syncing);
+          return {
+            name: "Remote agent",
+            ok,
+            message: creating
+              ? "Sample creation is in progress. Resume it before synchronizing the agent. Native Forge investigation remains available."
+              : ok
+                ? "The current project's notebook registration was acknowledged. Live agent availability and Rovo assignment access are not checked here."
+                : syncing
+                  ? "Agent synchronization is pending. Native Forge investigation remains available while the stored revision is reconciled."
+                  : "The current project's completed notebook is not registered. Finish sample creation and retry synchronization. Native Forge investigation remains available.",
+          };
+        },
+      ),
+      probe(
+        {
+          name: "Release validator",
+          ok: false,
+          message:
+            "The release validator was not confirmed. Retry this check or inspect every release transition in the workflow editor before relying on release protection.",
+        },
+        async () => {
+          if (!inspectGate) return optional[1];
+          const inspected = await inspectGate(configured);
+          return {
+            name: "Release validator",
+            ok: inspected.installed,
+            message: inspected.message,
+          };
+        },
+      ),
+    ]);
+    optional[0] = remote;
+    optional[1] = gate;
     return result();
   }
 }

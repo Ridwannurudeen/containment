@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createIssueUpdated } from "../src/index.ts";
+import { StoragePendingError } from "../src/database.ts";
 import type { SiteSettings } from "../src/records.ts";
 
 const SETTINGS: SiteSettings = {
@@ -44,6 +45,7 @@ function fixture(settings: SiteSettings | undefined) {
   const calls: unknown[][] = [];
   const pauses: number[] = [];
   let failures = 0;
+  let storagePending = 0;
   let candidate = true;
   const labPath = (key: string) => `/lab/${key}`;
   const issueUpdated = createIssueUpdated({
@@ -51,8 +53,16 @@ function fixture(settings: SiteSettings | undefined) {
     db: {
       async getSettings(site) {
         calls.push(["settings", site]);
+        if (storagePending > 0) {
+          storagePending -= 1;
+          throw new StoragePendingError("Preparing storage.");
+        }
         return settings;
       },
+    },
+    async prepareStorage() {
+      calls.push(["prepare-storage"]);
+      if (storagePending > 0) throw new StoragePendingError("Preparing storage.");
     },
     service: {
       async run(site, issueId) {
@@ -88,6 +98,9 @@ function fixture(settings: SiteSettings | undefined) {
     notLab() {
       candidate = false;
     },
+    upgradingStorage(steps = 1) {
+      storagePending = steps;
+    },
   };
 }
 
@@ -114,6 +127,26 @@ test("the guard reads a changelog given as a bare list or without an id", async 
     guards(f.calls).map((call) => call[3]),
     [{ from: "10001" }, { from: "10001" }],
   );
+});
+
+test("a release arriving during storage upgrade is retried and queued before the guard runs", async () => {
+  const f = fixture(SETTINGS);
+  f.upgradingStorage();
+  await f.run(statusEvent("Done"));
+  assert.deepEqual(f.pauses, []);
+  assert.deepEqual(f.calls.map(([name]) => name), [
+    "settings", "prepare-storage", "settings", "queue", "guard", "run",
+  ]);
+});
+
+test("an issue update can wait for storage but runs at most one migration step", async () => {
+  const f = fixture(SETTINGS);
+  f.upgradingStorage(2);
+  await f.run(statusEvent("Done"));
+  assert.deepEqual(f.pauses, [2000, 2000]);
+  assert.deepEqual(f.calls.map(([name]) => name), [
+    "settings", "prepare-storage", "settings", "settings", "queue", "guard", "run",
+  ]);
 });
 
 test("settings without a release status guard the old Released status", async () => {

@@ -6,7 +6,13 @@ interface Bootstrap {
   projects: { id: string; key: string; name: string }[];
   linkTypes: { id: string; name: string }[];
   recordsMode: SiteSettings["recordsMode"];
-  sample: { count: number; ready: boolean; id?: string };
+  sample: {
+    count: number;
+    ready: boolean;
+    id?: string;
+    creating?: boolean;
+    resetting?: boolean;
+  };
   samples: { id: string; name: string }[];
   defaultSample: string;
   failure: { id: string; key?: string } | null;
@@ -18,8 +24,18 @@ interface Progress {
 interface SelfTest {
   ok: boolean;
   checks: { name: string; ok: boolean; message: string }[];
+  optional?: {
+    name: string;
+    ok: boolean;
+    checked?: boolean;
+    message: string;
+  }[];
 }
-type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
+type Reply<T> =
+  | { ok: true; value: T; agentSync?: "pending" | "ready" | "unverified" }
+  | { ok: false; error: string; pending?: "storage" };
+
+class StoragePendingError extends Error {}
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -42,12 +58,15 @@ const run = element<HTMLButtonElement>("run");
 const reset = element<HTMLButtonElement>("reset");
 const confirmation = element<HTMLInputElement>("confirmation");
 const status = element("status");
+const agentSync = element("agent-sync");
 const problem = element("problem");
 const errorText = element("error");
 const retry = element<HTMLButtonElement>("retry");
 const openFailure = element<HTMLButtonElement>("open-failure");
 const selfTest = element<HTMLButtonElement>("self-test");
 const selfTestResults = element<HTMLOListElement>("self-test-results");
+const optionalChecks = element<HTMLDetailsElement>("optional-checks");
+const optionalResults = element<HTMLOListElement>("optional-results");
 let state: Bootstrap | undefined;
 let busy = false;
 let dirty = false;
@@ -60,19 +79,40 @@ async function request<T>(
 ): Promise<T> {
   const response = await invoke<Reply<T>>(name, payload);
   const reply = "body" in response ? response.body : response;
-  if (!reply.ok) throw new Error(reply.error);
+  if (!reply.ok) {
+    if (reply.pending === "storage") throw new StoragePendingError(reply.error);
+    throw new Error(reply.error);
+  }
+  if (reply.agentSync !== undefined) {
+    agentSync.hidden = reply.agentSync === "ready";
+    agentSync.textContent =
+      reply.agentSync === "pending"
+        ? "Agent synchronization is pending. Native Lab and Look-back remain available."
+        : reply.agentSync === "unverified"
+          ? "Agent synchronization could not be verified. Native Lab and Look-back remain available. Reload to check again."
+          : "";
+  }
   return reply.value;
 }
 
 function controls(): void {
+  const sampleStarted =
+    !!state?.sample.count ||
+    !!state?.sample.creating ||
+    !!state?.sample.resetting;
   fields.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
-  sampleChoice.disabled = busy || !state?.settings || !!state.sample.count;
-  create.disabled = busy || !state?.settings || dirty;
-  run.disabled = busy || !state?.sample.ready || !state.failure || dirty;
-  reset.disabled =
-    busy || !state?.sample.count || confirmation.value !== "RESET";
-  confirmation.disabled = busy || !state?.sample.count;
+  sampleChoice.disabled = busy || !state?.settings || sampleStarted;
+  create.disabled =
+    busy || !state?.settings || !!state.sample.resetting || dirty;
+  run.disabled =
+    busy ||
+    !state?.sample.ready ||
+    !!state.sample.resetting ||
+    !state.failure ||
+    dirty;
+  reset.disabled = busy || !sampleStarted || confirmation.value !== "RESET";
+  confirmation.disabled = busy || !sampleStarted;
   openFailure.disabled = busy;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
@@ -127,14 +167,17 @@ async function projectDetails(selected = ""): Promise<void> {
 
 function sampleState(): void {
   if (!state) return;
-  element("sample-state").textContent =
-    state.sample.count === 0
-      ? state.settings
-        ? "No sample records. Create the fictional sample lab in the saved space."
-        : "Save settings, then create the fictional sample lab."
-      : state.sample.ready
-        ? `${state.sample.count} sample records ready.`
-        : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
+  element("sample-state").textContent = state.sample.resetting
+    ? `${state.sample.count} sample records remain. Reset sample lab resumes deletion.`
+    : state.sample.count === 0 && state.sample.creating
+      ? "Sample setup was started. Create sample lab resumes setup."
+      : state.sample.count === 0
+        ? state.settings
+          ? "No sample records. Create the fictional sample lab in the saved space."
+          : "Save settings, then create the fictional sample lab."
+        : state.sample.ready
+          ? `${state.sample.count} sample records ready.`
+          : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
@@ -143,11 +186,36 @@ function sampleState(): void {
 function clearSelfTest(): void {
   selfTestResults.hidden = true;
   selfTestResults.replaceChildren();
+  optionalChecks.hidden = true;
+  optionalResults.hidden = true;
+  optionalResults.replaceChildren();
 }
 
 async function load(preserve = false): Promise<void> {
   clearSelfTest();
-  const next = await request<Bootstrap>("bootstrap");
+  let next: Bootstrap;
+  try {
+    next = await request<Bootstrap>("bootstrap");
+  } catch (error: unknown) {
+    if (!(error instanceof StoragePendingError)) throw error;
+    status.textContent = error.message;
+    let lastProgress = error.message;
+    let unchanged = 0;
+    for (;;) {
+      await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      try {
+        await request("prepareStorage");
+        break;
+      } catch (error: unknown) {
+        if (!(error instanceof StoragePendingError)) throw error;
+        status.textContent = error.message;
+        unchanged = error.message === lastProgress ? unchanged + 1 : 0;
+        lastProgress = error.message;
+        if (unchanged === 3) throw error;
+      }
+    }
+    return load(preserve);
+  }
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (!preserve) {
     options(
@@ -185,11 +253,18 @@ async function load(preserve = false): Promise<void> {
   sampleChoice.replaceChildren(
     ...next.samples.map((entry) => new Option(entry.name, entry.id)),
   );
-  sampleChoice.value = next.sample.count
-    ? (next.sample.id ?? "")
-    : next.defaultSample;
+  if (
+    next.sample.id &&
+    !next.samples.some((entry) => entry.id === next.sample.id)
+  )
+    sampleChoice.add(
+      new Option(`${next.sample.id} (saved sample)`, next.sample.id),
+    );
+  sampleChoice.value = next.sample.id ?? next.defaultSample;
   sampleState();
   status.textContent = "";
+  if (next.sample.creating && !next.sample.ready && !next.sample.resetting)
+    await progress("createSample");
 }
 
 async function action(
@@ -266,7 +341,9 @@ async function progress(name: "createSample" | "resetSample"): Promise<void> {
       name,
       name === "resetSample"
         ? { confirmation: confirmation.value }
-        : { sample: sampleChoice.value },
+        : state?.sample.creating || state?.sample.count
+          ? {}
+          : { sample: sampleChoice.value },
     );
     status.textContent = result.message;
   } while (!result.done);
@@ -335,10 +412,21 @@ selfTest.addEventListener("click", () => {
       item.append(name, message);
       selfTestResults.append(item);
     }
+    for (const check of result.optional ?? []) {
+      const item = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.ok ? "ready" : "needs attention"}`;
+      const message = document.createElement("p");
+      message.textContent = check.message;
+      item.append(name, message);
+      optionalResults.append(item);
+    }
+    optionalChecks.hidden = !result.optional?.length;
+    optionalResults.hidden = optionalChecks.hidden;
     selfTestResults.hidden = false;
     selfTestResults.focus();
     status.textContent = result.ok
-      ? "Setup self-test passed."
+      ? "Core setup self-test passed."
       : "Setup needs attention. Follow the fixes below, then run Self-test again.";
   }, "Checking lab setup…");
 });

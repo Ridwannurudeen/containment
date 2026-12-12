@@ -9,7 +9,7 @@ import {
   type SampleId,
 } from "../../shared/sample-lab.ts";
 import { createAdminResolver, trustedSite } from "../src/index.ts";
-import type { MappedRecord } from "../src/database.ts";
+import { StoragePendingError, type MappedRecord } from "../src/database.ts";
 import { parseSettings, type SiteSettings } from "../src/records.ts";
 import { sampleRecords, SAMPLE_FAILURE_ID } from "../src/service.ts";
 
@@ -25,6 +25,11 @@ const settings: SiteSettings = {
 function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let allowed = true;
   let agentPending = false;
+  let agentStatusUnavailable = false;
+  let storageSteps = 0;
+  let sampleChoice: SampleId | undefined;
+  let sampleCreating = false;
+  let sampleResetting = false;
   let checks = 0;
   const calls: { name: string; site: string; input?: unknown }[] = [];
   const failure = sampleRecords().find(
@@ -38,6 +43,19 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   const report = lookBack(sampleLab(), SAMPLE_FAILURE, "bounded");
   const resolver = createAdminResolver({
     db: {
+      async ensureSchema() {
+        if (storageSteps > 0)
+          throw new StoragePendingError("Preparing storage.");
+      },
+      async getSampleChoice() {
+        return sampleChoice;
+      },
+      async isSampleCreating() {
+        return sampleCreating;
+      },
+      async isResetting() {
+        return sampleResetting;
+      },
       async getSettings(site) {
         calls.push({ name: "settings", site });
         return undefined;
@@ -91,6 +109,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     },
     service: {
       async agentSync() {
+        if (agentStatusUnavailable) throw new Error("SQL status read timed out");
         return agentPending ? "pending" : "ready";
       },
       async configure(site, input) {
@@ -116,6 +135,11 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     appContext: () => ({}),
     recordsMode: "forge-storage",
     selectable,
+    async prepareStorage() {
+      calls.push({ name: "prepare-storage", site: "site-a" });
+      if (storageSteps > 0 && --storageSteps > 0)
+        throw new StoragePendingError("Preparing storage.");
+    },
     async installGate(site) {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
@@ -125,6 +149,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       return {
         ok: true,
         checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+        optional: [],
       };
     },
   });
@@ -133,12 +158,33 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     setAgentPending(value: boolean) {
       agentPending = value;
     },
+    loseAgentStatus() {
+      agentStatusUnavailable = true;
+    },
     invoke: (functionKey: string, payload: unknown = {}, cloudId = "site-a") =>
       resolver({ call: { functionKey, payload }, context: { cloudId } }),
     revoke: () => {
       allowed = false;
     },
     checks: () => checks,
+    cold: () => {
+      storageSteps = 2;
+    },
+    creating: (sample: SampleId, prefix = 0) => {
+      sampleChoice = sample;
+      sampleCreating = true;
+      records = sampleRecords(SAMPLES[sample]).slice(0, prefix).map((record) => ({
+        record,
+        issueId: "200",
+        issueKey: "DEMO-1",
+        ready: true,
+      }));
+      measurements = SAMPLES[sample].lab().measurements;
+      storedChecks = SAMPLES[sample].lab().checks ?? [];
+    },
+    resetting: () => {
+      sampleResetting = true;
+    },
     empty: () => {
       records = [];
     },
@@ -182,13 +228,14 @@ describe("admin invocation boundary", () => {
     app.setAgentPending(false);
     assert.equal(
       ((await app.invoke("bootstrap")) as { agentSync?: string }).agentSync,
-      undefined,
+      "ready",
     );
   });
   test("checks invoking-user administrator permission afresh before every action or SQL read", async () => {
     const app = fixture();
     for (const name of [
       "bootstrap",
+      "prepareStorage",
       "projectDetails",
       "saveSettings",
       "createSample",
@@ -210,7 +257,17 @@ describe("admin invocation boundary", () => {
       });
       assert.equal(app.calls.length, 0);
     }
-    assert.equal(app.checks(), 8);
+    assert.equal(app.checks(), 9);
+  });
+  test("an unavailable agent status does not hide a successful native write", async () => {
+    const app = fixture();
+    app.loseAgentStatus();
+    assert.deepEqual(await app.invoke("saveSettings", settings), {
+      ok: true,
+      value: { message: "Settings saved." },
+      agentSync: "unverified",
+    });
+    assert.equal(app.calls[0]?.name, "configure");
   });
   test("self-test ignores payload site and issue and uses the fresh trusted installation", async () => {
     const app = fixture();
@@ -221,6 +278,7 @@ describe("admin invocation boundary", () => {
         value: {
           ok: true,
           checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+          optional: [],
         },
       },
     );
@@ -273,6 +331,52 @@ describe("admin invocation boundary", () => {
       value: { sample: { ready: boolean } };
     };
     assert.equal(interrupted.value.sample.ready, false);
+  });
+  test("cold bootstrap reports pending storage and leaves work to a separate administrator invocation", async () => {
+    const app = fixture();
+    app.cold();
+    const pending = { ok: false, pending: "storage", error: "Preparing storage." };
+    assert.deepEqual(await app.invoke("bootstrap"), pending);
+    assert.equal(app.calls.length, 0);
+    assert.deepEqual(await app.invoke("prepareStorage"), pending);
+    assert.deepEqual(await app.invoke("prepareStorage"), { ok: true, value: {} });
+    assert.equal(((await app.invoke("bootstrap")) as { ok: boolean }).ok, true);
+    assert.deepEqual(app.calls.slice(0, 2).map((call) => call.name), [
+      "prepare-storage",
+      "prepare-storage",
+    ]);
+  });
+
+  test("bootstrap resumes the persisted v3 sample before records, through the shared prefix, and after rows are written", async () => {
+    const app = fixture(["mass-v2", "mass-v3"]);
+    for (const prefix of [0, 4, sampleRecords(SAMPLES["mass-v3"]).length]) {
+      app.creating("mass-v3", prefix);
+      const { value } = (await app.invoke("bootstrap")) as {
+        value: { sample: unknown };
+      };
+      assert.deepEqual(value.sample, {
+        count: prefix,
+        id: "mass-v3",
+        ready: false,
+        creating: true,
+      });
+    }
+  });
+
+  test("bootstrap exposes an interrupted reset even after all sample records are deleted", async () => {
+    const app = fixture();
+    app.creating("mass-v3");
+    app.resetting();
+    const response = (await app.invoke("bootstrap")) as {
+      value: { sample: unknown };
+    };
+    assert.deepEqual(response.value.sample, {
+      count: 0,
+      id: "mass-v3",
+      ready: false,
+      creating: true,
+      resetting: true,
+    });
   });
   test("R12 Create passes only a listed sample choice to the service", async () => {
     const app = fixture();
@@ -385,6 +489,7 @@ describe("admin invocation boundary", () => {
     assert.deepEqual(await app.invoke("saveSettings", settings), {
       ok: true,
       value: { message: "Settings saved." },
+      agentSync: "ready",
     });
     assert.deepEqual(app.calls[0], {
       name: "configure",
@@ -412,7 +517,7 @@ describe("admin invocation boundary", () => {
     assert.equal(app.calls.length, 0);
     assert.deepEqual(
       await app.invoke("resetSample", { confirmation: "RESET" }),
-      { ok: true, value: { done: true, message: "Reset" } },
+      { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" },
     );
     assert.deepEqual(app.calls, [{ name: "reset", site: "site-a" }]);
   });

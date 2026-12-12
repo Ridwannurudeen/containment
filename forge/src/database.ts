@@ -249,6 +249,10 @@ const MIGRATIONS: readonly SqlMigration[] = [
     name: "asfound_019_sample_choice",
     statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_id VARCHAR(64) NULL`,
   },
+  {
+    name: "asfound_020_sample_creating",
+    statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_creating BOOLEAN NOT NULL DEFAULT FALSE`,
+  },
 ];
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
@@ -258,6 +262,14 @@ const SCHEMA_STEP_MS = 10_000;
 
 /** The schema is still being prepared; retrying continues where it stopped. */
 export class StoragePendingError extends Error {}
+
+function storagePending(remaining: number): StoragePendingError {
+  return new StoragePendingError(
+    remaining > 0
+      ? `Preparing lab storage for first use: ${MIGRATIONS.length - remaining} of ${MIGRATIONS.length} steps are ready. Retry continues setup.`
+      : "Finishing lab storage setup. Retry continues setup.",
+  );
+}
 
 function missingTable(error: unknown): boolean {
   const debug =
@@ -282,35 +294,68 @@ function missingTable(error: unknown): boolean {
 export function forgeSqlAdapter(
   client: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
 ): SqlAdapter {
+  const pendingMigrations = async (migrations: readonly SqlMigration[]) => {
+    const { rows } = await client
+      .prepare<{ name: string }>("SELECT name FROM __migrations")
+      .execute();
+    const applied = new Set(rows.map((row) => row.name));
+    return migrations.filter(({ name }) => !applied.has(name));
+  };
   return {
     async migrate(migrations, proceed) {
-      let applied: Set<string>;
+      let pending: readonly SqlMigration[];
       try {
-        const { rows } = await client
-          .prepare<{ name: string }>("SELECT name FROM __migrations")
-          .execute();
-        applied = new Set(rows.map((row) => row.name));
+        pending = await pendingMigrations(migrations);
       } catch (error: unknown) {
         if (!missingTable(error)) throw error;
+        if (!proceed()) return migrations.length;
         await client.executeDDL(
           "CREATE TABLE IF NOT EXISTS __migrations (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(255) NOT NULL, migratedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
         );
-        applied = new Set();
+        pending = migrations;
       }
-      const pending = migrations.filter(
-        (migration) => !applied.has(migration.name),
-      );
-      let done = 0;
-      for (const migration of pending) {
-        if (!proceed()) break;
-        await client.executeDDL(migration.statement);
+      if (!pending.length) return 0;
+
+      // Migration ids are generated positive. Reserve -1 to serialize cold
+      // workers sharing a ledger, with server-clock takeover after a timeout.
+      const owner = `asfound-migration-lease:${randomUUID()}`;
+      await client
+        .prepare("INSERT IGNORE INTO __migrations (id, name) VALUES (-1, ?)")
+        .bindParams(owner)
+        .execute();
+      await client
+        .prepare(
+          `UPDATE __migrations SET name = ?, migratedAt = CURRENT_TIMESTAMP
+           WHERE id = -1 AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - 60`,
+        )
+        .bindParams(owner)
+        .execute();
+      const { rows: claims } = await client
+        .prepare<{ name: string }>("SELECT name FROM __migrations WHERE id = -1")
+        .execute();
+      if (claims[0]?.name !== owner)
+        return (await pendingMigrations(migrations)).length;
+
+      try {
+        // A previous owner may have checkpointed more work since the probe.
+        pending = await pendingMigrations(migrations);
+        let done = 0;
+        for (const migration of pending) {
+          if (!proceed()) break;
+          await client.executeDDL(migration.statement);
+          await client
+            .prepare("INSERT INTO __migrations (name) VALUES (?)")
+            .bindParams(migration.name)
+            .execute();
+          done++;
+        }
+        return pending.length - done;
+      } finally {
         await client
-          .prepare("INSERT INTO __migrations (name) VALUES (?)")
-          .bindParams(migration.name)
+          .prepare("DELETE FROM __migrations WHERE id = -1 AND name = ?")
+          .bindParams(owner)
           .execute();
-        done++;
       }
-      return pending.length - done;
     },
     async execute(statement, parameters) {
       const result = await client
@@ -330,12 +375,16 @@ interface RecordRow {
 }
 
 export class Database {
-  private schema?: Promise<void>;
+  private schema?: { invocationId?: string; ready: Promise<void> };
   private readOnlyView = false;
 
   constructor(
     private readonly adapter: SqlAdapter = forgeSqlAdapter(),
     private readonly now: () => number = Date.now,
+    private readonly options: {
+      deferSchema?: boolean;
+      invocationId?: () => string;
+    } = {},
   ) {}
 
   readOnly(): Database {
@@ -357,37 +406,73 @@ export class Database {
         },
       },
       this.now,
+      this.options,
     );
     view.readOnlyView = true;
     return view;
   }
 
   async ensureSchema(): Promise<void> {
-    this.schema ??= this.initializeSchema().catch((error: unknown) => {
-      this.schema = undefined;
+    const invocationId = this.options.invocationId?.();
+    if (!this.schema || this.schema.invocationId !== invocationId)
+      this.schema = {
+        invocationId,
+        ready:
+          this.options.deferSchema && !this.readOnlyView
+            ? this.requirePreparedSchema()
+            : this.initializeSchema(),
+      };
+    const schema = this.schema;
+    try {
+      await schema.ready;
+    } catch (error: unknown) {
+      if (this.schema === schema) this.schema = undefined;
       throw error;
-    });
-    await this.schema;
+    }
+  }
+
+  private async requirePreparedSchema(): Promise<void> {
+    let remaining = MIGRATIONS.length;
+    try {
+      const { rows } = await this.adapter.execute(
+        "SELECT name FROM __migrations",
+        [],
+      );
+      if (!Array.isArray(rows))
+        throw new Error("SQL migration probe did not return rows");
+      const applied = new Set(
+        (rows as { name: string }[]).map((row) => row.name),
+      );
+      remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
+      if (remaining === 0 && (await this.schemaVersionReady())) return;
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+    }
+    throw storagePending(remaining);
+  }
+
+  private async schemaVersionReady(): Promise<boolean> {
+    const { rows } = await this.adapter.execute(
+      "SELECT version FROM asfound_schema WHERE version = ?",
+      [4],
+    );
+    if (!Array.isArray(rows))
+      throw new Error("SQL schema probe did not return rows");
+    return rows.some(
+      (row: unknown) =>
+        row !== null &&
+        typeof row === "object" &&
+        "version" in row &&
+        row.version === 4,
+    );
   }
 
   private async initializeSchema(): Promise<void> {
+    const started = this.now();
     try {
-      const { rows } = await this.adapter.execute(
-        "SELECT version FROM asfound_schema WHERE version = ?",
-        [4],
-      );
-      if (!Array.isArray(rows))
-        throw new Error("SQL schema probe did not return rows");
+      const ready = await this.schemaVersionReady();
       if (this.readOnlyView) {
-        if (
-          !rows.some(
-            (row: unknown) =>
-              row !== null &&
-              typeof row === "object" &&
-              "version" in row &&
-              row.version === 4,
-          )
-        )
+        if (!ready)
           throw new Error(
             "SQL schema version 4 is unavailable for read-only access",
           );
@@ -398,7 +483,6 @@ export class Database {
     }
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
-    const started = this.now();
     let statements = 0;
     const remaining = await this.adapter.migrate(
       MIGRATIONS,
@@ -406,10 +490,8 @@ export class Database {
         statements++ < SCHEMA_STEP_STATEMENTS &&
         this.now() - started < SCHEMA_STEP_MS,
     );
-    if (remaining > 0)
-      throw new StoragePendingError(
-        `Preparing lab storage for first use: ${MIGRATIONS.length - remaining} of ${MIGRATIONS.length} steps are ready. Retry continues setup.`,
-      );
+    if (remaining > 0 || this.now() - started >= SCHEMA_STEP_MS)
+      throw storagePending(remaining);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -517,8 +599,24 @@ export class Database {
   async setSampleChoice(site: string, sampleId: string): Promise<void> {
     await this.ensureSchema();
     await this.adapter.execute(
-      "UPDATE asfound_settings SET sample_id = ? WHERE site_id = ?",
+      "UPDATE asfound_settings SET sample_id = ?, sample_creating = TRUE WHERE site_id = ?",
       [sampleId, site],
+    );
+  }
+
+  async isSampleCreating(site: string): Promise<boolean> {
+    const [row] = await this.rows<{ sample_creating: boolean | number }>(
+      "SELECT sample_creating FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return Boolean(row?.sample_creating);
+  }
+
+  async finishSampleCreation(site: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_creating = FALSE WHERE site_id = ?",
+      [site],
     );
   }
 
@@ -1103,7 +1201,7 @@ export class Database {
       ]);
     }
     await this.adapter.execute(
-      "UPDATE asfound_settings SET sample_id = NULL WHERE site_id = ?",
+      "UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE WHERE site_id = ?",
       [site],
     );
     await this.setResetting(site, false);

@@ -92,13 +92,80 @@ function gatePresent(transition: JsonObject, extension: string): boolean {
     return (
       rule.ruleKey === "forge:expression-validator" &&
       parameters.key === extension &&
-      parameters.disabled !== "true"
+      (parameters.disabled === undefined || parameters.disabled === "false")
     );
   });
 }
 
 export class WorkflowSetup {
   constructor(private readonly request: JiraTransport) {}
+
+  async inspect(input: WorkflowSetupInput): Promise<WorkflowSetupResult> {
+    if (
+      !/^\d+$/.test(input.projectId) ||
+      !/^\d+$/.test(input.issueTypeId) ||
+      !/^[A-Za-z0-9-]+$/.test(input.appId) ||
+      !/^[A-Za-z0-9-]+$/.test(input.environmentId) ||
+      !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
+      input.releaseStatus.trim().length === 0 ||
+      input.releaseStatus.length > 255 ||
+      /[\u0000-\u001f]/.test(input.releaseStatus)
+    )
+      throw new Error("Invalid release-gate workflow configuration.");
+    const read = object(
+      await this.json("/rest/api/3/workflows", "POST", {
+        projectAndIssueTypes: [
+          { projectId: input.projectId, issueTypeId: input.issueTypeId },
+        ],
+      }),
+    );
+    const workflows = objects(read.workflows);
+    if (workflows.length !== 1)
+      return {
+        installed: false,
+        transitionCount: 0,
+        message:
+          "The configured work-item type does not identify one workflow. Open its workflow editor and verify the release gate manually.",
+      };
+    const workflow = workflows[0];
+    const workflowId = text(workflow.id);
+    if (workflow.taskId)
+      return {
+        installed: false,
+        transitionCount: 0,
+        workflowId,
+        message:
+          "A workflow update is pending. Wait for Jira to finish, then check the release gate again.",
+      };
+    const references = new Set(
+      objects(workflow.statuses).map((status) => text(status.statusReference)),
+    );
+    const targets = releaseTransitions(
+      workflow,
+      new Set(
+        objects(read.statuses)
+          .filter(
+            (status) =>
+              text(status.name).toLowerCase() ===
+                input.releaseStatus.trim().toLowerCase() &&
+              references.has(text(status.statusReference)),
+          )
+          .map((status) => text(status.statusReference)),
+      ),
+    );
+    const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
+    const installed =
+      targets.length > 0 &&
+      targets.every((transition) => gatePresent(transition, extension));
+    return {
+      installed,
+      transitionCount: targets.length,
+      workflowId,
+      message: installed
+        ? `Release gate verified on ${targets.length} release transition${targets.length === 1 ? "" : "s"}.`
+        : "The release gate was not verified on every configured release transition. Open the workflow editor and add this installation's release validator to every release transition, then check again.",
+    };
+  }
 
   private async json(
     path: string,

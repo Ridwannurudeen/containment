@@ -13,7 +13,7 @@ import {
   SELECTABLE_SAMPLES,
   type SampleId,
 } from "../../shared/sample-lab.ts";
-import { Database } from "./database.ts";
+import { Database, StoragePendingError } from "./database.ts";
 import { Jira } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
@@ -44,7 +44,14 @@ type Context = Record<string, unknown>;
 interface AdminDependencies {
   db: Pick<
     Database,
-    "getSettings" | "listRecords" | "listMeasurements" | "listChecks"
+    | "ensureSchema"
+    | "getSettings"
+    | "getSampleChoice"
+    | "isSampleCreating"
+    | "isResetting"
+    | "listRecords"
+    | "listMeasurements"
+    | "listChecks"
   >;
   jira: Pick<Jira, "projects" | "project" | "linkTypes">;
   user: Pick<Jira, "requireAdmin">;
@@ -56,6 +63,7 @@ interface AdminDependencies {
   recordsMode: SiteSettings["recordsMode"];
   /** The samples Create offers. */
   selectable: readonly SampleId[];
+  prepareStorage(): Promise<void>;
   installGate(site: string): Promise<{ message: string }>;
   selfTest(site: string): Promise<SetupResult>;
 }
@@ -71,12 +79,30 @@ async function withAgentSync(
   site: string,
   service: Pick<LabService, "agentSync">,
 ) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const agentSync = await Promise.race([
+      service.agentSync(site),
+      new Promise<"unverified">((resolve) => {
+        timer = setTimeout(() => resolve("unverified"), 1000);
+      }),
+    ]);
+    return { ok: true, value, agentSync };
+  } catch {
+    return { ok: true, value, agentSync: "unverified" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function failureReply(error: unknown) {
   return {
-    ok: true,
-    value,
-    ...((await service.agentSync(site)) === "pending"
-      ? { agentSync: "pending" }
-      : {}),
+    ok: false,
+    ...(error instanceof StoragePendingError ? { pending: "storage" } : {}),
+    error:
+      error instanceof Error
+        ? error.message
+        : "The operation failed. Retry the action.",
   };
 }
 
@@ -94,34 +120,47 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
         const value = await operation(site, payload);
-        return ["selfTest", "projectDetails", "installReleaseGate"].includes(
-          name,
-        )
+        return [
+          "selfTest",
+          "projectDetails",
+          "installReleaseGate",
+          "prepareStorage",
+        ].includes(name)
           ? { ok: true, value }
           : await withAgentSync(value, site, dependencies.service);
       } catch (error: unknown) {
-        return {
-          ok: false,
-          error:
-            error instanceof Error
-              ? error.message
-              : "The operation failed. Retry the action.",
-        };
+        return failureReply(error);
       }
     };
   }
 
   define("bootstrap", async (site) => {
-    const [settings, projects, linkTypes, records, measurements, checks] =
-      await Promise.all([
-        dependencies.db.getSettings(site),
-        dependencies.jira.projects(),
-        dependencies.jira.linkTypes(),
-        dependencies.db.listRecords(site),
-        dependencies.db.listMeasurements(site),
-        dependencies.db.listChecks(site),
-      ]);
-    const sample = sampleOf(records);
+    await dependencies.db.ensureSchema();
+    const [
+      settings,
+      projects,
+      linkTypes,
+      records,
+      measurements,
+      checks,
+      choice,
+      creating,
+      resetting,
+    ] = await Promise.all([
+      dependencies.db.getSettings(site),
+      dependencies.jira.projects(),
+      dependencies.jira.linkTypes(),
+      dependencies.db.listRecords(site),
+      dependencies.db.listMeasurements(site),
+      dependencies.db.listChecks(site),
+      dependencies.db.getSampleChoice(site),
+      dependencies.db.isSampleCreating(site),
+      dependencies.db.isResetting(site),
+    ]);
+    const sample =
+      choice && Object.hasOwn(SAMPLES, choice)
+        ? SAMPLES[choice as SampleId]
+        : sampleOf(records);
     const failure = records.find(
       (entry) =>
         entry.record.kind === "calibration" &&
@@ -130,6 +169,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     const expected = sample.lab();
     const ready =
+      !creating &&
+      !resetting &&
       sampleRecords(sample).every((record) =>
         records.some(
           (entry) =>
@@ -152,6 +193,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       sample: {
         count: records.length,
         ready,
+        ...(creating ? { creating } : {}),
+        ...(resetting ? { resetting } : {}),
         id: (Object.keys(SAMPLES) as SampleId[]).find(
           (id) => SAMPLES[id] === sample,
         ),
@@ -165,6 +208,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         ? { id: failure.issueId, key: failure.issueKey }
         : null,
     };
+  });
+  define("prepareStorage", async () => {
+    await dependencies.prepareStorage();
+    return {};
   });
   define("projectDetails", async (_site, input) => {
     const payload = payloadObject(input);
@@ -685,20 +732,16 @@ export function createLabResolver(dependencies: LabDependencies) {
         await verifySnapshot(value);
         return await withAgentSync(labView(value), site, dependencies.service);
       } catch (error: unknown) {
-        return {
-          ok: false,
-          error:
-            error instanceof Error
-              ? error.message
-              : "The operation failed. Retry the action.",
-        };
+        return failureReply(error);
       }
     };
   }
   return makeResolver(handlers);
 }
 
-const db = new Database();
+const invocationId = () => getAppContext().invocationId;
+const db = new Database(undefined, undefined, { deferSchema: true, invocationId });
+const storagePreparation = new Database(undefined, undefined, { invocationId });
 const jira = new Jira(
   (path, options) => api.asApp().requestJira(assumeTrustedRoute(path), options),
   () => getAppContext().installationAri.toString(),
@@ -747,10 +790,20 @@ const service = new LabService(
   },
 );
 const containment = new ContainmentService(db, jira, service);
-const setup = new SetupSelfTest(db, jira);
 const workflows = new WorkflowSetup((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
+const setup = new SetupSelfTest(db, jira, (settings) => {
+  const runtime = getAppContext();
+  return workflows.inspect({
+    projectId: settings.projectId,
+    issueTypeId: settings.issueTypeId,
+    releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+    appId: runtime.appAri.appId,
+    environmentId: runtime.environmentAri.environmentId,
+    moduleKey: "asfound-release-gate",
+  });
+});
 
 export const handler = createAdminResolver({
   db,
@@ -761,6 +814,7 @@ export const handler = createAdminResolver({
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
   selectable: SELECTABLE_SAMPLES,
+  prepareStorage: () => storagePreparation.ensureSchema(),
   selfTest: (site) => setup.run(site),
   async installGate(site) {
     const owner = randomUUID();
@@ -930,6 +984,7 @@ function eventProjectId(event: unknown): string | undefined {
 export function createIssueUpdated(dependencies: {
   appContext(): InstallationContext;
   db: Pick<Database, "getSettings">;
+  prepareStorage(): Promise<void>;
   service: Pick<LabService, "run">;
   containment: Pick<ContainmentService, "queueReleaseGuard" | "revertRelease">;
   labPath(projectKey: string): string;
@@ -941,7 +996,26 @@ export function createIssueUpdated(dependencies: {
     const site = trustedSite(context, dependencies.appContext());
     const change = statusChange(event);
     if (change) {
-      const settings = await dependencies.db.getSettings(site);
+      let settings: SiteSettings | undefined;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          settings = await dependencies.db.getSettings(site);
+          break;
+        } catch (error: unknown) {
+          if (!(error instanceof StoragePendingError) || attempt === 3)
+            throw error;
+          if (attempt === 1) {
+            try {
+              await dependencies.prepareStorage();
+              continue;
+            } catch (preparationError: unknown) {
+              if (!(preparationError instanceof StoragePendingError))
+                throw preparationError;
+            }
+          }
+          await dependencies.pause(2000);
+        }
+      }
       const project = eventProjectId(event);
       const guard = {
         ...(change.id === undefined ? {} : { id: change.id }),
@@ -984,6 +1058,7 @@ function labPath(projectKey: string): string {
 export const issueUpdated = createIssueUpdated({
   appContext: getAppContext,
   db,
+  prepareStorage: () => storagePreparation.ensureSchema(),
   service,
   containment,
   labPath,
@@ -995,6 +1070,18 @@ export async function reconcile(
   context: unknown,
 ): Promise<{ statusCode: number }> {
   const site = trustedSite(context, getAppContext());
+  try {
+    await db.ensureSchema();
+  } catch (error: unknown) {
+    if (!(error instanceof StoragePendingError)) throw error;
+    try {
+      await storagePreparation.ensureSchema();
+    } catch (preparationError: unknown) {
+      if (preparationError instanceof StoragePendingError)
+        return { statusCode: 204 };
+      throw preparationError;
+    }
+  }
   try {
     await containment.reconcileReleases(site, labPath);
   } finally {
