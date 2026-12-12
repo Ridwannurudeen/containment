@@ -579,6 +579,7 @@ describe("Forge SQL diagnostic round trip", () => {
                 .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
             );
         }
+        return 0;
       },
       async execute(statement, parameters) {
         calls.push({ statement, parameters });

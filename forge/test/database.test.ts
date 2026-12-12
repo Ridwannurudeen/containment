@@ -10,6 +10,8 @@ import { ContainmentService } from "../src/containment.ts";
 import { createLabResolver } from "../src/index.ts";
 import {
   Database,
+  forgeSqlAdapter,
+  StoragePendingError,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
@@ -39,6 +41,11 @@ class MemorySql implements SqlAdapter {
   readonly migrationStatements: SqlMigration[] = [];
   migrationCalls = 0;
   migrationLimit?: number;
+  /** When set, each DDL statement takes this long on `clock` and honours `proceed`. */
+  ddlMs?: number;
+  clock = 0;
+  /** The `clock` time each DDL statement started. */
+  readonly ddl: number[] = [];
   overlapMigrations = false;
   now = 1_800_000_000;
   failMigration?: string;
@@ -51,12 +58,21 @@ class MemorySql implements SqlAdapter {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
   }
 
-  async migrate(migrations: readonly SqlMigration[]): Promise<void> {
+  async migrate(
+    migrations: readonly SqlMigration[],
+    proceed: () => boolean,
+  ): Promise<number> {
     this.migrationStatements.push(...migrations);
     this.migrationCalls++;
     const call = this.migrationCalls;
     const history = new Set(this.migrations);
     for (const migration of migrations.slice(0, this.migrationLimit)) {
+      if (this.ddlMs !== undefined) {
+        if (this.migrations.has(migration.name)) continue;
+        if (!proceed()) break;
+        this.ddl.push(this.clock);
+        this.clock += this.ddlMs;
+      }
       if (this.overlapMigrations)
         for (let i = 0; i < call * call * 10; i++)
           await new Promise((r) => setImmediate(r));
@@ -92,6 +108,8 @@ class MemorySql implements SqlAdapter {
     }
     if (this.migrationLimit !== undefined)
       throw new Error("Historical schema prefix installed");
+    return migrations.filter((migration) => !this.migrations.has(migration.name))
+      .length;
   }
 
   async execute(
@@ -273,12 +291,13 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     .run("", "schema-migration", "dead-worker", adapter.now + 120);
   const upgraded = new Database(adapter);
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 18);
-  assert.deepEqual(adapter.executedMigrations.slice(-4), [
+  assert.equal(adapter.migrations.size, 19);
+  assert.deepEqual(adapter.executedMigrations.slice(-5), [
     "asfound_015_run_posting_state",
     "asfound_016_evidence_confirmers",
     "asfound_017_release_guards",
     "asfound_018_sample_events",
+    "asfound_019_sample_choice",
   ]);
   assert.ok(
     !adapter.executedMigrations.includes("asfound_013_legacy_evidence_claims"),
@@ -473,7 +492,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 17);
+    assert.equal(adapter.executedMigrations.length, 18);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -491,7 +510,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 17);
+    assert.equal(adapter.migrations.size, 18);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -511,7 +530,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 17);
+    assert.equal(adapter.migrations.size, 18);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -664,6 +683,123 @@ describe("Forge SQL schema and bound queries", () => {
       );
       assert.doesNotMatch(call.statement, /\bBEGIN\b|\bCOMMIT\b/);
     }
+  });
+});
+
+describe("W1 cold database preparation", () => {
+  test("a cold database prepares in bounded steps with honest progress inside Forge's limits", async () => {
+    const adapter = new MemorySql();
+    stores.push(adapter);
+    adapter.ddlMs = 1500;
+    const database = new Database(adapter, () => adapter.clock);
+    const messages: string[] = [];
+    for (let step = 0; step < 10; step++) {
+      const started = adapter.clock;
+      const before = adapter.ddl.length;
+      try {
+        await database.getSettings("site-a");
+        break;
+      } catch (error: unknown) {
+        assert.ok(error instanceof StoragePendingError);
+        messages.push(error.message);
+      }
+      assert.ok(adapter.ddl.length - before <= 8);
+      assert.ok(adapter.ddl.slice(before).every((at) => at - started < 10_000));
+      assert.ok(adapter.clock - started <= 10_000 + adapter.ddlMs);
+      if (adapter.migrations.has("asfound_008_schema"))
+        assert.deepEqual(
+          adapter.db.prepare("SELECT version FROM asfound_schema").all(),
+          [],
+        );
+    }
+    assert.deepEqual(messages, [
+      "Preparing lab storage for first use: 7 of 18 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 14 of 18 steps are ready. Retry continues setup.",
+    ]);
+    assert.equal(adapter.migrations.size, 18);
+    assert.equal(new Set(adapter.executedMigrations).size, 18);
+    assert.equal(adapter.executedMigrations.length, 18);
+    for (const [index, at] of adapter.ddl.entries())
+      assert.ok(
+        adapter.ddl.filter((other, j) => j >= index && other - at < 60_000)
+          .length <= 25,
+      );
+    assert.equal(await database.getSettings("site-a"), undefined);
+    const ddl = adapter.ddl.length;
+    await new Database(adapter, () => adapter.clock).ensureSchema();
+    assert.equal(adapter.ddl.length, ddl);
+  });
+
+  test("the Forge runner lists applied names without DDL and resumes after a cut-off step", async () => {
+    const applied: string[] = [];
+    const ddl: string[] = [];
+    let table = false;
+    const statement = (query: string) => {
+      let parameters: unknown[] = [];
+      return {
+        bindParams(...values: unknown[]) {
+          parameters = values;
+          return this;
+        },
+        async execute() {
+          if (query === "SELECT name FROM __migrations") {
+            if (!table)
+              throw new ForgeSQLAPIError(
+                { status: 400, statusText: "Bad Request" },
+                {
+                  code: "SQL_EXECUTION_ERROR",
+                  message: "Table does not exist",
+                  context: { debug: { code: "ER_NO_SUCH_TABLE", errno: 1146 } },
+                },
+              );
+            return { rows: applied.map((name) => ({ name })) };
+          }
+          assert.equal(query, "INSERT INTO __migrations (name) VALUES (?)");
+          applied.push(String(parameters[0]));
+          return { rows: [] };
+        },
+      };
+    };
+    const adapter = forgeSqlAdapter({
+      prepare: statement,
+      async executeDDL(query: string) {
+        ddl.push(query);
+        if (query.includes("__migrations")) table = true;
+        return { rows: [] };
+      },
+    } as unknown as Parameters<typeof forgeSqlAdapter>[0]);
+    const migrations = ["a", "b", "c"].map((name) => ({
+      name,
+      statement: `CREATE TABLE IF NOT EXISTS ${name} (id INTEGER)`,
+    }));
+    let allowed = 2;
+    assert.equal(
+      await adapter.migrate(migrations, () => allowed-- > 0),
+      1,
+    );
+    assert.deepEqual(applied, ["a", "b"]);
+    assert.equal(ddl.length, 3);
+    assert.match(ddl[0], /^CREATE TABLE IF NOT EXISTS __migrations/);
+    assert.equal(await adapter.migrate(migrations, () => true), 0);
+    assert.deepEqual(applied, ["a", "b", "c"]);
+    assert.equal(ddl.length, 4);
+    assert.equal(await adapter.migrate(migrations, () => true), 0);
+    assert.equal(ddl.length, 4);
+  });
+
+  test("the persisted sample choice is per site and Reset clears it", async () => {
+    const { database } = fixture();
+    await database.saveSettings("site-a", settings);
+    await database.saveSettings("site-b", settings);
+    assert.equal(await database.getSampleChoice("site-a"), undefined);
+    await database.setSampleChoice("site-a", "mass-v3");
+    await database.setSampleChoice("site-b", "thermal");
+    await database.saveSettings("site-a", { ...settings, policy: "linear" });
+    assert.equal(await database.getSampleChoice("site-a"), "mass-v3");
+    await database.reset("site-a");
+    assert.equal(await database.getSampleChoice("site-a"), undefined);
+    assert.equal(await database.getSampleChoice("site-b"), "thermal");
+    assert.equal((await database.getSettings("site-a"))?.policy, "linear");
   });
 });
 
@@ -1514,9 +1650,9 @@ test("R8-D review: schema four upgrades a legacy NULL-comment run without deleti
     true,
   );
   assert.equal(adapter.migrationCalls, 2);
-  assert.equal(adapter.migrations.size, 17);
+  assert.equal(adapter.migrations.size, 18);
   await new Database(adapter).ensureSchema();
-  assert.equal(adapter.executedMigrations.length, 17);
+  assert.equal(adapter.executedMigrations.length, 18);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
@@ -1535,7 +1671,7 @@ test("R8-D review: schema four retries an interrupted legacy backfill acknowledg
     upgraded.ensureSchema(),
     /SQL acknowledgement interrupted/,
   );
-  assert.equal(adapter.migrations.size, 17);
+  assert.equal(adapter.migrations.size, 18);
   assert.equal(
     adapter.db
       .prepare(
@@ -1567,7 +1703,7 @@ test("R8-D review: schema four retries an interrupted legacy backfill acknowledg
   assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
     { hash: report.hash, owner: "legacy" },
   ]);
-  assert.equal(adapter.migrations.size, 17);
+  assert.equal(adapter.migrations.size, 18);
   assert.equal(
     adapter.calls.filter(({ statement }) =>
       statement.startsWith("UPDATE asfound_runs SET posting_state"),
@@ -1609,8 +1745,8 @@ for (const [version, migrationCount] of [
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 17);
-    assert.equal(adapter.executedMigrations.length, 17);
+    assert.equal(adapter.migrations.size, 18);
+    assert.equal(adapter.executedMigrations.length, 18);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -1687,7 +1823,7 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 17);
+  assert.equal(adapter.migrations.size, 18);
   assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -1884,7 +2020,7 @@ test("R8-D round ten: the confirmer migration retries safely after its acknowled
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 17);
+  assert.equal(adapter.migrations.size, 18);
   assert.deepEqual(await upgraded.listEvidenceConfirmers("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -2517,10 +2653,11 @@ test("sample event ledger migration retries after lost acknowledgement without c
     /Migration acknowledgement interrupted/,
   );
   assert.equal(await database.getSampleEvents("site-a", "100"), undefined);
-  assert.equal(adapter.migrations.size, 17);
-  assert.deepEqual(adapter.executedMigrations.slice(-2), [
+  assert.equal(adapter.migrations.size, 18);
+  assert.deepEqual(adapter.executedMigrations.slice(-3), [
     "asfound_018_sample_events",
     "asfound_018_sample_events",
+    "asfound_019_sample_choice",
   ]);
   assert.deepEqual(
     adapter.db

@@ -1,4 +1,4 @@
-import { errorCodes, ForgeSQLAPIError, migrationRunner, sql } from "@forge/sql";
+import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement } from "../../shared/engine.ts";
 import type { ContainmentRecord } from "./containment.ts";
@@ -20,7 +20,14 @@ export interface SqlMigration {
 }
 
 export interface SqlAdapter {
-  migrate(migrations: readonly SqlMigration[]): Promise<void>;
+  /**
+   * Runs the not-yet-applied `migrations` in order, asking `proceed` before
+   * each statement, and resolves with how many remain unapplied.
+   */
+  migrate(
+    migrations: readonly SqlMigration[],
+    proceed: () => boolean,
+  ): Promise<number>;
   execute(
     statement: string,
     parameters: SqlValue[],
@@ -238,22 +245,82 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, standard_issue_id)
     )`,
   },
+  {
+    name: "asfound_019_sample_choice",
+    statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_id VARCHAR(64) NULL`,
+  },
 ];
 
-const forgeSql: SqlAdapter = {
-  async migrate(migrations) {
-    for (const migration of migrations)
-      migrationRunner.enqueue(migration.name, migration.statement);
-    await migrationRunner.run();
-  },
-  async execute(statement, parameters) {
-    const result = await sql
-      .prepare<unknown>(statement)
-      .bindParams(...parameters)
-      .execute();
-    return { rows: result.rows };
-  },
-};
+/** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
+const SCHEMA_STEP_STATEMENTS = 8;
+/** One schema step starts no statement after this, well inside the 25 s UI invocation limit. */
+const SCHEMA_STEP_MS = 10_000;
+
+/** The schema is still being prepared; retrying continues where it stopped. */
+export class StoragePendingError extends Error {}
+
+function missingTable(error: unknown): boolean {
+  const debug =
+    error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
+  return (
+    error instanceof ForgeSQLAPIError &&
+    error.code === errorCodes.SQL_EXECUTION_ERROR &&
+    typeof debug === "object" &&
+    debug !== null &&
+    "code" in debug &&
+    debug.code === "ER_NO_SUCH_TABLE" &&
+    "errno" in debug &&
+    debug.errno === 1146
+  );
+}
+
+/**
+ * Forge SQL with a resumable runner over the platform's `__migrations` table:
+ * applied names are listed through the DML endpoint, so a warm schema costs no
+ * DDL, and each invocation applies only what `proceed` allows.
+ */
+export function forgeSqlAdapter(
+  client: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
+): SqlAdapter {
+  return {
+    async migrate(migrations, proceed) {
+      let applied: Set<string>;
+      try {
+        const { rows } = await client
+          .prepare<{ name: string }>("SELECT name FROM __migrations")
+          .execute();
+        applied = new Set(rows.map((row) => row.name));
+      } catch (error: unknown) {
+        if (!missingTable(error)) throw error;
+        await client.executeDDL(
+          "CREATE TABLE IF NOT EXISTS __migrations (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(255) NOT NULL, migratedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+        );
+        applied = new Set();
+      }
+      const pending = migrations.filter(
+        (migration) => !applied.has(migration.name),
+      );
+      let done = 0;
+      for (const migration of pending) {
+        if (!proceed()) break;
+        await client.executeDDL(migration.statement);
+        await client
+          .prepare("INSERT INTO __migrations (name) VALUES (?)")
+          .bindParams(migration.name)
+          .execute();
+        done++;
+      }
+      return pending.length - done;
+    },
+    async execute(statement, parameters) {
+      const result = await client
+        .prepare<unknown>(statement)
+        .bindParams(...parameters)
+        .execute();
+      return { rows: result.rows };
+    },
+  };
+}
 
 interface RecordRow {
   record_json: string;
@@ -266,25 +333,31 @@ export class Database {
   private schema?: Promise<void>;
   private readOnlyView = false;
 
-  constructor(private readonly adapter: SqlAdapter = forgeSql) {}
+  constructor(
+    private readonly adapter: SqlAdapter = forgeSqlAdapter(),
+    private readonly now: () => number = Date.now,
+  ) {}
 
   readOnly(): Database {
-    const view = new Database({
-      async migrate() {
-        throw new Error("Database is read-only");
-      },
-      execute: async (statement, parameters) => {
-        if (
-          !/^\s*SELECT\b/i.test(statement) ||
-          statement.includes(";") ||
-          /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(
-            statement,
-          )
-        )
+    const view = new Database(
+      {
+        async migrate() {
           throw new Error("Database is read-only");
-        return this.adapter.execute(statement, parameters);
+        },
+        execute: async (statement, parameters) => {
+          if (
+            !/^\s*SELECT\b/i.test(statement) ||
+            statement.includes(";") ||
+            /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(
+              statement,
+            )
+          )
+            throw new Error("Database is read-only");
+          return this.adapter.execute(statement, parameters);
+        },
       },
-    });
+      this.now,
+    );
     view.readOnlyView = true;
     return view;
   }
@@ -321,26 +394,22 @@ export class Database {
         return;
       }
     } catch (error) {
-      if (this.readOnlyView) throw error;
-      const debug =
-        error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
-      if (
-        !(
-          error instanceof ForgeSQLAPIError &&
-          error.code === errorCodes.SQL_EXECUTION_ERROR &&
-          typeof debug === "object" &&
-          debug !== null &&
-          "code" in debug &&
-          debug.code === "ER_NO_SUCH_TABLE" &&
-          "errno" in debug &&
-          debug.errno === 1146
-        )
-      )
-        throw error;
+      if (this.readOnlyView || !missingTable(error)) throw error;
     }
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
-    await this.adapter.migrate(MIGRATIONS);
+    const started = this.now();
+    let statements = 0;
+    const remaining = await this.adapter.migrate(
+      MIGRATIONS,
+      () =>
+        statements++ < SCHEMA_STEP_STATEMENTS &&
+        this.now() - started < SCHEMA_STEP_MS,
+    );
+    if (remaining > 0)
+      throw new StoragePendingError(
+        `Preparing lab storage for first use: ${MIGRATIONS.length - remaining} of ${MIGRATIONS.length} steps are ready. Retry continues setup.`,
+      );
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -433,6 +502,23 @@ export class Database {
       `INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)
        ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json)`,
       [site, JSON.stringify(value)],
+    );
+  }
+
+  /** The sample id Create persisted for this site, if any. */
+  async getSampleChoice(site: string): Promise<string | undefined> {
+    const [row] = await this.rows<{ sample_id: string | null }>(
+      "SELECT sample_id FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row?.sample_id ?? undefined;
+  }
+
+  async setSampleChoice(site: string, sampleId: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_id = ? WHERE site_id = ?",
+      [sampleId, site],
     );
   }
 
@@ -1016,6 +1102,10 @@ export class Database {
         site,
       ]);
     }
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_id = NULL WHERE site_id = ?",
+      [site],
+    );
     await this.setResetting(site, false);
   }
 }
