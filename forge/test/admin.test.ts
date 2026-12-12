@@ -176,9 +176,9 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     cold: () => {
       storageSteps = 2;
     },
-    creating: (sample: SampleId, prefix = 0) => {
-      sampleChoice = sample;
-      sampleCreating = true;
+    creating: (sample: SampleId, prefix = 0, legacy = false) => {
+      sampleChoice = legacy ? undefined : sample;
+      sampleCreating = !legacy;
       records = sampleRecords(SAMPLES[sample]).slice(0, prefix).map((record) => ({
         record,
         issueId: "200",
@@ -380,6 +380,17 @@ describe("admin invocation boundary", () => {
         creating: true,
         operation: app.operation,
       });
+    }
+  });
+
+  test("bootstrap infers mass-v2 at every shared legacy prefix", async () => {
+    const app = fixture();
+    for (let prefix = 1; prefix <= 6; prefix++) {
+      app.creating("mass-v2", prefix, true);
+      const { value } = (await app.invoke("bootstrap")) as {
+        value: { sample: unknown };
+      };
+      assert.deepEqual(value.sample, { count: prefix, id: "mass-v2", ready: false });
     }
   });
 

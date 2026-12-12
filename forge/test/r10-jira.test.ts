@@ -276,8 +276,8 @@ test("R10 event seed is idempotent, journals before mutations and preserves edit
     id: "EV-FICTIONAL-MAINT",
     kind: "maintenance",
   };
-  await fake.seed([event, second]);
-  assert.equal(fake.events().length, 2);
+  assert.deepEqual(await fake.seed([event, second]), event);
+  assert.equal(fake.events().length, 1);
   const first = fake.events()[0];
   assert.deepEqual(first.properties?.["asfound-event"], {
     version: 1,
@@ -286,7 +286,9 @@ test("R10 event seed is idempotent, journals before mutations and preserves edit
   assert.ok(first.fields.labels.includes("asfound-event"));
   assert.ok(first.fields.labels.includes(SAMPLE_LABEL));
   first.fields.summary = "User's corrected description";
-  await fake.seed([event, second]);
+  assert.deepEqual(await fake.seed([event, second]), second);
+  assert.equal(await fake.seed([event, second]), undefined);
+  assert.equal(fake.events().length, 2);
   assert.equal(fake.creates().length, 2);
   assert.equal(fake.links().length, 2);
   assert.equal(first.fields.summary, "User's corrected description");

@@ -511,6 +511,7 @@ export class Jira {
     }
   }
 
+  /** Seed or repair at most one dated event before yielding to the caller. */
   async seedEvents(
     standardIssueId: string,
     projectId: string,
@@ -518,7 +519,7 @@ export class Jira {
     linkTypeId: string,
     events: SampleEvent[],
     store: EventSetupStore,
-  ): Promise<void> {
+  ): Promise<SampleEvent | undefined> {
     const standard = await this.issue(standardIssueId);
     const stored = await store.get(standardIssueId);
     if (
@@ -552,6 +553,7 @@ export class Jira {
         };
         setup.events.push(entry);
       }
+      const hadIssue = entry.issueId !== undefined;
       if (!entry.issueId) {
         const found = await this.findSample(projectId, entry.label);
         if (found) {
@@ -618,7 +620,8 @@ export class Jira {
       }
       const issue = await this.issue(entry.issueId);
       assertEventOwnership(issue, setup, entry);
-      await this.link(issue, standardIssueId, linkTypeId);
+      const linked = await this.link(issue, standardIssueId, linkTypeId);
+      if (!hadIssue || linked) return event;
     }
   }
 
@@ -719,18 +722,19 @@ export class Jira {
     });
   }
 
-  async link(from: JiraIssue, to: string, typeId: string): Promise<void> {
+  async link(from: JiraIssue, to: string, typeId: string): Promise<boolean> {
     if (
       from.fields.issuelinks.some(
         (link) => link.type.id === typeId && link.outwardIssue?.id === to,
       )
     )
-      return;
+      return false;
     await this.json("/rest/api/3/issueLink", "POST", {
       type: { id: typeId },
       inwardIssue: { id: from.id },
       outwardIssue: { id: to },
     });
+    return true;
   }
 
   async setEvidence(issueId: string, evidence: LookBackSummary): Promise<void> {

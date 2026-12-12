@@ -69,6 +69,8 @@ import {
 const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
   seedRecords(sample);
+const DEFAULT_SAMPLE_BATCHES =
+  sampleRecords(DEFAULT_SAMPLE).length + DEFAULT_SAMPLE.events.length;
 
 const SITE = "fictional-site";
 const SETTINGS: SiteSettings = {
@@ -463,37 +465,55 @@ class MemoryNotebook {
 }
 
 for (const mode of ["jira", "forge-storage"] as const)
-  test(`W1 a hanging remote is contacted once after all sample evidence is complete (${mode})`, async (context) => {
+  test(`W1 slow Jira and a hanging remote leave each v3 Create step under 25 seconds (${mode})`, async (context) => {
     const db = new MemoryNotebook();
     db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
     const fake = new FakeJira();
     const registrations: (string | null)[] = [];
     const observed: { records: number; measurements: number }[] = [];
-    context.mock.timers.enable({ apis: ["setTimeout"] });
-    const service = new LabService(
-      db,
-      new Jira(fake.transport),
-      async (_site, _project, revision) => {
-        registrations.push(revision);
-        observed.push({
-          records: (await db.listRecords(SITE)).length,
-          measurements: (await db.listMeasurements(SITE)).length,
-        });
-        await new Promise<void>(() => {});
-      },
-      undefined,
-      SAMPLES["mass-v3"],
-    );
-    let finished = false;
-    const creation = untilDone(() => service.createSample(SITE)).then(() => {
-      finished = true;
+    context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const jira = new Jira(async (path, options) => {
+      context.mock.timers.tick(1000);
+      return fake.transport(path, options);
     });
-    for (let i = 0; i < 1000 && !finished; i++) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      context.mock.timers.tick(3000);
-    }
-    assert.equal(finished, true);
-    await creation;
+    const register = async (_site: string, _project: string, revision: string | null) => {
+      registrations.push(revision);
+      observed.push({
+        records: (await db.listRecords(SITE)).length,
+        measurements: (await db.listMeasurements(SITE)).length,
+      });
+      setImmediate(() => context.mock.timers.tick(3000));
+      await new Promise<void>(() => {});
+    };
+    const service = new LabService(db, jira, register);
+    let operation: string | undefined;
+    const eventBatches: number[] = [];
+    const durations: number[] = [];
+    const eventCount = () =>
+      [...fake.issues.values()].filter((item) => item.properties?.["asfound-event"]).length;
+    await untilDone(async () => {
+      const before = Date.now();
+      const eventsBefore = eventCount();
+      await jira.requireAdmin();
+      const result = await new LabService(db, jira, register).createSample(
+        SITE,
+        undefined,
+        operation ? { operation } : undefined,
+      );
+      const elapsed = Date.now() - before;
+      durations.push(elapsed);
+      assert.ok(elapsed < 25_000, `Create took ${elapsed} ms`);
+      const created = eventCount() - eventsBefore;
+      if (created) eventBatches.push(created);
+      if (!result.done) {
+        if (operation) assert.equal(result.operation, operation);
+        assert.deepEqual(registrations, []);
+        operation = result.operation;
+      }
+      return result;
+    });
+    context.diagnostic(`Slowest Create step took ${Math.max(...durations)} simulated ms`);
+    assert.deepEqual(eventBatches, [1, 1, 1]);
     assert.equal(registrations.length, 1);
     assert.deepEqual(observed, [
       {
@@ -506,21 +526,27 @@ for (const mode of ["jira", "forge-storage"] as const)
     exportedNotebook(fake);
   });
 
-for (const chosen of ["mass-v2", "mass-v3"] as const)
-  test(`W1 a reload resumes persisted ${chosen} after the shared instrument prefix`, async () => {
+for (const chosen of ["legacy mass-v2", "mass-v2", "mass-v3"] as const)
+  for (let prefix = 1; prefix <= 6; prefix++)
+  test(`W1 a reload resumes ${chosen} after ${prefix} shared records`, async () => {
+    const id = chosen === "mass-v3" ? "mass-v3" : "mass-v2";
     const db = new MemoryNotebook();
     const fake = new FakeJira();
     const jira = new Jira(fake.transport);
     const initial = new LabService(db, jira);
     const putRecord = db.putRecord.bind(db);
     db.putRecord = async (site, record, issueId, issueKey, ready) => {
-      assert.equal(await db.getSampleChoice(site), chosen);
+      assert.equal(await db.getSampleChoice(site), id);
       await putRecord(site, record, issueId, issueKey, ready);
     };
-    for (let i = 0; i < 4; i++)
-      await initial.createSample(SITE, SAMPLES[chosen]);
+    for (let i = 0; i < prefix; i++)
+      await initial.createSample(SITE, SAMPLES[id]);
+    if (chosen === "legacy mass-v2") {
+      db.sampleChoices.delete(SITE);
+      await db.finishSampleCreation(SITE);
+    }
     const creates = fake.creates;
-    const other = chosen === "mass-v2" ? "mass-v3" : "mass-v2";
+    const other = id === "mass-v2" ? "mass-v3" : "mass-v2";
     const resumed = new LabService(
       db,
       jira,
@@ -534,12 +560,12 @@ for (const chosen of ["mass-v2", "mass-v3"] as const)
     );
     assert.equal(fake.creates, creates);
     await untilDone(() => resumed.createSample(SITE));
-    assert.equal(await db.getSampleChoice(SITE), chosen);
+    assert.equal(await db.getSampleChoice(SITE), id);
     assert.equal(
       fake.creates,
-      sampleRecords(SAMPLES[chosen]).length + SAMPLES[chosen].events.length,
+      sampleRecords(SAMPLES[id]).length + SAMPLES[id].events.length,
     );
-    assert.equal(sampleOf(await db.listRecords(SITE)), SAMPLES[chosen]);
+    assert.equal(sampleOf(await db.listRecords(SITE)), SAMPLES[id]);
     await untilDone(() => resumed.resetSample(SITE));
     assert.equal(await db.getSampleChoice(SITE), undefined);
   });
@@ -552,7 +578,7 @@ test("W1 an interrupted final index publish keeps sample creation pending until 
     registrations.push(revision);
   };
   const service = new LabService(db, new Jira(fake.transport), register);
-  for (let i = 0; i < sampleRecords().length; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
     await service.createSample(SITE);
   fake.failNotebookIndex = true;
   await assert.rejects(service.createSample(SITE), /503/);
@@ -692,7 +718,7 @@ for (const sync of ["acknowledged", "pending"] as const)
         if (sync === "pending") throw new Error("Remote unavailable");
       },
     );
-    for (let i = 0; i < sampleRecords().length; i++)
+    for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
       await service.createSample(SITE);
     await assert.rejects(
       service.createSample(SITE),
@@ -827,7 +853,7 @@ test("W1 configuration cannot publish a sample whose final creation step is pend
       registrations.push(revision);
     },
   );
-  for (let i = 0; i < sampleRecords().length; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
     await service.createSample(SITE);
   const records = await db.listRecords(SITE);
   await db.putMeasurements(
@@ -890,11 +916,11 @@ for (const state of ["new record", "ready SQL-only instrument"] as const)
     await untilDone(() => restarted.createSample(SITE));
     assert.equal(
       fake.creates - creates,
-      state === "new record" ? sampleRecords().length : 1,
+      state === "new record" ? DEFAULT_SAMPLE_BATCHES : 1,
     );
     assert.equal(
       fake.issues.size,
-      state === "new record" ? sampleRecords().length : issueCount + 1,
+      state === "new record" ? DEFAULT_SAMPLE_BATCHES : issueCount + 1,
     );
     assert.equal(
       (await db.listRecords(SITE)).every((entry) => entry.ready),
@@ -906,7 +932,7 @@ test("W1 automatic look-back waits until sample creation publication completes",
   const db = new MemoryNotebook();
   const fake = new FakeJira();
   const service = new LabService(db, new Jira(fake.transport));
-  for (let i = 0; i < sampleRecords().length; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
     await service.createSample(SITE);
   fake.failNotebookIndex = true;
   await assert.rejects(service.createSample(SITE), /503/);
@@ -1192,7 +1218,7 @@ async function fixture(
     sample,
   );
   if (publicationPending) {
-    for (const _record of sampleRecords(sample))
+    for (let step = 0; step < sampleRecords(sample).length + sample.events.length; step++)
       assert.equal((await service.createSample(SITE)).done, false);
     fake.failNotebookIndex = true;
     await assert.rejects(service.createSample(SITE), /503/);
@@ -5462,7 +5488,7 @@ test("R9 after the flip, Create and Reset recover an old-sample create whose res
   assert.equal(fake.issues.size, 21);
 });
 
-test("R9 after withdrawing mass-v2, Reset drops an old-sample create that left no Jira item", async () => {
+test("R9 Reset keeps a create intent when Jira search cannot prove what happened", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
   const service = new LabService(
@@ -5478,14 +5504,13 @@ test("R9 after withdrawing mass-v2, Reset drops an old-sample create that left n
   );
   for (const id of [...fake.issues.keys()])
     if (!mapped.has(id)) fake.issues.delete(id);
-  await untilDone(() => service.resetSample(SITE));
-  assert.equal(fake.issues.size, 0);
-  assert.deepEqual(await db.listRecords(SITE), []);
-  await assertV3Created(service, db);
-  assert.equal(fake.issues.size, 21);
+  const records = await db.listRecords(SITE);
+  await assert.rejects(service.resetSample(SITE), /unknown outcome.*retry Reset/i);
+  assert.deepEqual(await db.listRecords(SITE), records);
+  assert.equal(fake.issues.size, 6);
 });
 
-test("R9 limit: with Jira search stale, Reset drops a withdrawn sample's lost create and its item stays", async () => {
+test("R9 Reset waits for a lost create to appear in Jira search before deleting it", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
   const service = new LabService(
@@ -5497,9 +5522,13 @@ test("R9 limit: with Jira search stale, Reset drops a withdrawn sample's lost cr
     [],
   );
   fake.hiddenSearch = true;
+  const records = await db.listRecords(SITE);
+  await assert.rejects(service.resetSample(SITE), /unknown outcome.*retry Reset/i);
+  assert.deepEqual(await db.listRecords(SITE), records);
+  assert.equal(fake.issues.size, 7);
+  fake.hiddenSearch = false;
   await untilDone(() => service.resetSample(SITE));
-  assert.deepEqual(await db.listRecords(SITE), []);
-  assert.equal(fake.issues.size, 1);
+  assertResetClean(db, fake);
 });
 
 function counts(report: LookBackReport) {
@@ -5629,13 +5658,20 @@ for (const mode of ["jira", "forge-storage"] as const)
   });
 
 for (const [seeded, target] of [
-  ["mass-v2", "mass-v3"],
-  ["mass-v3", "mass-v2"],
+  ["mass-v2", "thermal"],
+  ["thermal", "mass-v2"],
 ] as const)
-  test(`R12 a default service refuses ${target} on a ${seeded} site; Reset clears it and Create gives ${target}`, async () => {
+  test(`R12 when thermal was offered, Reset was required to switch from ${seeded} to ${target}`, async () => {
     const db = new MemoryNotebook();
     const fake = new FakeJira();
-    const service = new LabService(db, new Jira(fake.transport));
+    const service = new LabService(
+      db,
+      new Jira(fake.transport),
+      undefined,
+      undefined,
+      SAMPLES["mass-v2"],
+      ["thermal"],
+    );
     await untilDone(() => service.createSample(SITE, SAMPLES[seeded]));
     const seededFailure = (await db.listRecords(SITE)).find(
       (entry) => entry.record.data.id === SAMPLES[seeded].failureId,
@@ -5672,7 +5708,7 @@ for (const [seeded, target] of [
     );
   });
 
-test("R12 while thermal is offered, a lost thermal create blocks Reset until Create recovers it", async () => {
+test("R12 while thermal is offered, Create recovers the lost thermal response before Reset", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
   const service = new LabService(
@@ -5734,6 +5770,12 @@ for (const lost of [false, true])
         before.createSample(SITE, SAMPLES.thermal),
         /response interrupted/,
       );
+      const records = await db.listRecords(SITE);
+      fake.hiddenSearch = true;
+      await assert.rejects(removed.resetSample(SITE), /unknown outcome.*retry Reset/i);
+      assert.deepEqual(await db.listRecords(SITE), records);
+      assert.equal(fake.issues.size, 5);
+      fake.hiddenSearch = false;
     }
     await untilDone(() => removed.resetSample(SITE));
     assertResetClean(db, fake);

@@ -72,13 +72,16 @@ const outside = (existing: MappedRecord[], sample: Sample) => {
 };
 
 /**
- * The registered sample whose records the notebook holds: `preferred` when it
- * holds all of them, else the first sample that does, else `preferred`.
+ * Infer a sample when no choice is stored. The shared mass prefix belongs to
+ * mass-v2 on legacy sites. An empty notebook uses the preferred sample.
  */
 export function sampleOf(
   records: MappedRecord[],
   preferred: Sample = DEFAULT_SAMPLE,
 ): Sample {
+  if (!records.length) return preferred;
+  const legacy = SAMPLES["mass-v2"];
+  if (!outside(records, legacy).length) return legacy;
   return (
     [preferred, ...Object.values(SAMPLES)].find(
       (sample) => !outside(records, sample).length,
@@ -655,11 +658,10 @@ export class LabService {
         );
       if (
         ((activeOperation || existing.length) &&
-          savedChoice &&
-          savedChoice !== sampleId) ||
+          savedSample.failureId !== sample.failureId) ||
         this.holdsAnotherSample(existing, sample)
       ) {
-        await this.recoverLostCreates(site, settings, existing, false);
+        await this.recoverLostCreates(site, settings, existing);
         throw new Error(
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
@@ -845,7 +847,7 @@ export class LabService {
           throw new Error(
             "The event standard has no work item. Retry sample setup.",
           );
-        await this.jira.seedEvents(
+        const event = await this.jira.seedEvents(
           standard.issueId,
           settings.projectId,
           settings.issueTypeId,
@@ -853,6 +855,12 @@ export class LabService {
           sample.events.filter((event) => event.instrumentId === instrumentId),
           this.eventStore(site),
         );
+        if (event)
+          return {
+            done: false,
+            message: `Linked dated sample event: ${event.summary}.`,
+            operation: operationId,
+          };
       }
       const stored = new Set(
         (await this.db.listMeasurements(site)).map((row) => row.id),
@@ -921,21 +929,19 @@ export class LabService {
         throw new Error(
           "Reset stopped: the notebook contains records outside the app's samples.",
         );
-      if (
-        [this.sample, ...this.optional.map((id) => SAMPLES[id])].every(
+      if (existing.some((entry) => !entry.issueId && !entry.ready)) {
+        const retired = [this.sample, ...this.optional.map((id) => SAMPLES[id])].every(
           (sample) => this.holdsAnotherSample(existing, sample),
-        )
-      )
-        existing = await this.recoverLostCreates(
-          site,
-          settings,
-          existing,
-          true,
         );
-      if (existing.some((entry) => !entry.issueId && !entry.ready))
-        throw new Error(
-          "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
-        );
+        if (retired)
+          existing = await this.recoverLostCreates(site, settings, existing);
+        if (existing.some((entry) => !entry.issueId && !entry.ready))
+          throw new Error(
+            retired
+              ? "Reset stopped: a work-item create has an unknown outcome. Wait for Jira search to index it, then retry Reset sample lab."
+              : "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
+          );
+      }
       const anchor = notebookAnchor(existing);
       await this.registerNotebook(site, settings.projectId, null, anchor);
       await this.jira.invalidateNotebook(anchor);
@@ -995,16 +1001,13 @@ export class LabService {
   }
 
   /**
-   * After the app switches sample, Create can no longer finish a create whose
-   * response was lost. Recover each such record's issue id by its identity
-   * label so Reset can delete the item; with `drop`, forget a record whose
-   * item search does not find (a stale search can leave that item behind).
+   * Recover a lost create by its identity label. Search can be stale, so keep
+   * the pending record until the issue can be identified.
    */
   private async recoverLostCreates(
     site: string,
     settings: SiteSettings,
     existing: MappedRecord[],
-    drop: boolean,
   ): Promise<MappedRecord[]> {
     const recovered: MappedRecord[] = [];
     for (const entry of existing) {
@@ -1016,13 +1019,7 @@ export class LabService {
       if (found) {
         await this.db.putRecord(site, entry.record, found.id, found.key);
         recovered.push({ ...entry, issueId: found.id, issueKey: found.key });
-      } else if (drop)
-        await this.db.deleteRecord(
-          site,
-          entry.record.kind,
-          entry.record.data.id,
-        );
-      else recovered.push(entry);
+      } else recovered.push(entry);
     }
     return recovered;
   }
