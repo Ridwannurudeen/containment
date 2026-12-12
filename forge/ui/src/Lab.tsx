@@ -281,6 +281,7 @@ export function Lab({
   const comparisonFailed = comparison?.failures.some(
     (failure) => "error" in failure,
   );
+  const comparisonReady = comparisonCurrent && !comparisonFailed;
 
   return (
     <>
@@ -744,9 +745,11 @@ export function Lab({
         {preview && (
           <div className="import-preview">
             <h3>
-              {comparisonFailed
-                ? "Import unavailable"
-                : `${preview.length} measurements ready to import`}
+              {comparisonReady
+                ? `${preview.length} measurements ready to import`
+                : comparison
+                  ? "Import unavailable"
+                  : "Import preview"}
             </h3>
             {comparison ? (
               <Amendment comparison={comparison} />
@@ -763,9 +766,7 @@ export function Lab({
             <button
               type="button"
               className="primary"
-              disabled={
-                busy || recordDirty || !comparisonCurrent || comparisonFailed
-              }
+              disabled={busy || recordDirty || !comparisonReady}
               onClick={() => {
                 setError("");
                 void saveMeasurements(preview).catch((problem: unknown) =>

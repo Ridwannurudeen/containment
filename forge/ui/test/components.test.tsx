@@ -1262,10 +1262,10 @@ test("CSV preview never writes and import uses the original revision and inherit
     },
   });
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
-  assert(view.getByRole("heading", { name: "1 measurements ready to import" }));
   await view.findByRole("heading", {
     name: "Saved evidence vs Proposed evidence",
   });
+  assert(view.getByRole("heading", { name: "1 measurements ready to import" }));
   assert.equal(
     app.calls.filter((call) => call.name.startsWith("save")).length,
     0,

@@ -3,6 +3,7 @@ import type { MeasurementResult, Model } from "../../../shared/engine.ts";
 import type {
   AmendmentComparison,
   ChangedMeasurement,
+  ComparisonRow,
   SideResult,
 } from "../../src/amend.ts";
 import { number, ONSETS } from "./Panel.tsx";
@@ -39,7 +40,6 @@ function Arithmetic({
   policy: Model;
 }) {
   const row = proposed ?? saved!;
-  const rule = row.decisionRule;
   const cells: [string, (result: MeasurementResult) => string][] = [
     ["Recorded v", (result) => `${reading(result.value)} ${result.unit}`],
     ["Timestamp", (result) => result.at],
@@ -60,28 +60,6 @@ function Arithmetic({
   ];
   return (
     <>
-      <dl className="measurement-facts">
-        <div>
-          <dt>Specification</dt>
-          <dd>
-            {number(row.lower)} to {number(row.upper)} {row.unit}
-          </dd>
-        </div>
-        <div>
-          <dt>Measurement U</dt>
-          <dd>
-            {number(row.U)} {row.unit}, k = {number(row.k)}
-          </dd>
-        </div>
-        <div>
-          <dt>Agreed rule</dt>
-          <dd>
-            {rule.kind === "guarded"
-              ? `Guarded, band ${number(rule.guardBand)} ${row.unit}`
-              : "Simple acceptance"}
-          </dd>
-        </div>
-      </dl>
       <p className="formula">
         Correction = −b; corrected = v − b; U′ = k √((U/k)² + uᵦ²).
       </p>
@@ -127,6 +105,7 @@ function Detail({
   policy: Model;
   incomplete: boolean;
 }) {
+  const { unit, lower, upper, U, k, decisionRule } = entry.recorded;
   return (
     <div className="amend-detail" aria-live="polite">
       <h4>{entry.id}</h4>
@@ -135,14 +114,14 @@ function Detail({
           <dt>Original reading</dt>
           <dd>
             {entry.original
-              ? `${reading(entry.original.value)} at ${entry.original.at}`
+              ? `${reading(entry.original.value)} ${unit} at ${entry.original.at}`
               : "New measurement"}
           </dd>
         </div>
         <div>
           <dt>Corrected reading</dt>
           <dd>
-            {reading(entry.corrected.value)} at {entry.corrected.at}
+            {reading(entry.corrected.value)} {unit} at {entry.corrected.at}
           </dd>
         </div>
         <div>
@@ -154,11 +133,33 @@ function Detail({
           <dd>{entry.lot}</dd>
         </div>
       </dl>
+      <dl className="measurement-facts">
+        <div>
+          <dt>Specification</dt>
+          <dd>
+            {number(lower)} to {number(upper)} {unit}
+          </dd>
+        </div>
+        <div>
+          <dt>Measurement U</dt>
+          <dd>
+            {number(U)} {unit}, k = {number(k)}
+          </dd>
+        </div>
+        <div>
+          <dt>Agreed rule</dt>
+          <dd>
+            {decisionRule.kind === "guarded"
+              ? `Guarded, band ${number(decisionRule.guardBand)} ${unit}`
+              : "Simple acceptance"}
+          </dd>
+        </div>
+      </dl>
       {entry.results.length === 0 ? (
         <p className="muted">
           {incomplete
             ? "No result for this measurement in the computed look-backs."
-            : "Outside every look-back: this row changes no computed result."}
+            : "Outside every failed look-back. Calibration path and arithmetic do not apply."}
         </p>
       ) : (
         entry.results.map((result) => (
@@ -173,6 +174,39 @@ function Detail({
         ))
       )}
     </div>
+  );
+}
+
+function Consequences({
+  caption,
+  rows,
+}: {
+  caption: string;
+  rows: ComparisonRow[];
+}) {
+  return (
+    <table className="amendment-table">
+      <caption>{caption}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Consequence</th>
+          <th scope="col">Saved evidence</th>
+          <th scope="col">Proposed evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr
+            key={row.label}
+            className={row.changed ? "amend-changed" : undefined}
+          >
+            <th scope="row">{row.label}</th>
+            <td data-label="Saved evidence">{row.saved}</td>
+            <td data-label="Proposed evidence">{row.proposed}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -191,6 +225,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               id: failure.comparator.measurementId,
               instrumentId: failure.comparator.instrumentId,
               lot: failure.comparator.lot,
+              recorded: failure.comparator,
               original: {
                 value: failure.comparator.value,
                 at: failure.comparator.at,
@@ -232,33 +267,15 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
         <div className="amend-failure" key={failure.failureId}>
           {"error" in failure ? (
             <p className="problem" role="alert">
-              The proposed look-back for {failure.failureId} cannot be computed:{" "}
+              The saved look-back for {failure.failureId} cannot be computed:{" "}
               {failure.error}
             </p>
           ) : (
             <>
-              <table className="amendment-table">
-                <caption>Consequences for {failure.failureId}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Consequence</th>
-                    <th scope="col">Saved evidence</th>
-                    <th scope="col">Proposed evidence</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {failure.rows.map((row) => (
-                    <tr
-                      key={row.label}
-                      className={row.changed ? "amend-changed" : undefined}
-                    >
-                      <th scope="row">{row.label}</th>
-                      <td data-label="Saved evidence">{row.saved}</td>
-                      <td data-label="Proposed evidence">{row.proposed}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <Consequences
+                caption={`Consequences for ${failure.failureId}`}
+                rows={failure.rows}
+              />
               <p className="amend-verdict">
                 {changed.length === 0
                   ? "The proposal matches the saved evidence; importing it changes nothing."
@@ -286,6 +303,12 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
           )}
         </div>
       ))}
+      {comparison.unmatchedApprovals.length > 0 && (
+        <Consequences
+          caption="Approval status without a current failed look-back"
+          rows={comparison.unmatchedApprovals}
+        />
+      )}
       {(changed.length > 0 || comparators.length > 0) && (
         <>
           <h4>Changed measurements</h4>

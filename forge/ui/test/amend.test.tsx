@@ -15,7 +15,7 @@ import {
   type LabSnapshot,
   type LabView,
 } from "../../src/service.ts";
-import { MATERIALITY } from "../src/Amendment.tsx";
+import { Amendment, MATERIALITY } from "../src/Amendment.tsx";
 import type { Client } from "../src/client.ts";
 import { Lab } from "../src/Lab.tsx";
 import { LookBack } from "../src/Panel.tsx";
@@ -50,7 +50,7 @@ const V3 = SAMPLES["mass-v3"];
 const HEADER = "id,instrumentId,at,value,lot";
 
 /** The mass-v3 notebook, selected explicitly, with a current second-person approval on Q4. */
-function fixture() {
+function fixture(comparisonReady = Promise.resolve()) {
   const records: MappedRecord[] = sampleRecords(V3).map((record, index) => ({
     record,
     ready: true,
@@ -122,6 +122,7 @@ function fixture() {
         throw new Error(
           "The lab changed. Reload before previewing the amendment.",
         );
+      await comparisonReady;
       return compareAmendment(snapshot, payload!.rows, holds) as T;
     },
   } as Client;
@@ -137,7 +138,7 @@ function fixture() {
     openIssue() {},
     client,
   });
-  return { snapshot, data, calls, saved, props };
+  return { snapshot, data, calls, saved, props, holds };
 }
 
 const reading = (snapshot: LabSnapshot, id: string) =>
@@ -208,8 +209,8 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
   const detail = view.getByRole("heading", {
     name: "GP-BAL01-03",
   }).parentElement!;
-  assert.match(detail.textContent!, /100,034 at 2026-06-25T09:00:00\.000Z/);
-  assert.match(detail.textContent!, /100,015 at 2026-06-25T09:00:00\.000Z/);
+  assert.match(detail.textContent!, /100,034 mg at 2026-06-25T09:00:00\.000Z/);
+  assert.match(detail.textContent!, /100,015 mg at 2026-06-25T09:00:00\.000Z/);
   assert.match(detail.textContent!, /GP-26Q2/);
   assert.match(detail.textContent!, /REF-100G → BAL-01/);
   assert.match(detail.textContent!, /Guarded, band/);
@@ -266,6 +267,10 @@ test("import is bound to the revision the comparison was computed on", async () 
     true,
   );
   assert(view.getByText(/The lab changed after this comparison/));
+  assert.equal(
+    view.queryAllByRole("heading", { name: /ready to import/ }).length,
+    0,
+  );
   view.rerender(<Lab {...app.props()} />);
   fireEvent.click(view.getByRole("button", { name: "Import 2 measurements" }));
   await waitFor(() => assert.equal(app.saved.length, 1));
@@ -275,6 +280,44 @@ test("import is bound to the revision the comparison was computed on", async () 
       ["GP-BAL01-03", reading(app.snapshot, "GP-BAL01-20").value],
       ["GP-BAL01-20", reading(app.snapshot, "GP-BAL01-03").value],
     ],
+  );
+});
+
+test("import readiness waits for a successful comparison", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const app = fixture(pending);
+  const view = render(<Lab {...app.props()} />);
+  const comparison = preview(
+    view,
+    swapCsv(app.snapshot, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  try {
+    assert(view.getByText(/Comparing with the saved evidence/));
+    assert(
+      (
+        view.getByRole("button", {
+          name: "Import 2 measurements",
+        }) as HTMLButtonElement
+      ).disabled,
+    );
+    assert.equal(
+      view.queryAllByRole("heading", { name: /ready to import/ }).length,
+      0,
+    );
+  } finally {
+    finish();
+    await comparison;
+  }
+  assert(view.getByRole("heading", { name: "2 measurements ready to import" }));
+  assert(
+    !(
+      view.getByRole("button", {
+        name: "Import 2 measurements",
+      }) as HTMLButtonElement
+    ).disabled,
   );
 });
 
@@ -297,20 +340,19 @@ test("a failed comparison shows its error and offers no import", async () => {
 test("an uncomputable proposal cannot be imported", async () => {
   const app = fixture();
   const view = render(<Lab {...app.props()} />);
-  const row = reading(app.snapshot, "GP-BAL01-03");
-  await preview(
-    view,
-    `${HEADER}\n${row.id},${row.instrumentId},${row.at},${Number.MAX_VALUE},${row.lot}`,
-  );
+  const row = reading(app.snapshot, "GP-BAL01-PRE-01");
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value: `${HEADER}\n${row.id},${row.instrumentId},${row.at},${Number.MAX_VALUE},${row.lot}`,
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
   assert.match(
-    view.getByRole("alert").textContent!,
-    /cannot be computed.*finite/i,
+    (await view.findByRole("alert")).textContent!,
+    /non-finite evidence/i,
   );
-  assert.equal(
-    (view.getByRole("button", { name: /^Import 1 / }) as HTMLButtonElement)
-      .disabled,
-    true,
-  );
+  assert.equal(view.queryByRole("button", { name: /^Import 1 / }), null);
   assert.equal(app.saved.length, 0);
 });
 
@@ -331,6 +373,26 @@ test("the changed measurement detail preserves precise readings and compares the
   ]);
 });
 
+test("an in-place correction outside the failed look-back still shows the recorded release terms", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  const pre = reading(app.snapshot, "GP-BAL01-PRE-01");
+  await preview(
+    view,
+    `${HEADER}\n${pre.id},${pre.instrumentId},${pre.at},99989,${pre.lot}`,
+  );
+  fireEvent.click(view.getByRole("button", { name: /^GP-BAL01-PRE-01 / }));
+  const detail = view.getByRole("heading", { name: pre.id }).parentElement!;
+  assert.match(detail.textContent!, /99,988 mg at 2026-01-20T09:00:00\.000Z/);
+  assert.match(detail.textContent!, /99,989 mg at 2026-01-20T09:00:00\.000Z/);
+  assert.match(detail.textContent!, /99,900 to 100,100 mg/);
+  assert(within(detail).getByText("Guarded, band 0.2 mg"));
+  assert(
+    within(detail).getByText(/Calibration path and arithmetic do not apply/),
+  );
+  assert.equal(within(detail).queryByRole("table"), null);
+});
+
 test("the comparison identifies row-level consequences when the totals stay fixed", async () => {
   const app = fixture();
   const view = render(<Lab {...app.props()} />);
@@ -338,6 +400,36 @@ test("the comparison identifies row-level consequences when the totals stay fixe
   assert(
     view.getByText("Individual measurement outcomes or review flags change."),
   );
+});
+
+test("a stored approval is shown once when its source no longer has a failed look-back", () => {
+  const { snapshot, holds } = fixture();
+  const source = snapshot.records.find(
+    (entry) => entry.issueId === snapshot.failures[0].issueId,
+  );
+  assert(source?.record.kind === "calibration");
+  source.record.data.result = "pass";
+  snapshot.failures = [];
+  const pre = reading(snapshot, "GP-BAL01-PRE-01");
+  const view = render(
+    <Amendment
+      comparison={compareAmendment(
+        snapshot,
+        [{ ...pre, value: pre.value + 1 }],
+        holds,
+      )}
+    />,
+  );
+  assert.equal(
+    view.getAllByRole("rowheader", {
+      name: `Existing GP-26Q4 approval (${source.issueKey})`,
+    }).length,
+    1,
+  );
+  assert.deepEqual(cells(view, "Existing GP-26Q4 approval"), [
+    "Requires renewed review",
+    "Requires renewed review",
+  ]);
 });
 
 test("Lots and customers names a customer only for a lot recorded as shipped", () => {

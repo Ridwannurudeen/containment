@@ -24,3 +24,9 @@ Lab previews a corrected measurement CSV alongside the saved evidence before imp
 - Explicit mass-v3 Step swap of 03 and 20 keeps 49 conforming, 8 failing, 8 indeterminate and 16 needing review. Customer B leaves the list and Q2/Q4 move from 1 to 0 and 7 to 8.
 - The 01 and 17 swap is the zero-consequence control. It still changes the evidence identity and requires renewal of an existing approval.
 - Exercise a timestamp edit, row-only outcome changes, invalid arithmetic, stale revision refusal and the shipment column in focused tests.
+
+## Review follow-up
+
+- Share `LabService.readSnapshot` revision hashing with `compareAmendment` and evaluate approval on both evidence identities. Replay the reference swap and its inverse against `ContainmentService.validateRelease`.
+- Share save-time validation of every calibration with preview, reusing proposed reports. Keep holds visible when their source has no failed look-back.
+- Show recorded units and rules in `Amendment.tsx` even outside a look-back. Use the same current-preview condition for the `Lab.tsx` heading and import action. Use approval-status wording for unsigned holds.

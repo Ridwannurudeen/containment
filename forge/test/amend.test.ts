@@ -10,12 +10,22 @@ import {
   type AmendmentComparison,
   type FailureComparison,
 } from "../src/amend.ts";
-import type { ContainmentRecord } from "../src/containment.ts";
+import {
+  ContainmentService,
+  HELD_LABEL,
+  mirror,
+  type ContainmentRecord,
+} from "../src/containment.ts";
 import type { MappedRecord } from "../src/database.ts";
 import { createLabResolver } from "../src/index.ts";
-import type { JiraIssue } from "../src/jira.ts";
-import type { SiteSettings } from "../src/records.ts";
-import { sampleRecords, type LabSnapshot } from "../src/service.ts";
+import { SAMPLE_LABEL, type JiraIssue } from "../src/jira.ts";
+import { LEGACY_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
+import {
+  LabService,
+  sampleRecords,
+  snapshotRevision,
+  type LabSnapshot,
+} from "../src/service.ts";
 import { reportForCalibration } from "../src/core.ts";
 
 const V3 = SAMPLES["mass-v3"];
@@ -40,8 +50,7 @@ function v3Snapshot(): LabSnapshot {
   const failure = records.find(
     (entry) => entry.record.data.id === V3.failureId,
   )!;
-  return {
-    revision: "a".repeat(64),
+  const value = {
     settings: SETTINGS,
     records,
     lab: {
@@ -56,6 +65,7 @@ function v3Snapshot(): LabSnapshot {
     },
     failures: [{ id: V3.failureId, issueId: failure.issueId! }],
   };
+  return { ...value, revision: snapshotRevision(value) };
 }
 
 function byTime(a: Measurement, b: Measurement) {
@@ -117,6 +127,124 @@ type Computed = Extract<FailureComparison, { rows: unknown }>;
 const failuresOf = (value: AmendmentComparison) => value.failures as Computed[];
 const row = (failure: Computed, label: string) =>
   failure.rows.find((entry) => entry.label === label)!;
+
+function savedNotebook() {
+  const { lab, records } = v3Snapshot();
+  const site = "site-a";
+  const holds = new Map<string, ContainmentRecord>();
+  const measurements = new Map(
+    lab.measurements.map((entry) => [entry.id, entry]),
+  );
+  const db = {
+    getSettings: async () => SETTINGS,
+    isResetting: async () => false,
+    listRecords: async () => structuredClone(records),
+    listMeasurements: async () => structuredClone([...measurements.values()]),
+    listChecks: async () => structuredClone(lab.checks ?? []),
+    getContainment: async (_site: string, issueId: string) =>
+      holds.get(issueId),
+    acquireLease: async () => true,
+    releaseLease: async () => {},
+    putRecord: async () => {},
+    async putMeasurements(_site: string, rows: { row: Measurement }[]) {
+      for (const { row } of rows) measurements.set(row.id, row);
+    },
+  };
+  const jira = {
+    async issue(issueId: string): Promise<JiraIssue> {
+      const entry = records.find((item) => item.issueId === issueId)!;
+      const state = holds.get(issueId);
+      const source = records.find(
+        (item) => item.issueId === state?.hold?.calibrationIssueId,
+      );
+      return {
+        id: issueId,
+        key: entry.issueKey!,
+        fields: {
+          project: { id: SETTINGS.projectId },
+          status: { name: "Open" },
+          labels: state ? [SAMPLE_LABEL, HELD_LABEL] : [SAMPLE_LABEL],
+          issuelinks: records.flatMap((item) =>
+            item.record.kind === "instrument"
+              ? [
+                  {
+                    type: { id: SETTINGS.linkTypeId },
+                    outwardIssue: { id: item.issueId! },
+                  },
+                ]
+              : [],
+          ),
+        },
+        properties: {
+          asfound: entry.record,
+          ...(state && source
+            ? {
+                "asfound-containment": mirror(
+                  state,
+                  `/browse/${source.issueKey}`,
+                ),
+              }
+            : {}),
+        },
+      };
+    },
+    invalidateNotebook: async () => {},
+    publishNotebook: async () => {},
+  };
+  const service = new LabService(
+    db as unknown as ConstructorParameters<typeof LabService>[0],
+    jira as unknown as ConstructorParameters<typeof LabService>[1],
+    undefined,
+    undefined,
+    V3,
+  );
+  const containment = new ContainmentService(
+    db as unknown as ConstructorParameters<typeof ContainmentService>[0],
+    jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
+    service,
+  );
+  return { site, service, containment, holds, jira, records };
+}
+
+test("restoring the signed evidence predicts the same approval as the release gate", async () => {
+  const { site, service, containment, holds, jira } = savedNotebook();
+  const original = await service.readSnapshot(site);
+  const issueId = lotIssue(original, "GP-26Q4");
+  holds.set(issueId, approvedQ4(original).get(issueId)!);
+  const issues = new Map([[issueId, await jira.issue(issueId)]]);
+  const name = "Existing GP-26Q4 approval";
+  const validate = () =>
+    containment.validateRelease(site, issueId, LEGACY_RELEASE_STATUS);
+  assert.equal(await validate(), true);
+
+  const correction = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+  const forward = failuresOf(
+    compareAmendment(original, correction, holds, issues),
+  )[0];
+  assert.equal(row(forward, name).proposed, "Requires renewed review");
+  const amended = await service.saveMeasurements(
+    site,
+    original.revision,
+    correction,
+  );
+  assert.equal(await validate(), false);
+
+  const inverse = swapped(amended, "GP-BAL01-03", "GP-BAL01-20");
+  const reverse = failuresOf(
+    compareAmendment(amended, inverse, holds, issues),
+  )[0];
+  assert.equal(reverse.proposedHash, forward.savedHash);
+  assert.equal(row(reverse, name).saved, "Requires renewed review");
+  const restored = await service.saveMeasurements(
+    site,
+    amended.revision,
+    inverse,
+  );
+  assert.equal(restored.revision, original.revision);
+  assert.equal(await validate(), true);
+  assert.equal(row(reverse, name).proposed, "Current");
+  assert.equal(reverse.renewal, false);
+});
 
 test("mass-v3 swap of GP-BAL01-03 and GP-BAL01-20 keeps totals but moves Customer B and the Q2/Q4 counts", () => {
   const snapshot = v3Snapshot();
@@ -300,12 +428,85 @@ test("finite input that produces non-finite arithmetic yields a comparison error
   const saved = snapshot.lab.measurements.find(
     (entry) => entry.id === "GP-BAL01-03",
   )!;
-  const result = compareAmendment(
-    snapshot,
-    [{ ...saved, value: Number.MAX_VALUE }],
-    new Map(),
+  assert.throws(
+    () =>
+      compareAmendment(
+        snapshot,
+        [{ ...saved, value: Number.MAX_VALUE }],
+        new Map(),
+      ),
+    /non-finite/i,
   );
-  assert.match((result.failures[0] as { error: string }).error, /finite/i);
+});
+
+test("preview rejects the same non-finite edit as save outside the failed look-back", async () => {
+  const { site, service } = savedNotebook();
+  const saved = await service.readSnapshot(site);
+  const pre = saved.lab.measurements.find(
+    (entry) => entry.id === "GP-BAL01-PRE-01",
+  )!;
+  const rows = [{ ...pre, value: Number.MAX_VALUE }];
+  const failure = saved.lab.calibrations.find(
+    (entry) => entry.id === V3.failureId,
+  )!;
+  assert(
+    !reportForCalibration(saved.lab, failure, "step").results.some(
+      (result) => result.measurementId === pre.id,
+    ),
+  );
+  let saveError: string | undefined;
+  await assert.rejects(
+    service.saveMeasurements(site, saved.revision, rows),
+    (error: Error) => {
+      saveError = error.message;
+      return /non-finite/i.test(error.message);
+    },
+  );
+  assert.equal((await service.readSnapshot(site)).revision, saved.revision);
+  const app = resolverFixture();
+  const reply = await app.invoke({ revision: app.snapshot.revision, rows });
+  assert.equal(reply.ok, false);
+  assert("error" in reply);
+  assert.equal(reply.error, saveError);
+});
+
+test("the preview retains the signed lot hold when its source calibration passes", async () => {
+  const { site, service, containment, holds, jira, records } = savedNotebook();
+  const original = await service.readSnapshot(site);
+  const lot = lotIssue(original, "GP-26Q4");
+  holds.set(lot, approvedQ4(original).get(lot)!);
+  const source = records.find(
+    (entry) => entry.issueId === original.failures[0].issueId,
+  );
+  assert(source?.record.kind === "calibration");
+  assert.equal(
+    await containment.validateRelease(site, lot, LEGACY_RELEASE_STATUS),
+    true,
+  );
+  source.record.data.result = "pass";
+  const passed = await service.readSnapshot(site);
+  assert.deepEqual(passed.failures, []);
+  await assert.rejects(
+    containment.validateRelease(site, lot, LEGACY_RELEASE_STATUS),
+    /Open a failed calibration with current engine evidence/,
+  );
+
+  const result = compareAmendment(
+    passed,
+    swapped(passed, "GP-BAL01-03", "GP-BAL01-20"),
+    holds,
+    new Map([[lot, await jira.issue(lot)]]),
+  );
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.unmatchedApprovals, [
+    {
+      kind: "approval",
+      label: `Existing GP-26Q4 approval (${source.issueKey})`,
+      saved: "Requires renewed review",
+      proposed: "Requires renewed review",
+      changed: false,
+    },
+  ]);
 });
 
 test("review flags can change without changing individual verdict labels or totals", () => {
@@ -358,10 +559,16 @@ test("no recorded approval reads as none, and a hold bound to older evidence is 
   state.hold!.revision = snapshot.revision;
   state.hold!.signer = undefined;
   const awaiting = compareAmendment(snapshot, rows, holds);
+  assert.equal(
+    failuresOf(awaiting)[0].rows.some(
+      (entry) => entry.label === "Existing GP-26Q4 approval",
+    ),
+    false,
+  );
   assert.deepEqual(
     [
-      row(failuresOf(awaiting)[0], "Existing GP-26Q4 approval").saved,
-      row(failuresOf(awaiting)[0], "Existing GP-26Q4 approval").proposed,
+      row(failuresOf(awaiting)[0], "GP-26Q4 approval status").saved,
+      row(failuresOf(awaiting)[0], "GP-26Q4 approval status").proposed,
     ],
     ["Held, awaiting approval", "Requires renewed review"],
   );

@@ -25,6 +25,8 @@ import {
 import { parseMeasurement, type Lot } from "./records.ts";
 import {
   assertFiniteEvidence,
+  snapshotRevision,
+  validateLabEdit,
   type LabService,
   type LabSnapshot,
 } from "./service.ts";
@@ -57,6 +59,10 @@ export interface ChangedMeasurement {
   id: string;
   instrumentId: string;
   lot: string;
+  recorded: Pick<
+    MeasurementResult,
+    "unit" | "lower" | "upper" | "U" | "k" | "decisionRule"
+  >;
   /** Absent for a new measurement. */
   original?: { value: number; at: string };
   corrected: { value: number; at: string };
@@ -90,6 +96,7 @@ export interface AmendmentComparison {
   /** Proposed rows identical to the saved rows: they change nothing. */
   identical: number;
   failures: FailureComparison[];
+  unmatchedApprovals: ComparisonRow[];
 }
 
 const OUTCOMES: [Overall, string, boolean][] = [
@@ -163,6 +170,9 @@ function approval(
   return hold.ready && hold.signer ? "Current" : "Held, awaiting approval";
 }
 
+const approvalLabel = (lotId: string, signer?: string) =>
+  signer ? `Existing ${lotId} approval` : `${lotId} approval status`;
+
 function approvalMirror(
   state: ContainmentRecord,
   lotId: string,
@@ -216,6 +226,11 @@ export function compareAmendment(
     a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
   const proposedLab = { ...snapshot.lab, measurements };
+  const proposedReports = validateLabEdit({
+    lab: proposedLab,
+    settings: snapshot.settings,
+  });
+  const proposedRevision = snapshotRevision({ ...snapshot, lab: proposedLab });
   const lots = new Map(
     snapshot.records.flatMap(({ record, issueId }) =>
       record.kind === "lot"
@@ -229,6 +244,16 @@ export function compareAmendment(
       id: row.id,
       instrumentId: row.instrumentId,
       lot: row.lot,
+      recorded: {
+        unit: proposedLab.instruments.find(
+          (item) => item.id === row.instrumentId,
+        )!.unit,
+        lower: row.lower,
+        upper: row.upper,
+        U: row.U,
+        k: row.k ?? 2,
+        decisionRule: row.decisionRule,
+      },
       ...(previous
         ? { original: { value: previous.value, at: previous.at } }
         : {}),
@@ -237,26 +262,21 @@ export function compareAmendment(
     };
   });
 
+  const remainingHolds = new Map(holds);
   const failures = snapshot.failures.flatMap<FailureComparison>((failure) => {
     const calibration = snapshot.lab.calibrations.find(
       (entry) => entry.id === failure.id,
     );
     if (!calibration) return [];
+    const after = proposedReports.get(calibration.id)!;
     let before: LookBackReport;
-    let after: LookBackReport;
     try {
       before = reportForCalibration(
         snapshot.lab,
         calibration,
         snapshot.settings.policy,
       );
-      after = reportForCalibration(
-        proposedLab,
-        calibration,
-        snapshot.settings.policy,
-      );
       assertFiniteEvidence(before);
-      assertFiniteEvidence(after);
     } catch (error: unknown) {
       return [
         {
@@ -361,6 +381,7 @@ export function compareAmendment(
       if (!state || !hold || hold.calibrationIssueId !== failure.issueId)
         continue;
       held = true;
+      remainingHolds.delete(issueId);
       const mirrored =
         !issues ||
         approvalMirror(
@@ -370,12 +391,21 @@ export function compareAmendment(
           issues.get(issueId),
           sourceKey,
         );
-      const current = approval(hold, before.hash, snapshot.revision, mirrored);
       add(
         "approval",
-        `Existing ${lotId} approval`,
-        current,
-        edited.length ? "Requires renewed review" : current,
+        approvalLabel(lotId, hold.signer),
+        approval(
+          hold,
+          before.hash,
+          snapshot.revision,
+          mirrored && before.lots.some((lot) => lot.lot === lotId),
+        ),
+        approval(
+          hold,
+          after.hash,
+          proposedRevision,
+          mirrored && after.lots.some((lot) => lot.lot === lotId),
+        ),
       );
     }
     if (!held)
@@ -445,12 +475,30 @@ export function compareAmendment(
       },
     ];
   });
+  const unmatchedApprovals: ComparisonRow[] = [
+    ...remainingHolds.values(),
+  ].flatMap(({ hold, lotId }) => {
+    if (!hold) return [];
+    const source = snapshot.records.find(
+      (entry) => entry.issueId === hold.calibrationIssueId,
+    );
+    return [
+      {
+        kind: "approval",
+        label: `${approvalLabel(lotId, hold.signer)} (${source?.issueKey ?? hold.calibrationIssueId})`,
+        saved: "Requires renewed review",
+        proposed: "Requires renewed review",
+        changed: false,
+      },
+    ];
+  });
   return {
     revision: snapshot.revision,
     policy: snapshot.settings.policy,
     changed,
     identical: rows.length - edited.length,
     failures,
+    unmatchedApprovals,
   };
 }
 

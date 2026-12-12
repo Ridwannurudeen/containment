@@ -96,6 +96,17 @@ export interface LabSnapshot {
   failures: { id: string; issueId: string; issueKey?: string }[];
 }
 
+export function snapshotRevision({
+  settings,
+  lab,
+  records,
+  failures,
+}: Omit<LabSnapshot, "revision">): string {
+  return createHash("sha256")
+    .update(canonical({ settings, lab, records, failures }))
+    .digest("hex");
+}
+
 /**
  * The Lab page reply: the saved-policy look-back of every failed calibration,
  * or why it cannot be computed.
@@ -236,6 +247,20 @@ export function assertFiniteEvidence(value: unknown): void {
     );
   if (value && typeof value === "object")
     for (const entry of Object.values(value)) assertFiniteEvidence(entry);
+}
+
+export function validateLabEdit({
+  lab,
+  settings,
+}: Pick<LabSnapshot, "lab" | "settings">): Map<string, LookBackReport> {
+  validateCalibrations(lab);
+  const reports = new Map<string, LookBackReport>();
+  for (const calibration of lab.calibrations) {
+    const report = reportForCalibration(lab, calibration, settings.policy);
+    assertFiniteEvidence(report);
+    reports.set(calibration.id, report);
+  }
+  return reports;
 }
 
 class NotebookConflictError extends Error {}
@@ -1072,7 +1097,7 @@ export class LabService {
     const value = { settings, ...notebook };
     return {
       ...value,
-      revision: createHash("sha256").update(canonical(value)).digest("hex"),
+      revision: snapshotRevision(value),
     };
   }
 
@@ -1424,7 +1449,7 @@ export class LabService {
                     ? 1
                     : 0,
         );
-      this.validateEdit(snapshot);
+      validateLabEdit(snapshot);
       const fresh = await this.persistEdit(
         site,
         snapshot,
@@ -1638,18 +1663,6 @@ export class LabService {
     };
   }
 
-  private validateEdit(snapshot: LabSnapshot): void {
-    validateCalibrations(snapshot.lab);
-    for (const calibration of snapshot.lab.calibrations)
-      assertFiniteEvidence(
-        reportForCalibration(
-          snapshot.lab,
-          calibration,
-          snapshot.settings.policy,
-        ),
-      );
-  }
-
   private async failureMirror(
     site: string,
     settings: SiteSettings,
@@ -1816,7 +1829,7 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
-      this.validateEdit(fresh);
+      validateLabEdit(fresh);
       for (const entry of fresh.records)
         await this.db.putRecord(
           site,
@@ -1932,7 +1945,7 @@ export class LabService {
         snapshot.lab.calibrations = snapshot.lab.calibrations.map((entry) =>
           entry.id === record.data.id ? record.data : entry,
         );
-      this.validateEdit(snapshot);
+      validateLabEdit(snapshot);
       return await this.persistEdit(
         site,
         snapshot,
@@ -2006,7 +2019,7 @@ export class LabService {
       );
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
-      this.validateEdit(snapshot);
+      validateLabEdit(snapshot);
       return await this.persistEdit(site, snapshot, undefined, rows);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
