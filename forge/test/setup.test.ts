@@ -8,6 +8,7 @@ import {
   type SqlAdapter,
   type SqlValue,
 } from "../src/database.ts";
+import { createAdminResolver } from "../src/index.ts";
 import {
   Jira,
   JiraError,
@@ -16,8 +17,8 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import type { SiteSettings } from "../src/records.ts";
-import { sampleRecords } from "../src/service.ts";
-import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
+import { SAMPLES, SELECTABLE_SAMPLES, type Sample } from "../../shared/sample-lab.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const configured: SiteSettings = {
@@ -707,7 +708,7 @@ describe("Forge SQL diagnostic round trip", () => {
   function sqlFixture() {
     const sqlite = new DatabaseSync(":memory:");
     sqlite.function("UNIX_TIMESTAMP", () => 1_800_000_000);
-    const failure: { statement?: string; after?: boolean; leaveRow?: boolean } =
+    const failure: { statement?: string; after?: boolean; leaveRow?: boolean; delay?: () => Promise<void> } =
       {};
     const calls: { statement: string; parameters: SqlValue[] }[] = [];
     const adapter: SqlAdapter = {
@@ -733,6 +734,7 @@ describe("Forge SQL diagnostic round trip", () => {
         return 0;
       },
       async execute(statement, parameters) {
+        await failure.delay?.();
         calls.push({ statement, parameters });
         if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
           throw new Error(
@@ -769,6 +771,82 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
+  test("the mass-v3 self-test resolver fits one invocation with slow Jira and SQL", async (t) => {
+    const { sqlite, db, failure } = sqlFixture();
+    t.after(() => sqlite.close());
+    const site = "site-a";
+    const app = fixture("jira", SAMPLES["mass-v3"]);
+    await db.ensureSchema();
+    sqlite.prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
+      .run(site, JSON.stringify(configured));
+    const insert = sqlite.prepare(`INSERT INTO asfound_records
+      (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
+      VALUES (?, ?, ?, ?, ?, ?, TRUE)`);
+    for (const { record, issueId, issueKey } of app.records)
+      insert.run(site, record.kind, record.data.id, JSON.stringify(record), issueId!, issueKey!);
+
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+    const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    failure.delay = () => delay(250);
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let property: unknown;
+    const jira = new Jira(async (path, { method, body }) => {
+      calls.push(`${method} ${path}`);
+      peak = Math.max(peak, ++active);
+      await delay(1000);
+      active--;
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      let value: unknown;
+      if (pathname.endsWith("/mypermissions")) {
+        value = { permissions: { [searchParams.get("permissions")!]: { havePermission: true } } };
+      } else if (pathname === "/rest/api/3/project/100") {
+        value = app.project;
+      } else if (pathname.endsWith("/issuetypes")) {
+        value = { issueTypes: app.project.issueTypes, total: 1 };
+      } else if (pathname.endsWith("/issueLinkType")) {
+        value = { issueLinkTypes: [{ id: "102", name: "Relates" }] };
+      } else if (pathname.endsWith("/properties/asfound-self-test")) {
+        assert.equal(pathname, `/rest/api/3/issue/${app.failure.issueId}/properties/asfound-self-test`);
+        property = JSON.parse(body!);
+      } else if (searchParams.get("properties") === "asfound-self-test") {
+        value = { properties: { "asfound-self-test": property } };
+      } else {
+        value = app.issues.get(pathname.split("/").at(-1)!);
+        assert.ok(value, `Unexpected request ${path}`);
+      }
+      return { status: 200, ok: true, text: async () => value === undefined ? "" : JSON.stringify(value) };
+    });
+    const setup = new SetupSelfTest(db, jira, () => new Promise(() => {}));
+    const resolver = createAdminResolver({
+      db, jira, user: jira, service: new LabService(db, jira),
+      appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+      prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      installGate: async () => assert.fail("Unexpected gate installation"),
+      selfTest: (site) => setup.run(site),
+    });
+    let elapsed: number | undefined;
+    const running = resolver({ call: { functionKey: "selfTest", payload: {} }, context: { cloudId: site } })
+      .then((result) => { elapsed = Date.now(); return result; });
+    for (let tick = 0; tick < 180 && elapsed === undefined; tick++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(250);
+    }
+    assert.ok(elapsed !== undefined && elapsed < 25_000, `Resolver took ${elapsed} simulated ms`);
+    const response = await running as { ok: boolean; value: { ok: boolean } };
+    assert.equal(response.ok, true);
+    assert.equal(response.value.ok, true);
+    assert.equal(peak, 4);
+    const ownership = `GET /rest/api/3/issue/${app.failure.issueId}?fields=project,status,labels`;
+    assert.equal(calls.filter((call) => call.startsWith(ownership)).length, 2);
+    const firstWrite = calls.findIndex((call) => call.startsWith("PUT "));
+    assert.ok(calls[firstWrite - 1]?.startsWith(ownership));
+    assert.deepEqual(property, { version: 1, probe: null });
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM asfound_leases").get()?.count, 0);
+    t.diagnostic(`Self-test took ${elapsed} simulated ms across ${calls.length} Jira requests`);
+  });
+
   test("writes and reads an isolated expiring row then verifies deletion without touching other data", async () => {
     const app = sqlFixture();
     try {

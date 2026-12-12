@@ -29,6 +29,7 @@ import {
   eventIssueId,
   labView,
   LabService,
+  legacyResetGeneration,
   sampleOf,
   sampleRecords,
   type FullEvidence,
@@ -42,6 +43,7 @@ import {
 export { trustedSite } from "./read-auth.ts";
 
 type Context = Record<string, unknown>;
+const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 interface AdminDependencies {
   db: Pick<
     Database,
@@ -138,6 +140,9 @@ export function createAdminResolver(dependencies: AdminDependencies) {
 
   define("bootstrap", async (site) => {
     await dependencies.db.ensureSchema();
+    // Read the token before the mappings so a concurrent replacement cannot
+    // supply a newer generation for a previously displayed lab.
+    const generation = await dependencies.db.getSampleOperation(site, true);
     const [
       settings,
       projects,
@@ -198,7 +203,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         ready,
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
-        ...(operation && !resetting ? { operation } : {}),
+        ...(operation && operation === generation && !resetting
+          ? { operation }
+          : {}),
+        ...(resetting && generation
+          ? { resetOperation: generation }
+          : records.length || creating || resetting
+            ? { generation: generation ?? legacyResetGeneration(records) }
+            : {}),
         id: (Object.keys(SAMPLES) as SampleId[]).find(
           (id) => SAMPLES[id] === sample,
         ),
@@ -248,7 +260,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         projectId !== undefined ||
         repair !== undefined ||
         typeof operation !== "string" ||
-        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation)
+        !operationId.test(operation)
       )
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
@@ -274,9 +286,27 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     ({ agentSync, ...value }) => ({ ok: true, value, agentSync }),
   );
   define("resetSample", async (site, input) => {
-    if (payloadObject(input).confirmation !== "RESET")
+    const { confirmation, generation, operation } = payloadObject(input);
+    if (operation !== undefined) {
+      if (
+        confirmation !== undefined || generation !== undefined ||
+        typeof operation !== "string" || !operationId.test(operation)
+      )
+        throw new Error(
+          "Invalid reset continuation. Reload to check the current sample.",
+        );
+      return dependencies.service.resetSample(site, { operation });
+    }
+    if (confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
-    return dependencies.service.resetSample(site);
+    if (
+      typeof generation !== "string" ||
+      (!operationId.test(generation) && !/^[0-9a-f]{64}$/.test(generation))
+    )
+      throw new Error(
+        "Reload to confirm the current sample lab before resetting it.",
+      );
+    return dependencies.service.resetSample(site, { generation });
   });
   define("runLookBack", async (site) => {
     const records = await dependencies.db.listRecords(site);

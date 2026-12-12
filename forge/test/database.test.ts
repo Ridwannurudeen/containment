@@ -855,15 +855,17 @@ describe("W1 cold database preparation", () => {
   function forgeLedger(t: TestContext) {
     const ledger = new DatabaseSync(":memory:");
     t.after(() => ledger.close());
-    let seconds = 1_800_000_000;
-    ledger.function("TEST_TIMESTAMP", () => new Date(seconds * 1000).toISOString());
+    let millis = 1_800_000_000_000;
+    let latency = 0;
+    ledger.function("TEST_TIMESTAMP", () => new Date(Math.floor(millis / 1000) * 1000).toISOString());
     ledger.function("UNIX_TIMESTAMP", { varargs: true }, (value) =>
       typeof value === "string"
         ? Date.parse(value.includes("T") ? value : `${value.replace(" ", "T")}Z`) / 1000
-        : seconds,
+        : Math.floor(millis / 1000),
     );
     const applied = () => ledger.prepare("SELECT name FROM __migrations WHERE name NOT LIKE 'asfound-%' ORDER BY id").all().map(({ name }) => name);
     const ddl: string[] = [];
+    const ddlTimes: number[] = [];
     let table = false;
     let rejectDdl = false;
     let pauseDdl: (() => Promise<void>) | undefined;
@@ -875,6 +877,7 @@ describe("W1 cold database preparation", () => {
           return this;
         },
         async execute() {
+          millis += latency;
           if (query === "SELECT name FROM __migrations") {
             if (!table)
               throw new ForgeSQLAPIError(
@@ -899,6 +902,8 @@ describe("W1 cold database preparation", () => {
       prepare: statement,
       async executeDDL(query: string) {
         ddl.push(query);
+        ddlTimes.push(millis);
+        millis += latency;
         if (query.includes("__migrations")) {
           ledger.exec("CREATE TABLE IF NOT EXISTS __migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, migratedAt TEXT NOT NULL DEFAULT (TEST_TIMESTAMP()))");
           table = true;
@@ -919,10 +924,12 @@ describe("W1 cold database preparation", () => {
       return true;
     });
     return {
-      ledger, applied, ddl, worker,
+      ledger, applied, ddl, ddlTimes, worker,
       pause(action: () => Promise<void>) { pauseDdl = action; },
       reject(value: boolean) { rejectDdl = value; },
-      advance(value: number) { seconds += value; },
+      advance(value: number) { millis += value * 1000; },
+      delay(value: number) { latency = value; },
+      now: () => millis,
     };
   }
 
@@ -1034,6 +1041,40 @@ describe("W1 cold database preparation", () => {
     assert.deepEqual(storage.applied(), ["a"]);
   });
 
+  test("slow SQL reads and writes leave room for migration progress on every retry", async (t) => {
+    const storage = forgeLedger(t);
+    const migrations = [{ name: "placeholder", statement: "CREATE TABLE placeholder (id INTEGER)" }];
+    let allowed = 1;
+    assert.equal(await storage.worker().migrate(migrations, () => allowed-- > 0), 1);
+    assert.deepEqual(storage.applied(), []);
+    // The test transport executes ledger DML and models successful migration DDL.
+    storage.ledger.exec(`
+      CREATE TABLE asfound_schema (version INTEGER PRIMARY KEY);
+      CREATE TABLE asfound_runs (posting_state TEXT, comment_id TEXT);
+      CREATE TABLE asfound_settings (sample_operation TEXT, sample_creating INTEGER);
+    `);
+    storage.delay(1150);
+    let ready = false;
+    for (let invocation = 0; invocation < 22 && !ready; invocation++) {
+      const before = storage.applied().length;
+      const started = storage.now();
+      const ddlBefore = storage.ddlTimes.length;
+      try {
+        await new Database(storage.worker(), storage.now).ensureSchema();
+        ready = true;
+      } catch (error: unknown) {
+        assert.ok(error instanceof StoragePendingError);
+      }
+      assert.ok(storage.applied().length > before || before === 20, `No progress on invocation ${invocation + 1}`);
+      assert.ok(storage.ddlTimes.slice(ddlBefore).every((at) => at - started < 10_000));
+    }
+    assert.equal(ready, true);
+    assert.equal(storage.applied().length, 20);
+    assert.equal(storage.ddl.length, 21);
+    for (const at of storage.ddlTimes)
+      assert.ok(storage.ddlTimes.filter((later) => later >= at && later - at < 60_000).length <= 25);
+  });
+
   test("a fast schema step stops at eight DDL statements before its clock budget expires", async () => {
     const { adapter } = fixture();
     adapter.ddlMs = 0;
@@ -1082,12 +1123,18 @@ describe("W1 cold database preparation", () => {
     assert.equal(await reopened.getSampleChoice("site-a"), "mass-v3");
     await reopened.finishSampleCreation("site-a");
     assert.equal(await database.getSampleOperation("site-a"), undefined);
+    assert.equal(await database.getSampleOperation("site-a", true), operation);
 
     await database.setSampleChoice("site-a", "mass-v3", "new-operation");
     await database.saveSettings("site-a", { ...settings, policy: "linear" });
     assert.equal(await reopened.getSampleOperation("site-a"), "new-operation");
+    await reopened.setResetting("site-a", true, "reset-operation");
+    assert.equal(await database.isResetting("site-a"), true);
+    assert.equal(await database.getSampleOperation("site-a", true), "reset-operation");
     await reopened.reset("site-a");
     assert.equal(await database.getSampleOperation("site-a"), undefined);
+    assert.equal(await database.getSampleOperation("site-a", true), undefined);
+    assert.equal(await database.isResetting("site-a"), false);
     assert.equal(await database.getSampleChoice("site-a"), undefined);
   });
 });

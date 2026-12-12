@@ -48,6 +48,8 @@ async function fixture(
     creating?: boolean;
     operation?: string;
     resetting?: boolean;
+    generation?: string;
+    resetOperation?: string;
   } = {
     count: 16,
     ready: true,
@@ -162,7 +164,12 @@ async function fixture(
                 { id: "3", name: "Relates" },
               ],
               recordsMode: "jira",
-              sample,
+              sample: {
+                ...(sample.count || sample.creating || sample.resetting
+                  ? { generation: "fixture-generation" }
+                  : {}),
+                ...sample,
+              },
               samples: SELECTABLE_SAMPLES.map((id) => ({
                 id,
                 name: SAMPLES[id].name,
@@ -500,7 +507,7 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
       sample.resetting = true;
       return {
         ok: true,
-        value: { done: false, message: "Deleted one sample work item." },
+        value: { done: false, message: "Deleted one sample work item.", operation: "reset-token" },
       };
     }
     throw new f.dom.window.Error("Connection interrupted after deletion.");
@@ -525,7 +532,59 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.match(f.document.getElementById("sample-state")!.textContent!, /15 sample records remain/);
   for (const id of ["create", "run", "open-failure"])
     assert.equal((f.document.getElementById(id) as HTMLButtonElement).disabled, true, id);
-  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, false);
+  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, true);
+});
+
+test("Retry after a lost final Reset reply only refreshes a replacement lab", async () => {
+  const sample = { count: 1, ready: false, id: "mass-v2", generation: "original" };
+  const f = await fixture(true, undefined, {}, sample);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "resetSample");
+    payloads.push(payload);
+    Object.assign(sample, { count: 18, ready: true, id: "mass-v3", generation: "replacement" });
+    throw new f.dom.window.Error("Final Reset reply was lost.");
+  };
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  reset.click();
+  await f.settled();
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(payloads.length, 1);
+  assert.equal(JSON.stringify(payloads[0]), '{"confirmation":"RESET","generation":"original"}');
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /18 sample records ready/);
+  assert.equal(confirmation.value, "");
+  assert.equal(reset.disabled, true);
+});
+
+test("Create after another tab changes settings uses the visibly refreshed space and types", async () => {
+  const saved = { projectId: "1", issueTypeId: "2" };
+  const requests: string[] = [];
+  const f = await fixture(true, undefined, saved, { count: 0, ready: false }, (name, payload) => {
+    if (name === "projectDetails" && (payload as { projectId: string }).projectId === "5")
+      return { ok: true, value: { issueTypes: [{ id: "8", name: "Story" }] } };
+    return undefined;
+  });
+  const space = f.document.getElementById("project") as HTMLSelectElement;
+  const type = f.document.getElementById("issue-type") as HTMLSelectElement;
+  const create = f.document.getElementById("create") as HTMLButtonElement;
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    const { projectId } = payload as { projectId: string };
+    requests.push(`${space.value}:${type.value}:${projectId}`);
+    return projectId === saved.projectId
+      ? { ok: true, value: { done: true, message: "Ready." } }
+      : { ok: false, error: "The saved software space changed." };
+  };
+  Object.assign(saved, { projectId: "5", issueTypeId: "8" });
+  create.click();
+  await f.settled();
+  create.click();
+  await f.settled();
+  assert.deepEqual(requests, ["1:2:1", "5:8:5"]);
 });
 
 test("Create interrupted after a saved batch restores persisted controls without auto-resuming", async () => {
@@ -665,7 +724,7 @@ for (const ready of [false, true])
       assert.equal(f.calls.includes("createSample"), false);
       f.mutation.run = async (name, payload) => {
         assert.equal(name, "resetSample");
-        assert.equal(JSON.stringify(payload), '{"confirmation":"RESET"}');
+        assert.equal(JSON.stringify(payload), '{"confirmation":"RESET","generation":"fixture-generation"}');
         return { ok: true, value: { done: true, message: "Reset completed." } };
       };
     }
@@ -718,6 +777,22 @@ test("self-test refreshes the bootstrap sync notice after reconciliation", async
   assert.match(f.document.getElementById("optional-results")!.textContent!, /Remote agent: ready/);
   assert.match(f.status.textContent!, /Core setup self-test passed/);
 });
+
+for (const stage of ["creating", "resetting", "complete"] as const)
+  test(`the sync banner only reports synchronization during ${stage}`, async () => {
+    const ready = stage === "complete";
+    const f = await fixture(true, undefined, {}, {
+      count: ready ? 18 : 4,
+      ready,
+      id: "mass-v3",
+      creating: stage === "creating",
+      resetting: stage === "resetting",
+    }, undefined, "pending");
+    const notice = f.document.getElementById("agent-sync")!;
+    assert.equal(notice.hidden, false);
+    assert.equal(notice.textContent, "Agent synchronization is pending.");
+    assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, !ready);
+  });
 
 test("optional integration checks remain separate while core setup passes", async () => {
   const f = await fixture(true, undefined, {}, undefined, (name) =>

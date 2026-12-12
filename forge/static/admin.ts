@@ -14,6 +14,8 @@ interface Bootstrap {
     creating?: boolean;
     resetting?: boolean;
     operation?: string;
+    generation?: string;
+    resetOperation?: string;
   };
   samples: { id: string; name: string }[];
   defaultSample: string;
@@ -90,9 +92,9 @@ async function request<T>(
     agentSync.hidden = reply.agentSync === "ready";
     agentSync.textContent =
       reply.agentSync === "pending"
-        ? "Agent synchronization is pending. Native Lab and Look-back remain available."
+        ? "Agent synchronization is pending."
         : reply.agentSync === "unverified"
-          ? "Agent synchronization could not be verified. Native Lab and Look-back remain available. Reload to check again."
+          ? "Agent synchronization could not be verified. Reload to check again."
           : "";
   }
   return reply.value;
@@ -109,6 +111,7 @@ function controls(): void {
   create.disabled =
     busy ||
     !state?.settings ||
+    project.value !== state.settings.projectId ||
     !!state.sample.resetting ||
     dirty ||
     !sampleChoice.value;
@@ -118,7 +121,10 @@ function controls(): void {
     !!state.sample.resetting ||
     !state.failure ||
     dirty;
-  reset.disabled = busy || !sampleStarted || confirmation.value !== "RESET";
+  reset.disabled =
+    busy ||
+    !(state?.sample.generation || state?.sample.resetOperation) ||
+    confirmation.value !== "RESET";
   confirmation.disabled = busy || !sampleStarted;
   openFailure.disabled = busy || !state || !!state.sample.resetting;
   retry.disabled = busy;
@@ -228,7 +234,10 @@ async function load(preserve = false): Promise<void> {
     return load(preserve);
   }
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
-  if (!preserve) {
+  if (
+    !preserve ||
+    JSON.stringify(next.settings) !== JSON.stringify(state?.settings)
+  ) {
     options(
       project,
       next.projects.map((entry) => ({
@@ -260,6 +269,11 @@ async function load(preserve = false): Promise<void> {
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
   }
+  if (
+    state?.sample.generation !== next.sample.generation ||
+    state?.sample.resetOperation !== next.sample.resetOperation
+  )
+    confirmation.value = "";
   state = next;
   sampleChoice.replaceChildren(
     ...next.samples.map(
@@ -363,7 +377,7 @@ function progress(
       do {
         result = await request<Progress>(name, payload);
         status.textContent = result.message;
-        if (name === "createSample" && !result.done) {
+        if (!result.done) {
           if (!result.operation)
             throw new Error(
               "Sample progress could not be verified. Reload to resume setup.",
@@ -372,8 +386,9 @@ function progress(
         }
       } while (!result.done);
     } catch (error: unknown) {
-      // Only a confirmed operation token is safe to replay after a failed start.
-      reloadOnRetry = name === "createSample" && !payload.operation;
+      // Refresh ambiguous starts and require a new confirmation after Reset errors.
+      reloadOnRetry = name === "resetSample" || !payload.operation;
+      if (name === "resetSample") confirmation.value = "";
       try {
         await load(true);
       } catch {
@@ -394,7 +409,12 @@ function progress(
   };
 }
 create.addEventListener("click", () => {
-  if (!state?.settings || !sampleChoice.value) return;
+  if (
+    !state?.settings ||
+    project.value !== state.settings.projectId ||
+    !sampleChoice.value
+  )
+    return;
   const { operation } = state.sample;
   const sample = sampleChoice.value;
   void action(
@@ -404,7 +424,7 @@ create.addEventListener("click", () => {
         ? { operation }
         : {
             sample,
-            projectId: state.settings.projectId,
+            projectId: project.value,
           },
     ),
     "Creating sample lab…",
@@ -412,11 +432,15 @@ create.addEventListener("click", () => {
 });
 confirmation.addEventListener("input", controls);
 reset.addEventListener("click", () => {
-  if (confirmation.value !== "RESET") return;
-  void action(
-    progress("resetSample", { confirmation: confirmation.value }),
-    "Resetting sample lab…",
-  );
+  if (!state || confirmation.value !== "RESET") return;
+  const { generation, resetOperation } = state.sample;
+  const payload: Record<string, string> | undefined = resetOperation
+    ? { operation: resetOperation }
+    : generation
+      ? { confirmation: confirmation.value, generation }
+      : undefined;
+  if (payload)
+    void action(progress("resetSample", payload), "Resetting sample lab…");
 });
 run.addEventListener("click", () => {
   void action(async () => {

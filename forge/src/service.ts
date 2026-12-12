@@ -91,6 +91,16 @@ export function sampleOf(
 const identityLabel = (record: LabRecord) =>
   `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
 
+/** Bind a pre-upgrade lab without a persisted generation to its saved mappings. */
+export function legacyResetGeneration(records: MappedRecord[]): string {
+  return createHash("sha256")
+    .update(canonical(records.map(({ record, issueId }) => [
+      identity(record),
+      issueId ?? null,
+    ])))
+    .digest("hex");
+}
+
 export interface LabSnapshot {
   revision: string;
   settings: SiteSettings;
@@ -917,13 +927,39 @@ export class LabService {
     }
   }
 
-  async resetSample(site: string): Promise<{ done: boolean; message: string }> {
+  async resetSample(
+    site: string,
+    request?: { generation: string } | { operation: string },
+  ): Promise<
+    | { done: false; message: string; operation: string }
+    | { done: true; message: string }
+  > {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error("Sample setup or reset is already running.");
     try {
       const settings = await this.settings(site);
       let existing = await this.db.listRecords(site);
+      const [resetting, generation] = await Promise.all([
+        this.db.isResetting(site),
+        this.db.getSampleOperation(site, true),
+      ]);
+      if (request && "operation" in request) {
+        if (!resetting || request.operation !== generation)
+          throw new Error(
+            "This sample reset is no longer active. Reload to check the current sample.",
+          );
+      } else if (
+        request &&
+        ((resetting && generation) ||
+          (!resetting && !generation && !existing.length) ||
+          request.generation !== (generation ?? legacyResetGeneration(existing)))
+      ) {
+        throw new Error(
+          "The sample lab changed. Reload and confirm Reset for the current sample lab.",
+        );
+      }
+      const operation = (resetting && generation) || owner;
       const expected = sampleIdentities();
       if (existing.some((entry) => !expected.has(identity(entry.record))))
         throw new Error(
@@ -945,7 +981,8 @@ export class LabService {
       const anchor = notebookAnchor(existing);
       await this.registerNotebook(site, settings.projectId, null, anchor);
       await this.jira.invalidateNotebook(anchor);
-      await this.db.setResetting(site, true);
+      if (!resetting || !generation)
+        await this.db.setResetting(site, true, operation);
       const next = existing.at(-1);
       if (next) {
         if (next.issueId) {
@@ -962,6 +999,7 @@ export class LabService {
         return {
           done: false,
           message: `Reset ${next.record.kind} ${next.record.data.id}.`,
+          operation,
         };
       }
       await this.db.reset(site);

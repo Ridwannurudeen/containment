@@ -191,18 +191,22 @@ export class SetupSelfTest {
             ["ADD_COMMENTS", "Add comments"],
             ["TRANSITION_ISSUES", "Transition work items"],
           ] as const;
-          for (const [permission, label] of permissions) {
-            try {
-              await this.jira.requirePermission(
-                configured.projectId,
-                permission,
-              );
-            } catch (error: unknown) {
-              if (error instanceof JiraError) throw error;
-              throw new SetupError(
-                `Grant the app role ${label} permission in the configured software space, then retry.`,
-              );
-            }
+          for (let offset = 0; offset < permissions.length; offset += 3) {
+            const batch = permissions.slice(offset, offset + 3);
+            const results = await Promise.allSettled(
+              batch.map(async ([permission, label]) => {
+                try {
+                  await this.jira.requirePermission(configured.projectId, permission);
+                } catch (error: unknown) {
+                  if (error instanceof JiraError) throw error;
+                  throw new SetupError(
+                    `Grant the app role ${label} permission in the configured software space, then retry.`,
+                  );
+                }
+              }),
+            );
+            const failed = results.find((result) => result.status === "rejected");
+            if (failed) throw failed.reason;
           }
           return "The app can browse, create, edit, link, comment and transition in this software space. These capability probes do not inspect OAuth grants.";
         },
@@ -302,6 +306,12 @@ export class SetupSelfTest {
               "Choose an existing work-item link type and save settings, then recreate or repair the sample links.",
             );
           const records = await readMappings();
+          const mirrored = records.filter((entry) => entry.issueId);
+          // Settle all reads in each batch before checking links or releasing the lease.
+          for (let offset = 0; offset < mirrored.length; offset += 4)
+            await Promise.allSettled(
+              mirrored.slice(offset, offset + 4).map((entry) => readIssue(entry)),
+            );
           for (const entry of records) {
             const issue = entry.issueId ? await readIssue(entry) : undefined;
             if (

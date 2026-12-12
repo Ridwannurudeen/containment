@@ -97,8 +97,9 @@ class MemoryNotebook {
   async getSampleChoice(site: string) {
     return this.sampleChoices.get(site);
   }
-  async getSampleOperation(site: string) {
-    return this.sampleOperations.get(site);
+  async getSampleOperation(site: string, anyState = false) {
+    if (anyState || this.creating.has(site))
+      return this.sampleOperations.get(site);
   }
   async setSampleChoice(site: string, sampleId: string, operation: string = randomUUID()) {
     this.sampleChoices.set(site, sampleId);
@@ -109,7 +110,6 @@ class MemoryNotebook {
     return this.creating.has(site);
   }
   async finishSampleCreation(site: string) {
-    this.sampleOperations.delete(site);
     this.creating.delete(site);
   }
   records = new Map<string, MappedRecord[]>();
@@ -347,7 +347,8 @@ class MemoryNotebook {
   async isResetting(site: string) {
     return this.resetting.has(site);
   }
-  async setResetting(site: string, value: boolean) {
+  async setResetting(site: string, value: boolean, operation?: string) {
+    if (operation) this.sampleOperations.set(site, operation);
     if (value) this.resetting.add(site);
     else this.resetting.delete(site);
   }
@@ -637,6 +638,33 @@ test("W1 a continuation from before Reset cannot start a sample or advance a lat
   await secondTab.createSample(SITE, SAMPLES["mass-v2"]);
   await assert.rejects(resume, /no longer active/);
   assert.equal(fake.creates, creates + 1);
+});
+
+test("W1 a stale Reset start and continuation cannot delete a same-sample replacement", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const first = new LabService(db, new Jira(fake.transport));
+  const second = new LabService(db, new Jira(fake.transport));
+  const reset: (
+    site: string,
+    request: { generation: string } | { operation: string },
+  ) => Promise<{ done: boolean; operation?: string }> = first.resetSample.bind(first);
+  const created = await first.createSample(SITE, SAMPLES["mass-v2"]);
+  assert.equal(created.done, false);
+  const start = { generation: created.operation };
+  const pending = await reset(SITE, start);
+  assert.equal(pending.done, false);
+  assert.ok(pending.operation);
+  assert.notEqual(pending.operation, created.operation);
+  const continuation = { operation: pending.operation };
+  assert.equal((await reset(SITE, continuation)).done, true);
+  await second.createSample(SITE, SAMPLES["mass-v2"]);
+  const replacement = await db.listRecords(SITE);
+  assert.equal(replacement.length, 1);
+  await assert.rejects(reset(SITE, start), /sample lab changed/i);
+  await assert.rejects(reset(SITE, continuation), /reset is no longer active/i);
+  assert.deepEqual(await db.listRecords(SITE), replacement);
+  assert.equal(await db.isResetting(SITE), false);
 });
 
 test("W1 a retired thermal operation can be reset but cannot resume or restart through Create", async () => {
@@ -7095,4 +7123,51 @@ for (const kind of ["record", "dated event"] as const) {
         assert.equal(attempts, issues.length + 1);
       }
     });
+}
+
+for (const phase of ["intent", "mapping"] as const) {
+  test(`W1 a throttled event ledger ${phase} preserves the original 45-second backoff`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 0 });
+    const sample = SAMPLES["mass-v3"];
+    const db = new MemoryNotebook();
+    const fake = new FakeJira();
+    let throttled = false;
+    let prematureRequests = 0;
+    let eventCreates = 0;
+    const jira = new Jira(async (path, options) => {
+      if (throttled && Date.now() < 45_000) {
+        prematureRequests++;
+        return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+      }
+      if (options.method === "POST" && path === "/rest/api/3/issue" &&
+          options.body?.includes('"key":"asfound-event"'))
+        eventCreates++;
+      if (!throttled && options.method === "PUT" && path.endsWith("/properties/asfound-event-setup")) {
+        const { events } = JSON.parse(options.body!) as { events: { pending: boolean }[] };
+        if (events[0].pending === (phase === "intent")) {
+          throttled = true;
+          return new Response(null, { status: 429, headers: { "Retry-After": "45" } });
+        }
+      }
+      return fake.transport(path, options);
+    });
+    const service = new LabService(db, jira);
+    await assert.rejects(untilDone(() => service.createSample(SITE)), /429.*45 seconds/);
+    assert.equal(prematureRequests, 0);
+    assert.equal(eventCreates, phase === "intent" ? 0 : 1);
+    const [setup] = db.eventSetups.values() as Iterable<{
+      events: { pending: boolean; issueId?: string }[];
+    }>;
+    assert.equal(setup.events[0].pending, false);
+    assert.equal(!!setup.events[0].issueId, phase === "mapping");
+
+    const restarted = new LabService(db, jira);
+    t.mock.timers.tick(44_900);
+    await assert.rejects(restarted.createSample(SITE), /rate limit is still active/);
+    assert.equal(prematureRequests, 0);
+    t.mock.timers.tick(1_100);
+    await untilDone(() => restarted.createSample(SITE));
+    assert.equal(eventCreates, sample.events.length);
+    assert.equal(fake.issues.size, sampleRecords(sample).length + sample.events.length);
+  });
 }

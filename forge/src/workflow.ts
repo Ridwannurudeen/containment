@@ -78,12 +78,35 @@ function mutableWorkflow(workflow: JsonObject): JsonObject {
 
 function releaseTransitions(
   workflow: JsonObject,
-  references: Set<string>,
-): JsonObject[] {
-  return objects(workflow.transitions).filter((transition) =>
-    references.has(text(transition.toStatusReference)),
+  statuses: JsonObject[],
+  releaseStatus: string,
+): JsonObject[] | undefined {
+  const releaseName = releaseStatus.trim().toLowerCase();
+  const references = new Set(
+    objects(workflow.statuses ?? []).map((status) => text(status.statusReference)),
   );
+  const targets: JsonObject[] = [];
+  for (const transition of objects(workflow.transitions)) {
+    const reference = transition.toStatusReference;
+    if (typeof reference !== "string" || !references.has(reference)) return;
+    const [status, ...duplicates] = statuses.filter(
+      (entry) => entry.statusReference === reference,
+    );
+    if (
+      !status ||
+      typeof status.id !== "string" || !status.id ||
+      typeof status.name !== "string" || !status.name ||
+      duplicates.some((entry) => entry.id !== status.id || entry.name !== status.name)
+    )
+      return;
+    if (status.name.toLowerCase() === releaseName)
+      targets.push(transition);
+  }
+  return targets;
 }
+
+const unresolvedDestinations =
+  "Jira returned missing or conflicting destination status details. Open the workflow editor to verify every release transition, then retry.";
 
 function gatePresent(transition: JsonObject, extension: string): boolean {
   return objects(transition.validators ?? []).some((rule) => {
@@ -137,22 +160,18 @@ export class WorkflowSetup {
         message:
           "A workflow update is pending. Wait for Jira to finish, then check the release gate again.",
       };
-    const references = new Set(
-      objects(workflow.statuses).map((status) => text(status.statusReference)),
-    );
     const targets = releaseTransitions(
       workflow,
-      new Set(
-        objects(read.statuses)
-          .filter(
-            (status) =>
-              text(status.name).toLowerCase() ===
-                input.releaseStatus.trim().toLowerCase() &&
-              references.has(text(status.statusReference)),
-          )
-          .map((status) => text(status.statusReference)),
-      ),
+      objects(read.statuses ?? []),
+      input.releaseStatus,
     );
+    if (!targets)
+      return {
+        installed: false,
+        transitionCount: 0,
+        workflowId,
+        message: unresolvedDestinations,
+      };
     const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
     const installed =
       targets.length > 0 &&
@@ -278,21 +297,9 @@ export class WorkflowSetup {
       throw new Error(
         "Jira returned an invalid workflow response: missing workflow version.",
       );
-    const statuses = objects(read.statuses);
-    const statusReferences = new Set(
-      objects(workflow.statuses).map((status) => text(status.statusReference)),
-    );
-    const targetReferences = new Set(
-      statuses
-        .filter(
-          (status) =>
-            text(status.name).toLowerCase() ===
-              input.releaseStatus.trim().toLowerCase() &&
-            statusReferences.has(text(status.statusReference)),
-        )
-        .map((status) => text(status.statusReference)),
-    );
-    const targets = releaseTransitions(workflow, targetReferences);
+    const statuses = objects(read.statuses ?? []);
+    const targets = releaseTransitions(workflow, statuses, input.releaseStatus);
+    if (!targets) return manual(unresolvedDestinations);
     if (targets.length === 0)
       return manual(
         `No transition reaches a status named "${input.releaseStatus.trim()}" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.`,
@@ -313,14 +320,7 @@ export class WorkflowSetup {
       return manual(
         "This installation's release validator is not available through the workflow API. In the new workflow editor, select each release transition, add this app's release gate validator, and save the workflow.",
       );
-    const complete = (current: JsonObject): boolean => {
-      const currentTargets = releaseTransitions(current, targetReferences);
-      return (
-        currentTargets.length === targets.length &&
-        currentTargets.every((transition) => gatePresent(transition, extension))
-      );
-    };
-    if (complete(workflow))
+    if (targets.every((transition) => gatePresent(transition, extension)))
       return {
         installed: true,
         transitionCount: targets.length,
@@ -334,9 +334,9 @@ export class WorkflowSetup {
       return manual(sharedMessage);
 
     const changed = mutableWorkflow(workflow);
+    const targetTransitions = new Set(targets);
     changed.transitions = objects(workflow.transitions).map((transition) => {
-      if (!targetReferences.has(text(transition.toStatusReference)))
-        return transition;
+      if (!targetTransitions.has(transition)) return transition;
       const validators = objects(transition.validators ?? []);
       const present = validators.find(
         (candidate) =>
@@ -377,6 +377,9 @@ export class WorkflowSetup {
         ],
       };
     });
+    const statusReferences = new Set(
+      objects(workflow.statuses).map((status) => text(status.statusReference)),
+    );
     const payload = {
       statuses: statuses
         .filter((status) => statusReferences.has(text(status.statusReference)))
@@ -423,11 +426,13 @@ export class WorkflowSetup {
       await this.json("/rest/api/3/workflows", "POST", selection),
     );
     const after = objects(verified.workflows);
+    const verifiedTargets =
+      after.length === 1 && after[0].id === workflowId && !after[0].taskId
+        ? releaseTransitions(after[0], objects(verified.statuses ?? []), input.releaseStatus)
+        : undefined;
     if (
-      after.length !== 1 ||
-      after[0].id !== workflowId ||
-      after[0].taskId ||
-      !complete(after[0])
+      !verifiedTargets || verifiedTargets.length !== targets.length ||
+      !verifiedTargets.every((transition) => gatePresent(transition, extension))
     )
       return manual(
         "The workflow update was accepted, but the release gate was not verified. Check it again after Jira finishes, or open the workflow editor; do not assume release is protected.",

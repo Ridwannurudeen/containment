@@ -503,6 +503,7 @@ export class Jira {
         setup,
       );
     } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 429) throw error;
       const current = await this.issue(setup.standardIssueId);
       if (
         !isDeepStrictEqual(current.properties?.["asfound-event-setup"], setup)
@@ -574,9 +575,15 @@ export class Jira {
           try {
             await this.setEventSetup(setup, store);
           } catch (error: unknown) {
-            if (isDeepStrictEqual(await store.get(standardIssueId), setup)) {
-              entry.pending = false;
-              await this.setEventSetup(setup, store);
+            try {
+              if (isDeepStrictEqual(await store.get(standardIssueId), setup)) {
+                entry.pending = false;
+                await this.setEventSetup(setup, store, false);
+              }
+            } catch (cleanupError: unknown) {
+              if (!(error instanceof JiraError && error.status === 429))
+                throw cleanupError;
+              error.cause = cleanupError;
             }
             throw error;
           }
@@ -617,6 +624,15 @@ export class Jira {
           entry.pending = false;
         }
         await this.setEventSetup(setup, store);
+      } else if (
+        !isDeepStrictEqual(standard.properties?.["asfound-event-setup"], setup)
+      ) {
+        // SQL may have persisted the issue before Jira throttled the mirror.
+        await this.setEventSetup(setup, store);
+        standard.properties = {
+          ...standard.properties,
+          "asfound-event-setup": structuredClone(setup),
+        };
       }
       const issue = await this.issue(entry.issueId);
       assertEventOwnership(issue, setup, entry);

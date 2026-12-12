@@ -23,6 +23,14 @@ const settings: SiteSettings = {
   recordsMode: "jira",
 };
 
+const resetGeneration = async (app: ReturnType<typeof fixture>) => {
+  const { value } = (await app.invoke("bootstrap")) as {
+    value: { sample: { generation: string } };
+  };
+  assert.match(value.sample.generation, /^[a-f0-9]{64}$/);
+  return value.sample.generation;
+};
+
 function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let allowed = true;
   let agentPending = false;
@@ -127,8 +135,8 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         });
         return { done: true, message: "Ready" };
       },
-      async resetSample(site) {
-        calls.push({ name: "reset", site });
+      async resetSample(site, request) {
+        calls.push({ name: "reset", site, input: request });
         return { done: true, message: "Reset" };
       },
       async run(site, issueId) {
@@ -230,7 +238,7 @@ describe("admin invocation boundary", () => {
       ["saveSettings", settings],
       ["createSample", { sample: "mass-v2", projectId: "100" }],
       ["runLookBack", {}],
-      ["resetSample", { confirmation: "RESET" }],
+      ["resetSample", { confirmation: "RESET", generation: await resetGeneration(app) }],
     ] as const) {
       const response = (await app.invoke(name, payload)) as {
         ok: boolean;
@@ -379,6 +387,7 @@ describe("admin invocation boundary", () => {
         ready: false,
         creating: true,
         operation: app.operation,
+        generation: app.operation,
       });
     }
   });
@@ -388,9 +397,11 @@ describe("admin invocation boundary", () => {
     for (let prefix = 1; prefix <= 6; prefix++) {
       app.creating("mass-v2", prefix, true);
       const { value } = (await app.invoke("bootstrap")) as {
-        value: { sample: unknown };
+        value: { sample: { generation: string } };
       };
-      assert.deepEqual(value.sample, { count: prefix, id: "mass-v2", ready: false });
+      const { generation, ...sample } = value.sample;
+      assert.match(generation, /^[a-f0-9]{64}$/);
+      assert.deepEqual(sample, { count: prefix, id: "mass-v2", ready: false });
     }
   });
 
@@ -407,6 +418,7 @@ describe("admin invocation boundary", () => {
       ready: false,
       creating: true,
       resetting: true,
+      resetOperation: app.operation,
     });
   });
   test("Create passes only a listed sample choice to the service: mass-v3 and mass-v2, not thermal", async () => {
@@ -463,9 +475,11 @@ describe("admin invocation boundary", () => {
     app.mapped();
     const response = (await app.invoke("bootstrap")) as {
       ok: true;
-      value: { sample: { count: number; ready: boolean; id: string } };
+      value: { sample: { count: number; ready: boolean; id: string; generation: string } };
     };
-    assert.deepEqual(response.value.sample, {
+    const { generation, ...sample } = response.value.sample;
+    assert.match(generation, /^[a-f0-9]{64}$/);
+    assert.deepEqual(sample, {
       count: sampleRecords(SAMPLES["mass-v2"]).length,
       ready: true,
       id: "mass-v2",
@@ -501,14 +515,16 @@ describe("admin invocation boundary", () => {
     const response = (await app.invoke("bootstrap")) as {
       ok: true;
       value: {
-        sample: { count: number; ready: boolean; id: string };
+        sample: { count: number; ready: boolean; id: string; generation: string };
         failure: { id: string; key: string };
       };
     };
     const failure = sampleRecords(SAMPLES.thermal).findIndex(
       (record) => record.data.id === SAMPLES.thermal.failureId,
     );
-    assert.deepEqual(response.value.sample, {
+    const { generation, ...sample } = response.value.sample;
+    assert.match(generation, /^[a-f0-9]{64}$/);
+    assert.deepEqual(sample, {
       count: sampleRecords(SAMPLES.thermal).length,
       ready: true,
       id: "thermal",
@@ -569,7 +585,7 @@ describe("admin invocation boundary", () => {
     );
     assert.equal(
       (
-        (await app.invoke("resetSample", { confirmation: "RESET" })) as {
+        (await app.invoke("resetSample", { confirmation: "RESET", generation: await resetGeneration(app) })) as {
           ok: boolean;
         }
       ).ok,
@@ -593,7 +609,7 @@ describe("admin invocation boundary", () => {
       { ok: false, error: "Unknown field site" },
     );
   });
-  test("reset requires explicit typed confirmation on each batch", async () => {
+  test("reset requires typed confirmation for a generation or a valid continuation", async () => {
     const app = fixture();
     for (const input of [
       {},
@@ -607,11 +623,22 @@ describe("admin invocation boundary", () => {
       });
     }
     assert.equal(app.calls.length, 0);
+    assert.deepEqual(await app.invoke("resetSample", { confirmation: "RESET" }), {
+      ok: false,
+      error: "Reload to confirm the current sample lab before resetting it.",
+    });
+    const generation = await resetGeneration(app);
+    app.calls.length = 0;
     assert.deepEqual(
-      await app.invoke("resetSample", { confirmation: "RESET" }),
+      await app.invoke("resetSample", { confirmation: "RESET", generation }),
       { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" },
     );
-    assert.deepEqual(app.calls, [{ name: "reset", site: "site-a" }]);
+    assert.deepEqual(await app.invoke("resetSample", { operation: app.operation }),
+      { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" });
+    assert.deepEqual(app.calls, [
+      { name: "reset", site: "site-a", input: { generation } },
+      { name: "reset", site: "site-a", input: { operation: app.operation } },
+    ]);
   });
   test("run ignores a browser supplied issue id and uses the trusted sample mapping", async () => {
     const app = fixture();

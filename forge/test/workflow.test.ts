@@ -95,6 +95,7 @@ function fixture() {
     ],
   ]);
   let shareAfterValidation = false;
+  let omitStatusAfterUpdate = false;
   let reads = 0;
   const calls: { path: string; method: string; body: unknown }[] = [];
   const request: JiraTransport = async (path, options) => {
@@ -143,6 +144,7 @@ function fixture() {
           ...structuredClone(update.workflows[0]),
           taskId: pending ? "pending-task" : null,
         };
+        if (omitStatusAfterUpdate) statuses.shift();
       }
       value = {
         workflows: [workflow],
@@ -188,6 +190,9 @@ function fixture() {
     },
     shareAfterValidation: () => {
       shareAfterValidation = true;
+    },
+    omitStatusAfterUpdate: () => {
+      omitStatusAfterUpdate = true;
     },
     edit: (changes: Record<string, unknown>) => {
       workflow = { ...workflow, ...changes };
@@ -340,6 +345,32 @@ test("release-gate inspection validates its input and rejects malformed workflow
   assert.equal(app.calls.length, 0);
   app.edit({ transitions: "invalid" });
   await assert.rejects(app.setup.inspect(input), /workflow response/);
+});
+
+for (const state of ["missing metadata", "missing workflow status", "conflicting metadata"] as const)
+  test(`incomplete release destinations with ${state} cannot verify coverage`, async () => {
+    const app = fixture();
+    assert.equal((await app.setup.install(input)).installed, true);
+    if (state === "missing metadata") app.statuses.shift();
+    if (state === "missing workflow status")
+      app.edit({ statuses: (app.workflow().statuses as unknown[]).slice(1) });
+    if (state === "conflicting metadata")
+      app.statuses.push({ ...app.statuses[1], id: "9", name: "Open" });
+    app.calls.length = 0;
+    const inspected = await app.setup.inspect(input);
+    assert.equal(inspected.installed, false);
+    assert.match(inspected.message, /destination.*status/i);
+    assert.equal((await app.setup.install(input)).installed, false);
+    assert.equal(app.calls.some((call) => call.path.includes("/update")), false);
+  });
+
+test("an accepted update stays unverified when its reread omits a destination status", async () => {
+  const app = fixture();
+  app.omitStatusAfterUpdate();
+  const result = await app.setup.install(input);
+  assert.equal(result.installed, false);
+  assert.match(result.message, /not verified/i);
+  assert.equal(app.calls.filter((call) => call.path.endsWith("/update")).length, 1);
 });
 
 for (const disabled of [true, false, 0, "unknown", null])

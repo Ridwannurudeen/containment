@@ -455,17 +455,8 @@ export function forgeSqlAdapter(
         )
         .bindParams(owner)
         .execute();
-      const { rows: claims } = await client
-        .prepare<{ name: string }>("SELECT name FROM __migrations WHERE id = -1")
-        .execute();
-      if (claims[0]?.name !== owner)
-        return (await pendingMigrations(migrations)).length;
-
       try {
-        // A previous owner may have checkpointed more work since the probe.
-        pending = await pendingMigrations(migrations);
-        // Persist reservations before each request, even if DDL or its checkpoint fails.
-        // Keep them beyond the minute to cover clock rounding and the step deadline.
+        // Expired attempts are safe to remove even if another worker owns the lease.
         await client
           .prepare(
             `DELETE FROM __migrations WHERE name = ?
@@ -476,19 +467,21 @@ export function forgeSqlAdapter(
             DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1,
           )
           .execute();
-        const { rows: usage } = await client
-          .prepare<{ used: number | string }>(
-            "SELECT COUNT(*) AS used FROM __migrations WHERE name = ?",
+        const { rows: ledger } = await client
+          .prepare<{ id: number | string; name: string }>(
+            "SELECT id, name FROM __migrations",
           )
-          .bindParams(DDL_ATTEMPT)
           .execute();
-        const spent = Number(usage[0]?.used);
-        if (!Number.isSafeInteger(spent) || spent < 0)
-          throw new Error("SQL did not return the storage preparation budget.");
+        const applied = new Set(ledger.map(({ name }) => name));
+        pending = migrations.filter(({ name }) => !applied.has(name));
+        if (!ledger.some(({ id, name }) => String(id) === "-1" && name === owner))
+          return pending.length;
+        const spent = ledger.filter(({ name }) => name === DDL_ATTEMPT).length;
         const available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
         let done = 0;
         for (const migration of pending.slice(0, available)) {
           if (!proceed()) break;
+          // Keep the reservation even if the DDL or its checkpoint fails.
           await client
             .prepare("INSERT INTO __migrations (name) VALUES (?)")
             .bindParams(DDL_ATTEMPT)
@@ -783,9 +776,12 @@ export class Database {
     );
   }
 
-  async getSampleOperation(site: string): Promise<string | undefined> {
+  async getSampleOperation(
+    site: string,
+    includeInactive = false,
+  ): Promise<string | undefined> {
     const [row] = await this.rows<{ sample_operation: string | null }>(
-      "SELECT sample_operation FROM asfound_settings WHERE site_id = ? AND sample_creating = TRUE",
+      `SELECT sample_operation FROM asfound_settings WHERE site_id = ?${includeInactive ? "" : " AND sample_creating = TRUE"}`,
       [site],
     );
     return row?.sample_operation ?? undefined;
@@ -802,7 +798,7 @@ export class Database {
   async finishSampleCreation(site: string): Promise<void> {
     await this.ensureSchema();
     await this.adapter.execute(
-      "UPDATE asfound_settings SET sample_creating = FALSE, sample_operation = NULL WHERE site_id = ?",
+      "UPDATE asfound_settings SET sample_creating = FALSE WHERE site_id = ?",
       [site],
     );
   }
@@ -939,12 +935,22 @@ export class Database {
     return row?.resetting === 1 || row?.resetting === true;
   }
 
-  async setResetting(site: string, resetting: boolean): Promise<void> {
+  async setResetting(
+    site: string,
+    resetting: boolean,
+    operation?: string,
+  ): Promise<void> {
     await this.ensureSchema();
-    await this.adapter.execute(
-      "UPDATE asfound_settings SET resetting = ? WHERE site_id = ?",
-      [resetting ? 1 : 0, site],
-    );
+    if (operation)
+      await this.adapter.execute(
+        "UPDATE asfound_settings SET resetting = ?, sample_operation = ? WHERE site_id = ?",
+        [resetting ? 1 : 0, operation, site],
+      );
+    else
+      await this.adapter.execute(
+        "UPDATE asfound_settings SET resetting = ? WHERE site_id = ?",
+        [resetting ? 1 : 0, site],
+      );
   }
 
   async listRecords(site: string): Promise<MappedRecord[]> {
@@ -1437,9 +1443,8 @@ export class Database {
       ]);
     }
     await this.adapter.execute(
-      "UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE, sample_operation = NULL WHERE site_id = ?",
+      "UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE, sample_operation = NULL, resetting = FALSE WHERE site_id = ?",
       [site],
     );
-    await this.setResetting(site, false);
   }
 }
