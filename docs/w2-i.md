@@ -1,0 +1,24 @@
+# Wave 2 I · Investigation journey
+
+- Keep the existing Jira lab-notebook design. Use its surface, text, border and
+  focus tokens and its system type scale. A compact, left-aligned workflow strip
+  names the current surface and places the next action beside the evidence.
+- Lab settings already creates or resumes mass-v3, runs Self-test and opens
+  the failed calibration. Continue from that issue's Look-back with Edit lab,
+  then Lab → CSV import → Preview import → Import measurements.
+- After the amendment is saved, reopen the failed calibration to review
+  containment against the current saved evidence. The issue's Look-back links
+  directly to Affected lots and the Impact assessment record. Keep the existing
+  Lab failure picker and Jira issue links for notebooks with several failures.
+- Name pending startup, refresh, writes, navigation, evidence loading and
+  synchronization. Announce progress outside the busy content. Retry failed
+  navigation in place, keep its keyboard focus, and preserve any draft.
+  Keep the saved amendment's return action through same-revision live updates.
+- Use native buttons, disclosures and fragment links. Move focus to the cited
+  section, keep the affected lot in each action's accessible name, and restore
+  focus when dismissing what-if or impact evidence with Escape.
+- Preserve existing motion, controls, sections and copy. Wrap long evidence and
+  action groups at phone widths using the existing Jira light and dark tokens.
+  Keep the impact tables' column labels visible when rows stack.
+- Use red-first combined UI regressions and offline browser captures. Verify
+  the fictional amendment with the engine and the figures in numbers.md.

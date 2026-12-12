@@ -13,21 +13,53 @@ void view.theme.enable().catch(() => {
     ? "dark"
     : "light";
 });
-void view
-  .getContext()
-  .then((context) => {
+
+let connecting = false;
+
+function showConnectionProblem() {
+  root.render(
+    <main className="notebook" style={theme}>
+      <h1>The Jira context could not be loaded</h1>
+      <p role="alert">Reload this page in Jira to open the lab notebook.</p>
+      <button
+        type="button"
+        aria-disabled={connecting}
+        onClick={() => void openNotebook(true)}
+      >
+        Retry
+      </button>
+      <p className="status" role="status">
+        {connecting && "Connecting to Jira…"}
+      </p>
+    </main>,
+  );
+}
+
+async function openNotebook(retrying = false) {
+  if (connecting) return;
+  connecting = true;
+  if (retrying) showConnectionProblem();
+  else
+    root.render(
+      <main className="notebook" style={theme}>
+        <h1>As-Found</h1>
+        <p className="status" role="status">
+          Connecting to Jira…
+        </p>
+      </main>,
+    );
+  try {
+    const context = await view.getContext();
     root.render(
       <App
         mode={context.moduleKey === "asfound-lab" ? "lab" : "panel"}
         client={client}
       />,
     );
-  })
-  .catch(() => {
-    root.render(
-      <main className="notebook" style={theme}>
-        <h1>The Jira context could not be loaded</h1>
-        <p role="alert">Reload this page in Jira to open the lab notebook.</p>
-      </main>,
-    );
-  });
+  } catch {
+    connecting = false;
+    showConnectionProblem();
+  }
+}
+
+void openNotebook();

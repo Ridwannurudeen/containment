@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
 import type {
@@ -20,9 +20,18 @@ export function App({
   client: Client;
 }) {
   const [data, setData] = useState<LabView | PanelData>();
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [pendingAction, setPendingAction] = useState("");
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<{
+    message: string;
+    savedRevision?: string;
+  }>();
+  const [opening, setOpening] = useState("");
+  const [navigationError, setNavigationError] = useState<{
+    message: string;
+    issueKey?: string;
+  }>();
   const [liveWarning, setLiveWarning] = useState("");
   const [agentSync, setAgentSync] = useState<
     "pending" | "ready" | "unverified"
@@ -31,9 +40,56 @@ export function App({
   const [editorVersion, setEditorVersion] = useState(0);
   const dirtyRef = useRef(false);
   const saving = useRef(false);
+  const navigating = useRef(false);
   const pendingInvalidation = useRef(false);
   const requestId = useRef(0);
   const active = useRef(true);
+  const saveOrigin = useRef<Element | null>(null);
+  const continuation = useRef<HTMLButtonElement>(null);
+  const navigationOrigin = useRef<HTMLElement | null>(null);
+  const retryNavigation = useRef<HTMLButtonElement>(null);
+  const activity = useRef<HTMLParagraphElement>(null);
+  const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
+  const returnIssue =
+    mode === "lab" &&
+    !dirty &&
+    data?.failures.length === 1 &&
+    status?.savedRevision === data.revision
+      ? (data.failures[0].issueKey ?? data.failures[0].issueId)
+      : undefined;
+  const busy = loading || Boolean(pendingAction || opening);
+  const loadMessage =
+    mode === "panel"
+      ? data
+        ? "Refreshing Look-back…"
+        : "Loading Look-back…"
+      : data
+        ? "Updating lab…"
+        : "Loading lab…";
+  const progress =
+    opening || pendingAction || (loading ? loadMessage : status?.message);
+
+  useEffect(() => {
+    if (busy || status?.savedRevision === undefined) return;
+    const origin = saveOrigin.current;
+    saveOrigin.current = null;
+    if (
+      origin &&
+      (document.activeElement === origin ||
+        document.activeElement === document.body)
+    )
+      (continuation.current ?? activity.current)?.focus();
+  }, [busy, status]);
+
+  useEffect(() => {
+    if (
+      !opening &&
+      navigationError &&
+      (document.activeElement === navigationOrigin.current ||
+        document.activeElement === document.body)
+    )
+      retryNavigation.current?.focus();
+  }, [navigationError, opening]);
 
   function markDirty(value: boolean) {
     dirtyRef.current = value;
@@ -42,7 +98,7 @@ export function App({
 
   async function load(preserveStatus = false) {
     const sequence = ++requestId.current;
-    setBusy(true);
+    setLoading(true);
     setError("");
     try {
       const next = await client.request<LabView | PanelView>(
@@ -52,16 +108,21 @@ export function App({
       setData(next);
       markDirty(false);
       setEditorVersion((value) => value + 1);
-      if (!preserveStatus) setStatus("");
+      if (!preserveStatus)
+        setStatus((previous) =>
+          previous?.savedRevision === next.revision ? previous : undefined,
+        );
     } catch (problem: unknown) {
       if (active.current && sequence === requestId.current)
         setError(
           problem instanceof Error
             ? problem.message
-            : "The lab could not be loaded. Retry the request.",
+            : mode === "panel"
+              ? "Look-back could not be loaded. Retry the request."
+              : "The lab could not be loaded. Retry the request.",
         );
     } finally {
-      if (active.current && sequence === requestId.current) setBusy(false);
+      if (active.current && sequence === requestId.current) setLoading(false);
     }
   }
 
@@ -72,9 +133,10 @@ export function App({
       return;
     }
     if (dirtyRef.current)
-      setStatus(
-        "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
-      );
+      setStatus({
+        message:
+          "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
+      });
     else void load(preserveStatus);
   }
 
@@ -104,34 +166,78 @@ export function App({
     };
   }, [client, mode]);
 
+  async function open(issueKey?: string, retry = false) {
+    if (navigating.current || saving.current) return;
+    if (!retry) {
+      const focused = document.activeElement;
+      navigationOrigin.current = focused instanceof HTMLElement ? focused : null;
+      setNavigationError(undefined);
+    }
+    navigating.current = true;
+    setOpening(issueKey ? `Opening ${issueKey}…` : "Opening Lab…");
+    try {
+      if (issueKey) await client.openIssue(issueKey);
+      else await client.openLab();
+      if (retry && document.activeElement === retryNavigation.current)
+        navigationOrigin.current?.focus();
+      setNavigationError(undefined);
+    } catch (problem: unknown) {
+      setNavigationError({
+        issueKey,
+        message:
+          problem instanceof Error
+            ? problem.message
+            : issueKey
+              ? "The work item could not be opened."
+              : "The Lab page could not be opened.",
+      });
+    } finally {
+      navigating.current = false;
+      setOpening("");
+    }
+  }
+
+  async function publish() {
+    setPendingAction("Syncing live updates…");
+    try {
+      await client.notify();
+    } catch {
+      setLiveWarning(
+        "Saved. Live updates are unavailable; refresh other panels to see this change.",
+      );
+    }
+  }
+
   async function save(
     name: "saveRecord" | "saveMeasurements",
     payload: Record<string, unknown>,
   ) {
-    if (!data) return;
+    if (!data || saving.current || navigating.current) return;
     saving.current = true;
-    setBusy(true);
-    setStatus("");
+    const focused = document.activeElement;
+    saveOrigin.current = focused?.closest(".csv-import") ? focused : null;
+    setPendingAction(
+      name === "saveMeasurements" ? "Saving measurements…" : "Saving record…",
+    );
+    setStatus(undefined);
     try {
       const next = await client.request<LabView>(name, {
         revision: data.revision,
         ...payload,
       });
       requestId.current++;
+      setLoading(false);
       setData(next);
       markDirty(false);
       setEditorVersion((value) => value + 1);
-      setStatus("Saved. The Look-back tab shows the updated evidence.");
-      try {
-        await client.notify();
-      } catch {
-        setLiveWarning(
-          "Saved. Live updates are unavailable; refresh other panels to see this change.",
-        );
-      }
+      setStatus({
+        message: "Saved. The Look-back tab shows the updated evidence.",
+        savedRevision: next.revision,
+      });
+      await publish();
     } finally {
       saving.current = false;
-      setBusy(false);
+      setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
         invalidate(true);
@@ -140,30 +246,31 @@ export function App({
   }
 
   async function contain(action: ContainmentAction, lotId: string) {
-    if (!data || saving.current) return;
-    const report = (data as PanelData).report;
+    if (saving.current || navigating.current) return;
+    const report = panel?.report;
     if (!report) return;
     saving.current = true;
-    setBusy(true);
+    setPendingAction(
+      action === "holdLot"
+        ? `Placing hold on ${lotId}…`
+        : action === "signRelease"
+          ? `Recording approval for ${lotId}…`
+          : `Drafting notice for ${lotId}…`,
+    );
     setError("");
-    setStatus("");
+    setStatus(undefined);
     try {
       await client.request(action, { lotId, hash: report.hash });
-      setStatus(
-        action === "holdLot"
-          ? "Lot held. Release needs second-person approval."
-          : action === "signRelease"
-            ? "Second-person approval recorded. The lot remains held until its release transition."
-            : "Customer notice drafted for human review and sending.",
-      );
+      setStatus({
+        message:
+          action === "holdLot"
+            ? "Lot held. Release needs second-person approval."
+            : action === "signRelease"
+              ? "Second-person approval recorded. The lot remains held until its release transition."
+              : "Customer notice drafted for human review and sending.",
+      });
       await load(true);
-      try {
-        await client.notify();
-      } catch {
-        setLiveWarning(
-          "Saved. Live updates are unavailable; refresh other panels to see this change.",
-        );
-      }
+      await publish();
     } catch (problem: unknown) {
       setError(
         problem instanceof Error
@@ -172,7 +279,7 @@ export function App({
       );
     } finally {
       saving.current = false;
-      setBusy(false);
+      setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
         invalidate(true);
@@ -185,11 +292,11 @@ export function App({
     proposal: CheckProposalView,
     checkStability?: "since-calibration",
   ) {
-    if (!data || saving.current || dirtyRef.current) return;
+    if (!data || saving.current || navigating.current || dirtyRef.current) return;
     saving.current = true;
-    setBusy(true);
+    setPendingAction("Accepting check and rerunning the saved policy…");
     setError("");
-    setStatus("");
+    setStatus(undefined);
     try {
       await client.request("acceptCheckProposal", {
         ...(issueId ? { issueId } : {}),
@@ -198,20 +305,15 @@ export function App({
         proposalHash: proposal.hash,
         ...(checkStability ? { checkStability } : {}),
       });
-      setStatus(
-        "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
-      );
+      setStatus({
+        message:
+          "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
+      });
       await load(true);
-      try {
-        await client.notify();
-      } catch {
-        setLiveWarning(
-          "Saved. Live updates are unavailable; refresh other panels to see this change.",
-        );
-      }
+      await publish();
     } finally {
       saving.current = false;
-      setBusy(false);
+      setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
         invalidate(true);
@@ -219,46 +321,111 @@ export function App({
     }
   }
 
+  function dismissDisclosure(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Escape" || !(event.target instanceof HTMLElement))
+      return;
+    const disclosure =
+      event.target.closest<HTMLDetailsElement>("details[open]");
+    if (!disclosure) return;
+    event.stopPropagation();
+    disclosure.open = false;
+    disclosure.querySelector<HTMLElement>(":scope > summary")?.focus();
+  }
+
   return (
-    <main className="notebook" style={theme} aria-busy={busy}>
-      <div className="toolbar">
-        <span>{mode === "panel" ? "Computed evidence" : "Lab notebook"}</span>
-        <div className="actions">
-          <button type="button" disabled={busy} onClick={() => void load()}>
-            {dirty ? "Discard edits and refresh" : "Refresh"}
-          </button>
-          {mode === "panel" && (
+    <main className="notebook" style={theme}>
+      <header className="journey">
+        <div className="toolbar">
+          <span>{mode === "panel" ? "Computed evidence" : "Lab notebook"}</span>
+          <nav className="actions" aria-label="Investigation">
+            {mode === "panel" && (
+              <button
+                type="button"
+                aria-disabled={Boolean(opening || pendingAction)}
+                onClick={() => void open()}
+              >
+                Edit lab
+              </button>
+            )}
+            {panel?.report && (
+              <>
+                <a href="#containment">Review containment</a>
+                <a href="#impact-record">Impact record</a>
+              </>
+            )}
+            <button type="button" disabled={busy} onClick={() => void load()}>
+              {dirty ? "Discard edits and refresh" : "Refresh"}
+            </button>
+          </nav>
+        </div>
+        {data && (
+          <p>
+            {panel?.report
+              ? "Use Edit lab to compare a corrected CSV. Review containment on this issue after saving."
+              : mode === "panel"
+                ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
+                : data.failures.length
+                  ? "Use CSV import to compare corrected readings, then reopen the failed calibration to review containment."
+                  : "To begin with fictional data, create the sample in Lab settings. Use Record edit to mark an existing calibration failed."}
+          </p>
+        )}
+      </header>
+      <div
+        className="notebook-feedback"
+        data-floating={Boolean(opening || pendingAction || (loading && data))}
+      >
+        {error && (
+          <div className="problem" role="alert">
+            <p>{error}</p>
+            {!dirty && (
+              <button type="button" disabled={busy} onClick={() => void load()}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+        {navigationError && (
+          <div className="problem" role="alert">
+            <p>{navigationError.message}</p>
             <button
               type="button"
-              onClick={() =>
-                void client
-                  .openLab()
-                  .catch((problem: unknown) =>
-                    setError(
-                      problem instanceof Error
-                        ? problem.message
-                        : "The Lab page could not be opened.",
-                    ),
-                  )
-              }
+              ref={retryNavigation}
+              aria-disabled={Boolean(opening || pendingAction)}
+              onClick={() => void open(navigationError.issueKey, true)}
             >
-              Edit lab
+              {navigationError.issueKey
+                ? "Retry opening work item"
+                : "Retry opening Lab"}
             </button>
-          )}
-        </div>
+          </div>
+        )}
+        <p
+          className="status"
+          ref={activity}
+          role="status"
+          aria-live="polite"
+          tabIndex={-1}
+        >
+          {progress}
+        </p>
       </div>
-      {error && (
-        <div className="problem" role="alert">
-          <p>{error}</p>
-          <button type="button" disabled={busy} onClick={() => void load()}>
-            Retry
-          </button>
-        </div>
+      {returnIssue && (
+        <button
+          type="button"
+          ref={continuation}
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) void open(returnIssue);
+          }}
+        >
+          Return to failed calibration
+        </button>
       )}
-      <p className="status" role="status" aria-live="polite">
-        {busy ? (data ? "Updating lab…" : "Loading lab…") : status}
-      </p>
-      {liveWarning && <p className="muted live-warning">{liveWarning}</p>}
+      {liveWarning && (
+        <p className="muted live-warning" aria-live="polite">
+          {liveWarning}
+        </p>
+      )}
       {agentSync && agentSync !== "ready" && (
         <p className="muted" role="status" aria-live="polite">
           {agentSync === "pending"
@@ -266,16 +433,22 @@ export function App({
             : "Agent synchronization could not be verified. Native Lab and Look-back remain available. Refresh to check again."}
         </p>
       )}
-      {data ? (
-        mode === "panel" ? (
+      <div
+        className="notebook-content"
+        role="region"
+        aria-label={mode === "panel" ? "Look-back content" : "Lab content"}
+        aria-busy={busy}
+        onKeyDown={dismissDisclosure}
+      >
+        {panel ? (
           <Panel
-            data={data as PanelData}
+            data={panel}
             busy={busy}
             investigation={
-              (data as PanelData).report
+              panel.report
                 ? {
                     client,
-                    revision: data.revision,
+                    revision: panel.revision,
                     snapshotEpoch: editorVersion,
                     busy,
                     canAccept: !dirty,
@@ -292,19 +465,9 @@ export function App({
                 receipt === undefined ? { hash } : { hash, receipt },
               )
             }
-            openIssue={(key) =>
-              void client
-                .openIssue(key)
-                .catch((problem: unknown) =>
-                  setError(
-                    problem instanceof Error
-                      ? problem.message
-                      : "The work item could not be opened.",
-                  ),
-                )
-            }
+            openIssue={(key) => void open(key)}
           />
-        ) : (
+        ) : data ? (
           <Lab
             epoch={editorVersion}
             data={data as LabView}
@@ -317,28 +480,18 @@ export function App({
             saveMeasurements={(rows: Measurement[]) =>
               save("saveMeasurements", { rows })
             }
-            openIssue={(key) =>
-              void client
-                .openIssue(key)
-                .catch((problem: unknown) =>
-                  setError(
-                    problem instanceof Error
-                      ? problem.message
-                      : "The work item could not be opened.",
-                  ),
-                )
-            }
+            openIssue={(key) => void open(key)}
           />
-        )
-      ) : (
-        !error && (
-          <div className="loading-layout" aria-hidden="true">
-            <div />
-            <div />
-            <div />
-          </div>
-        )
-      )}
+        ) : (
+          !error && (
+            <div className="loading-layout" aria-hidden="true">
+              <div />
+              <div />
+              <div />
+            </div>
+          )
+        )}
+      </div>
       <footer>Computed evidence; disposition by a qualified person.</footer>
     </main>
   );

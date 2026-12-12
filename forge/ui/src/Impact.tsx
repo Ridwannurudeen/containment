@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
@@ -70,8 +70,8 @@ export function ImpactRecord({
   /** Attaches the record file to this work item; absent where that is not possible. */
   attach?(file: File): Promise<void>;
 }) {
-  const id = useId();
   const article = useRef<HTMLElement>(null);
+  const summary = useRef<HTMLElement>(null);
   const loader = useRef(loadEvidence);
   loader.current = loadEvidence;
   const [hashed, setHashed] = useState<Hashed>({ status: "idle" });
@@ -183,8 +183,21 @@ export function ImpactRecord({
     hashed.status === "ready" &&
     attached.hash === hashed.hash;
   return (
-    <section className="impact-record" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>Impact assessment record</h2>
+    <section
+      className="impact-record"
+      aria-labelledby="impact-record"
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+          setPending(undefined);
+          summary.current?.focus();
+        }
+      }}
+    >
+      <h2 id="impact-record" tabIndex={-1}>
+        Impact assessment record
+      </h2>
       <p className="muted">
         A printable record of this look-back under the saved policy, with an
         evidence hash over the complete stored evidence. It is built in the
@@ -227,6 +240,9 @@ export function ImpactRecord({
           </button>
         )}
       </div>
+      <p className="muted status" aria-live="polite">
+        {attached?.status === "busy" && "Attaching impact record…"}
+      </p>
       {attachedNow && (
         <p role="status">
           Attached to this work item as an HTML file holding the record and its
@@ -239,9 +255,10 @@ export function ImpactRecord({
         onToggle={(event) => {
           setOpen(event.currentTarget.open);
           if (event.currentTarget.open) setRequested(true);
+          else setPending(undefined);
         }}
       >
-        <summary>Show the record</summary>
+        <summary ref={summary}>Show the record</summary>
         {open && (
           <article ref={article} className="impact-document">
             {hashed.status === "ready" ? (
@@ -250,7 +267,9 @@ export function ImpactRecord({
               <>
                 <h2>Impact assessment record</h2>
                 {hashed.status === "loading" && (
-                  <p className="muted">Computing the record evidence hash…</p>
+                  <p className="muted" aria-live="polite">
+                    Computing the record evidence hash…
+                  </p>
                 )}
                 {hashed.status === "failed" && (
                   <p role="alert">
@@ -328,11 +347,11 @@ function RecordBody({
         <tbody>
           {report.exposures.map((exposure) => (
             <tr key={exposure.path.join("/")}>
-              <td>{exposure.path.join(" → ")}</td>
-              <td>{exposure.from ?? "Not bounded"}</td>
-              <td>{exposure.to ?? "Not bounded"}</td>
-              <td>{exposure.measurements}</td>
-              <td>{exposure.note}</td>
+              <td data-label="Path">{exposure.path.join(" → ")}</td>
+              <td data-label="From">{exposure.from ?? "Not bounded"}</td>
+              <td data-label="To">{exposure.to ?? "Not bounded"}</td>
+              <td data-label="Measurements">{exposure.measurements}</td>
+              <td data-label="Note">{exposure.note}</td>
             </tr>
           ))}
         </tbody>
@@ -354,10 +373,12 @@ function RecordBody({
           {report.lots.map((lot) => (
             <tr key={lot.lot}>
               <th scope="row">{lot.lot}</th>
-              <td>{shipments.get(lot.lot)?.customers.join(", ") || "None"}</td>
-              <td>{shipment(shipments.get(lot.lot))}</td>
-              <td>{lot.measurements}</td>
-              <td>
+              <td data-label="Customer (shipped)">
+                {shipments.get(lot.lot)?.customers.join(", ") || "None"}
+              </td>
+              <td data-label="Shipment">{shipment(shipments.get(lot.lot))}</td>
+              <td data-label="Measurements">{lot.measurements}</td>
+              <td data-label={`Verdict (${model})`}>
                 {lot.verdict}
                 {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
                   ?.statement && (
@@ -372,8 +393,10 @@ function RecordBody({
                   </>
                 )}
               </td>
-              <td>{review(report, lot.lot)}</td>
-              <td>{approval(holds.find((hold) => hold.lotId === lot.lot))}</td>
+              <td data-label="Review">{review(report, lot.lot)}</td>
+              <td data-label="Containment">
+                {approval(holds.find((hold) => hold.lotId === lot.lot))}
+              </td>
             </tr>
           ))}
         </tbody>

@@ -620,6 +620,7 @@ function StoredEvidenceList({
   currentHash?: string;
   loadEvidence?: EvidenceLoader;
 }) {
+  const id = useId();
   const [complete, setComplete] = useState<Record<string, FullEvidence>>({});
   const inFlight = useRef(new Set<string>());
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
@@ -648,6 +649,7 @@ function StoredEvidenceList({
   }
   function shortenedNote(note: string, hash: string, receipt?: string) {
     const key = `${hash}:${receipt ?? "computed"}`;
+    const target = `${id}-${key}`;
     return (
       <>
         <p className="muted">
@@ -655,10 +657,18 @@ function StoredEvidenceList({
           <button
             type="button"
             disabled={!loadEvidence || loading.has(key)}
-            onClick={() => void expand(hash, receipt)}
+            aria-controls={target}
+            onClick={(event) => {
+              if (document.activeElement === event.currentTarget)
+                document.getElementById(target)?.focus();
+              void expand(hash, receipt);
+            }}
           >
             Show complete evidence
           </button>
+          <span aria-live="polite">
+            {loading.has(key) && " Loading complete evidence…"}
+          </span>
         </p>
         {failed[key] && <p role="alert">{failed[key]}</p>}
       </>
@@ -694,7 +704,11 @@ function StoredEvidenceList({
             </summary>
             <p className="hash">Evidence hash: {entry.hash}</p>
             {entry.computed !== undefined && (
-              <pre className="evidence-text">
+              <pre
+                className="evidence-text"
+                id={`${id}-${entry.hash}:computed`}
+                tabIndex={-1}
+              >
                 {computed && "computed" in computed
                   ? computed.computed
                   : entry.computed}
@@ -713,7 +727,13 @@ function StoredEvidenceList({
               return (
                 <figure key={index}>
                   <figcaption>{shown.headline}</figcaption>
-                  <pre className="evidence-text">{shown.evidence}</pre>
+                  <pre
+                    className="evidence-text"
+                    id={cut ? `${id}-${entry.hash}:${cut.receipt}` : undefined}
+                    tabIndex={cut ? -1 : undefined}
+                  >
+                    {shown.evidence}
+                  </pre>
                   {cut &&
                     !full &&
                     shortenedNote(
@@ -769,6 +789,7 @@ export function LookBack({
   investigation?: InvestigationProps;
 }) {
   const group = useId();
+  const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
   const [model, setModel] = useState<Model>(report.policy);
   const investigationState = useInvestigation(
     investigation,
@@ -896,8 +917,10 @@ export function LookBack({
         />
       )}
       <ControlCharts report={report} />
-      <section aria-labelledby={`${group}-lots`}>
-        <h2 id={`${group}-lots`}>Lots and customers</h2>
+      <section aria-labelledby={lotsHeadingId}>
+        <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
+          Lots and customers
+        </h2>
         <table className="lots-table">
           <thead>
             <tr>
@@ -1024,23 +1047,38 @@ export function Panel({
               <div className="actions">
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("holdLot", lotId)}
+                  aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={busy || !onContainment || !state}
+                  onClick={() => {
+                    if (!busy) onContainment?.("holdLot", lotId);
+                  }}
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("draftNotice", lotId)}
+                  aria-label={`Draft notice for lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={busy || !onContainment || !state}
+                  onClick={() => {
+                    if (!busy) onContainment?.("draftNotice", lotId);
+                  }}
                 >
                   Draft notice
                 </button>
                 {state?.held && (
                   <button
                     type="button"
-                    disabled={busy || !onContainment || !state.maySign}
-                    onClick={() => onContainment?.("signRelease", lotId)}
+                    aria-label={`Approve release for lot ${lotId}`}
+                    disabled={
+                      !onContainment || (!state.maySign && !state.approved)
+                    }
+                    aria-disabled={busy || !onContainment || !state.maySign}
+                    onClick={() => {
+                      if (!busy && state.maySign)
+                        onContainment?.("signRelease", lotId);
+                    }}
                   >
                     Approve release
                   </button>
