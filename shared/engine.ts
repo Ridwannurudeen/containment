@@ -181,6 +181,7 @@ export interface LookBackReport {
   counts: Record<Overall, number>;
   lots: { lot: string; verdict: Overall; measurements: number }[];
   lotOnsets?: { lot: string; unaffectedAfter: string; statement: string }[];
+  /** Shipped lots holding a flagged measurement, by customer: a review list, not every shipment. */
   customers: { customer: string; lots: string[] }[];
   /** Unshipped lots holding a flagged measurement. */
   held: string[];
