@@ -6,6 +6,8 @@ import {
   lookBack,
   NO_CUSTOMER as ENGINE_NO_CUSTOMER,
   type Lab,
+  type LookBackReport,
+  type MeasurementResult,
 } from "../../../shared/engine.ts";
 import { SAMPLES } from "../../../shared/sample-lab.ts";
 import { ImpactRecord } from "../src/Impact.tsx";
@@ -13,6 +15,7 @@ import {
   impactRecord,
   lotShipments,
   NO_CUSTOMER,
+  RECORD_FORMAT,
   recordHash,
 } from "../src/impact-record.ts";
 
@@ -64,6 +67,28 @@ test("W1 ship: the record's customer-not-recorded wording is the engine's", () =
   assert.equal(NO_CUSTOMER, ENGINE_NO_CUSTOMER);
 });
 
+test("W1 ship: the corrected record has a new format, so its hash and file name differ from a pre-fix record", () => {
+  assert.equal(RECORD_FORMAT, "asfound-impact-record/2");
+});
+
+test("W1 ship: lotShipments counts every result and lists shipped customers only", () => {
+  const result = (shipped: boolean, customer?: string) =>
+    ({ lot: "L-1", shipped, customer }) as MeasurementResult;
+  const report = {
+    results: [
+      result(true, "Z"),
+      result(true),
+      result(true, "A"),
+      result(false, "Q"),
+    ],
+  } as LookBackReport;
+  assert.deepEqual(lotShipments(report).get("L-1"), {
+    measurements: 4,
+    shipped: 3,
+    customers: ["A", NO_CUSTOMER, "Z"],
+  });
+});
+
 test("W1 ship: shipment truth comes from every result, not the review list", () => {
   const { report } = v3Report();
   assert.equal(
@@ -91,14 +116,14 @@ test("W1 ship: a shipped lot with a flagged result shows its customer and custom
   const row = await lotRow("GP-26Q2");
   assert.equal(row["Customer (shipped)"], "Fictional Customer B");
   assert.equal(row["Shipment"], "Shipped");
-  assert.equal(row["Review"], "Shipped, flagged: customer review");
+  assert.equal(row["Review"], "Flagged measurement shipped: customer review");
 });
 
 test("W1 ship: an unshipped lot never reads as shipped to its intended customer", async () => {
   const row = await lotRow("GP-26Q4");
   assert.equal(row["Customer (shipped)"], "None");
   assert.equal(row["Shipment"], "Not recorded as shipped");
-  assert.equal(row["Review"], "Unshipped, flagged");
+  assert.equal(row["Review"], "Flagged measurement not shipped");
 });
 
 test("W1 ship: a shipped lot without a customer says the customer is not recorded", async () => {
@@ -118,6 +143,7 @@ test("W1 ship: a partly shipped lot says how many measurements shipped", async (
   });
   assert.equal(row["Customer (shipped)"], "Fictional Customer A");
   assert.equal(row["Shipment"], "2 of 3 measurements shipped");
+  assert.equal(row["Review"], "No flagged measurement");
 });
 
 test("W1 ship: the record hash covers each result's shipment and customer", async () => {

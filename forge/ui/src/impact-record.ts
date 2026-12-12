@@ -4,7 +4,7 @@ import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import type { EvidenceLoader } from "./Panel.tsx";
 
-export const RECORD_FORMAT = "asfound-impact-record/1";
+export const RECORD_FORMAT = "asfound-impact-record/2";
 
 /** One stored run with every text complete, as the record hashes it. */
 export interface CompleteEvidence {
@@ -78,7 +78,8 @@ export function lotShipments(report: LookBackReport): Map<string, LotShipment> {
     }
     lots.set(result.lot, lot);
   }
-  for (const lot of lots.values()) lot.customers.sort();
+  for (const lot of lots.values())
+    lot.customers.sort((a, b) => a.localeCompare(b));
   return lots;
 }
 

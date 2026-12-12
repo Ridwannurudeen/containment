@@ -42,9 +42,9 @@ function shipment(lot?: LotShipment) {
 function review(report: LookBackReport, lot: string) {
   const status = [
     ...(report.customers.some((group) => group.lots.includes(lot))
-      ? ["Shipped, flagged: customer review"]
+      ? ["Flagged measurement shipped: customer review"]
       : []),
-    ...(report.held.includes(lot) ? ["Unshipped, flagged"] : []),
+    ...(report.held.includes(lot) ? ["Flagged measurement not shipped"] : []),
   ];
   return status.join("; ") || "No flagged measurement";
 }
@@ -378,9 +378,9 @@ function RecordBody({
           ))}
         </tbody>
       </table>
-      <h3>Unshipped lots with a flagged measurement</h3>
+      <h3>Lots with a flagged measurement not shipped</h3>
       {report.held.length === 0 ? (
-        <p>No unshipped lot holds a flagged measurement.</p>
+        <p>No lot holds a flagged measurement that was not shipped.</p>
       ) : (
         <ul>
           {report.held.map((lot) => (

@@ -29,13 +29,21 @@ and showed no customer.
     import engine values because the engine pulls in node:crypto).
   - Shipment reads "Shipped", "Not recorded as shipped", or for a partly
     shipped lot "2 of 3 measurements shipped".
-- A separate Review column comes from the review lists: "Shipped, flagged:
-  customer review", "Unshipped, flagged", or "No flagged measurement".
+- A separate Review column comes from the review lists: "Flagged measurement
+  shipped: customer review" (`customers`), "Flagged measurement not shipped"
+  (`held`), or "No flagged measurement". The section under the table is
+  "Lots with a flagged measurement not shipped".
+- The table lists `report.lots`, so a lot with no results inside the look-back
+  window is not in it, as before.
+- `RECORD_FORMAT` is now "asfound-impact-record/2": a corrected record never
+  shares a hash or file name with a pre-fix one, so attaching it is not refused
+  as already attached.
 - The record hash already covers shipment truth: `record.report.results` is
-  inside the hashed, canonical record and the downloaded JSON. A test flips one
-  result's customer and checks the hash changes. Print, download and attach all
-  serialise the same rendered article, so tests check the downloaded and
-  attached files carry the corrected row.
+  inside the hashed, canonical record and the downloaded JSON. The test that
+  flips one result's customer and checks the hash changes is a regression pin;
+  it passed before the fix too. Print prints the live article; download and
+  attach serialise that same article to a file. The download/attach test is
+  the one that fails if the fix is reverted.
 
 ## Tests (forge/ui/test/w1-ship.test.tsx)
 

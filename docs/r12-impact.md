@@ -36,7 +36,7 @@ certified, validated, tamper-evident, immutable or recall.
 ## Evidence hash
 
 `ui/src/impact-record.ts` builds one versioned object
-`{format: "asfound-impact-record/1", report, holds, evidence}` and hashes its
+`{format: "asfound-impact-record/2", report, holds, evidence}` and hashes its
 canonical serialization with SHA-256 (Web Crypto `crypto.subtle.digest`, in
 the browser and in Node 24 alike). The canonical form is the engine's: JSON
 with sorted keys and undefined members dropped. `shared/engine.ts` cannot be
