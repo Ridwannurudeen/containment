@@ -148,7 +148,11 @@ export function App({
     setError("");
     setStatus("");
     try {
-      await client.request(action, { lotId, hash: report.hash });
+      await client.request(action, {
+        lotId,
+        hash: report.hash,
+        revision: data.revision,
+      });
       setStatus(
         action === "holdLot"
           ? "Lot held. Release needs second-person approval."

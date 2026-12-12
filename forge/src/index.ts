@@ -605,6 +605,11 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (!lot?.issueId)
             throw new Error("Choose a mapped lot from the current look-back.");
           await authorizeTarget(lot.issueId, "edit");
+          const revision = input.revision;
+          if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+            throw new Error(
+              "The evidence revision is missing or invalid. Refresh the Look-back panel before continuing.",
+            );
           if (name === "draftNotice")
             await dependencies.user.requirePermission(
               settings.projectId,
@@ -623,6 +628,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.hash,
             actor,
             authorizeTarget,
+            revision,
           );
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
@@ -666,6 +672,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               site,
               panelIssueId!,
               actor,
+              value.revision,
             );
             for (const hold of containment.holds) {
               if (!hold.noticeIssueId) continue;
@@ -957,16 +964,21 @@ export function createReleaseValidator(dependencies: {
       const targetId = contextId(payloadObject(input.transition).to);
       if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
       const target = await dependencies.jira.status(targetId);
+      let staleReason: string | undefined;
       const result = await dependencies.containment.validateRelease(
         site,
         issueId,
         target.name,
+        (reason) => {
+          staleReason = reason;
+        },
       );
       return result
         ? { result: true }
         : {
             result: false,
             errorMessage:
+              staleReason ??
               "This lot is held. Release needs second-person approval: a different person must approve its current evidence. Open the source calibration Look-back panel.",
           };
     } catch {

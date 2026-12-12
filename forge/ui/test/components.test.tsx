@@ -981,14 +981,11 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+  const initialRevision = app.snapshot().revision;
   fireEvent.click(within(lot).getByRole("button", { name: "Hold" }));
   await waitFor(() =>
     assert.match(lot.textContent!, /awaiting second-person approval/),
   );
-  assert.deepEqual(app.calls.find((call) => call.name === "holdLot")!.payload, {
-    lotId: "2292",
-    hash: app.snapshot().report!.hash,
-  });
   assert(
     within(lot)
       .getByRole("button", { name: "Approve release" })
@@ -1004,6 +1001,12 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   fireEvent.click(
     await within(lot).findByRole("button", { name: "Open draft LAB-99" }),
   );
+  for (const action of ["holdLot", "signRelease", "draftNotice"])
+    assert.deepEqual(app.calls.find((call) => call.name === action)!.payload, {
+      lotId: "2292",
+      hash: app.snapshot().report!.hash,
+      revision: action === "holdLot" ? initialRevision : app.snapshot().revision,
+    });
   assert.deepEqual(app.calls.at(-1), {
     name: "openIssue",
     payload: { key: "LAB-99" },
