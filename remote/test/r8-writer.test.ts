@@ -49,6 +49,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     putResults: async (_site, _issue, report) => {
       assert.equal(report.results.length, 57);
     },
+    leaseSecondsRemaining: unexpected,
     acquireLease: async (_site, name) => {
       if (leases.has(name)) return false;
       leases.add(name);
@@ -112,6 +113,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     },
     listEvidenceConfirmers: async () => structuredClone(confirmers),
     pendingNotebookSync: async () => [],
+    getSampleOperation: async () => undefined,
     saveSettings: unexpected,
     setSampleChoice: unexpected,
     finishSampleCreation: unexpected,

@@ -106,7 +106,7 @@ function fixture(
       sql.push(statement);
       assert.match(statement, /^SELECT\b/);
       if (statement.includes("FROM asfound_schema"))
-        return { rows: coldSchema ? [] : [{ version: 4 }] };
+        return { rows: coldSchema ? [] : [{ version: 5 }] };
       assert.equal(parameters[0], SITE);
       if (statement.includes("settings_json"))
         return { rows: [{ settings_json: JSON.stringify(settings) }] };

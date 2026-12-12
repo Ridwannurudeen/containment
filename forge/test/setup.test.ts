@@ -267,6 +267,7 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.ok, true);
     assert.equal(result.optional[0].ok, false);
     assert.equal(result.optional[1].ok, false);
+    assert.equal(result.agentSync, "unverified");
     assert.match(result.optional[0].message, /not confirmed.*retry/i);
     assert.match(result.optional[1].message, /not confirmed.*retry/i);
     const before = structuredClone(result);
@@ -286,6 +287,7 @@ describe("admin setup diagnostics", () => {
     const result = await app.run();
     assert.equal(result.optional[0].ok, false);
     assert.match(result.optional[0].message, /creation.*in progress/i);
+    assert.equal(result.agentSync, "pending");
   });
   test("optional integrations are reported separately from the five passing core checks", async () => {
     const app = fixture();
@@ -316,6 +318,7 @@ describe("admin setup diagnostics", () => {
     const result = await app.run();
     assert.equal(result.ok, true);
     assert.equal(result.optional[0].ok, true);
+    assert.equal(result.agentSync, "ready");
     assert.match(
       result.optional[0].message,
       /acknowledged.*availability.*not checked/i,

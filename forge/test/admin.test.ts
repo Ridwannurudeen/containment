@@ -30,6 +30,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let sampleChoice: SampleId | undefined;
   let sampleCreating = false;
   let sampleResetting = false;
+  const operation = "164cac38-8e9d-4c57-a855-4dccabef6764";
   let checks = 0;
   const calls: { name: string; site: string; input?: unknown }[] = [];
   const failure = sampleRecords().find(
@@ -50,8 +51,8 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       async getSampleChoice() {
         return sampleChoice;
       },
-      async isSampleCreating() {
-        return sampleCreating;
+      async getSampleOperation() {
+        return sampleCreating ? operation : undefined;
       },
       async isResetting() {
         return sampleResetting;
@@ -115,11 +116,11 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       async configure(site, input) {
         calls.push({ name: "configure", site, input: parseSettings(input) });
       },
-      async createSample(site, sample) {
+      async createSample(site, sample, request) {
         calls.push({
           name: "create",
           site,
-          ...(sample ? { input: sample } : {}),
+          input: { sample, request },
         });
         return { done: true, message: "Ready" };
       },
@@ -150,11 +151,13 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         ok: true,
         checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
         optional: [],
+        agentSync: agentPending ? "pending" : "ready",
       };
     },
   });
   return {
     calls,
+    operation,
     setAgentPending(value: boolean) {
       agentPending = value;
     },
@@ -214,7 +217,7 @@ describe("admin invocation boundary", () => {
     for (const [name, payload] of [
       ["bootstrap", {}],
       ["saveSettings", settings],
-      ["createSample", {}],
+      ["createSample", { sample: "mass-v2", projectId: "100" }],
       ["runLookBack", {}],
       ["resetSample", { confirmation: "RESET" }],
     ] as const) {
@@ -269,12 +272,17 @@ describe("admin invocation boundary", () => {
     });
     assert.equal(app.calls[0]?.name, "configure");
   });
-  test("self-test ignores payload site and issue and uses the fresh trusted installation", async () => {
+  test("self-test refreshes synchronization from its own observation of the trusted installation", async () => {
     const app = fixture();
+    app.setAgentPending(true);
+    assert.equal(((await app.invoke("bootstrap")) as { agentSync: string }).agentSync, "pending");
+    app.setAgentPending(false);
+    app.calls.length = 0;
     assert.deepEqual(
       await app.invoke("selfTest", { site: "attacker-site", issueId: "999" }),
       {
         ok: true,
+        agentSync: "ready",
         value: {
           ok: true,
           checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
@@ -359,6 +367,7 @@ describe("admin invocation boundary", () => {
         id: "mass-v3",
         ready: false,
         creating: true,
+        operation: app.operation,
       });
     }
   });
@@ -382,7 +391,7 @@ describe("admin invocation boundary", () => {
     const app = fixture();
     assert.equal(
       (
-        (await app.invoke("createSample", { sample: "thermal" })) as {
+        (await app.invoke("createSample", { sample: "thermal", projectId: "100" })) as {
           ok: boolean;
         }
       ).ok,
@@ -390,13 +399,15 @@ describe("admin invocation boundary", () => {
     );
     assert.equal(
       ((await app.invoke("createSample", {})) as { ok: boolean }).ok,
-      true,
+      false,
     );
     assert.deepEqual(
       app.calls.filter((call) => call.name === "create"),
       [
-        { name: "create", site: "site-a", input: SAMPLES.thermal },
-        { name: "create", site: "site-a" },
+        {
+          name: "create", site: "site-a",
+          input: { sample: SAMPLES.thermal, request: { projectId: "100", repair: false } },
+        },
       ],
     );
     for (const sample of ["mass-v3", "constructor", "__proto__", 1, null]) {
@@ -405,7 +416,23 @@ describe("admin invocation boundary", () => {
         error: "Choose a listed sample.",
       });
     }
-    assert.equal(app.calls.filter((call) => call.name === "create").length, 2);
+    assert.equal(app.calls.filter((call) => call.name === "create").length, 1);
+    assert.equal(
+      ((await app.invoke("createSample", { operation: app.operation })) as { ok: boolean }).ok,
+      true,
+    );
+    assert.deepEqual(app.calls.at(-1), {
+      name: "create", site: "site-a",
+      input: { sample: undefined, request: { operation: app.operation } },
+    });
+    assert.equal(
+      ((await app.invoke("createSample", { sample: "mass-v3", projectId: "100", repair: true })) as { ok: boolean }).ok,
+      true,
+    );
+    assert.deepEqual(app.calls.at(-1), {
+      name: "create", site: "site-a",
+      input: { sample: SAMPLES["mass-v3"], request: { projectId: "100", repair: true } },
+    });
   });
   test("R12 bootstrap and look-back follow the site's thermal sample", async () => {
     const app = fixture();

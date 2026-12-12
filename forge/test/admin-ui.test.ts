@@ -41,6 +41,7 @@ async function fixture(
     ready: boolean;
     id?: string;
     creating?: boolean;
+    operation?: string;
     resetting?: boolean;
   } = {
     count: 16,
@@ -48,6 +49,7 @@ async function fixture(
     id: "mass-v2",
   },
   respond?: (name: string, payload?: unknown) => unknown | Promise<unknown>,
+  bootstrapAgentSync?: "pending" | "ready" | "unverified",
 ) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
@@ -133,6 +135,7 @@ async function fixture(
         if (name === "bootstrap")
           return {
             ok: true,
+            ...(bootstrapAgentSync ? { agentSync: bootstrapAgentSync } : {}),
             value: {
               settings: configured
                 ? {
@@ -478,7 +481,8 @@ for (const [name, id] of [
   });
 
 test("a reset interrupted after deleting a batch cannot retain passed diagnostics", async () => {
-  const f = await fixture();
+  const sample = { count: 16, ready: true, id: "mass-v2", resetting: false };
+  const f = await fixture(true, undefined, {}, sample);
   f.button.click();
   await f.settled();
   const observed: { hidden: boolean; count: number }[] = [];
@@ -488,11 +492,15 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
       hidden: f.results.hidden,
       count: f.results.children.length,
     });
-    if (observed.length === 1)
+    if (observed.length === 1) {
+      sample.count--;
+      sample.ready = false;
+      sample.resetting = true;
       return {
         ok: true,
         value: { done: false, message: "Deleted one sample work item." },
       };
+    }
     throw new f.dom.window.Error("Connection interrupted after deletion.");
   };
   const confirmation = f.document.getElementById(
@@ -511,6 +519,67 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.results.hidden, true);
   assert.equal(f.results.children.length, 0);
   assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted after deletion/);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /15 sample records remain/);
+  for (const id of ["create", "run", "open-failure"])
+    assert.equal((f.document.getElementById(id) as HTMLButtonElement).disabled, true, id);
+  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, false);
+});
+
+test("Create interrupted after a saved batch restores persisted controls without auto-resuming", async () => {
+  const sample = { count: 0, ready: false, id: "thermal", creating: false, operation: "" };
+  const f = await fixture(true, undefined, {}, sample);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    if (payloads.length === 1) {
+      Object.assign(sample, { count: 1, creating: true, operation: "original-operation" });
+      return { ok: true, value: { done: false, message: "Created first item.", operation: sample.operation } };
+    }
+    return { ok: false, error: "Connection interrupted during creation." };
+  };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal","projectId":"1"},{"operation":"original-operation"}]');
+  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted during creation/);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /1 sample records saved/);
+  assert.equal((f.document.getElementById("sample-choice") as HTMLSelectElement).disabled, true);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, false);
+});
+
+test("Retry after another tab resets a sample keeps the original continuation", async () => {
+  const sample = { count: 0, ready: false, id: "thermal" };
+  const f = await fixture(true, undefined, {}, sample);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    if (payloads.length === 1)
+      return { ok: true, value: { done: false, message: "Created first item.", operation: "reset-operation" } };
+    return { ok: false, error: "This sample setup is no longer active." };
+  };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal","projectId":"1"},{"operation":"reset-operation"},{"operation":"reset-operation"}]');
+});
+
+test("Retry after an unacknowledged first Create refreshes without starting a new operation", async () => {
+  const sample = { count: 0, ready: false, id: "thermal" };
+  const f = await fixture(true, undefined, {}, sample);
+  f.mutation.run = async () => { throw new f.dom.window.Error("Connection interrupted."); };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  const before = f.calls.filter((name) => name === "bootstrap").length;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "createSample").length, 1);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, before + 1);
 });
 
 test("R12 Create sends the chosen sample; the default is preselected and thermal is labelled unreviewed", async () => {
@@ -538,7 +607,7 @@ test("R12 Create sends the chosen sample; the default is preselected and thermal
   choice.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
   (f.document.getElementById("create") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal"}]');
+  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal","projectId":"1"}]');
 });
 
 test("R12 a seeded site shows its sample and locks the choice until Reset", async () => {
@@ -559,22 +628,26 @@ test("R12 a seeded site shows its sample and locks the choice until Reset", asyn
   assert.equal(choice.disabled, true);
 });
 
-test("agent synchronization remains visible after a successful local action and clears after reconciliation", async () => {
-  let agentSync = "pending";
+test("self-test refreshes the bootstrap sync notice after reconciliation", async () => {
+  let agentSync = "unverified";
   const f = await fixture(true, undefined, {}, undefined, (name) =>
-    name === "installReleaseGate"
-      ? { ok: true, value: { message: "Installed." }, agentSync }
+    name === "selfTest"
+      ? {
+          ok: true,
+          agentSync,
+          value: {
+            ok: true,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            optional: [{ name: "Remote agent", ok: agentSync === "ready", message: "Registration checked." }],
+          },
+        }
       : undefined,
+    "pending",
   );
-  const button = f.document.getElementById("install-gate") as HTMLButtonElement;
-  button.click();
-  await f.settled();
   const notice = f.document.getElementById("agent-sync")!;
   assert.equal(notice.hidden, false);
   assert.match(notice.textContent!, /Agent synchronization is pending/);
-  assert.match(f.status.textContent!, /Installed/);
-  agentSync = "unverified";
-  button.click();
+  f.button.click();
   await f.settled();
   assert.equal(notice.hidden, false);
   assert.match(
@@ -582,9 +655,11 @@ test("agent synchronization remains visible after a successful local action and 
     /Agent synchronization could not be verified/,
   );
   agentSync = "ready";
-  button.click();
+  f.button.click();
   await f.settled();
   assert.equal(notice.hidden, true);
+  assert.match(f.document.getElementById("optional-results")!.textContent!, /Remote agent: ready/);
+  assert.match(f.status.textContent!, /Core setup self-test passed/);
 });
 
 test("optional integration checks remain separate while core setup passes", async () => {
@@ -631,7 +706,7 @@ test("optional integration checks remain separate while core setup passes", asyn
 });
 
 test("reloading an interrupted sample resumes its persisted choice before any records exist", async () => {
-  const sample = { count: 0, ready: false, id: "thermal", creating: true };
+  const sample = { count: 0, ready: false, id: "thermal", creating: true, operation: "original-operation" };
   const payloads: unknown[] = [];
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name !== "createSample") return undefined;
@@ -644,7 +719,7 @@ test("reloading an interrupted sample resumes its persisted choice before any re
       value: { done: true, message: "Resumed sample ready." },
     };
   });
-  assert.equal(JSON.stringify(payloads), "[{}]");
+  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
   assert.match(f.status.textContent!, /Resumed sample ready/);
   assert.equal(
     (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
@@ -776,7 +851,7 @@ test("an interrupted reset with no remaining records stays recoverable and never
 });
 
 test("a failed persisted Create with zero records keeps its choice and offers confirmed Reset", async () => {
-  const sample = { count: 0, ready: false, id: "thermal", creating: true };
+  const sample = { count: 0, ready: false, id: "thermal", creating: true, operation: "original-operation" };
   const f = await fixture(true, undefined, {}, sample, (name) =>
     name === "createSample"
       ? { ok: false, error: "Jira work item creation is unavailable. Retry." }
@@ -803,7 +878,7 @@ test("a failed persisted Create with zero records keeps its choice and offers co
 });
 
 test("an interrupted saved sample absent from the selector resumes without sending an empty choice", async () => {
-  const sample = { count: 4, ready: false, id: "mass-v3", creating: true };
+  const sample = { count: 4, ready: false, id: "mass-v3", creating: true, operation: "original-operation" };
   const payloads: unknown[] = [];
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name !== "createSample") return undefined;
@@ -815,7 +890,7 @@ test("an interrupted saved sample absent from the selector resumes without sendi
       value: { done: true, message: "Saved sample resumed." },
     };
   });
-  assert.equal(JSON.stringify(payloads), "[{}]");
+  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
   assert.equal(
     (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
     "mass-v3",

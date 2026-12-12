@@ -12,6 +12,7 @@ interface Bootstrap {
     id?: string;
     creating?: boolean;
     resetting?: boolean;
+    operation?: string;
   };
   samples: { id: string; name: string }[];
   defaultSample: string;
@@ -20,6 +21,7 @@ interface Bootstrap {
 interface Progress {
   done: boolean;
   message: string;
+  operation?: string;
 }
 interface SelfTest {
   ok: boolean;
@@ -113,7 +115,7 @@ function controls(): void {
     dirty;
   reset.disabled = busy || !sampleStarted || confirmation.value !== "RESET";
   confirmation.disabled = busy || !sampleStarted;
-  openFailure.disabled = busy;
+  openFailure.disabled = busy || !state || !!state.sample.resetting;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
   selfTest.disabled = busy || dirty;
@@ -197,7 +199,7 @@ async function load(preserve = false): Promise<void> {
   try {
     next = await request<Bootstrap>("bootstrap");
   } catch (error: unknown) {
-    if (!(error instanceof StoragePendingError)) throw error;
+    if (preserve || !(error instanceof StoragePendingError)) throw error;
     status.textContent = error.message;
     let lastProgress = error.message;
     let unchanged = 0;
@@ -263,8 +265,8 @@ async function load(preserve = false): Promise<void> {
   sampleChoice.value = next.sample.id ?? next.defaultSample;
   sampleState();
   status.textContent = "";
-  if (next.sample.creating && !next.sample.ready && !next.sample.resetting)
-    await progress("createSample");
+  if (!preserve && next.sample.operation && !next.sample.resetting)
+    await progress("createSample", { operation: next.sample.operation })();
 }
 
 async function action(
@@ -333,35 +335,75 @@ form.addEventListener("submit", (event) => {
   }, "Saving settings…");
 });
 
-async function progress(name: "createSample" | "resetSample"): Promise<void> {
-  clearSelfTest();
-  let result: Progress;
-  do {
-    result = await request<Progress>(
-      name,
-      name === "resetSample"
-        ? { confirmation: confirmation.value }
-        : state?.sample.creating || state?.sample.count
-          ? {}
-          : { sample: sampleChoice.value },
-    );
+function progress(
+  name: "createSample" | "resetSample",
+  payload: Record<string, string | boolean>,
+): () => Promise<void> {
+  let reloadOnRetry = false;
+  return async () => {
+    if (reloadOnRetry) return load(true);
+    clearSelfTest();
+    let result: Progress;
+    try {
+      do {
+        result = await request<Progress>(name, payload);
+        status.textContent = result.message;
+        if (name === "createSample" && !result.done) {
+          if (!result.operation)
+            throw new Error(
+              "Sample progress could not be verified. Reload to resume setup.",
+            );
+          payload = { operation: result.operation };
+        }
+      } while (!result.done);
+    } catch (error: unknown) {
+      // Only a confirmed operation token is safe to replay after a failed start.
+      reloadOnRetry = name === "createSample" && !payload.operation;
+      try {
+        await load(true);
+      } catch {
+        state = undefined;
+        element("sample-state").textContent =
+          "Sample progress could not be read. Choose Retry to reload setup.";
+      }
+      throw error;
+    }
+    reloadOnRetry = true;
+    await load(true);
+    if (name === "resetSample") {
+      confirmation.value = "";
+      element<HTMLDetailsElement>("reset-panel").open = false;
+      element("look-back").hidden = true;
+    }
     status.textContent = result.message;
-  } while (!result.done);
-  await load(true);
-  if (name === "resetSample") {
-    confirmation.value = "";
-    element<HTMLDetailsElement>("reset-panel").open = false;
-    element("look-back").hidden = true;
-  }
-  status.textContent = result.message;
+  };
 }
 create.addEventListener("click", () => {
-  void action(() => progress("createSample"), "Creating sample lab…");
+  if (!state?.settings) return;
+  const { operation } = state.sample;
+  const sample = sampleChoice.value;
+  const repair = !state.samples.some((entry) => entry.id === sample);
+  void action(
+    progress(
+      "createSample",
+      operation
+        ? { operation }
+        : {
+            sample,
+            projectId: state.settings.projectId,
+            ...(repair ? { repair } : {}),
+          },
+    ),
+    "Creating sample lab…",
+  );
 });
 confirmation.addEventListener("input", controls);
 reset.addEventListener("click", () => {
   if (confirmation.value !== "RESET") return;
-  void action(() => progress("resetSample"), "Resetting sample lab…");
+  void action(
+    progress("resetSample", { confirmation: confirmation.value }),
+    "Resetting sample lab…",
+  );
 });
 run.addEventListener("click", () => {
   void action(async () => {

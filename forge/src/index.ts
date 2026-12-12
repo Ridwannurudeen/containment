@@ -47,7 +47,7 @@ interface AdminDependencies {
     | "ensureSchema"
     | "getSettings"
     | "getSampleChoice"
-    | "isSampleCreating"
+    | "getSampleOperation"
     | "isResetting"
     | "listRecords"
     | "listMeasurements"
@@ -111,17 +111,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     string,
     (request: Request<unknown>) => Promise<unknown>
   > = {};
-  function define(
+  function define<T>(
     name: string,
-    operation: (site: string, payload: unknown) => Promise<unknown>,
+    operation: (site: string, payload: unknown) => Promise<T>,
+    reply?: (value: T) => unknown,
   ) {
     handlers[name] = async ({ context, payload }) => {
       try {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
         const value = await operation(site, payload);
+        if (reply) return reply(value);
         return [
-          "selfTest",
           "projectDetails",
           "installReleaseGate",
           "prepareStorage",
@@ -144,8 +145,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       measurements,
       checks,
       choice,
-      creating,
       resetting,
+      operation,
     ] = await Promise.all([
       dependencies.db.getSettings(site),
       dependencies.jira.projects(),
@@ -154,9 +155,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       dependencies.db.listMeasurements(site),
       dependencies.db.listChecks(site),
       dependencies.db.getSampleChoice(site),
-      dependencies.db.isSampleCreating(site),
       dependencies.db.isResetting(site),
+      dependencies.db.getSampleOperation(site),
     ]);
+    const creating = operation !== undefined;
     const sample =
       choice && Object.hasOwn(SAMPLES, choice)
         ? SAMPLES[choice as SampleId]
@@ -195,6 +197,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         ready,
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
+        ...(operation && !resetting ? { operation } : {}),
         id: (Object.keys(SAMPLES) as SampleId[]).find(
           (id) => SAMPLES[id] === sample,
         ),
@@ -237,19 +240,40 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return { message: "Settings saved." };
   });
   define("createSample", (site, input) => {
-    const { sample } = payloadObject(input);
+    const { sample, operation, projectId, repair } = payloadObject(input);
+    if (operation !== undefined) {
+      if (
+        sample !== undefined ||
+        projectId !== undefined ||
+        repair !== undefined ||
+        typeof operation !== "string" ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation)
+      )
+        throw new Error(
+          "Invalid sample continuation. Reload to check the current sample.",
+        );
+      return dependencies.service.createSample(site, undefined, { operation });
+    }
     if (
-      sample !== undefined &&
-      !dependencies.selectable.some((id) => id === sample)
+      typeof sample !== "string" ||
+      !(repair === true
+        ? Object.hasOwn(SAMPLES, sample)
+        : dependencies.selectable.some((id) => id === sample))
     )
       throw new Error("Choose a listed sample.");
-    return dependencies.service.createSample(
-      site,
-      sample === undefined ? undefined : SAMPLES[sample as SampleId],
-    );
+    if (typeof projectId !== "string" || !/^\d+$/.test(projectId))
+      throw new Error("Reload to confirm the saved software space.");
+    return dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
+      projectId,
+      repair: repair === true,
+    });
   });
   define("installReleaseGate", (site) => dependencies.installGate(site));
-  define("selfTest", (site) => dependencies.selfTest(site));
+  define(
+    "selfTest",
+    (site) => dependencies.selfTest(site),
+    ({ agentSync, ...value }) => ({ ok: true, value, agentSync }),
+  );
   define("resetSample", async (site, input) => {
     if (payloadObject(input).confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
@@ -789,7 +813,8 @@ const service = new LabService(
     return value.receipts as string[];
   },
 );
-const containment = new ContainmentService(db, jira, service);
+const releaseIntake = db.releaseGuardIntake();
+const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
@@ -983,7 +1008,7 @@ function eventProjectId(event: unknown): string | undefined {
 
 export function createIssueUpdated(dependencies: {
   appContext(): InstallationContext;
-  db: Pick<Database, "getSettings">;
+  releaseIntake: Pick<Database, "getSettings">;
   prepareStorage(): Promise<void>;
   service: Pick<LabService, "run">;
   containment: Pick<ContainmentService, "queueReleaseGuard" | "revertRelease">;
@@ -996,32 +1021,14 @@ export function createIssueUpdated(dependencies: {
     const site = trustedSite(context, dependencies.appContext());
     const change = statusChange(event);
     if (change) {
-      let settings: SiteSettings | undefined;
-      for (let attempt = 1; ; attempt++) {
-        try {
-          settings = await dependencies.db.getSettings(site);
-          break;
-        } catch (error: unknown) {
-          if (!(error instanceof StoragePendingError) || attempt === 3)
-            throw error;
-          if (attempt === 1) {
-            try {
-              await dependencies.prepareStorage();
-              continue;
-            } catch (preparationError: unknown) {
-              if (!(preparationError instanceof StoragePendingError))
-                throw preparationError;
-            }
-          }
-          await dependencies.pause(2000);
-        }
-      }
+      const settings = await dependencies.releaseIntake.getSettings(site);
       const project = eventProjectId(event);
       const guard = {
         ...(change.id === undefined ? {} : { id: change.id }),
         from: change.from,
       };
-      // A failed attempt leaves the queued row for the 5-minute reconcile.
+      // Queue before waiting for full schema readiness. Reconcile can settle
+      // the same guard if the upgrade outlasts this invocation.
       if (
         settings &&
         (project === undefined || project === settings.projectId) &&
@@ -1041,12 +1048,26 @@ export function createIssueUpdated(dependencies: {
             );
             break;
           } catch (error: unknown) {
+            if (error instanceof StoragePendingError) {
+              if (attempt !== 1) return;
+              try {
+                await dependencies.prepareStorage();
+              } catch (preparationError: unknown) {
+                if (preparationError instanceof StoragePendingError) return;
+                throw preparationError;
+              }
+              continue;
+            }
             if (attempt === 3) throw error;
             await dependencies.pause(2000);
           }
         }
     }
-    await dependencies.service.run(site, issueId);
+    try {
+      await dependencies.service.run(site, issueId);
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+    }
   };
 }
 
@@ -1057,7 +1078,7 @@ function labPath(projectKey: string): string {
 
 export const issueUpdated = createIssueUpdated({
   appContext: getAppContext,
-  db,
+  releaseIntake,
   prepareStorage: () => storagePreparation.ensureSchema(),
   service,
   containment,

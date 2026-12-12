@@ -313,6 +313,7 @@ type Notebook = Pick<
   | "getSettings"
   | "saveSettings"
   | "getSampleChoice"
+  | "getSampleOperation"
   | "setSampleChoice"
   | "isSampleCreating"
   | "finishSampleCreation"
@@ -343,6 +344,7 @@ type Notebook = Pick<
   | "listEvidenceConfirmers"
   | "deleteEvidence"
   | "putResults"
+  | "leaseSecondsRemaining"
   | "acquireLease"
   | "releaseLease"
   | "queueNotebookSync"
@@ -482,9 +484,11 @@ export class LabService {
   }
 
   async agentSync(site: string): Promise<"pending" | "ready"> {
-    return (await this.db.pendingNotebookSync(site)).length
-      ? "pending"
-      : "ready";
+    const [creating, pending] = await Promise.all([
+      this.db.isSampleCreating(site),
+      this.db.pendingNotebookSync(site),
+    ]);
+    return creating || pending.length ? "pending" : "ready";
   }
 
   async settings(site: string): Promise<SiteSettings> {
@@ -533,7 +537,7 @@ export class LabService {
       const previous = await this.db.getSettings(site);
       const records = await this.db.listRecords(site);
       if (
-        records.length &&
+        (records.length || (await this.db.isSampleCreating(site))) &&
         previous &&
         (previous.projectId !== settings.projectId ||
           previous.issueTypeId !== settings.issueTypeId ||
@@ -558,8 +562,13 @@ export class LabService {
   async createSample(
     site: string,
     requested?: Sample,
-  ): Promise<{ done: boolean; message: string; failureIssueKey?: string }> {
+    request?: { operation: string } | { projectId: string; repair?: boolean },
+  ): Promise<
+    | { done: false; message: string; operation: string }
+    | { done: true; message: string; failureIssueKey?: string }
+  > {
     const owner = randomUUID();
+    const cooldownLease = "sample-create-rate-limit";
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error(
         "Sample setup is already running. Retry after it finishes.",
@@ -568,23 +577,53 @@ export class LabService {
       const settings = await this.settings(site);
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
+      const activeOperation = await this.db.getSampleOperation(site);
+      if (
+        request &&
+        "operation" in request &&
+        request.operation !== activeOperation
+      )
+        throw new Error(
+          "This sample setup is no longer active. Reload to check the current sample.",
+        );
+      if (
+        request &&
+        "projectId" in request &&
+        request.projectId !== settings.projectId
+      )
+        throw new Error(
+          "The saved software space changed. Reload before creating the sample lab.",
+        );
+      const cooldown = await this.db.leaseSecondsRemaining(site, cooldownLease);
+      if (cooldown > 0)
+        throw new Error(
+          `Jira's rate limit is still active. Retry Create sample lab in ${cooldown} seconds.`,
+        );
       const existing = await this.db.listRecords(site);
       const savedChoice = await this.db.getSampleChoice(site);
       if (savedChoice && !Object.hasOwn(SAMPLES, savedChoice))
         throw new Error(
           "The saved sample is unavailable. Reset the sample lab before choosing another.",
         );
-      const sample =
-        requested ??
-        (savedChoice
-          ? SAMPLES[savedChoice as SampleId]
-          : sampleOf(existing, this.sample));
+      const savedSample = savedChoice
+        ? SAMPLES[savedChoice as SampleId]
+        : sampleOf(existing, this.sample);
+      if (
+        request &&
+        "repair" in request &&
+        request.repair &&
+        (!existing.length || requested !== savedSample)
+      )
+        throw new Error("This saved sample is no longer available to repair.");
+      const sample = requested ?? savedSample;
       const sampleId = Object.entries(SAMPLES).find(
         ([, value]) => value.failureId === sample.failureId,
       )?.[0];
       if (!sampleId) throw new Error("Choose a registered sample lab.");
       if (
-        (existing.length && savedChoice && savedChoice !== sampleId) ||
+        ((activeOperation || existing.length) &&
+          savedChoice &&
+          savedChoice !== sampleId) ||
         this.holdsAnotherSample(existing, sample)
       ) {
         await this.recoverLostCreates(site, settings, existing, false);
@@ -592,8 +631,9 @@ export class LabService {
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
-      if (savedChoice !== sampleId)
-        await this.db.setSampleChoice(site, sampleId);
+      const operationId = activeOperation ?? owner;
+      if (!activeOperation)
+        await this.db.setSampleChoice(site, sampleId, operationId);
       const records = sampleRecords(sample).map(
         (record) =>
           existing.find((entry) => identity(entry.record) === identity(record))
@@ -626,7 +666,7 @@ export class LabService {
           registration?.revision ||
           (!registration &&
             existing.length &&
-            !(await this.db.isSampleCreating(site)))
+            !activeOperation)
         )
           await this.registerNotebook(site, settings.projectId, null, anchor);
         else if (!registration && this.remoteRegister)
@@ -712,7 +752,7 @@ export class LabService {
             } catch (error: unknown) {
               if (
                 error instanceof JiraError &&
-                [400, 401, 403, 422].includes(error.status)
+                [400, 401, 403, 422, 429].includes(error.status)
               ) {
                 if (previous)
                   await this.db.putRecord(
@@ -756,6 +796,7 @@ export class LabService {
         return {
           done: false,
           message: `Created ${next.kind} ${next.data.id}.`,
+          operation: operationId,
         };
       }
       const lab = sample.lab();
@@ -814,6 +855,22 @@ export class LabService {
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
         failureIssueKey: failure?.issueKey,
       };
+    } catch (error: unknown) {
+      if (
+        error instanceof JiraError &&
+        error.retryAfterSeconds !== undefined &&
+        error.retryAfterSeconds > 0
+      ) {
+        // UNIX_TIMESTAMP() truncates to seconds. Round the lease up so that
+        // it cannot expire before the end of Jira's promised backoff.
+        await this.db.acquireLease(
+          site,
+          cooldownLease,
+          owner,
+          error.retryAfterSeconds + 1,
+        );
+      }
+      throw error;
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -1464,6 +1521,10 @@ export class LabService {
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
+      if (await this.db.isSampleCreating(site))
+        throw new Error(
+          "Finish creating the sample lab before accepting its proposal.",
+        );
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
       const failure = snapshot.failures.find(
