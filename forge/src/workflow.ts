@@ -99,7 +99,7 @@ function releaseTransitions(
       duplicates.some((entry) => entry.id !== status.id || entry.name !== status.name)
     )
       return;
-    if (status.name.toLowerCase() === releaseName)
+    if (status.name.trim().toLowerCase() === releaseName)
       targets.push(transition);
   }
   return targets;

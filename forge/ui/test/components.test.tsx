@@ -981,14 +981,11 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+  const initialRevision = app.snapshot().revision;
   fireEvent.click(within(lot).getByRole("button", { name: "Hold" }));
   await waitFor(() =>
     assert.match(lot.textContent!, /awaiting second-person approval/),
   );
-  assert.deepEqual(app.calls.find((call) => call.name === "holdLot")!.payload, {
-    lotId: "2292",
-    hash: app.snapshot().report!.hash,
-  });
   assert(
     within(lot)
       .getByRole("button", { name: "Approve release" })
@@ -1004,6 +1001,12 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   fireEvent.click(
     await within(lot).findByRole("button", { name: "Open draft LAB-99" }),
   );
+  for (const action of ["holdLot", "signRelease", "draftNotice"])
+    assert.deepEqual(app.calls.find((call) => call.name === action)!.payload, {
+      lotId: "2292",
+      hash: app.snapshot().report!.hash,
+      revision: action === "holdLot" ? initialRevision : app.snapshot().revision,
+    });
   assert.deepEqual(app.calls.at(-1), {
     name: "openIssue",
     payload: { key: "LAB-99" },
@@ -1022,6 +1025,133 @@ test("failed containment preserves the lot state and reports the rejection", asy
   );
   assert.equal(view.queryByText(/Held ·/), null);
 });
+
+for (const trigger of ["realtime invalidation", "stale action rejection"])
+  test(`an approved draft stays hidden after ${trigger} until a fresh snapshot succeeds`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    let revised = false;
+    app.client.request = async <T,>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ) => {
+      const value = await request<T>(name, payload);
+      if (name !== "panelSnapshot" || !revised) return value;
+      const panel = value as PanelData;
+      panel.containment!.holds = panel.containment!.holds.map((hold) => ({
+        lotId: hold.lotId,
+        held: hold.held,
+        approved: false,
+        maySign: false,
+      }));
+      return panel as T;
+    };
+    const initial = app.snapshot();
+    const input = {
+      lotId: "2292",
+      hash: initial.report!.hash,
+      revision: initial.revision,
+    };
+    await request("holdLot", input);
+    await request("draftNotice", input);
+    app.flags.secondPerson = true;
+    const view = render(<App mode="panel" client={app.client} />);
+    fireEvent.click(await view.findByRole("button", { name: "Approve release" }));
+    assert(await view.findByText(/Second-person approval recorded. The lot remains held/));
+    const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+    assert(within(lot).getByRole("button", { name: "Open draft LAB-99" }));
+    assert(within(lot).getByText(/Held · second-person approval recorded/));
+
+    revised = true;
+    app.flags.failRead = true;
+    if (trigger === "realtime invalidation") {
+      await act(async () => app.externalChange());
+      assert.match((await view.findByRole("alert")).textContent!, /Jira permission denied/);
+    } else {
+      app.flags.failContainment = true;
+      fireEvent.click(within(lot).getByRole("button", { name: "Draft notice" }));
+      assert.match((await view.findByRole("alert")).textContent!, /evidence changed/);
+      assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The rejected action left the old draft visible");
+      fireEvent.click(view.getByRole("button", { name: "Retry" }));
+      await waitFor(() => assert.match(view.getByRole("alert").textContent!, /Jira permission denied/));
+    }
+    assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The failed snapshot left the old draft visible");
+    assert(!view.queryAllByText(/second-person approval recorded/i).length);
+    assert(!view.queryAllByText("No hold placed").length);
+    assert(within(lot).getByRole("button", { name: "Draft notice" }).hasAttribute("disabled"));
+
+    app.flags.failRead = false;
+    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    assert(await within(lot).findByText(/awaiting second-person approval/));
+    assert.equal(view.queryByRole("button", { name: "Open draft LAB-99" }), null);
+    assert.equal(view.queryByRole("alert"), null);
+    assert(!within(lot).getByRole("button", { name: "Draft notice" }).hasAttribute("disabled"));
+  });
+
+test("an action snapshot overtaken by invalidation cannot revive the old approval", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const initial = app.snapshot();
+  const input = { lotId: "2292", hash: initial.report!.hash, revision: initial.revision };
+  await request("holdLot", input);
+  await request("draftNotice", input);
+  let pause = false;
+  let finish: (() => void) | undefined;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (pause && name === "panelSnapshot") {
+      pause = false;
+      await new Promise<void>((resolve) => { finish = resolve; });
+    }
+    return value;
+  };
+  app.flags.secondPerson = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  const approve = await view.findByRole("button", { name: "Approve release" });
+  pause = true;
+  fireEvent.click(approve);
+  await waitFor(() => assert(finish));
+  app.flags.failRead = true;
+  await act(async () => app.externalChange());
+  await act(async () => finish!());
+  assert.match((await view.findByRole("alert")).textContent!, /Jira permission denied/);
+  assert(!view.queryByRole("button", { name: "Open draft LAB-99" }));
+  assert(!view.queryAllByText(/second-person approval recorded/i).length);
+});
+
+for (const hasReport of [true, false])
+  test(`the panel recovers a historical notice ${hasReport ? "for an excluded lot" : "without a current report"}`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    const lotId = "2292";
+    let recoverable = true;
+    app.flags.empty = !hasReport;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      const value = await request<T>(name, payload);
+      if (name === "recoverNotice") {
+        recoverable = false;
+        return { lotId } as T;
+      }
+      if (name !== "panelSnapshot") return value;
+      const panel = value as PanelData;
+      if (panel.report)
+        panel.report.lots = panel.report.lots.filter((lot) => lot.lot !== lotId);
+      return {
+        ...panel,
+        containment: { ...panel.containment, historicalNoticeLots: recoverable ? [lotId] : [] },
+      } as T;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    const history = await view.findByRole("region", { name: "Historical notices" });
+    fireEvent.click(within(history).getByRole("button", { name: `Resume notice for ${lotId}` }));
+    assert(await view.findByText(/Historical notice completed/));
+    assert.deepEqual(app.calls.filter(({ name }) => name === "recoverNotice"), [
+      { name: "recoverNotice", payload: { lotId, revision: app.snapshot().revision } },
+    ]);
+    assert(!app.calls.some(({ name }) => name === "draftNotice"));
+    assert(!view.queryByRole("region", { name: "Historical notices" }));
+    assert(!view.queryByRole("button", { name: /Open draft/ }));
+  });
 
 test("Lab retains an explicit calibration expiry in the saved record", async () => {
   const app = fixture();

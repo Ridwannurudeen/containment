@@ -13,7 +13,7 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { ContainmentView } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord } from "./Impact.tsx";
 import {
@@ -22,14 +22,18 @@ import {
   type InvestigationProps,
 } from "./WhatIf.tsx";
 
-export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+export type ContainmentAction =
+  | "holdLot"
+  | "draftNotice"
+  | "recoverNotice"
+  | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
   hash: string,
   receipt?: string,
 ) => Promise<FullEvidence>;
 export type PanelData = PanelView & {
-  containment?: { holds: LotContainmentView[] };
+  containment?: ContainmentView;
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
@@ -986,6 +990,25 @@ export function Panel({
   investigation?: InvestigationProps;
   attachRecord?(file: File): Promise<void>;
 }) {
+  const historyTitle = useId();
+  const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  const historicalNotices = historicalLots.length > 0 && (
+    <section aria-labelledby={historyTitle}>
+      <h2 id={historyTitle}>Historical notices</h2>
+      <div className="actions">
+        {historicalLots.map((lotId) => (
+          <button
+            key={lotId}
+            type="button"
+            disabled={busy || !onContainment}
+            onClick={() => onContainment?.("recoverNotice", lotId)}
+          >
+            Resume notice for {lotId}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
   if (!data.report)
     return (
       <>
@@ -993,6 +1016,7 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
+        {historicalNotices}
         <StoredEvidenceList
           evidence={data.evidence}
           loadEvidence={loadEvidence}
@@ -1049,6 +1073,7 @@ export function Panel({
                   <button
                     type="button"
                     className="text-button"
+                    disabled={busy}
                     onClick={() => openIssue(state.noticeIssueKey!)}
                   >
                     Open draft {state.noticeIssueKey}
@@ -1066,19 +1091,22 @@ export function Panel({
           </p>
         }
       />
+      {historicalNotices}
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}
         loadEvidence={loadEvidence}
       />
-      <ImpactRecord
-        report={data.report}
-        lab={data.lab}
-        holds={data.containment?.holds ?? []}
-        evidence={data.evidence}
-        loadEvidence={loadEvidence}
-        attach={attachRecord}
-      />
+      {data.containment && (
+        <ImpactRecord
+          report={data.report}
+          lab={data.lab}
+          holds={data.containment.holds}
+          evidence={data.evidence}
+          loadEvidence={loadEvidence}
+          attach={attachRecord}
+        />
+      )}
     </>
   );
 }

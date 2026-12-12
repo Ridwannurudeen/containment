@@ -13,9 +13,21 @@ import {
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
-import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
+import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import {
+  flagged,
+  type Measurement,
+  type LookBackReport,
+} from "../../shared/engine.ts";
+import type {
+  EvidenceConfirmer,
+  EvidencePostClaim,
+  NotebookRegistration,
+} from "../src/database.ts";
+import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import {
+  LabService,
   sampleRecords,
   type PanelSnapshot,
 } from "../src/service.ts";
@@ -27,16 +39,16 @@ const SITE = "fictional-site";
 const HOLDER = "fictional-holding-person";
 const SIGNER = "fictional-second-person";
 
-function fixture() {
-  const lab = sampleLab();
-  const records = sampleRecords(SAMPLES["mass-v2"]).map((record, i) => ({
+function fixture(sample: Sample = SAMPLES["mass-v2"]) {
+  const lab = sample.lab();
+  const records = sampleRecords(sample).map((record, i) => ({
     record,
     issueId: String(20000 + i),
     issueKey: `LAB-${i}`,
     ready: true,
   }));
   const failure = records.find(
-    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    (entry) => entry.record.data.id === sample.failureId,
   )!;
   const calibration = failure.record;
   assert.equal(calibration.kind, "calibration");
@@ -55,7 +67,7 @@ function fixture() {
     },
     lab,
     records,
-    failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId }],
+    failures: [{ id: sample.failureId, issueId: failure.issueId }],
     report,
     reports: { step: report, linear: report, bounded: report },
     lots: records.flatMap((entry) =>
@@ -150,6 +162,7 @@ function fixture() {
     create: false,
     hidden: false,
     link: false,
+    rejectCreate: 0,
   };
   let creates = 0;
   const back: { id: string; name: string; to: { id: string; name: string } }[] =
@@ -164,6 +177,7 @@ function fixture() {
     });
     if (path === "/rest/api/3/myself")
       return response({ accountType: "app", accountId: "self-app" });
+    if (path === "/rest/api/3/status/42") return response({ name: "Done" });
     if (path === "/rest/api/3/search/jql") {
       const label = /labels = "([^"]+)"/.exec(
         String((body as { jql: string }).jql),
@@ -177,6 +191,7 @@ function fixture() {
       });
     }
     if (path === "/rest/api/3/issue" && options.method === "POST") {
+      if (faults.rejectCreate) return response({}, faults.rejectCreate);
       creates++;
       const value = body as {
         fields: { labels: string[]; project: { id: string } };
@@ -288,6 +303,7 @@ function fixture() {
   const lot = panel.lots[0];
   return {
     service,
+    jira,
     db,
     panel,
     report,
@@ -308,6 +324,437 @@ function fixture() {
     },
   };
 }
+
+function massV3() {
+  const sample = SAMPLES["mass-v3"];
+  const f = fixture(sample);
+  f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.recordsMode = "forge-storage";
+  const measurements = new Map(
+    f.panel.lab.measurements.map((row) => [row.id, row]),
+  );
+  const runs = new Map<
+    string,
+    { report: LookBackReport; commentId?: string }
+  >();
+  const results = new Map<string, LookBackReport["results"]>();
+  const claims = new Map<string, EvidencePostClaim>();
+  const confirmers = new Map<string, EvidenceConfirmer>();
+  let pending: NotebookRegistration | undefined;
+  let remoteAttempts = 0;
+  let evidenceAttempts = 0;
+  const db = {
+    ...f.db,
+    async isResetting() {
+      return false;
+    },
+    async isSampleCreating() {
+      return false;
+    },
+    async listMeasurements() {
+      return structuredClone([...measurements.values()]);
+    },
+    async listChecks() {
+      return structuredClone(f.panel.lab.checks ?? []);
+    },
+    async putMeasurements(_site: string, rows: { row: Measurement }[]) {
+      for (const { row } of rows)
+        measurements.set(row.id, structuredClone(row));
+    },
+    async putRecord(_site, record, issueId, issueKey, ready = true) {
+      const saved = f.panel.records.find(
+        (entry) => entry.record.data.id === record.data.id,
+      )!;
+      Object.assign(saved, {
+        record: structuredClone(record),
+        issueId,
+        issueKey,
+        ready,
+      });
+    },
+    async getRun(_site: string, _issue: string, hash: string) {
+      return runs.get(hash);
+    },
+    async listRuns() {
+      return [...runs.values()].map(({ report }) => report);
+    },
+    async putResults(_site, issueId, report) {
+      results.set(issueId, structuredClone(report.results));
+    },
+    async saveRun(_site, _issue, report, commentId) {
+      runs.set(report.hash, { report: structuredClone(report), commentId });
+    },
+    async listRunComments() {
+      return [...runs].flatMap(([hash, { commentId }]) =>
+        commentId ? [{ hash, commentId }] : [],
+      );
+    },
+    async listEvidenceClaims() {
+      return [...claims.values()];
+    },
+    async claimEvidencePost(_site, _issue, hash, owner) {
+      if (claims.has(hash)) return false;
+      claims.set(hash, { hash, owner });
+      return true;
+    },
+    async acknowledgeEvidencePost(_site, _issue, hash, commentId) {
+      claims.set(hash, {
+        hash,
+        owner: claims.get(hash)?.owner ?? "recovered",
+        commentId,
+      });
+    },
+    async listEvidenceSources() {
+      return [];
+    },
+    async listEvidenceInputs() {
+      return [];
+    },
+    async listEvidenceConfirmers() {
+      return [...confirmers.values()];
+    },
+    async saveEvidenceConfirmers(_site, _issue, hash, accountIds) {
+      for (const accountId of accountIds)
+        confirmers.set(`${hash}:${accountId}`, { hash, accountId });
+    },
+    async queueNotebookSync(
+      _site: string,
+      projectId: string,
+      revision: string | null,
+      anchorIssueId: string | null,
+    ) {
+      pending = {
+        projectId,
+        revision,
+        anchorIssueId,
+        generation: String(remoteAttempts),
+      };
+      return pending;
+    },
+    async pendingNotebookSync() {
+      return pending ? [pending] : [];
+    },
+  } satisfies Partial<ConstructorParameters<typeof LabService>[0]>;
+  const lab = new LabService(
+    db as unknown as ConstructorParameters<typeof LabService>[0],
+    f.jira,
+    async () => {
+      remoteAttempts++;
+      throw new Error("Remote unavailable");
+    },
+    async () => {
+      evidenceAttempts++;
+      throw new Error("Remote unavailable");
+    },
+    sample,
+  );
+  const containment = new ContainmentService(db, f.jira, lab);
+  const lot = f.panel.lots.find(({ id }) => id === "GP-26Q4")!;
+  const validate = createReleaseValidator({
+    appContext: () => ({}),
+    jira: f.jira,
+    containment,
+  });
+  const release = () =>
+    validate({
+      context: { cloudId: SITE },
+      issue: { id: lot.issueId },
+      transition: { to: { id: "42" } },
+    });
+  return {
+    ...f,
+    lab,
+    containment,
+    lot,
+    runs,
+    results,
+    release,
+    panelNow: () => lab.panelUnderLease(SITE, f.failure.issueId),
+    get remoteAttempts() {
+      return remoteAttempts;
+    },
+    get evidenceAttempts() {
+      return evidenceAttempts;
+    },
+  };
+}
+
+function swap(
+  panel: PanelSnapshot,
+  first: string,
+  second: string,
+): Measurement[] {
+  const a = panel.lab.measurements.find(({ id }) => id === first)!;
+  const b = panel.lab.measurements.find(({ id }) => id === second)!;
+  return [
+    { ...a, value: b.value },
+    { ...b, value: a.value },
+  ];
+}
+
+function outcomes(report: LookBackReport) {
+  const rows = report.results.filter(flagged);
+  return {
+    counts: report.counts,
+    customers: report.customers,
+    flagged: rows.length,
+    lots: Object.fromEntries(
+      report.lots.map(({ lot }) => [
+        lot,
+        rows.filter((row) => row.lot === lot).length,
+      ]),
+    ),
+  };
+}
+
+test("mass-v3 corrected export exercises the eight-step Jira approval sequence with the remote unavailable", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const old = start.report!;
+  assert.equal((await f.lab.run(SITE, f.failure.issueId))?.hash, old.hash);
+  assert.equal(start.lab.measurements.length, 71);
+  assert.equal(old.results.length, 65);
+  assert.deepEqual(
+    [
+      old.counts["still conforms"],
+      old.counts["now fails"],
+      old.counts.indeterminate,
+    ],
+    [49, 8, 8],
+  );
+  assert.deepEqual(outcomes(old).lots, {
+    "GP-26Q1": 0,
+    "GP-26Q2": 1,
+    "GP-26Q3": 8,
+    "GP-26Q4": 7,
+  });
+  assert.deepEqual(
+    old.customers.map(({ customer }) => customer),
+    ["Fictional Customer B", "Fictional Customer C"],
+  );
+  const hold = (hash: string) =>
+    f.containment.hold(SITE, f.failure.issueId, f.lot.id, hash, HOLDER);
+  const approve = (panel: PanelSnapshot, actor: string) =>
+    f.containment.sign(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      panel.report!.hash,
+      actor,
+      undefined,
+      panel.revision,
+    );
+  const first = await hold(old.hash);
+  assert.equal((await f.release()).result, false);
+  await assert.rejects(approve(start, HOLDER), /different person/);
+  assert.equal((await f.release()).result, false);
+  await approve(start, SIGNER);
+  assert.equal((await f.release()).result, true);
+
+  const before = f.calls.length;
+  const state = structuredClone(f.states);
+  const pinned = await f.lab.whatIf(SITE, f.failure.issueId, {
+    pinnedOnset: "2026-07-14T09:00:00.000Z",
+  });
+  const virtual = await f.lab.whatIf(SITE, f.failure.issueId, {
+    check: {
+      id: "virtual-check",
+      instrumentId: "BAL-01",
+      referenceId: "REF-B",
+      at: "2026-11-18T10:00:00.000Z",
+      value: -0.03,
+      U: 0.2,
+      k: 2,
+      lower: -1,
+      upper: 1,
+      point: 100000,
+    },
+  });
+  assert.equal(pinned.saved, false);
+  assert.equal(virtual.saved, false);
+  assert.equal(outcomes(pinned.report).flagged, 11);
+  assert.equal(outcomes(virtual.report).flagged, 16);
+  assert.equal(virtual.report.counts["now fails"], 4);
+  assert.notEqual(virtual.report.hash, old.hash);
+  assert.deepEqual(f.states, state);
+  assert.equal(f.runs.size, 1);
+  assert.equal((await f.panelNow()).revision, start.revision);
+  assert(f.calls.slice(before).every(({ method }) => method === "GET"));
+  assert.equal((await f.release()).result, true);
+
+  const corrected = swap(start, "GP-BAL01-03", "GP-BAL01-20");
+  assert.deepEqual(
+    corrected.map(({ value }) => value),
+    [100015, 100034],
+  );
+  await f.lab.saveMeasurements(SITE, start.revision, corrected);
+  const revised = await f.panelNow();
+  const refusal = await f.release();
+  assert.equal(refusal.result, false);
+  for (const identity of [
+    old.hash,
+    revised.report!.hash,
+    start.revision,
+    revised.revision,
+  ])
+    assert(
+      refusal.errorMessage?.includes(identity),
+      `missing evidence identity ${identity}`,
+    );
+  const run = (await f.lab.run(SITE, f.failure.issueId))!;
+  assert.equal(run.hash, revised.report!.hash);
+  assert.deepEqual(f.results.get(f.failure.issueId), run.results);
+  assert.deepEqual(run.counts, old.counts);
+  assert.equal(outcomes(run).flagged, 16);
+  assert.deepEqual(outcomes(run).lots, {
+    "GP-26Q1": 0,
+    "GP-26Q2": 0,
+    "GP-26Q3": 8,
+    "GP-26Q4": 8,
+  });
+  assert.deepEqual(
+    run.customers.map(({ customer }) => customer),
+    ["Fictional Customer C"],
+  );
+  assert.equal((await f.release()).result, false);
+  const renewed = await hold(run.hash);
+  assert.notEqual(renewed.generation, first.generation);
+  assert.equal((await f.release()).result, false);
+  await approve(revised, SIGNER);
+  assert.equal((await f.release()).result, true);
+  assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
+  assert.equal(await f.lab.agentSync(SITE), "pending");
+  assert(f.remoteAttempts > 0);
+  assert.equal(f.evidenceAttempts, 2);
+  assert.equal(f.comments.get(f.lot.issueId!)?.length, 4);
+  const evidenceHistory = f.comments.get(f.failure.issueId)!;
+  assert.equal(evidenceHistory.length, 2);
+  assert(JSON.stringify(evidenceHistory[0].body).includes(old.hash));
+  assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
+});
+
+test("the Jira validator explains why approval expires when its calibration is corrected to pass", async () => {
+  const f = massV3();
+  const reviewed = await f.panelNow();
+  const hash = reviewed.report!.hash;
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, hash, SIGNER);
+  assert.equal((await f.release()).result, true);
+
+  const calibration = f.failure.record;
+  assert(calibration.kind === "calibration");
+  await f.lab.saveRecord(SITE, reviewed.revision, {
+    ...calibration,
+    data: { ...calibration.data, result: "pass", asFound: 0 },
+  });
+  const current = await f.panelNow();
+  assert.equal(current.report, null);
+  assert.notEqual(current.revision, reviewed.revision);
+  const refusal = await f.release();
+  assert.equal(refusal.result, false);
+  assert(refusal.errorMessage);
+  assert(refusal.errorMessage.includes(
+    `Reviewed evidence: calibration ${f.failure.issueId}, look-back ${hash}, Lab revision ${reviewed.revision}.`,
+  ), refusal.errorMessage);
+  assert.match(refusal.errorMessage, /no current failed calibration/i);
+  assert(refusal.errorMessage.includes(current.revision));
+  assert.match(refusal.errorMessage, /binds approval to evidence identity/);
+  assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
+});
+
+test("the panel resolver completes original notice history when the source has no current failure", async () => {
+  const f = massV3();
+  const reviewed = await f.panelNow();
+  f.faults.create = true;
+  await assert.rejects(
+    f.containment.draftNotice(SITE, f.failure.issueId, f.lot.id, reviewed.report!.hash, HOLDER),
+    /Create acknowledgement interrupted/,
+  );
+  const calibration = f.failure.record;
+  assert(calibration.kind === "calibration");
+  await f.lab.saveRecord(SITE, reviewed.revision, {
+    ...calibration,
+    data: { ...calibration.data, result: "pass", asFound: 0 },
+  });
+  const resolver = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: f.containment,
+    user: {
+      issue: (id) => f.jira.issue(id),
+      async requirePermission(_project, permission) {
+        assert.notEqual(permission, "CREATE_ISSUES");
+      },
+    },
+  });
+  const invoke = (functionKey: string, payload: object) => resolver({
+    call: { functionKey, payload },
+    context: {
+      cloudId: SITE,
+      extension: { issue: { id: f.failure.issueId } },
+    },
+  }, { principal: { accountId: HOLDER } });
+  const read = async () => {
+    const reply = await invoke("panelSnapshot", {}) as { ok: boolean; value: PanelSnapshot & { containment: { historicalNoticeLots?: string[] } } };
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.value.report, null);
+    return reply.value;
+  };
+  const pending = await read();
+  assert.deepEqual(pending.containment.historicalNoticeLots, [f.lot.id]);
+  const reply = await invoke("recoverNotice", { lotId: f.lot.id, revision: pending.revision });
+  assert.deepEqual(reply, { ok: true, value: { lotId: f.lot.id }, agentSync: "pending" });
+  assert.equal((await read()).containment.historicalNoticeLots, undefined);
+  assert.equal(f.calls.filter(({ path, method }) => path === "/rest/api/3/issue" && method === "POST").length, 1);
+  const notice = f.states.get(f.lot.issueId!)!.notice!;
+  assert.equal(notice.ready, true);
+  assert.equal(notice.hash, reviewed.report!.hash);
+  assert.equal(notice.revision, reviewed.revision);
+});
+
+test("mass-v3 zero-consequence swap expires approval and explains the identity rule", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const old = start.report!;
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, old.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, old.hash, SIGNER);
+  assert.equal((await f.release()).result, true);
+  await f.lab.saveMeasurements(
+    SITE,
+    start.revision,
+    swap(start, "GP-BAL01-01", "GP-BAL01-17"),
+  );
+  const revised = await f.panelNow();
+  assert.deepEqual(outcomes(revised.report!), outcomes(old));
+  assert.deepEqual(revised.report!.lots, old.lots);
+  assert.deepEqual(revised.report!.held, old.held);
+  assert.notEqual(revised.report!.hash, old.hash);
+  assert.notEqual(revised.revision, start.revision);
+  const refusal = await f.release();
+  assert.equal(refusal.result, false);
+  assert.match(
+    refusal.errorMessage!,
+    /binds approval to evidence identity.*does not judge materiality/i,
+  );
+  await assert.rejects(
+    f.containment.sign(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      revised.report!.hash,
+      SIGNER,
+      undefined,
+      revised.revision,
+    ),
+    (error: Error) =>
+      [old.hash, revised.report!.hash, start.revision, revised.revision].every(
+        (identity) => error.message.includes(identity),
+      ),
+  );
+});
 
 test("release blocks without an independent signature and permits the current second signature", async () => {
   const f = fixture();
@@ -576,6 +1023,57 @@ test("a new hold generation invalidates the old signer after the notebook change
   );
 });
 
+test("an earlier panel cannot approve a renewed hold with the same report hash", async () => {
+  const f = fixture();
+  const hash = f.report.hash;
+  const old = f.panel.revision;
+  f.panel.revision = "b".repeat(64);
+  await f.service.hold(SITE, f.failure.issueId, f.lot.id, hash, HOLDER);
+  await assert.rejects(
+    f.service.sign(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      hash,
+      SIGNER,
+      undefined,
+      old,
+    ),
+    (error: Error) =>
+      [hash, old, f.panel.revision].every((identity) =>
+        error.message.includes(identity),
+      ),
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+});
+
+for (const operation of ["hold", "draftNotice"] as const)
+  test(`${operation} refuses an earlier revision with the same report hash before writing`, async () => {
+    const f = fixture();
+    const old = f.panel.revision;
+    f.panel.revision = "b".repeat(64);
+    await assert.rejects(
+      f.service[operation](
+        SITE,
+        f.failure.issueId,
+        f.lot.id,
+        f.report.hash,
+        HOLDER,
+        undefined,
+        old,
+      ),
+      (error: Error) =>
+        [f.report.hash, old, f.panel.revision].every((identity) =>
+          error.message.includes(identity),
+        ),
+    );
+    assert(f.calls.every(({ method }) => method === "GET"));
+    assert.equal(f.states.size, 0);
+  });
+
 test("retrying a second signature creates one audit and safe views contain no account identifiers", async () => {
   const f = fixture();
   await f.service.hold(
@@ -767,6 +1265,178 @@ test("an already-ready notice preserves later human edits", async () => {
   assert.equal(f.creates, 1);
 });
 
+test("the panel and action views hide a Jira draft already marked superseded", async () => {
+  const f = fixture();
+  const draft = await f.service.draftNotice(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  await f.jira.addLabel(draft.noticeIssueId!, "asfound-notice-superseded");
+  const panel = await f.service.snapshot(SITE, f.failure.issueId);
+  assert.equal(
+    panel.holds.find(({ lotId }) => lotId === f.lot.id)?.noticeIssueId,
+    undefined,
+  );
+  const held = await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  assert.equal(held.noticeIssueId, undefined);
+  const signed = await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  assert.equal(signed.noticeIssueId, undefined);
+  assert.equal(signed.approved, true);
+});
+
+test("an obsolete draft disappears from current views and its replacement retains the Jira history", async () => {
+  const f = fixture();
+  const draft = () =>
+    f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      f.report.hash,
+      HOLDER,
+    );
+  const first = await draft();
+  const old = f.issues.get(first.noticeIssueId!)!;
+  old.fields.description = { type: "doc", version: 1, content: [] };
+  await f.jira.comment(old.id, "Human disposition is still pending.");
+  const history = structuredClone({
+    description: old.fields.description,
+    properties: old.properties,
+    comments: f.comments.get(old.id),
+  });
+  f.panel.revision = "b".repeat(64); // The report hash may be unchanged.
+  const before = f.calls.length;
+  const snapshot = await f.service.snapshot(SITE, f.failure.issueId);
+  assert.equal(
+    snapshot.holds.find(({ lotId }) => lotId === f.lot.id)?.noticeIssueId,
+    undefined,
+  );
+  assert(f.calls.slice(before).every(({ method }) => method === "GET"));
+  const hold = await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  const approval = await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  assert.equal(hold.noticeIssueKey, undefined);
+  assert.equal(approval.noticeIssueKey, undefined);
+
+  await assert.rejects(
+    f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      f.report.hash,
+      HOLDER,
+      async (id) => {
+        if (id === old.id)
+          throw new Error("Historical draft permission denied");
+      },
+    ),
+    /Historical draft permission denied/,
+  );
+  assert.equal(f.creates, 1);
+
+  f.faults.create = true;
+  await assert.rejects(draft(), /Create acknowledgement interrupted/);
+  f.faults.hidden = true;
+  await assert.rejects(draft(), /unknown outcome/);
+  f.faults.hidden = false;
+  f.faults.label = true;
+  await assert.rejects(draft(), /Label acknowledgement interrupted/);
+  const current = await draft();
+  assert.equal((await draft()).noticeIssueId, current.noticeIssueId);
+  assert.equal(f.creates, 2);
+  assert.deepEqual(
+    f.issues
+      .get(current.noticeIssueId!)!
+      .fields.issuelinks.map((link) => link.outwardIssue?.id),
+    [f.lot.issueId, old.id],
+  );
+  assert.equal(
+    old.fields.labels.filter((label) => label === "asfound-notice-superseded")
+      .length,
+    1,
+  );
+  assert.deepEqual(
+    {
+      description: old.fields.description,
+      properties: old.properties,
+      comments: f.comments.get(old.id),
+    },
+    history,
+  );
+
+  // Restoring byte-identical evidence creates a new successor, never a cycle.
+  f.panel.revision = "a".repeat(64);
+  const restored = await draft();
+  assert.notEqual(restored.noticeIssueId, old.id);
+  assert.equal(f.creates, 3);
+  assert.deepEqual(
+    f.issues
+      .get(restored.noticeIssueId!)!
+      .fields.issuelinks.map((link) => link.outwardIssue?.id),
+    [f.lot.issueId, current.noticeIssueId],
+  );
+  assert(
+    f.issues
+      .get(current.noticeIssueId!)!
+      .fields.labels.includes("asfound-notice-superseded"),
+  );
+});
+
+test("a definitive create refusal between revisions retains the actual predecessor", async () => {
+  const f = fixture();
+  const draft = () =>
+    f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      f.report.hash,
+      HOLDER,
+    );
+  const original = await draft();
+  const old = f.issues.get(original.noticeIssueId!)!;
+  f.panel.revision = "b".repeat(64);
+  for (const status of [400, 429]) {
+    f.faults.rejectCreate = status;
+    await assert.rejects(draft(), new RegExp(String(status)));
+  }
+  assert(!old.fields.labels.includes("asfound-notice-superseded"));
+  f.panel.revision = "c".repeat(64);
+  f.faults.rejectCreate = 0;
+  const current = await draft();
+  assert.equal(f.creates, 2);
+  assert(
+    f.issues
+      .get(current.noticeIssueId!)!
+      .fields.issuelinks.some((link) => link.outwardIssue?.id === old.id),
+  );
+  assert(old.fields.labels.includes("asfound-notice-superseded"));
+});
+
 for (const phase of ["create", "link"] as const) {
   test(`an interrupted notice ${phase} recovers its original evidence after Lab edits`, async () => {
     const f = fixture();
@@ -809,26 +1479,6 @@ for (const phase of ["create", "link"] as const) {
       assert.equal(f.creates, 1);
       f.faults.hidden = false;
     }
-    const recovered = await f.service.draftNotice(
-      SITE,
-      f.failure.issueId,
-      f.lot.id,
-      changed.hash,
-      HOLDER,
-    );
-    assert.equal(recovered.noticeIssueId, original.id);
-    assert.equal(f.creates, 1);
-    assert.deepEqual(original.fields.description, description);
-    assert.deepEqual(original.properties!["asfound-notice"], property);
-    const saved = f.states.get(f.lot.issueId!)!.notice!;
-    assert.equal(saved.hash, f.report.hash);
-    assert.equal(saved.revision, "a".repeat(64));
-    assert.equal(saved.ready, true);
-    assert.equal(saved.pending, false);
-    assert.equal(
-      f.calls.filter((call) => call.path === "/rest/api/3/issueLink").length,
-      1,
-    );
     const current = await f.service.draftNotice(
       SITE,
       f.failure.issueId,
@@ -837,6 +1487,26 @@ for (const phase of ["create", "link"] as const) {
       HOLDER,
     );
     assert.notEqual(current.noticeIssueId, original.id);
+    assert.equal(f.creates, 2);
+    assert.deepEqual(original.fields.description, description);
+    assert.deepEqual(original.properties!["asfound-notice"], property);
+    const saved = f.states.get(f.lot.issueId!)!.notice!;
+    assert.equal(saved.hash, changed.hash);
+    assert.equal(saved.revision, "b".repeat(64));
+    assert.equal(saved.ready, true);
+    assert.equal(saved.pending, false);
+    assert.equal(
+      f.calls.filter((call) => call.path === "/rest/api/3/issueLink").length,
+      3,
+    );
+    const retry = await f.service.draftNotice(
+      SITE,
+      f.failure.issueId,
+      f.lot.id,
+      changed.hash,
+      HOLDER,
+    );
+    assert.equal(current.noticeIssueId, retry.noticeIssueId);
     assert.equal(f.creates, 2);
     assert.equal(f.states.get(f.lot.issueId!)!.notice!.hash, changed.hash);
     assert.deepEqual(original.fields.description, description);
@@ -915,41 +1585,31 @@ for (const phase of ["create", "link"] as const) {
       f.service.hold(SITE, f.failure.issueId, f.lot.id, changed.hash, HOLDER),
       /mapped lot/,
     );
+    const snapshot = await f.service.snapshot(SITE, f.failure.issueId, HOLDER, f.panel.revision);
+    assert.deepEqual(snapshot.historicalNoticeLots, [f.lot.id]);
+    const recover = f.service.recoverNotice.bind(f.service, SITE, f.failure.issueId, f.lot.id);
+    await assert.rejects(recover("d".repeat(64), async () => {}), /revision changed/);
     await assert.rejects(
-      f.service.draftNotice(
-        SITE,
-        f.failure.issueId,
-        f.lot.id,
-        changed.hash,
-        HOLDER,
-        async (id, action) => {
-          if (id === original.id && action === "link")
-            throw new Error("Notice link denied");
-        },
-      ),
+      recover(f.panel.revision, async (id: string, action: string) => {
+        if (id === original.id && action === "link")
+          throw new Error("Notice link denied");
+      }),
       /Notice link denied/,
     );
     assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, false);
-    const recovered = await f.service.draftNotice(
-      SITE,
-      f.failure.issueId,
-      f.lot.id,
-      changed.hash,
-      HOLDER,
+    assert.deepEqual(
+      await recover(f.panel.revision, async () => {}),
+      { lotId: f.lot.id },
     );
-    assert.equal(recovered.noticeIssueId, original.id);
+    assert.equal(
+      (await f.service.snapshot(SITE, f.failure.issueId)).holds.find(
+        ({ lotId }) => lotId === f.lot.id,
+      )?.noticeIssueId,
+      undefined,
+    );
     assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, true);
     assert.deepEqual(original.fields.description, description);
-    await assert.rejects(
-      f.service.draftNotice(
-        SITE,
-        f.failure.issueId,
-        f.lot.id,
-        changed.hash,
-        HOLDER,
-      ),
-      /not in the current engine evidence/,
-    );
+    assert.deepEqual(await recover(f.panel.revision, async () => {}), { lotId: f.lot.id });
     assert.equal(f.creates, 1);
     assert.equal(
       f.calls.filter((call) => call.path === "/rest/api/3/issueLink").length,

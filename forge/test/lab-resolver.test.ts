@@ -525,7 +525,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     },
     appContext: () => ({}),
     containment: {
-      async snapshot() {
+      async snapshot(site, issueId, actor, revision) {
+        calls.push({ name: "containment-snapshot", site, issueId, value: { actor, revision } });
         return {
           holds: noticeId
             ? [
@@ -540,7 +541,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
             : [],
         };
       },
-      async hold(site, source, lotId, hash, actor, authorize) {
+      async hold(site, source, lotId, hash, actor, authorize, revision) {
         const lot = records.find(
           (entry) =>
             entry.record.kind === "lot" && entry.record.data.id === lotId,
@@ -549,19 +550,19 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({
           name: "hold",
           site,
-          value: { source, lotId, hash, actor },
+          value: { source, lotId, hash, actor, revision },
         });
         return { lotId, held: true, approved: false, maySign: false };
       },
-      async sign(site, source, lotId, hash, actor) {
+      async sign(site, source, lotId, hash, actor, _authorize, revision) {
         calls.push({
           name: "sign",
           site,
-          value: { source, lotId, hash, actor },
+          value: { source, lotId, hash, actor, revision },
         });
         return { lotId, held: true, approved: true, maySign: false };
       },
-      async draftNotice(site, source, lotId, hash, actor, authorize) {
+      async draftNotice(site, source, lotId, hash, actor, authorize, revision) {
         const lot = records.find(
           (entry) =>
             entry.record.kind === "lot" && entry.record.data.id === lotId,
@@ -571,7 +572,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({
           name: "draft",
           site,
-          value: { source, lotId, hash, actor },
+          value: { source, lotId, hash, actor, revision },
         });
         return {
           lotId,
@@ -581,6 +582,16 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           noticeIssueId: "99998",
           noticeIssueKey: "LAB-99",
         };
+      },
+      async recoverNotice(site, source, lotId, revision, authorize) {
+        const lot = records.find(
+          (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
+        )!;
+        await authorize(lot.issueId!, "link");
+        await authorize("99998", "edit");
+        await authorize("99998", "link");
+        calls.push({ name: "recover", site, value: { source, lotId, revision } });
+        return { lotId };
       },
     },
   });
@@ -614,7 +625,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     itemEdit: (allowed: boolean) => {
       itemEdit = allowed;
     },
-    hide: (issueId: string) => {
+    hide: (issueId: string | undefined) => {
       hiddenIssue = issueId;
     },
     move: (issueId: string) => {
@@ -666,9 +677,18 @@ test("authorized lab, save, import and containment responses expose pending agen
       "saveMeasurements",
       { revision: app.snapshot.revision, rows: sampleLab().measurements },
     ],
-    ["holdLot", { lotId: "2292", hash: "a".repeat(64) }],
-    ["signRelease", { lotId: "2292", hash: "a".repeat(64) }],
-    ["draftNotice", { lotId: "2292", hash: "a".repeat(64) }],
+    [
+      "holdLot",
+      { lotId: "2292", hash: "a".repeat(64), revision: app.snapshot.revision },
+    ],
+    [
+      "signRelease",
+      { lotId: "2292", hash: "a".repeat(64), revision: app.snapshot.revision },
+    ],
+    [
+      "draftNotice",
+      { lotId: "2292", hash: "a".repeat(64), revision: app.snapshot.revision },
+    ],
   ] as const) {
     const response = (await app.invoke(name, payload)) as {
       ok: boolean;
@@ -698,7 +718,7 @@ test("lab resolver uses runtime site/project/issue context and reads every mappe
     issueId: "99999",
   })) as { ok: boolean };
   assert.equal(response.ok, true);
-  assert.deepEqual(app.calls.at(-1), {
+  assert.deepEqual(app.calls.find(({ name }) => name === "panel"), {
     name: "panel",
     site: "site-a",
     issueId: app.failure.issueId,
@@ -725,6 +745,18 @@ test("panelSnapshot returns the stored evidence with and without a current failu
     assert.equal(response.value.report === null, !failed);
     assert.deepEqual(response.value.evidence, STORED_EVIDENCE);
   }
+});
+
+test("panelSnapshot forwards the displayed revision to containment", async () => {
+  const app = fixture();
+  app.showFailedPanel();
+  assert.equal(((await app.invoke("panelSnapshot")) as { ok: boolean }).ok, true);
+  assert.deepEqual(app.calls.find(({ name }) => name === "containment-snapshot"), {
+    name: "containment-snapshot",
+    site: "site-a",
+    issueId: app.failure.issueId,
+    value: { actor: "person-a", revision: app.snapshot.revision },
+  });
 });
 
 test("storedEvidence returns one complete input for the verified panel item only", async () => {
@@ -841,7 +873,7 @@ test("panel accepts an issue-only resolver context and derives the project from 
     { issue: { id: app.failure.issueId } },
   )) as { ok: boolean };
   assert.equal(result.ok, true);
-  assert.deepEqual(app.calls.at(-1), {
+  assert.deepEqual(app.calls.find(({ name }) => name === "panel"), {
     name: "panel",
     site: "site-a",
     issueId: app.failure.issueId,
@@ -1141,6 +1173,7 @@ test("containment uses the trusted source, site and invoking actor rather than f
     accountId: "forged",
     site: "site-b",
     issueId: "99999",
+    revision: app.snapshot.revision,
   };
   assert.equal(
     ((await app.invoke("holdLot", input)) as { ok: boolean }).ok,
@@ -1156,6 +1189,7 @@ test("containment uses the trusted source, site and invoking actor rather than f
         lotId: "2292",
         hash: "a".repeat(64),
         actor: "person-a",
+        revision: app.snapshot.revision,
       },
     },
   );
@@ -1179,6 +1213,7 @@ test("containment denies Create, Link, Transition and comment permission before 
     const result = (await app.invoke(action, {
       lotId: "2292",
       hash: "a".repeat(64),
+      revision: app.snapshot.revision,
     })) as { ok: boolean; error: string };
     assert.equal(result.ok, false);
     assert.match(result.error, new RegExp(permission));
@@ -1190,6 +1225,30 @@ test("containment denies Create, Link, Transition and comment permission before 
   }
 });
 
+for (const [action, operation] of [["holdLot", "hold"], ["signRelease", "sign"], ["draftNotice", "draft"]])
+  test(`${action} requires and forwards the displayed evidence revision`, async () => {
+    const app = fixture();
+    const input = { lotId: "2292", hash: "b".repeat(64) };
+    const absent = (await app.invoke(action, input)) as {
+      ok: boolean;
+      error: string;
+    };
+    assert.equal(absent.ok, false);
+    assert.match(absent.error, /revision.*refresh/i);
+    assert(!app.calls.some(({ name }) => name === operation));
+    const revision = app.snapshot.revision;
+    const current = (await app.invoke(action, { ...input, revision })) as {
+      ok: boolean;
+    };
+    assert.equal(current.ok, true);
+    assert.deepEqual(app.calls.find(({ name }) => name === operation)?.value, {
+      source: app.failure.issueId,
+      actor: "person-a",
+      ...input,
+      revision,
+    });
+  });
+
 test("containment rejects hidden new notices and source context substitutions", async () => {
   const app = fixture();
   app.hide("99998");
@@ -1198,21 +1257,44 @@ test("containment rejects hidden new notices and source context substitutions", 
       (await app.invoke("draftNotice", {
         lotId: "2292",
         hash: "a".repeat(64),
+        revision: app.snapshot.revision,
       })) as { error: string }
     ).error,
     /hidden/,
   );
   assert.equal(app.calls.filter((call) => call.name === "draft").length, 0);
-  assert.equal(
-    (
-      (await app.invoke(
-        "holdLot",
-        { lotId: "2292", hash: "a".repeat(64) },
-        { project: { id: "99999" }, issue: { id: app.failure.issueId } },
-      )) as { ok: boolean }
-    ).ok,
-    false,
-  );
+  const wrongProject = (await app.invoke(
+    "holdLot",
+    { lotId: "2292", hash: "b".repeat(64), revision: app.snapshot.revision },
+    { project: { id: "99999" }, issue: { id: app.failure.issueId } },
+  )) as { ok: boolean; error: string };
+  assert.equal(wrongProject.ok, false);
+  assert.equal(wrongProject.error, "Open the lab in its configured software space.");
+  assert(!app.calls.some(({ name }) => name === "hold"));
+});
+
+test("the panel resolver authorizes historical notice recovery with only a lot and current revision", async () => {
+  const app = fixture();
+  const input = { lotId: "2292", revision: app.snapshot.revision };
+  for (const permission of ["EDIT_ISSUES", "LINK_ISSUES"]) {
+    app.denyPermission(permission);
+    const response = (await app.invoke("recoverNotice", input)) as { error: string };
+    assert.match(response.error, new RegExp(permission));
+    assert(!app.calls.some(({ name }) => name === "recover"));
+  }
+  app.denyPermission("CREATE_ISSUES");
+  app.hide("99998");
+  const hidden = (await app.invoke("recoverNotice", input)) as { error: string };
+  assert.match(hidden.error, /hidden/);
+  assert(!app.calls.some(({ name }) => name === "recover"));
+  app.hide(undefined);
+  const response = (await app.invoke("recoverNotice", input)) as { ok: boolean; value: unknown };
+  assert.equal(response.ok, true);
+  assert.deepEqual(response.value, { lotId: input.lotId });
+  assert.deepEqual(app.calls.find(({ name }) => name === "recover")?.value, {
+    source: app.failure.issueId,
+    ...input,
+  });
 });
 
 test("panel checks notice issue security before returning its link", async () => {
