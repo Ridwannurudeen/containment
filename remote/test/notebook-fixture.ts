@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonical } from "../../shared/engine.ts";
-import { sampleLab } from "../../shared/sample-lab.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
 import { sampleRecords } from "../../forge/src/service.ts";
 import type { SiteSettings } from "../../forge/src/records.ts";
 
@@ -13,8 +13,9 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     writeBack: "system",
     recordsMode: "jira",
   };
-  const lab = sampleLab();
-  const records = sampleRecords().map((record, i) => ({
+  const sample = SAMPLES["mass-v2"];
+  const lab = sample.lab();
+  const records = sampleRecords(sample).map((record, i) => ({
     record,
     issueId: String(100 + i),
     issueKey: `LAB-${100 + i}`,

@@ -68,7 +68,7 @@ function controls(): void {
   fields.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || !!state.sample.count;
-  create.disabled = busy || !state?.settings || dirty;
+  create.disabled = busy || !state?.settings || dirty || !sampleChoice.value;
   run.disabled = busy || !state?.sample.ready || !state.failure || dirty;
   reset.disabled =
     busy || !state?.sample.count || confirmation.value !== "RESET";
@@ -134,7 +134,9 @@ function sampleState(): void {
         : "Save settings, then create the fictional sample lab."
       : state.sample.ready
         ? `${state.sample.count} sample records ready.`
-        : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
+        : sampleChoice.value
+          ? `${state.sample.count} sample records saved. Create sample lab resumes setup.`
+          : `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`;
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
@@ -183,7 +185,15 @@ async function load(preserve = false): Promise<void> {
   }
   state = next;
   sampleChoice.replaceChildren(
-    ...next.samples.map((entry) => new Option(entry.name, entry.id)),
+    ...next.samples.map(
+      (entry) =>
+        new Option(
+          entry.id === next.defaultSample
+            ? `${entry.name} (recommended)`
+            : entry.name,
+          entry.id,
+        ),
+    ),
   );
   sampleChoice.value = next.sample.count
     ? (next.sample.id ?? "")

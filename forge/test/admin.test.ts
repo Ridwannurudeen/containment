@@ -11,7 +11,7 @@ import {
 import { createAdminResolver, trustedSite } from "../src/index.ts";
 import type { MappedRecord } from "../src/database.ts";
 import { parseSettings, type SiteSettings } from "../src/records.ts";
-import { sampleRecords, SAMPLE_FAILURE_ID } from "../src/service.ts";
+import { sampleRecords } from "../src/service.ts";
 
 const settings: SiteSettings = {
   projectId: "100",
@@ -27,8 +27,10 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let agentPending = false;
   let checks = 0;
   const calls: { name: string; site: string; input?: unknown }[] = [];
-  const failure = sampleRecords().find(
-    (entry) => entry.data.id === SAMPLE_FAILURE_ID,
+  // An existing site created with the previous default, mass-v2.
+  const mass = SAMPLES["mass-v2"];
+  const failure = sampleRecords(mass).find(
+    (entry) => entry.data.id === mass.failureId,
   )!;
   let records: MappedRecord[] = [
     { record: failure, issueId: "200", issueKey: "DEMO-1", ready: true },
@@ -143,10 +145,18 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       records = [];
     },
     complete: () => {
-      records = sampleRecords().map((record) => ({ record, ready: true }));
+      records = sampleRecords(mass).map((record) => ({ record, ready: true }));
     },
     withoutMeasurements: () => {
       measurements = [];
+    },
+    mapped: () => {
+      records = sampleRecords(mass).map((record, index) => ({
+        record,
+        issueId: String(300 + index),
+        issueKey: `DEMO-${300 + index}`,
+        ready: true,
+      }));
     },
     thermal: () => {
       records = sampleRecords(SAMPLES.thermal).map((record, index) => ({
@@ -274,16 +284,14 @@ describe("admin invocation boundary", () => {
     };
     assert.equal(interrupted.value.sample.ready, false);
   });
-  test("R12 Create passes only a listed sample choice to the service", async () => {
+  test("Create passes only a listed sample choice to the service: mass-v3 and mass-v2, not thermal", async () => {
     const app = fixture();
-    assert.equal(
-      (
-        (await app.invoke("createSample", { sample: "thermal" })) as {
-          ok: boolean;
-        }
-      ).ok,
-      true,
-    );
+    for (const sample of ["mass-v3", "mass-v2"])
+      assert.equal(
+        ((await app.invoke("createSample", { sample })) as { ok: boolean })
+          .ok,
+        true,
+      );
     assert.equal(
       ((await app.invoke("createSample", {})) as { ok: boolean }).ok,
       true,
@@ -291,19 +299,45 @@ describe("admin invocation boundary", () => {
     assert.deepEqual(
       app.calls.filter((call) => call.name === "create"),
       [
-        { name: "create", site: "site-a", input: SAMPLES.thermal },
+        { name: "create", site: "site-a", input: SAMPLES["mass-v3"] },
+        { name: "create", site: "site-a", input: SAMPLES["mass-v2"] },
         { name: "create", site: "site-a" },
       ],
     );
-    for (const sample of ["mass-v3", "constructor", "__proto__", 1, null]) {
+    for (const sample of ["thermal", "constructor", "__proto__", 1, null]) {
       assert.deepEqual(await app.invoke("createSample", { sample }), {
         ok: false,
         error: "Choose a listed sample.",
       });
     }
-    assert.equal(app.calls.filter((call) => call.name === "create").length, 2);
+    assert.equal(app.calls.filter((call) => call.name === "create").length, 3);
   });
-  test("R12 bootstrap and look-back follow the site's thermal sample", async () => {
+  test("an existing complete mass-v2 site still bootstraps and runs as mass-v2", async () => {
+    const app = fixture();
+    app.mapped();
+    const response = (await app.invoke("bootstrap")) as {
+      ok: true;
+      value: { sample: { count: number; ready: boolean; id: string } };
+    };
+    assert.deepEqual(response.value.sample, {
+      count: sampleRecords(SAMPLES["mass-v2"]).length,
+      ready: true,
+      id: "mass-v2",
+    });
+    const failure = sampleRecords(SAMPLES["mass-v2"]).findIndex(
+      (record) => record.data.id === SAMPLES["mass-v2"].failureId,
+    );
+    assert.equal(
+      ((await app.invoke("runLookBack")) as { ok: boolean }).ok,
+      true,
+    );
+    assert.deepEqual(app.calls.at(-1), {
+      name: "run",
+      site: "site-a",
+      input: String(300 + failure),
+    });
+  });
+  test("bootstrap offers mass-v3 first as the default and follows a thermal site", async () => {
     const app = fixture();
     const empty = (await app.invoke("bootstrap")) as {
       ok: true;
@@ -313,10 +347,10 @@ describe("admin invocation boundary", () => {
       };
     };
     assert.deepEqual(empty.value.samples, [
+      { id: "mass-v3", name: SAMPLES["mass-v3"].name },
       { id: "mass-v2", name: SAMPLES["mass-v2"].name },
-      { id: "thermal", name: SAMPLES.thermal.name },
     ]);
-    assert.equal(empty.value.defaultSample, "mass-v2");
+    assert.equal(empty.value.defaultSample, "mass-v3");
     app.thermal();
     const response = (await app.invoke("bootstrap")) as {
       ok: true;

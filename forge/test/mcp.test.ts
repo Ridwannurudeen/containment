@@ -8,7 +8,7 @@ import {
   type LookBackReport,
   type Model,
 } from "../../shared/engine.ts";
-import { sampleLab } from "../../shared/sample-lab.ts";
+import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
 import { reportForCalibration } from "../src/core.ts";
@@ -21,17 +21,15 @@ import { Jira, type JiraIssue } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import type { InstallationContext } from "../src/read-auth.ts";
 import type { AcceptedCheck, SiteSettings } from "../src/records.ts";
-import {
-  LabService,
-  sampleRecords,
-  SAMPLE_FAILURE_ID,
-} from "../src/service.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
 import {
   agentCheckFitForUse,
   agentRunLookback,
   agentListSuspectResults,
   agentExplainVerdict,
 } from "../src/index.ts";
+
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
 const SITE = "fictional-site";
 const CONTEXT = {
@@ -58,12 +56,14 @@ function fixture(
     recordsMode: mode,
     releaseStatus: "Done",
   };
-  const records: MappedRecord[] = sampleRecords().map((record, index) => ({
-    record,
-    ready: true,
-    issueId: String(200 + index),
-    issueKey: `LAB-${index + 1}`,
-  }));
+  const records: MappedRecord[] = sampleRecords(SAMPLES["mass-v2"]).map(
+    (record, index) => ({
+      record,
+      ready: true,
+      issueId: String(200 + index),
+      issueKey: `LAB-${index + 1}`,
+    }),
+  );
   const failure = records.find(
     (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
   )!;
@@ -170,6 +170,7 @@ function fixture(
     user,
     async () => assert.fail("Agent tool called remote registration"),
     async () => assert.fail("Agent tool called remote evidence"),
+    SAMPLES["mass-v2"],
   );
   const actions = createAgentActions({
     db,

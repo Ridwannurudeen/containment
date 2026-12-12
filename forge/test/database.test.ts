@@ -3,7 +3,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, test } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { lookBack, rankChecks, type Lab } from "../../shared/engine.ts";
-import { sampleLab, SAMPLE_FAILURE, SAMPLES } from "../../shared/sample-lab.ts";
+import {
+  sampleLab,
+  SAMPLE_FAILURE,
+  SAMPLES,
+  type Sample,
+} from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { ContainmentService } from "../src/containment.ts";
@@ -27,9 +32,13 @@ import {
 } from "../src/jira.ts";
 import {
   LabService,
-  SAMPLE_FAILURE_ID,
-  sampleRecords,
+  sampleRecords as seedRecords,
 } from "../src/service.ts";
+
+// These fixtures model a site created with mass-v2, the previous default sample.
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
+const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
+  seedRecords(sample);
 
 class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");

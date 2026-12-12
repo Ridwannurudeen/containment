@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sampleLab } from "../../shared/sample-lab.ts";
-import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
+import { sampleLab, SAMPLE_FAILURE, SAMPLES } from "../../shared/sample-lab.ts";
 import { lookBack, type Calibration } from "../../shared/engine.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { createLabResolver } from "../src/index.ts";
@@ -10,11 +9,12 @@ import type { MappedRecord } from "../src/database.ts";
 import type { SiteSettings } from "../src/records.ts";
 import {
   sampleRecords,
-  SAMPLE_FAILURE_ID,
   type LabSnapshot,
   type LabView,
   type StoredEvidence,
 } from "../src/service.ts";
+
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
 const SETTINGS: SiteSettings = {
   projectId: "10000",
@@ -350,12 +350,14 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     issueId?: string;
     value?: unknown;
   }[] = [];
-  const records: MappedRecord[] = sampleRecords().map((record, index) => ({
-    record,
-    ready: true,
-    issueId: String(20000 + index),
-    issueKey: `LAB-${index + 1}`,
-  }));
+  const records: MappedRecord[] = sampleRecords(SAMPLES["mass-v2"]).map(
+    (record, index) => ({
+      record,
+      ready: true,
+      issueId: String(20000 + index),
+      issueKey: `LAB-${index + 1}`,
+    }),
+  );
   const failure = records.find(
     (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
   )!;
