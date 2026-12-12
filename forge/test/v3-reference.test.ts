@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { flagged, type Measurement, type Overall } from "../../shared/engine.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
+import { reportForCalibration } from "../src/core.ts";
+import { sampleRecords } from "../src/service.ts";
+import { parseMeasurementCsv } from "../ui/src/csv.ts";
+
+type Scenario = "baseline" | "july" | "corrected";
+type Verdict = "conform" | "fail" | "indeterminate" | "out of scope";
+type ReferenceRow = {
+  id: string;
+  instrument: string;
+  at: string;
+  value: number;
+  lot: string;
+  customer: string;
+  shipped: boolean;
+  lower: number;
+  upper: number;
+  U: number;
+  k: number;
+  guard: number;
+} & (
+  | { inScope: false; verdict: "out of scope" }
+  | {
+      inScope: true;
+      verdict: Exclude<Verdict, "out of scope">;
+      stepBias: number;
+      stepCorrected: number;
+      stepSpanU: number;
+      boundedLow: number;
+      boundedHigh: number;
+    }
+);
+interface ReferenceReport {
+  rows: ReferenceRow[];
+  counts: Record<Verdict, number>;
+  byLot: Record<string, number>;
+  flagged: string[];
+  shippedCustomers: string[];
+}
+interface ReferencePackage {
+  results: Record<Scenario, ReferenceReport>;
+  failure: {
+    id: string;
+    instrument: string;
+    at: string;
+    deviation: number;
+    U: number;
+    k: number;
+  };
+  onset: { id: string; at: string };
+  observations: Record<string, [string, string, number, number][]>;
+  adjustments: {
+    id: string;
+    instrument: string;
+    at: string;
+    standard: string;
+    point: number;
+    U: number;
+    k: number;
+  }[];
+}
+interface Pair {
+  left: string;
+  right: string;
+  lots: string;
+  bothInScope: boolean;
+  crossLot: boolean;
+  sameTotals: boolean;
+  reviewChanged: boolean;
+  customersChanged: boolean;
+  removedCustomers: string[];
+  addedCustomers: string[];
+}
+
+const directory = new URL("../../../../docs/validation/", import.meta.url);
+const generate = fileURLToPath(new URL("reference/generate.mjs", directory));
+const runReference = (mode: string) =>
+  execFileSync(process.execPath, [generate, mode], { encoding: "utf8" });
+const reference: ReferencePackage = JSON.parse(runReference("--json"));
+const sample = SAMPLES["mass-v3"];
+const lab = sample.lab();
+const records = sampleRecords(sample);
+const calibration = records.find((row) => row.data.id === sample.failureId);
+assert.ok(calibration?.kind === "calibration");
+const event = sample.events.find((row) => row.kind === "asset tag");
+assert.ok(event);
+const amended = parseMeasurementCsv(
+  readFileSync(new URL("corrected-export.csv", directory), "utf8"), records,
+);
+
+function referenceInput(row: ReferenceRow): Measurement {
+  return {
+    id: row.id,
+    instrumentId: row.instrument,
+    at: row.at,
+    value: row.value,
+    lot: row.lot,
+    customer: row.customer,
+    shipped: row.shipped,
+    lower: row.lower,
+    upper: row.upper,
+    U: row.U,
+    k: row.k,
+    decisionRule: { kind: "guarded", guardBand: row.guard },
+  };
+}
+
+test("the frozen mass-v3 reference renders byte-for-byte", () => {
+  assert.match(runReference("--check"), /^Verified 4 reference artifacts/);
+});
+
+test("the reference inputs identify the same lab, calibration and export records", () => {
+  const { failure, onset, observations, adjustments, results } = reference;
+  assert.deepEqual(
+    {
+      id: calibration.data.id, instrument: calibration.data.instrumentId, at: calibration.data.at,
+      deviation: calibration.data.asFound, U: calibration.data.asFoundU, k: calibration.data.k,
+    },
+    failure,
+  );
+  assert.deepEqual({ id: event.id, at: event.at }, onset);
+  assert.equal(event.instrumentId, failure.instrument);
+  let checkCount = 0;
+  for (const [instrument, history] of Object.entries(observations)) {
+    const standard = lab.instruments.find((item) => item.id === instrument);
+    assert.equal(standard?.nominal, 100_000, instrument);
+    assert.equal(standard?.unit, "mg", instrument);
+    const [[id, date, deviation, U], ...checks] = history;
+    const certificate = lab.calibrations.find((item) => item.id === id);
+    assert.equal(certificate?.instrumentId, instrument, id);
+    assert.equal(certificate.at, `${date}T09:00:00.000Z`, id);
+    assert.equal(certificate.asFound, deviation, id);
+    assert.equal(certificate.asFoundU, U, id);
+    assert.equal(certificate.adjusted, false, id);
+    assert.equal(certificate.k, 2, id);
+    for (const [id, date, deviation, U] of checks) {
+      const observed = lab.checks?.find((item) => item.id === id);
+      assert.equal(observed?.instrumentId, instrument, id);
+      assert.equal(observed.at, `${date}T09:00:00.000Z`, id);
+      assert.equal(observed.value, deviation, id);
+      assert.equal(observed.U, U, id);
+      assert.equal(observed.k, 2, id);
+      assert.equal(observed.point, standard?.nominal, id);
+      checkCount++;
+    }
+  }
+  assert.equal(checkCount, lab.checks?.length);
+  assert.equal(adjustments.length, lab.calibrations.filter((item) => item.adjusted).length);
+  for (const { id, instrument, at, standard, point, U, k } of adjustments) {
+    const adjustment = lab.calibrations.find((item) => item.id === id);
+    assert.equal(adjustment?.instrumentId, instrument, id);
+    assert.equal(adjustment.at, at, id);
+    assert.equal(adjustment.standardId, standard, id);
+    assert.equal(adjustment.point ?? lab.instruments.find((item) => item.id === standard)?.nominal, point, id);
+    assert.equal(adjustment.link, "relative", id);
+    assert.equal(adjustment.adjusted, true, id);
+    assert.equal(adjustment.asLeft, 0, id);
+    assert.equal(adjustment.asLeftU, U, id);
+    assert.equal(adjustment.k, k, id);
+  }
+  assert.deepEqual(lab.measurements, results.baseline.rows.map(referenceInput));
+  assert.deepEqual(
+    parseMeasurementCsv(readFileSync(new URL("original-export.csv", directory), "utf8"), records),
+    lab.measurements,
+  );
+  const corrections = new Map([
+    ["GP-BAL01-03", 100015],
+    ["GP-BAL01-20", 100034],
+  ]);
+  assert.deepEqual(
+    amended,
+    lab.measurements.map((row) => ({ ...row, value: corrections.get(row.id) ?? row.value })),
+    "corrected export changes only the two published values",
+  );
+});
+
+const verdicts: Record<Overall, string> = {
+  "still conforms": "conform",
+  "now fails": "fail",
+  indeterminate: "indeterminate",
+  "not made worse": "not made worse",
+  "not accepted at release": "not accepted at release",
+};
+
+for (const name of ["baseline", "july", "corrected"] as const) {
+  test(`mass-v3 ${name} agrees with the independent reference for every row`, () => {
+    const expected = reference.results[name];
+    const measurements = name === "corrected" ? amended : lab.measurements;
+    assert.deepEqual(measurements, expected.rows.map(referenceInput));
+    const report = reportForCalibration(
+      { ...lab, measurements }, calibration.data, "step",
+      name === "july" ? { pinnedOnset: event.at } : {},
+    );
+    const byId = new Map(report.results.map((row) => [row.measurementId, row]));
+    assert.equal(byId.size, report.results.length, "report has unique measurement IDs");
+    assert.deepEqual(
+      [...byId.keys()].sort(),
+      expected.rows.filter((row) => row.inScope).map((row) => row.id).sort(),
+      "exact set of in-scope measurement IDs",
+    );
+
+    const differences: string[] = [];
+    for (const row of expected.rows) {
+      if (!row.inScope) continue;
+      const actual = byId.get(row.id);
+      assert.ok(actual, row.id);
+      for (const field of ["lot", "customer", "shipped"] as const) {
+        if (actual[field] !== row[field]) {
+          differences.push(`${row.id} ${field}: engine ${actual[field]}, reference ${row[field]}`);
+        }
+      }
+      if (verdicts[actual.overall] !== row.verdict) {
+        differences.push(`${row.id} verdict: engine ${actual.overall}, reference ${row.verdict}`);
+      }
+      for (const [quantity, observed, predicted] of [
+        ["Step bias low", actual.models.step.bias[0], row.stepBias],
+        ["Step bias high", actual.models.step.bias[1], row.stepBias],
+        ["Step corrected low", actual.models.step.corrected[0], row.stepCorrected],
+        ["Step corrected high", actual.models.step.corrected[1], row.stepCorrected],
+        ["Bounded corrected low", actual.models.bounded.corrected[0], row.boundedLow],
+        ["Bounded corrected high", actual.models.bounded.corrected[1], row.boundedHigh],
+        ["Step U low (relative span)", actual.models.step.U[0], row.stepSpanU],
+        ["Step U high (relative span)", actual.models.step.U[1], row.stepSpanU],
+        ["Step coverage low", actual.models.step.interval[0], row.stepCorrected - row.stepSpanU],
+        ["Step coverage high", actual.models.step.interval[1], row.stepCorrected + row.stepSpanU],
+      ] as const) {
+        if (!(Math.abs(observed - predicted) <= 1e-8)) {
+          differences.push(`${row.id} ${quantity}: engine ${observed}, reference ${predicted}`);
+        }
+      }
+    }
+    assert.equal(differences.length, 0, differences.join("\n"));
+
+    assert.deepEqual(report.counts, {
+      "still conforms": expected.counts.conform,
+      "now fails": expected.counts.fail,
+      indeterminate: expected.counts.indeterminate,
+      "not made worse": 0,
+      "not accepted at release": 0,
+    });
+    const flaggedRows = report.results.filter(flagged);
+    assert.deepEqual(flaggedRows.map((row) => row.measurementId).sort(), expected.flagged);
+    for (const [lot, count] of Object.entries(expected.byLot)) {
+      assert.equal(flaggedRows.filter((row) => row.lot === lot).length, count, lot);
+    }
+    const flaggedReferenceRows = expected.rows.filter((row) => expected.flagged.includes(row.id));
+    assert.deepEqual(report.customers, expected.shippedCustomers.map((customer) => ({
+      customer,
+      lots: [...new Set(flaggedReferenceRows
+        .filter((row) => row.shipped && row.customer === customer).map((row) => row.lot))].sort(),
+    })));
+    assert.deepEqual(
+      report.held,
+      [...new Set(flaggedReferenceRows.filter((row) => !row.shipped).map((row) => row.lot))].sort(),
+    );
+  });
+}
+
+test("the independent swap census preserves the plan cohort and the wider counts", () => {
+  const pairs: Pair[] = JSON.parse(runReference("--swaps"));
+  const census = (population: Pair[]) => {
+    const sameTotals = population.filter((pair) => pair.sameTotals);
+    return [
+      population.length, sameTotals.length,
+      sameTotals.filter((pair) => pair.reviewChanged).length,
+      sameTotals.filter((pair) => pair.customersChanged).length,
+    ];
+  };
+  const plan = pairs.filter((pair) => pair.crossLot && pair.bothInScope);
+  assert.deepEqual(census(plan), [151, 151, 52, 16]);
+  assert.deepEqual(census(plan.filter((pair) => pair.lots === "GP-26Q2 / GP-26Q4")), [21, 21, 8, 6]);
+  assert.deepEqual(census(pairs.filter((pair) => pair.bothInScope)), [253, 253, 90, 16]);
+  assert.deepEqual(census(pairs.filter((pair) => pair.crossLot)), [289, 259, 52, 16]);
+  assert.deepEqual(census(pairs), [406, 376, 90, 16]);
+  for (const pair of plan.filter((pair) => pair.customersChanged)) {
+    assert.deepEqual(pair.removedCustomers, ["Fictional Customer B"]);
+    assert.deepEqual(pair.addedCustomers, []);
+  }
+  const control = plan.find((pair) => pair.left === "GP-BAL01-01" && pair.right === "GP-BAL01-17");
+  assert.ok(control?.sameTotals);
+  assert.equal(control.reviewChanged, false);
+  assert.equal(control.customersChanged, false);
+});
