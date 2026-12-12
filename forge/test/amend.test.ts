@@ -658,7 +658,7 @@ function resolverFixture() {
             project: { id: SETTINGS.projectId },
             labels: hold ? [...labels] : [],
           },
-          properties: hold && {
+          properties: hold && calibration && {
             asfound: lotProperty,
             "asfound-containment": {
               version: 1,
@@ -670,7 +670,7 @@ function resolverFixture() {
               generation: hold.generation,
               heldBy: hold.by,
               signedBy: hold.signer,
-              evidenceLink: `/browse/${calibration!.issueKey}`,
+              evidenceLink: `/browse/${calibration.issueKey}`,
             },
           },
         } as JiraIssue;
@@ -683,10 +683,11 @@ function resolverFixture() {
     extension: Record<string, unknown> = {
       project: { id: SETTINGS.projectId },
     },
+    accountId: string | null = "ordinary-reader",
   ) =>
     handler({
       payload,
-      context: { cloudId: "site-a", extension },
+      context: { cloudId: "site-a", extension, accountId },
     } as unknown as Request<unknown>) as Promise<
       { ok: true; value: AmendmentComparison } | { ok: false; error: string }
     >;
@@ -702,6 +703,12 @@ function resolverFixture() {
     },
     deny: () => {
       browse = false;
+    },
+    orphanHold: (issueId: string) => {
+      holds.values().next().value!.hold!.calibrationIssueId = issueId;
+    },
+    clearHold: () => {
+      holds.clear();
     },
   };
 }
@@ -738,13 +745,45 @@ test("previewAmendment reads only, checks the revision and returns the compariso
       { revision: app.snapshot.revision, rows },
       { project: { id: "99999" } },
     ),
-    { ok: false, error: "Open the lab in its configured software space." },
+    { ok: false, error: "The requested evidence is unavailable." },
   );
   app.deny();
   assert.deepEqual(
     await app.invoke({ revision: app.snapshot.revision, rows }),
-    { ok: false, error: "Browse denied" },
+    { ok: false, error: "The requested evidence is unavailable." },
   );
+});
+
+test("amendment callers receive the same visible evidence without an orphaned hold's source or status", async () => {
+  const app = resolverFixture();
+  const payload = {
+    revision: app.snapshot.revision,
+    rows: swapped(app.snapshot, "GP-BAL01-03", "GP-BAL01-20"),
+  };
+  const readable = await app.invoke(payload);
+  assert(readable.ok);
+  assert.deepEqual(
+    await app.invoke(payload, undefined, "assigning-reader"),
+    readable,
+  );
+
+  app.orphanHold("99998");
+  const orphaned = await app.invoke(payload);
+  assert(orphaned.ok);
+  assert.deepEqual(
+    await app.invoke(payload, undefined, "assigning-reader"),
+    orphaned,
+  );
+  app.clearHold();
+  assert.deepEqual(orphaned, await app.invoke(payload));
+
+  app.deny();
+  const denial = { ok: false, error: "The requested evidence is unavailable." };
+  assert.deepEqual(
+    await app.invoke(payload, undefined, "unprivileged-reader"),
+    denial,
+  );
+  assert.deepEqual(await app.invoke(payload, undefined, null), denial);
 });
 
 test("the stored approval requires renewed review when Jira's held marker is missing", async () => {
@@ -820,7 +859,7 @@ test("the Lab resolver registers previewAmendment when it is supplied", async ()
         extension: { project: { id: SETTINGS.projectId } },
       },
     },
-    {},
+    { principal: { accountId: "ordinary-reader" } },
   )) as { ok: boolean };
   assert.equal(reply.ok, true);
 });

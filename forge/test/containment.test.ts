@@ -17,6 +17,7 @@ import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import {
   sampleRecords,
+  type LabSnapshot,
   type PanelSnapshot,
 } from "../src/service.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
@@ -342,6 +343,43 @@ test("release blocks without an independent signature and permits the current se
       .maySign,
     false,
   );
+});
+
+test("containment verifies the lease-held evidence before replying or changing Jira", async () => {
+  const f = fixture();
+  const denied = new Error("The requested evidence is unavailable.");
+  const access = {
+    async verifySnapshot(snapshot: LabSnapshot) {
+      assert.equal(snapshot.revision, f.panel.revision);
+      throw denied;
+    },
+    async readIssue(id: string) {
+      return f.issues.get(id)!;
+    },
+  };
+  await assert.rejects(f.service.snapshot(SITE, f.failure.issueId, HOLDER, access), denied);
+  for (const operation of ["hold", "sign", "draftNotice"] as const)
+    await assert.rejects(f.service[operation](
+      SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER, undefined, access,
+    ), denied);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.states.size, 0);
+});
+
+test("containment verifies prior decision sources before their status appears in a view", async () => {
+  const f = fixture();
+  await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER);
+  const state = f.states.get(f.lot.issueId!)!;
+  state.hold!.calibrationIssueId = "99999";
+  const denied = new Error("The requested evidence is unavailable.");
+  const access = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (id === "99999") throw denied;
+      return f.issues.get(id)!;
+    },
+  };
+  await assert.rejects(f.service.snapshot(SITE, f.failure.issueId, HOLDER, access), denied);
 });
 
 test("the validator ignores erased markers and forged approvals, and stale evidence invalidates approval", async () => {

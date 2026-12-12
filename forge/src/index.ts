@@ -15,7 +15,7 @@ import {
   type SampleId,
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError } from "./database.ts";
-import { Jira } from "./jira.ts";
+import { Jira, JiraError } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
@@ -37,6 +37,9 @@ import {
 
 import {
   authorizeLabRead,
+  evidenceError,
+  EvidenceUnavailable,
+  requireEvidenceBrowse,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
@@ -57,7 +60,7 @@ interface AdminDependencies {
     | "listChecks"
   >;
   jira: Pick<Jira, "projects" | "project" | "linkTypes">;
-  user: Pick<Jira, "requireAdmin">;
+  user: Pick<Jira, "requireAdmin" | "requirePermission" | "issue">;
   service: Pick<
     LabService,
     "configure" | "createSample" | "resetSample" | "run" | "agentSync"
@@ -69,6 +72,7 @@ interface AdminDependencies {
   prepareStorage(): Promise<void>;
   installGate(site: string): Promise<{ message: string }>;
   selfTest(site: string): Promise<SetupResult>;
+  resetItemRetired?(id: string): Promise<boolean>;
 }
 
 function payloadObject(value: unknown): Context {
@@ -81,11 +85,12 @@ async function withAgentSync(
   value: unknown,
   site: string,
   service: Pick<LabService, "agentSync">,
+  projectId?: string,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const agentSync = await Promise.race([
-      service.agentSync(site),
+      service.agentSync(site, projectId),
       new Promise<"unverified">((resolve) => {
         timer = setTimeout(() => resolve("unverified"), 1000);
       }),
@@ -99,6 +104,7 @@ async function withAgentSync(
 }
 
 function failureReply(error: unknown) {
+  error = evidenceError(error);
   return {
     ok: false,
     ...(error instanceof StoragePendingError ? { pending: "storage" } : {}),
@@ -117,14 +123,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   function define<T>(
     name: string,
     operation: (site: string, payload: unknown) => Promise<T>,
-    reply?: (value: T) => unknown,
+    reply?: (value: T, site: string) => unknown,
   ) {
     handlers[name] = async ({ context, payload }) => {
       try {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
         const value = await operation(site, payload);
-        if (reply) return reply(value);
+        if (reply) return await reply(value, site);
         return [
           "projectDetails",
           "installReleaseGate",
@@ -138,30 +144,66 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     };
   }
 
+  async function configuredAccess(site: string, resetOperation?: string) {
+    const settings = await dependencies.db.getSettings(site);
+    if (!settings) throw new EvidenceUnavailable();
+    const recovering = resetOperation !== undefined &&
+      await dependencies.db.isResetting(site) &&
+      await dependencies.db.getSampleOperation(site, true) === resetOperation;
+    return {
+      settings,
+      ...await authorizeLabRead(
+        dependencies.db, dependencies.user, site, settings, undefined, false,
+        recovering ? dependencies.resetItemRetired : undefined,
+      ),
+    };
+  }
+
   define("bootstrap", async (site) => {
     await dependencies.db.ensureSchema();
+    const settings = await dependencies.db.getSettings(site);
+    const samples = dependencies.selectable.map((id) => ({
+      id,
+      name: SAMPLES[id].name,
+    }));
+    if (!settings) {
+      const [projects, linkTypes] = await Promise.all([
+        dependencies.jira.projects(),
+        dependencies.jira.linkTypes(),
+      ]);
+      return {
+        settings: null,
+        projects,
+        linkTypes,
+        recordsMode: dependencies.recordsMode,
+        sample: { count: 0, ready: false, id: DEFAULT_SAMPLE_ID },
+        samples,
+        defaultSample: DEFAULT_SAMPLE_ID,
+        failure: null,
+      };
+    }
+    await requireEvidenceBrowse(dependencies.user, settings.projectId);
     // Read the token before the mappings so a concurrent replacement cannot
     // supply a newer generation for a previously displayed lab.
     const generation = await dependencies.db.getSampleOperation(site, true);
+    const resetting = await dependencies.db.isResetting(site);
+    const { records } = await authorizeLabRead(
+      dependencies.db, dependencies.user, site, settings,
+      undefined, false, resetting && generation ? dependencies.resetItemRetired : undefined,
+    );
     const [
-      settings,
       projects,
       linkTypes,
-      records,
       measurements,
       checks,
       choice,
-      resetting,
       operation,
     ] = await Promise.all([
-      dependencies.db.getSettings(site),
       dependencies.jira.projects(),
       dependencies.jira.linkTypes(),
-      dependencies.db.listRecords(site),
       dependencies.db.listMeasurements(site),
       dependencies.db.listChecks(site),
       dependencies.db.getSampleChoice(site),
-      dependencies.db.isResetting(site),
       dependencies.db.getSampleOperation(site),
     ]);
     const creating = operation !== undefined;
@@ -194,7 +236,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         checks.some((stored) => stored.id === row.id),
       );
     return {
-      settings: settings ?? null,
+      settings,
       projects,
       linkTypes,
       recordsMode: dependencies.recordsMode,
@@ -215,16 +257,15 @@ export function createAdminResolver(dependencies: AdminDependencies) {
           (id) => SAMPLES[id] === sample,
         ),
       },
-      samples: dependencies.selectable.map((id) => ({
-        id,
-        name: SAMPLES[id].name,
-      })),
+      samples,
       defaultSample: DEFAULT_SAMPLE_ID,
       failure: failure?.issueId
         ? { id: failure.issueId, key: failure.issueKey }
         : null,
     };
-  });
+  }, (value, site) => value.settings
+    ? withAgentSync(value, site, dependencies.service, value.settings.projectId)
+    : { ok: true, value });
   define("prepareStorage", async () => {
     await dependencies.prepareStorage();
     return {};
@@ -236,15 +277,24 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       !/^\d+$/.test(payload.projectId)
     )
       throw new Error("Choose a software space.");
+    await requireEvidenceBrowse(dependencies.user, payload.projectId);
     const project = await dependencies.jira.project(payload.projectId);
-    if (project.projectTypeKey !== "software")
-      throw new Error("Choose a software space.");
+    if (project.id !== payload.projectId || project.projectTypeKey !== "software")
+      throw new EvidenceUnavailable();
     return {
       issueTypes: (project.issueTypes ?? []).filter((entry) => !entry.subtask),
     };
   });
   define("saveSettings", async (site, input) => {
     const payload = payloadObject(input);
+    if (typeof payload.projectId !== "string" || !/^\d+$/.test(payload.projectId))
+      throw new Error("Choose a software space.");
+    const current = await dependencies.db.getSettings(site);
+    if (current && current.projectId !== payload.projectId)
+      await requireEvidenceBrowse(dependencies.user, payload.projectId);
+    await authorizeLabRead(dependencies.db, dependencies.user, site, {
+      projectId: current?.projectId ?? payload.projectId,
+    });
     await dependencies.service.configure(
       site,
       { ...payload, recordsMode: dependencies.recordsMode },
@@ -252,7 +302,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     return { message: "Settings saved." };
   });
-  define("createSample", (site, input) => {
+  define("createSample", async (site, input) => {
     const { sample, operation, projectId, repair } = payloadObject(input);
     if (operation !== undefined) {
       if (
@@ -265,7 +315,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
         );
-      return dependencies.service.createSample(site, undefined, { operation });
+      const { verifyRecords } = await configuredAccess(site);
+      const value = await dependencies.service.createSample(site, undefined, { operation });
+      await verifyRecords(await dependencies.db.listRecords(site));
+      return value;
     }
     if (
       typeof sample !== "string" ||
@@ -274,15 +327,27 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error("Choose a listed sample.");
     if (typeof projectId !== "string" || !/^\d+$/.test(projectId))
       throw new Error("Reload to confirm the saved software space.");
-    return dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
+    const { settings, verifyRecords } = await configuredAccess(site);
+    if (projectId !== settings.projectId) throw new EvidenceUnavailable();
+    const value = await dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
       projectId,
       repair: repair === true,
     });
+    await verifyRecords(await dependencies.db.listRecords(site));
+    return value;
   });
-  define("installReleaseGate", (site) => dependencies.installGate(site));
+  define("installReleaseGate", async (site) => {
+    await configuredAccess(site);
+    return dependencies.installGate(site);
+  });
   define(
     "selfTest",
-    (site) => dependencies.selfTest(site),
+    async (site) => {
+      const settings = await dependencies.db.getSettings(site);
+      if (settings)
+        await authorizeLabRead(dependencies.db, dependencies.user, site, settings);
+      return dependencies.selfTest(site);
+    },
     ({ agentSync, ...value }) => ({ ok: true, value, agentSync }),
   );
   define("resetSample", async (site, input) => {
@@ -295,7 +360,9 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid reset continuation. Reload to check the current sample.",
         );
-      return dependencies.service.resetSample(site, { operation });
+      await configuredAccess(site, operation);
+      const value = await dependencies.service.resetSample(site, { operation });
+      return value.done ? value : { ...value, message: "Sample reset is in progress." };
     }
     if (confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
@@ -306,10 +373,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error(
         "Reload to confirm the current sample lab before resetting it.",
       );
+    await configuredAccess(site);
     return dependencies.service.resetSample(site, { generation });
   });
   define("runLookBack", async (site) => {
-    const records = await dependencies.db.listRecords(site);
+    const { records, verifySnapshot } = await configuredAccess(site);
     const failure = records.find(
       (entry) =>
         entry.record.kind === "calibration" &&
@@ -318,7 +386,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     if (!failure?.issueId)
       throw new Error("Create the sample lab before running its look-back.");
-    const report = await dependencies.service.run(site, failure.issueId);
+    const report = await dependencies.service.run(site, failure.issueId, verifySnapshot);
     if (!report)
       throw new Error(
         "The sample calibration is not ready for look-back. Finish creating the sample and retry.",
@@ -332,7 +400,7 @@ interface LabDependencies {
   db: Pick<Database, "getSettings" | "listRecords">;
   readDb: Pick<Database, "getSettings" | "listRecords">;
   readService: Pick<LabService, "whatIf" | "investigationContext">;
-  user: Pick<Jira, "requirePermission" | "issue">;
+  user: Pick<Jira, "requirePermission" | "issue" | "evidenceHandoff" | "evidenceComment">;
   service: Pick<
     LabService,
     | "snapshot"
@@ -380,13 +448,13 @@ export function createLabResolver(dependencies: LabDependencies) {
     handlers[name] = async ({ context, payload }) => {
       try {
         const site = trustedSite(context, dependencies.appContext());
+        const actor =
+          typeof context.accountId === "string" && context.accountId.trim()
+            ? context.accountId
+            : undefined;
+        if (!actor) throw new EvidenceUnavailable();
         const readOnly = name === "whatIf" || name === "onsetCandidates";
         const database = readOnly ? dependencies.readDb : dependencies.db;
-        const settings = await database.getSettings(site);
-        if (!settings)
-          throw new Error(
-            "Choose a software space and save the lab settings first.",
-          );
         const extension = payloadObject(context.extension);
         const isContainment = [
           "holdLot",
@@ -418,12 +486,6 @@ export function createLabResolver(dependencies: LabDependencies) {
           throw new Error(
             "Open the selected failed Calibration in its own panel.",
           );
-        if (
-          investigation &&
-          !contextIssue &&
-          contextId(extension.project) !== settings.projectId
-        )
-          throw new Error("Open the lab in its configured software space.");
         const panelIssueId = issueScoped
           ? (contextIssue ?? (investigation ? selectedIssue : undefined))
           : undefined;
@@ -431,35 +493,28 @@ export function createLabResolver(dependencies: LabDependencies) {
           throw new Error(
             "The current work item could not be verified. Reload the panel.",
           );
+        const settings = await database.getSettings(site);
+        if (!settings) throw new EvidenceUnavailable();
         if (
-          (!issueScoped || extension.project !== undefined) &&
+          (!issueScoped || (investigation && !contextIssue) || extension.project !== undefined) &&
           contextId(extension.project) !== settings.projectId
         )
-          throw new Error("Open the lab in its configured software space.");
-        const { records, verifySnapshot } = await authorizeLabRead(
+          throw new EvidenceUnavailable();
+        const access = await authorizeLabRead(
           database,
           dependencies.user,
           site,
           settings,
           panelIssueId,
-          investigation,
+          investigation || isContainment || name === "storedEvidence",
         );
-        const actor =
-          typeof context.accountId === "string" && context.accountId.trim()
-            ? context.accountId
-            : undefined;
+        const { records, readIssue, verifySnapshot } = access;
+        const evidence = { ...access, jira: dependencies.user };
         const authorizeTarget = async (
           issueId: string,
           action: "edit" | "transition" | "link",
         ) => {
-          const issue = await dependencies.user.issue(issueId);
-          if (
-            issue.id !== issueId ||
-            issue.fields.project.id !== settings.projectId
-          )
-            throw new Error(
-              "A containment item is outside the configured software space.",
-            );
+          await readIssue(issueId);
           await dependencies.user.requirePermission(
             settings.projectId,
             action === "transition"
@@ -525,10 +580,6 @@ export function createLabResolver(dependencies: LabDependencies) {
         }
         if (name === "acceptCheckProposal") {
           const input = payloadObject(payload);
-          if (!actor)
-            throw new Error(
-              "The invoking Jira user could not be verified. Reload and retry.",
-            );
           if (
             Object.keys(input).some(
               (key) =>
@@ -558,11 +609,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (!instrument)
             throw new Error("Choose a mapped instrument proposal.");
           const authorize = async (id: string) => {
-            const item = await dependencies.user.issue(id);
-            if (item.id !== id || item.fields.project.id !== settings.projectId)
-              throw new Error(
-                "A proposal item is outside the configured software space.",
-              );
+            await readIssue(id);
             await dependencies.user.requirePermission(
               settings.projectId,
               "EDIT_ISSUES",
@@ -581,14 +628,10 @@ export function createLabResolver(dependencies: LabDependencies) {
             authorize,
             verifySnapshot,
           );
-          return await withAgentSync(value, site, dependencies.service);
+          return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
         if (isContainment) {
           const input = payloadObject(payload);
-          if (!actor)
-            throw new Error(
-              "The invoking Jira user could not be verified. Reload and retry.",
-            );
           if (
             typeof input.lotId !== "string" ||
             typeof input.hash !== "string" ||
@@ -623,10 +666,11 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.hash,
             actor,
             authorizeTarget,
+            access,
           );
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
-          return await withAgentSync(value, site, dependencies.service);
+          return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
         if (name === "storedEvidence") {
           const input = payloadObject(payload);
@@ -645,6 +689,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                     site,
                     panelIssueId!,
                     input.hash,
+                    evidence,
                   ),
                 }
               : await dependencies.service.storedInput(
@@ -652,42 +697,39 @@ export function createLabResolver(dependencies: LabDependencies) {
                   panelIssueId!,
                   input.hash,
                   input.receipt,
+                  evidence,
                 );
-          return await withAgentSync(value, site, dependencies.service);
+          return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =
             name === "labSnapshot"
-              ? await dependencies.service.snapshot(site)
-              : await dependencies.service.panel(site, panelIssueId!);
+              ? await dependencies.service.snapshot(site, access)
+              : await dependencies.service.panel(site, panelIssueId!, evidence);
           await verifySnapshot(value);
           if (name === "panelSnapshot" && "report" in value && value.report) {
             const containment = await dependencies.containment.snapshot(
               site,
               panelIssueId!,
               actor,
+              access,
             );
             for (const hold of containment.holds) {
               if (!hold.noticeIssueId) continue;
-              const notice = await dependencies.user.issue(hold.noticeIssueId);
-              if (
-                notice.id !== hold.noticeIssueId ||
-                notice.fields.project.id !== settings.projectId
-              )
-                throw new Error(
-                  "A notice is outside the configured software space.",
-                );
+              await readIssue(hold.noticeIssueId);
             }
             return await withAgentSync(
               { ...value, containment },
               site,
               dependencies.service,
+              settings.projectId,
             );
           }
           return await withAgentSync(
             name === "labSnapshot" ? labView(value) : value,
             site,
             dependencies.service,
+            settings.projectId,
           );
         }
         const input = payloadObject(payload);
@@ -763,28 +805,23 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.revision,
                 input.record,
                 async (issueId) => {
-                  const issue = await dependencies.user.issue(issueId);
-                  if (
-                    issue.id !== issueId ||
-                    issue.fields.project.id !== settings.projectId
-                  )
-                    throw new Error(
-                      "A lab item is outside the configured software space.",
-                    );
+                  await readIssue(issueId);
                   await dependencies.user.requirePermission(
                     settings.projectId,
                     "EDIT_ISSUES",
                     issueId,
                   );
                 },
+                verifySnapshot,
               )
             : await dependencies.service.saveMeasurements(
                 site,
                 input.revision,
                 input.rows,
+                verifySnapshot,
               );
         await verifySnapshot(value);
-        return await withAgentSync(labView(value), site, dependencies.service);
+        return await withAgentSync(labView(value), site, dependencies.service, settings.projectId);
       } catch (error: unknown) {
         return failureReply(error);
       }
@@ -864,7 +901,7 @@ const setup = new SetupSelfTest(db, jira, (settings) => {
 
 export const handler = createAdminResolver({
   db,
-  jira,
+  jira: user,
   user,
   service,
   appContext: getAppContext,
@@ -873,6 +910,14 @@ export const handler = createAdminResolver({
   selectable: SELECTABLE_SAMPLES,
   prepareStorage: () => storagePreparation.ensureSchema(),
   selfTest: (site) => setup.run(site),
+  async resetItemRetired(id) {
+    try {
+      await jira.issue(id);
+      return false;
+    } catch (error: unknown) {
+      return error instanceof JiraError && error.status === 404;
+    }
+  },
   async installGate(site) {
     const owner = randomUUID();
     if (!(await db.acquireLease(site, "sample", owner, 300)))
@@ -897,14 +942,14 @@ export const handler = createAdminResolver({
 export const labHandler = createLabResolver({
   db,
   readDb: db.readOnly(),
-  readService: new LabService(db.readOnly(), jira),
+  readService: new LabService(db.readOnly(), user),
   user,
   service,
   appContext: getAppContext,
   containment,
   previewAmendment: createAmendmentPreview({
     readDb: db.readOnly(),
-    readService: new LabService(db.readOnly(), jira),
+    readService: new LabService(db.readOnly(), user),
     user,
     appContext: getAppContext,
   }),

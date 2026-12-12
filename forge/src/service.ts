@@ -22,6 +22,7 @@ import {
 import { reportForCalibration } from "./core.ts";
 import type {
   Database,
+  EvidenceRendererInput,
   MappedRecord,
   NotebookRegistration,
 } from "./database.ts";
@@ -43,6 +44,7 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
+import { EvidenceUnavailable } from "./read-auth.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -232,6 +234,13 @@ function prefixWithin(text: string, bytes: number): string {
 
 export interface PanelView extends PanelSnapshot {
   evidence: StoredEvidence[];
+}
+
+export interface EvidenceVisibility {
+  issues: ReadonlyMap<string, JiraIssue>;
+  readIssue(id: string): Promise<JiraIssue>;
+  verifySnapshot(value: LabSnapshot): Promise<void>;
+  jira: Pick<Jira, "evidenceHandoff" | "evidenceComment">;
 }
 
 export interface OnsetCandidate {
@@ -521,12 +530,16 @@ export class LabService {
     if (failures.length) throw failures[0].reason;
   }
 
-  async agentSync(site: string): Promise<"pending" | "ready"> {
+  async agentSync(site: string, projectId?: string): Promise<"pending" | "ready"> {
+    const currentProject = (await this.db.getSettings(site))?.projectId;
+    if (!currentProject || (projectId && currentProject !== projectId)) return "ready";
     const [creating, pending] = await Promise.all([
       this.db.isSampleCreating(site),
       this.db.pendingNotebookSync(site),
     ]);
-    return creating || pending.length ? "pending" : "ready";
+    return creating || pending.some((entry) => entry.projectId === currentProject)
+      ? "pending"
+      : "ready";
   }
 
   async settings(site: string): Promise<SiteSettings> {
@@ -1142,6 +1155,7 @@ export class LabService {
     settings: SiteSettings,
     allowPendingMirrors = false,
     issues?: ReadonlyMap<string, JiraIssue>,
+    readIssue: (id: string) => Promise<JiraIssue> = (id) => this.jira.issue(id),
   ) {
     const mappings = await this.db.listRecords(site);
     if (
@@ -1159,8 +1173,7 @@ export class LabService {
       mappings.map(async (entry) => {
         if (settings.recordsMode === "forge-storage") {
           const issue = entry.issueId
-            ? (issues?.get(entry.issueId) ??
-              (await this.jira.issue(entry.issueId)))
+            ? (issues?.get(entry.issueId) ?? (await readIssue(entry.issueId)))
             : undefined;
           if (issue && issue.fields.project.id !== settings.projectId)
             throw new Error(
@@ -1171,7 +1184,7 @@ export class LabService {
         if (!entry.issueId)
           throw new Error("A lab record has no Jira work item.");
         const issue =
-          issues?.get(entry.issueId) ?? (await this.jira.issue(entry.issueId));
+          issues?.get(entry.issueId) ?? (await readIssue(entry.issueId));
         const record = parseRecord(issue.properties?.asfound);
         if (
           issue.fields.project.id !== settings.projectId ||
@@ -1288,11 +1301,18 @@ export class LabService {
   async readSnapshot(
     site: string,
     issues?: ReadonlyMap<string, JiraIssue>,
+    readIssue?: (id: string) => Promise<JiraIssue>,
   ): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
       throw new Error("Finish the sample reset before opening the lab.");
     const settings = await this.settings(site);
-    const notebook = await this.notebook(site, settings, true, issues);
+    const notebook = await this.notebook(
+      site,
+      settings,
+      true,
+      issues,
+      readIssue,
+    );
     validateCalibrations(notebook.lab);
     notebook.records.sort((a, b) =>
       identity(a.record).localeCompare(identity(b.record)),
@@ -1305,7 +1325,10 @@ export class LabService {
     };
   }
 
-  async snapshot(site: string): Promise<LabSnapshot> {
+  async snapshot(
+    site: string,
+    access?: Pick<EvidenceVisibility, "issues" | "readIssue">,
+  ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error(
@@ -1313,17 +1336,23 @@ export class LabService {
       );
     try {
       await this.retryNotebookSync(site);
-      return await this.readSnapshot(site);
+      return await this.readSnapshot(site, access?.issues, access?.readIssue);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
   }
 
-  async panel(site: string, issueId: string): Promise<PanelView> {
-    const view = this.panelSnapshot(await this.snapshot(site), issueId);
+  async panel(
+    site: string,
+    issueId: string,
+    access?: EvidenceVisibility,
+  ): Promise<PanelView> {
+    const snapshot = await this.snapshot(site, access);
+    await access?.verifySnapshot(snapshot);
+    const view = this.panelSnapshot(snapshot, issueId);
     return {
       ...view,
-      evidence: await this.storedEvidence(site, issueId, view.report?.hash),
+      evidence: await this.storedEvidence(site, issueId, view, access),
     };
   }
 
@@ -1383,29 +1412,28 @@ export class LabService {
       );
       const graphOnly = graphNew.slice(0, Math.max(0, 200 - links.length));
       graphSkipped = graphNew.length - graphOnly.length;
-      const graphItems = new Map<string, JiraIssue | undefined>();
-      for (let i = 0; i < graphOnly.length; i += 10)
+      const candidates = [...links, ...graphOnly];
+      const items = new Map<string, JiraIssue>();
+      for (let i = 0; i < candidates.length; i += 10)
         await Promise.all(
-          graphOnly.slice(i, i + 10).map(async (id) => {
+          candidates.slice(i, i + 10).map(async (id) => {
             try {
-              graphItems.set(id, await readIssue(id));
+              items.set(id, await readIssue(id));
             } catch (error: unknown) {
               if (
+                !(error instanceof EvidenceUnavailable) &&
                 !(
                   error instanceof JiraError &&
                   [403, 404].includes(error.status)
                 )
               )
                 throw error;
-              graphItems.set(id, undefined);
-              graphSkipped++;
+              if (graphIssueIds.includes(id)) graphSkipped++;
             }
           }),
         );
-      for (const id of [...links, ...graphOnly]) {
-        const item = graphItems.has(id)
-          ? graphItems.get(id)
-          : await readIssue(id);
+      for (const id of candidates) {
+        const item = items.get(id);
         if (
           !item ||
           item.id !== id ||
@@ -1661,6 +1689,7 @@ export class LabService {
       const fresh = await this.persistEdit(
         site,
         snapshot,
+        verifySnapshot,
         undefined,
         undefined,
         undefined,
@@ -1683,10 +1712,9 @@ export class LabService {
               "The proposal changed. Reload before accepting it.",
             );
         },
-        verifySnapshot,
       );
       await verifySnapshot?.(fresh);
-      const report = await this.runUnderLease(site, issueId);
+      const report = await this.runUnderLease(site, issueId, verifySnapshot);
       if (!report)
         throw new Error("The failed Calibration changed. Reload its evidence.");
       const confirmed = await this.readSnapshot(site);
@@ -1697,16 +1725,109 @@ export class LabService {
     }
   }
 
+  private async visibleHandoff(
+    access: EvidenceVisibility,
+    projectId: string,
+    issueId: string,
+    input: EvidenceRendererInput,
+  ): Promise<string[] | undefined> {
+    try {
+      const payload = await access.jira.evidenceHandoff(
+        issueId,
+        input.receipt,
+        projectId,
+      );
+      if (
+        !payload ||
+        payload.issueId !== issueId ||
+        payload.hash !== input.hash ||
+        payload.revision === "0".repeat(64) ||
+        handoffReceipt(payload) !== input.receipt
+      )
+        return undefined;
+      const source = evidenceInput(payload.body);
+      if (
+        source.headline !== input.headline ||
+        source.evidence !== input.evidence
+      )
+        return undefined;
+      return evidenceConfirmers(payload.body);
+    } catch {
+      // An unreadable or malformed Jira source cannot authorize a stored copy.
+      return undefined;
+    }
+  }
+
   private async storedEvidence(
     site: string,
     issueId: string,
-    currentHash: string | undefined,
+    view: PanelSnapshot,
+    access?: EvidenceVisibility,
   ): Promise<StoredEvidence[]> {
-    const [runs, inputs, confirmers] = await Promise.all([
+    const currentHash = view.report?.hash;
+    if (access && !view.reports) return [];
+    let [runs, inputs, confirmers] = await Promise.all([
       this.db.listRuns(site, issueId),
       this.db.listEvidenceInputs(site, issueId),
       this.db.listEvidenceConfirmers(site, issueId),
     ]);
+    if (access) {
+      const current = new Map(
+        Object.values(view.reports!).map((report) => [report.hash, report]),
+      );
+      runs = runs.filter(
+        (run) =>
+          current.has(run.hash) &&
+          canonical(current.get(run.hash)) === canonical(run),
+      );
+      const visible = new Map<string, Set<string>>();
+      for (const hash of current.keys()) visible.set(hash, new Set());
+      const verified: EvidenceRendererInput[] = [];
+      for (const input of inputs) {
+        const ids = visible.get(input.hash);
+        if (!ids) continue;
+        const accounts = await this.visibleHandoff(
+          access,
+          view.settings.projectId,
+          issueId,
+          input,
+        );
+        if (!accounts) continue;
+        verified.push(input);
+        for (const account of accounts) ids.add(account);
+      }
+      inputs = verified;
+      const pending = new Set(
+        confirmers.flatMap(({ hash, accountId }) => {
+          const ids = visible.get(hash);
+          return ids && !ids.has(accountId) ? [hash] : [];
+        }),
+      );
+      if (pending.size) {
+        const [claims, legacy] = await Promise.all([
+          this.db.listEvidenceClaims(site, issueId),
+          this.db.listRunComments(site, issueId),
+        ]);
+        for (const hash of pending) {
+          const commentId = [...claims, ...legacy].find(
+            (entry) => entry.hash === hash && entry.commentId,
+          )?.commentId;
+          if (!commentId) continue;
+          try {
+            const body = await access.jira.evidenceComment(issueId, commentId);
+            if (evidenceHash(body) === hash)
+              for (const id of evidenceConfirmers(body))
+                visible.get(hash)!.add(id);
+          } catch {
+            // Restricted and absent comments grant no access to SQL identities.
+            continue;
+          }
+        }
+      }
+      confirmers = confirmers.filter(({ hash, accountId }) =>
+        visible.get(hash)?.has(accountId),
+      );
+    }
     const hashes = [
       ...new Set([
         ...runs.map((report) => report.hash),
@@ -1803,13 +1924,45 @@ export class LabService {
     });
   }
 
+  private async currentEvidence(
+    site: string,
+    issueId: string,
+    hash: string,
+    access: EvidenceVisibility,
+  ) {
+    const snapshot = await this.readSnapshot(
+      site,
+      access.issues,
+      access.readIssue,
+    );
+    await access.verifySnapshot(snapshot);
+    const { reports } = this.panelSnapshot(snapshot, issueId);
+    const report =
+      reports && Object.values(reports).find((run) => run.hash === hash);
+    if (!report) throw new EvidenceUnavailable();
+    return { report, projectId: snapshot.settings.projectId };
+  }
+
   async storedInput(
     site: string,
     issueId: string,
     hash: string,
     receipt: string,
+    access?: EvidenceVisibility,
   ): Promise<EvidenceText> {
+    const current =
+      access && (await this.currentEvidence(site, issueId, hash, access));
     const input = await this.db.getEvidenceInput(site, issueId, hash, receipt);
+    if (
+      access &&
+      (!input ||
+        !(await this.visibleHandoff(access, current!.projectId, issueId, {
+          hash,
+          receipt,
+          ...input,
+        })))
+    )
+      throw new EvidenceUnavailable();
     if (!input)
       throw new Error(
         "This stored evidence is no longer available. Refresh the panel.",
@@ -1821,8 +1974,16 @@ export class LabService {
     site: string,
     issueId: string,
     hash: string,
+    access?: EvidenceVisibility,
   ): Promise<string> {
+    const current =
+      access && (await this.currentEvidence(site, issueId, hash, access));
     const run = await this.db.getRun(site, issueId, hash);
+    if (
+      current &&
+      (!run || canonical(current.report) !== canonical(run.report))
+    )
+      throw new EvidenceUnavailable();
     if (!run)
       throw new Error(
         "This stored evidence is no longer available. Refresh the panel.",
@@ -1946,12 +2107,12 @@ export class LabService {
   private async persistEdit(
     site: string,
     snapshot: LabSnapshot,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     record?: LabRecord,
     rows?: Measurement[],
     authorizeMirror?: (issueId: string) => Promise<void>,
     checks?: AcceptedCheck[],
     beforeChecks?: () => Promise<void>,
-    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const measurements = new Map(
       (await this.db.listMeasurements(site)).map((row) => [row.id, row]),
@@ -1964,6 +2125,7 @@ export class LabService {
       checks: snapshot.lab.checks ?? [],
     });
     const anchor = notebookAnchor(snapshot.records);
+    await verifySnapshot?.(snapshot);
     await this.registerNotebook(
       site,
       snapshot.settings.projectId,
@@ -1971,9 +2133,9 @@ export class LabService {
       anchor,
     );
     await this.jira.invalidateNotebook(anchor);
-    await verifySnapshot?.(snapshot);
     await beforeChecks?.();
     const current = await this.readSnapshot(site);
+    await verifySnapshot?.(current);
     if (current.revision !== snapshot.revision)
       throw new NotebookConflictError(
         "The lab changed. Reload before saving your edit.",
@@ -2091,6 +2253,7 @@ export class LabService {
     revision: string,
     input: unknown,
     authorizeMirror?: (issueId: string) => Promise<void>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -2099,6 +2262,7 @@ export class LabService {
       );
     try {
       const snapshot = await this.readSnapshot(site);
+      await verifySnapshot?.(snapshot);
       const record = parseRecord(input);
       if (record.kind === "lot")
         throw new Error("Edit an instrument or calibration on the Lab page.");
@@ -2157,6 +2321,7 @@ export class LabService {
       return await this.persistEdit(
         site,
         snapshot,
+        verifySnapshot,
         record,
         undefined,
         authorizeMirror,
@@ -2170,6 +2335,7 @@ export class LabService {
     site: string,
     revision: string,
     input: unknown,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -2178,6 +2344,7 @@ export class LabService {
       );
     try {
       const snapshot = await this.readSnapshot(site);
+      await verifySnapshot?.(snapshot);
       if (revision !== snapshot.revision)
         throw new Error("The lab changed. Reload before saving your edit.");
       if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
@@ -2228,7 +2395,13 @@ export class LabService {
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
       validateLabEdit(snapshot);
-      return await this.persistEdit(site, snapshot, undefined, rows);
+      return await this.persistEdit(
+        site,
+        snapshot,
+        verifySnapshot,
+        undefined,
+        rows,
+      );
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -2237,6 +2410,7 @@ export class LabService {
   async run(
     site: string,
     issueId: string,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -2244,7 +2418,7 @@ export class LabService {
         "Lab setup or another look-back is running; retry shortly.",
       );
     try {
-      return await this.runUnderLease(site, issueId);
+      return await this.runUnderLease(site, issueId, verifySnapshot);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -2253,6 +2427,7 @@ export class LabService {
   private async runUnderLease(
     site: string,
     issueId: string,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LookBackReport | undefined> {
     const settings = await this.db.getSettings(site);
     if (
@@ -2285,7 +2460,15 @@ export class LabService {
       await this.recoverEvidence(site, settings, issueId);
       return undefined;
     }
-    const { lab } = await this.notebook(site, settings);
+    const notebook = await this.notebook(site, settings);
+    if (verifySnapshot) {
+      const snapshot = { settings, ...notebook };
+      await verifySnapshot({
+        ...snapshot,
+        revision: snapshotRevision(snapshot),
+      });
+    }
+    const { lab } = notebook;
     const calibration = lab.calibrations.find(
       (entry) => entry.id === property.data.id,
     );

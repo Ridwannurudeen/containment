@@ -456,6 +456,37 @@ test("R11 denies Browse, hidden and moved items afresh on every operation", asyn
   }
 });
 
+test("each MCP and action invocation uses caller access and conceals inaccessible targets", async () => {
+  const app = fixture();
+  const assigned = { ...CONTEXT, principal: { accountId: "assigning-reader" } };
+  const denied = { ...CONTEXT, principal: { accountId: "reader-without-browse" } };
+  const { report } = success<{ report: LookBackReport }>(
+    await app.invoke("run_lookback", { issueId: app.failure.issueId }),
+  );
+  const refusal = { ok: false, error: "The requested evidence is unavailable." };
+  for (const tool of TOOLS) {
+    const input = tool === "check_fit_for_use"
+      ? { instrumentId: "BAL-01", at: "2026-08-15T00:00:00.000Z" }
+      : { issueId: app.failure.issueId, ...(tool === "explain_verdict"
+        ? { hash: report.hash, measurementId: report.results[0].measurementId }
+        : {}) };
+    assert.deepEqual(await app.invoke(tool, input, assigned), await app.invoke(tool, input));
+    const blocked = fixture();
+    blocked.denyBrowse();
+    assert.deepEqual(await blocked.invoke(tool, input, denied), refusal);
+    assert.equal(blocked.requests.length, 1);
+    assert(!blocked.sql.some((query) => query.includes("FROM asfound_records")));
+    blocked.requests.length = 0;
+    if (tool !== "check_fit_for_use") {
+      assert.deepEqual(await blocked.invoke(tool, { ...input, issueId: "9000000" }, denied), refusal);
+      const restricted = fixture();
+      restricted.hide(restricted.failure.issueId!);
+      assert.deepEqual(await restricted.invoke(tool, input, assigned), refusal);
+      assert.deepEqual(await app.invoke(tool, { ...input, issueId: "9000000" }, assigned), refusal);
+    }
+  }
+});
+
 test("R11 rechecks newly mapped snapshot issues and changed configured projects", async () => {
   for (const change of ["hidden", "moved", "project"] as const) {
     const app = fixture();

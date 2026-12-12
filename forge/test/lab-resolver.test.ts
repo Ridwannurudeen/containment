@@ -24,6 +24,10 @@ const SETTINGS: SiteSettings = {
   writeBack: "system",
   recordsMode: "jira",
 };
+const ACCESS_DENIED = {
+  ok: false,
+  error: "The requested evidence is unavailable.",
+};
 
 test("R10 preview and context require the existing read authorization and never request Edit", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
@@ -35,10 +39,7 @@ test("R10 preview and context require the existing read authorization and never 
     assert.ok(app.calls.some((c) => c.name === "BROWSE_PROJECTS"));
     assert.ok(!app.calls.some((c) => c.name === "EDIT_ISSUES"));
     app.browse(false);
-    assert.deepEqual(await app.invoke(name), {
-      ok: false,
-      error: "Browse denied",
-    });
+    assert.deepEqual(await app.invoke(name), ACCESS_DENIED);
   }
 });
 
@@ -99,16 +100,10 @@ test("R10 read paths use only the read database and reject hidden, moved and new
       ),
     );
     app.hide(app.records[0].issueId!);
-    assert.match(
-      ((await app.invoke(name, payload)) as { error: string }).error,
-      /hidden/,
-    );
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED);
     app.hide("none");
     app.move(app.records[0].issueId!);
-    assert.match(
-      ((await app.invoke(name, payload)) as { error: string }).error,
-      /outside/,
-    );
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED);
     app.move("none");
     app.onRead(() => {
       app.snapshot.records = [
@@ -117,10 +112,7 @@ test("R10 read paths use only the read database and reject hidden, moved and new
       ];
       app.hide("99990");
     });
-    assert.match(
-      ((await app.invoke(name, payload)) as { error: string }).error,
-      /hidden/,
-    );
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED);
     assert.ok(
       !app.calls.some(
         (call) =>
@@ -153,10 +145,9 @@ test("R10 accepting a proposal requires the real person and Edit on both mapped 
     ),
   );
   app.setActor(undefined);
-  assert.match(
-    ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
-      .error,
-    /invoking Jira user/,
+  assert.deepEqual(
+    await app.invoke("acceptCheckProposal", payload),
+    ACCESS_DENIED,
   );
   app.setActor("person-a");
   app.itemEdit(false);
@@ -257,10 +248,9 @@ test("R10 acceptance reauthorizes lease-held and refreshed snapshots", async () 
     ];
     app.hide("99991");
   });
-  assert.match(
-    ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
-      .error,
-    /hidden/,
+  assert.deepEqual(
+    await app.invoke("acceptCheckProposal", payload),
+    ACCESS_DENIED,
   );
 });
 
@@ -409,7 +399,18 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "context", site, issueId, value: graphIssueIds });
         onRead?.();
         await verify?.(snapshot);
-        return { onsetCandidates: [], checkProposals: [] };
+        return {
+          onsetCandidates: [
+            {
+              issueKey: "LAB-12",
+              date: "2026-07-14T00:00:00.000Z",
+              dateSource: "asfound-event",
+              summary: "Fictional maintenance evidence",
+              source: "jira-link",
+            },
+          ],
+          checkProposals: [],
+        };
       },
     },
     db: {
@@ -450,6 +451,12 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           },
         } as JiraIssue;
       },
+      async evidenceHandoff() {
+        return undefined;
+      },
+      async evidenceComment() {
+        return undefined;
+      },
     },
     service: {
       async acceptCheckProposal(
@@ -486,7 +493,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         onRead?.();
         return snapshot;
       },
-      async panel(site, issueId) {
+      async panel(site, issueId, access) {
+        assert(access?.issues.has(issueId));
         calls.push({ name: "panel", site, issueId });
         return {
           ...snapshot,
@@ -496,7 +504,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           evidence: STORED_EVIDENCE,
         };
       },
-      async storedInput(site, issueId, hash, receipt) {
+      async storedInput(site, issueId, hash, receipt, access) {
+        assert(access?.issues.has(issueId));
         calls.push({
           name: "stored-input",
           site,
@@ -505,7 +514,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         });
         return { headline: "Remote", evidence: "complete evidence" };
       },
-      async storedComputed(site, issueId, hash) {
+      async storedComputed(site, issueId, hash, access) {
+        assert(access?.issues.has(issueId));
         calls.push({ name: "stored-computed", site, issueId, value: { hash } });
         return "complete computed evidence";
       },
@@ -652,37 +662,53 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   };
 }
 
-test("authorized lab, save, import and containment responses expose pending agent registration", async () => {
+test("lab evidence matches for ordinary and assigning callers, and Browse denial returns no evidence", async () => {
   const app = fixture();
   app.setAgentPending(true);
+  app.showFailedPanel();
+  const hash = "a".repeat(64);
+  const revision = app.snapshot.revision;
   for (const [name, payload] of [
     ["labSnapshot", {}],
     ["panelSnapshot", {}],
+    ["storedEvidence", { hash }],
+    ["storedEvidence", { hash, receipt: "b".repeat(64) }],
+    ["saveRecord", { revision, record: app.failure.record }],
+    ["saveMeasurements", { revision, rows: sampleLab().measurements }],
+    ["holdLot", { lotId: "2292", hash }],
+    ["signRelease", { lotId: "2292", hash }],
+    ["draftNotice", { lotId: "2292", hash }],
+    ["whatIf", { revision, error: 60 }],
+    ["onsetCandidates", {}],
     [
-      "saveRecord",
-      { revision: app.snapshot.revision, record: app.failure.record },
+      "acceptCheckProposal",
+      {
+        instrumentIssueId: app.records.find(
+          (entry) => entry.record.kind === "instrument",
+        )!.issueId,
+        revision,
+        proposalHash: hash,
+      },
     ],
-    [
-      "saveMeasurements",
-      { revision: app.snapshot.revision, rows: sampleLab().measurements },
-    ],
-    ["holdLot", { lotId: "2292", hash: "a".repeat(64) }],
-    ["signRelease", { lotId: "2292", hash: "a".repeat(64) }],
-    ["draftNotice", { lotId: "2292", hash: "a".repeat(64) }],
   ] as const) {
+    app.setActor("ordinary-reader");
     const response = (await app.invoke(name, payload)) as {
       ok: boolean;
       agentSync?: string;
     };
     assert.equal(response.ok, true, name);
-    assert.equal(response.agentSync, "pending", name);
+    if (name !== "whatIf" && name !== "onsetCandidates")
+      assert.equal(response.agentSync, "pending", name);
+
+    app.setActor("assigning-reader");
+    assert.deepEqual(await app.invoke(name, payload), response, name);
+
+    app.setActor("unprivileged-reader");
+    app.browse(false);
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
+    app.browse(true);
   }
-  app.browse(false);
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "Browse denied",
-  });
-  app.browse(true);
+  app.setActor("ordinary-reader");
   app.setAgentPending(false);
   assert.equal(
     ((await app.invoke("labSnapshot")) as { agentSync?: string }).agentSync,
@@ -714,7 +740,39 @@ test("lab resolver uses runtime site/project/issue context and reads every mappe
   );
 });
 
-test("panelSnapshot returns the stored evidence with and without a current failure", async () => {
+test("every lab evidence resolver stops at project denial for human and assigned caller contexts", async () => {
+  const refusal = { ok: false, error: "The requested evidence is unavailable." };
+  for (const name of [
+    "labSnapshot", "panelSnapshot", "storedEvidence", "saveRecord",
+    "saveMeasurements", "holdLot", "draftNotice", "signRelease", "whatIf",
+    "onsetCandidates", "acceptCheckProposal",
+  ]) {
+    const app = fixture();
+    app.setActor("assigning-reader");
+    app.browse(false);
+    assert.deepEqual(await app.invoke(name, {}), refusal, name);
+    assert(!app.calls.some((call) => call.name === "user-issue" || call.name.endsWith("records")), name);
+    app.setActor(undefined);
+    app.browse(true);
+    assert.deepEqual(await app.invoke(name, {}), refusal, name);
+  }
+});
+
+test("panel and stored evidence refuse a hidden calibration like an unknown issue", async () => {
+  const app = fixture();
+  app.hide(app.failure.issueId!);
+  const refusal = { ok: false, error: "The requested evidence is unavailable." };
+  for (const [name, payload] of [
+    ["panelSnapshot", {}],
+    ["storedEvidence", { hash: "b".repeat(64) }],
+  ] as const) {
+    assert.deepEqual(await app.invoke(name, payload), refusal);
+    assert.deepEqual(await app.invoke(name, payload, { issue: { id: "99111" } }), refusal);
+  }
+  assert(!app.calls.some((call) => call.name === "panel" || call.name.startsWith("stored-")));
+});
+
+test("panelSnapshot forwards the stored evidence projection returned by its service", async () => {
   const app = fixture();
   const extension = { issue: { id: app.failure.issueId } };
   for (const failed of [false, true]) {
@@ -886,26 +944,17 @@ test("project browse and item security are checked afresh before any notebook is
   const app = fixture();
   assert.equal(((await app.invoke("labSnapshot")) as { ok: boolean }).ok, true);
   app.browse(false);
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "Browse denied",
-  });
+  assert.deepEqual(await app.invoke("labSnapshot"), ACCESS_DENIED);
   app.browse(true);
   app.hide(app.records[0].issueId!);
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "Item hidden by issue security",
-  });
+  assert.deepEqual(await app.invoke("labSnapshot"), ACCESS_DENIED);
   assert.equal(app.calls.filter((call) => call.name === "snapshot").length, 1);
 });
 
 test("an issue moved out of the selected project blocks the entire notebook", async () => {
   const app = fixture();
   app.move(app.records[0].issueId!);
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "A lab item is outside the configured software space.",
-  });
+  assert.deepEqual(await app.invoke("labSnapshot"), ACCESS_DENIED);
   assert.equal(app.calls.filter((call) => call.name === "snapshot").length, 0);
 });
 
@@ -916,10 +965,7 @@ test("records added after the initial access checks are authorised before return
   app.onRead(() => {
     app.snapshot.records = [...app.records, added];
   });
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "Item hidden by issue security",
-  });
+  assert.deepEqual(await app.invoke("labSnapshot"), ACCESS_DENIED);
   assert(
     app.calls.some(
       (call) => call.name === "user-issue" && call.issueId === added.issueId,
@@ -932,10 +978,7 @@ test("settings changed during a read cannot return another project's lab", async
   app.onRead(() => {
     app.snapshot.settings = { ...SETTINGS, projectId: "99999" };
   });
-  assert.deepEqual(await app.invoke("labSnapshot"), {
-    ok: false,
-    error: "The configured software space changed. Reload the page.",
-  });
+  assert.deepEqual(await app.invoke("labSnapshot"), ACCESS_DENIED);
 });
 
 test("record saves recheck project and target-item edit permission and require a revision", async () => {
@@ -1055,7 +1098,7 @@ test("newly mapped items are checked for issue security before a save response i
       revision: app.snapshot.revision,
       record: app.failure.record,
     }),
-    { ok: false, error: "Item hidden by issue security" },
+    ACCESS_DENIED,
   );
 });
 
@@ -1083,10 +1126,7 @@ test("mirror recovery checks target visibility and edit permission before its wr
         revision: app.snapshot.revision,
         record,
       }),
-      {
-        ok: false,
-        error: hidden ? "Item hidden by issue security" : "Edit denied",
-      },
+      hidden ? ACCESS_DENIED : { ok: false, error: "Edit denied" },
     );
     assert.equal(
       app.calls.filter((call) => call.name === "save-record").length,
@@ -1160,10 +1200,7 @@ test("containment uses the trusted source, site and invoking actor rather than f
     },
   );
   app.setActor(undefined);
-  assert.match(
-    ((await app.invoke("signRelease", input)) as { error: string }).error,
-    /user could not be verified/,
-  );
+  assert.deepEqual(await app.invoke("signRelease", input), ACCESS_DENIED);
   assert.equal(app.calls.filter((call) => call.name === "sign").length, 0);
 });
 
@@ -1193,14 +1230,12 @@ test("containment denies Create, Link, Transition and comment permission before 
 test("containment rejects hidden new notices and source context substitutions", async () => {
   const app = fixture();
   app.hide("99998");
-  assert.match(
-    (
-      (await app.invoke("draftNotice", {
-        lotId: "2292",
-        hash: "a".repeat(64),
-      })) as { error: string }
-    ).error,
-    /hidden/,
+  assert.deepEqual(
+    await app.invoke("draftNotice", {
+      lotId: "2292",
+      hash: "a".repeat(64),
+    }),
+    ACCESS_DENIED,
   );
   assert.equal(app.calls.filter((call) => call.name === "draft").length, 0);
   assert.equal(
@@ -1219,10 +1254,7 @@ test("panel checks notice issue security before returning its link", async () =>
   const app = fixture();
   app.showFailedPanel("99998");
   app.hide("99998");
-  assert.match(
-    ((await app.invoke("panelSnapshot")) as { error: string }).error,
-    /hidden/,
-  );
+  assert.deepEqual(await app.invoke("panelSnapshot"), ACCESS_DENIED);
 });
 
 test("lab and save replies carry the saved-policy look-back of every failure outside the revision", async () => {

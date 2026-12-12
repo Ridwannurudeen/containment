@@ -9,7 +9,7 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { LEGACY_RELEASE_STATUS, parseRecord } from "./records.ts";
-import type { LabService, PanelSnapshot } from "./service.ts";
+import type { LabService, LabSnapshot, PanelSnapshot } from "./service.ts";
 
 export const HELD_LABEL = "asfound-held";
 export const UNAPPROVED_LABEL = "asfound-release-unapproved";
@@ -67,6 +67,24 @@ type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
 ) => Promise<void>;
+type EvidenceAccess = {
+  verifySnapshot(snapshot: LabSnapshot): Promise<void>;
+  readIssue(id: string): Promise<JiraIssue>;
+};
+
+async function verifyDecisionSources(
+  access: EvidenceAccess | undefined,
+  state: ContainmentRecord | undefined,
+  currentSource: string,
+) {
+  if (!access || !state) return;
+  const sources = new Set([
+    state.hold?.calibrationIssueId,
+    state.notice?.calibrationIssueId,
+  ]);
+  for (const id of sources)
+    if (id && id !== currentSource) await access.readIssue(id);
+}
 
 export function draftNoticeText(
   report: LookBackReport,
@@ -184,8 +202,10 @@ export class ContainmentService {
     lotId?: string,
     expectedHash?: string,
     allowUnaffectedLot = false,
+    access?: EvidenceAccess,
   ) {
     const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+    await access?.verifySnapshot(snapshot);
     if (!snapshot.report)
       throw new Error(
         "Open a failed calibration with current engine evidence.",
@@ -233,14 +253,18 @@ export class ContainmentService {
     site: string,
     calibrationIssueId: string,
     actor?: string,
+    access?: EvidenceAccess,
   ): Promise<{ holds: LotContainmentView[] }> {
     return this.locked(site, async () => {
-      const { snapshot } = await this.current(site, calibrationIssueId);
+      const { snapshot } = await this.current(
+        site, calibrationIssueId, undefined, undefined, false, access,
+      );
       const holds = await Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
             : undefined;
+          await verifyDecisionSources(access, state, calibrationIssueId);
           const value = view(state, lot.id, snapshot, actor);
           if (state?.hold && lot.issueId) {
             const issue = await this.jira.issue(lot.issueId);
@@ -277,6 +301,7 @@ export class ContainmentService {
     expectedHash: string,
     actor: string,
     authorize?: Authorize,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const current = await this.current(
@@ -284,6 +309,8 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        false,
+        access,
       );
       const { snapshot, issue, evidenceLink } = current;
       await authorize?.(issue!.id, "edit");
@@ -303,6 +330,7 @@ export class ContainmentService {
         lotId,
         lotIssueId: issue!.id,
       };
+      await verifyDecisionSources(access, state, calibrationIssueId);
       if (
         !state.hold ||
         state.hold.hash !== expectedHash ||
@@ -341,6 +369,8 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        false,
+        access,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
@@ -367,6 +397,7 @@ export class ContainmentService {
     expectedHash: string,
     actor: string,
     authorize?: Authorize,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, issue, evidenceLink } = await this.current(
@@ -374,9 +405,12 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        false,
+        access,
       );
       await authorize?.(issue!.id, "edit");
       const state = await this.db.getContainment(site, issue!.id);
+      await verifyDecisionSources(access, state, calibrationIssueId);
       const hold = state?.hold;
       if (!state || !hold)
         throw new Error(
@@ -420,6 +454,8 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        false,
+        access,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
@@ -446,6 +482,7 @@ export class ContainmentService {
     expectedHash: string,
     actor: string,
     authorize?: Authorize,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, report, issue, evidenceLink } = await this.current(
@@ -454,6 +491,7 @@ export class ContainmentService {
         lotId,
         expectedHash,
         true,
+        access,
       );
       await authorize?.(issue!.id, "edit");
       await authorize?.(issue!.id, "link");
@@ -462,6 +500,7 @@ export class ContainmentService {
         lotId,
         lotIssueId: issue!.id,
       };
+      await verifyDecisionSources(access, state, calibrationIssueId);
       const label = `asfound-notice-${createHash("sha256")
         .update(
           canonical({
@@ -569,6 +608,7 @@ export class ContainmentService {
         lotId,
         expectedHash,
         true,
+        access,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
