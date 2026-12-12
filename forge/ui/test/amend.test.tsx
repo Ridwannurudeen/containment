@@ -294,6 +294,52 @@ test("a failed comparison shows its error and offers no import", async () => {
   assert.equal(view.queryByRole("button", { name: /^Import \d/ }), null);
 });
 
+test("an uncomputable proposal cannot be imported", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  const row = reading(app.snapshot, "GP-BAL01-03");
+  await preview(
+    view,
+    `${HEADER}\n${row.id},${row.instrumentId},${row.at},${Number.MAX_VALUE},${row.lot}`,
+  );
+  assert.match(
+    view.getByRole("alert").textContent!,
+    /cannot be computed.*finite/i,
+  );
+  assert.equal(
+    (view.getByRole("button", { name: /^Import 1 / }) as HTMLButtonElement)
+      .disabled,
+    true,
+  );
+  assert.equal(app.saved.length, 0);
+});
+
+test("the changed measurement detail preserves precise readings and compares the calibration paths", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  const row = reading(app.snapshot, "GP-BAL01-03");
+  await preview(
+    view,
+    `${HEADER}\n${row.id},${row.instrumentId},${row.at},100034.0000001,${row.lot}`,
+  );
+  const changed = view.getByRole("button", { name: /^GP-BAL01-03 / });
+  assert.match(changed.textContent!, /100,034 → 100,034\.0000001/);
+  fireEvent.click(changed);
+  assert.deepEqual(cells(view, "Calibration path"), [
+    "REF-100G → BAL-01",
+    "REF-100G → BAL-01",
+  ]);
+});
+
+test("the comparison identifies row-level consequences when the totals stay fixed", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  await preview(view, swapCsv(app.snapshot, "GP-BAL01-01", "GP-BAL01-03"));
+  assert(
+    view.getByText("Individual measurement outcomes or review flags change."),
+  );
+});
+
 test("Lots and customers names a customer only for a lot recorded as shipped", () => {
   const app = fixture();
   const report = (
@@ -318,6 +364,7 @@ test("Lots and customers names a customer only for a lot recorded as shipped", (
     within(
       within(table!).getByRole("row", { name: new RegExp(`^${lot}`) }),
     ).getAllByRole("cell")[0].textContent;
+  assert.equal(customer("GP-26Q1"), "Fictional Customer A");
   assert.equal(customer("GP-26Q2"), "Fictional Customer B");
   assert.equal(customer("GP-26Q4"), "Not recorded as shipped");
 });

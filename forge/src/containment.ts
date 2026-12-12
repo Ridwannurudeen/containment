@@ -93,7 +93,7 @@ export function draftNoticeText(
   ].join("\n");
 }
 
-function mirror(state: ContainmentRecord, evidenceLink: string) {
+export function mirror(state: ContainmentRecord, evidenceLink: string) {
   const hold = state.hold!;
   return {
     version: 1,
@@ -107,6 +107,20 @@ function mirror(state: ContainmentRecord, evidenceLink: string) {
     ...(hold.signer ? { signedBy: hold.signer } : {}),
     evidenceLink,
   };
+}
+
+export function matchesLotIssue(
+  issue: JiraIssue,
+  projectId: string,
+  lotId: string,
+) {
+  const record = parseRecord(issue.properties?.asfound);
+  return (
+    issue.fields.project.id === projectId &&
+    issue.fields.labels.includes(SAMPLE_LABEL) &&
+    record.kind === "lot" &&
+    record.data.id === lotId
+  );
 }
 
 function view(
@@ -197,12 +211,12 @@ export class ContainmentService {
     let issue: JiraIssue | undefined;
     if (mapped?.issueId) {
       issue = await this.jira.issue(mapped.issueId);
-      const record = parseRecord(issue.properties?.asfound);
       if (
-        issue.fields.project.id !== snapshot.settings.projectId ||
-        !issue.fields.labels.includes(SAMPLE_LABEL) ||
-        record.kind !== "lot" ||
-        record.data.id !== lotId
+        !matchesLotIssue(
+          issue,
+          snapshot.settings.projectId,
+          mapped.record.data.id,
+        )
       )
         throw new Error(
           "The lot work item no longer identifies this lab record.",

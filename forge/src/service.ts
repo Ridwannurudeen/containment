@@ -229,7 +229,7 @@ export interface CheckProposalView {
 const proposalHash = (proposal: CheckProposal) =>
   createHash("sha256").update(canonical(proposal)).digest("hex");
 
-function assertFiniteEvidence(value: unknown): void {
+export function assertFiniteEvidence(value: unknown): void {
   if (typeof value === "number" && !Number.isFinite(value))
     throw new Error(
       "The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load.",

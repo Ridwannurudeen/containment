@@ -24,6 +24,10 @@ const significant = (values: [number, number]) => {
 };
 const outcome = (side?: SideResult) =>
   side ? side.result.overall : "outside the look-back";
+const reading = (value: number) =>
+  Math.abs(value) >= 1e15 || (value !== 0 && Math.abs(value) < 1e-6)
+    ? String(value)
+    : value.toLocaleString("en-GB", { maximumSignificantDigits: 21 });
 
 function Arithmetic({
   saved,
@@ -37,8 +41,12 @@ function Arithmetic({
   const row = proposed ?? saved!;
   const rule = row.decisionRule;
   const cells: [string, (result: MeasurementResult) => string][] = [
-    ["Recorded v", (result) => `${number(result.value)} ${result.unit}`],
+    ["Recorded v", (result) => `${reading(result.value)} ${result.unit}`],
     ["Timestamp", (result) => result.at],
+    [
+      "Calibration path",
+      (result) => result.paths.map((path) => path.join(" → ")).join("; "),
+    ],
     [
       "Correction −b",
       (result) =>
@@ -53,10 +61,6 @@ function Arithmetic({
   return (
     <>
       <dl className="measurement-facts">
-        <div>
-          <dt>Calibration path</dt>
-          <dd>{row.paths.map((path) => path.join(" → ")).join("; ")}</dd>
-        </div>
         <div>
           <dt>Specification</dt>
           <dd>
@@ -117,9 +121,11 @@ function Arithmetic({
 function Detail({
   entry,
   policy,
+  incomplete,
 }: {
   entry: ChangedMeasurement;
   policy: Model;
+  incomplete: boolean;
 }) {
   return (
     <div className="amend-detail" aria-live="polite">
@@ -129,14 +135,14 @@ function Detail({
           <dt>Original reading</dt>
           <dd>
             {entry.original
-              ? `${number(entry.original.value)} at ${entry.original.at}`
+              ? `${reading(entry.original.value)} at ${entry.original.at}`
               : "New measurement"}
           </dd>
         </div>
         <div>
           <dt>Corrected reading</dt>
           <dd>
-            {number(entry.corrected.value)} at {entry.corrected.at}
+            {reading(entry.corrected.value)} at {entry.corrected.at}
           </dd>
         </div>
         <div>
@@ -150,7 +156,9 @@ function Detail({
       </dl>
       {entry.results.length === 0 ? (
         <p className="muted">
-          Outside every look-back: this row changes no computed result.
+          {incomplete
+            ? "No result for this measurement in the computed look-backs."
+            : "Outside every look-back: this row changes no computed result."}
         </p>
       ) : (
         entry.results.map((result) => (
@@ -173,6 +181,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
   const id = useId();
   const [selected, setSelected] = useState<string>();
   const { policy, changed } = comparison;
+  const incomplete = comparison.failures.some((failure) => "error" in failure);
   const comparators = comparison.failures.flatMap((failure) =>
     "rows" in failure && failure.comparator && failure.comparatorProposed
       ? [
@@ -254,7 +263,11 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
                 {changed.length === 0
                   ? "The proposal matches the saved evidence; importing it changes nothing."
                   : failure.consequence
-                    ? "This correction changes the consequences marked above."
+                    ? failure.rows.some(
+                        (row) => row.kind === "outcome" && row.changed,
+                      )
+                      ? "This correction changes the consequences marked above."
+                      : "Individual measurement outcomes or review flags change."
                     : "No consequence: the totals, lot counts and shipped customers needing review are unchanged."}
               </p>
               {failure.renewal && (
@@ -287,10 +300,18 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
                     onClick={() => setSelected(`changed:${entry.id}`)}
                   >
                     <strong>{entry.id}</strong> · Lot {entry.lot} ·{" "}
-                    {entry.original ? number(entry.original.value) : "new"} →{" "}
-                    {number(entry.corrected.value)}
+                    {entry.original ? reading(entry.original.value) : "new"} →{" "}
+                    {reading(entry.corrected.value)}
                     {first &&
                       ` · ${outcome(first.saved)} → ${outcome(first.proposed)}`}
+                    {first?.saved &&
+                      first.proposed &&
+                      first.saved.result.overall ===
+                        first.proposed.result.overall &&
+                      first.saved.flagged !== first.proposed.flagged &&
+                      (first.proposed.flagged
+                        ? " · Now needs review"
+                        : " · Review flag cleared")}
                   </button>
                 </li>
               );
@@ -303,7 +324,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
                   onClick={() => setSelected(key)}
                 >
                   Unchanged comparator: <strong>{entry.id}</strong> · Lot{" "}
-                  {entry.lot} · {number(entry.corrected.value)} ·{" "}
+                  {entry.lot} · {reading(entry.corrected.value)} ·{" "}
                   {entry.results[0].proposed!.result.overall}
                 </button>
                 <span className="muted">
@@ -314,7 +335,9 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               </li>
             ))}
           </ul>
-          {chosen && <Detail entry={chosen} policy={policy} />}
+          {chosen && (
+            <Detail entry={chosen} policy={policy} incomplete={incomplete} />
+          )}
         </>
       )}
     </section>

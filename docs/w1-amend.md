@@ -1,47 +1,26 @@
-# W1 amend: Saved evidence vs Proposed evidence
+# Amendment comparison
 
-Goal: before a corrected measurement CSV is saved, show what the correction changes.
+Lab previews a corrected measurement CSV alongside the saved evidence before import.
 
-**Where it runs.** The brief assumed the engine already runs in the browser. It does not. `shared/engine.ts` imports `node:crypto`, and `impact-record.ts` carries its own `canonical` for the same reason. So the comparison is computed on the backend by a read-only resolver, `previewAmendment`, in the new `forge/src/amend.ts`. The CSV is still parsed and checked in the browser first.
+## Computation
 
-**Resolver.**
-- Same read path as `whatIf`: `readDb`, `authorizeLabRead`, `verifySnapshot`, the project context check, and a 64-hex revision that must equal the snapshot's revision.
-- Approval state comes from `readDb.getContainment`, never from `ContainmentService.snapshot`, which takes a lease.
-- It writes nothing.
-- It is wired into `createLabResolver` through one optional dependency, so existing resolver fixtures are untouched.
+- `Lab.tsx` validates the CSV, then sends its rows with the displayed notebook revision to `previewAmendment`.
+- `forge/src/amend.ts` uses the shared engine under the saved policy. The browser build omits the engine because it imports `node:crypto`.
+- The resolver authorizes the project and mapped Jira items, checks the expected revision, and uses the SELECT-only database adapter. It reads stored containment without taking a write lease.
+- The proposed notebook inherits recorded release terms and shipment status, and orders measurements as a saved notebook does. The comparison hashes the exact proposed evidence, including timestamp edits and inserts.
+- Totals, review counts, per-lot counts and shipped customers come from both reports and the authoritative lot records.
+- Changed rows appear once. Selecting a row shows each side's reading, timestamp, lot, calibration path, rule and arithmetic. Include a stable in-scope comparator where available.
+- Distinguish unchanged aggregate counts from changes in which individual measurements need review.
+- Distinguish current second-person approvals, pending holds and stale evidence. The gate binds approval to evidence identity; it does not judge materiality.
 
-**Comparison** (`compareAmendment(snapshot, rows, holds)`, a pure function):
-- Rows are validated as `saveMeasurements` validates them: unique ids, no change of lot or instrument, and the lot's recorded limits, U, k and rule. Customer and shipped status are inherited from the lot record.
-- The proposed lab upserts rows by id, exactly as a save would.
-- Each failed calibration is computed twice with `reportForCalibration` under the saved policy: the saved lab and the proposed lab.
-- **Accounting.** Every CSV row is accounted for exactly once:
-  - changed (value or timestamp differs, or the row is new);
-  - or identical to the saved row, which changes nothing.
-- **Totals.** Still conforms, now fails, indeterminate, and the other two outcomes when either side is non-zero. Also the number of measurements needing review (`flagged`).
-- **Shipped customers.** These come from the lot records' shipment data for each flagged row. The flagged-only customer list in `report.customers` is not used.
-- **Per lot.** Flagged count for each lot in scope, with the lot's shipped status.
-- **Approval.** For each lot holding a recorded hold for this failure:
-  - Saved side: "Current" only when the hold is signed, ready and bound to the saved hash and revision.
-  - Proposed side: when any row changes, the revision and the evidence hash both change, so it reads "Requires renewed review".
-  - Wording, exactly: the gate binds approval to evidence identity; it does not judge materiality.
-- **Zero consequence.** When totals, lots and shipped customers all match, the result says so plainly. It still names any approval that needs renewal.
-- **Unchanged comparator.** My reading of the brief: one unchanged in-scope measurement, from the instrument of the first changed row and nearest to it in time, shown with its saved and proposed results side by side. It proves the correction moved only the rows it touched. A count of the other unchanged in-scope rows sits beside it. Any untouched row whose result changed anyway is listed separately; none is expected.
+## Save and presentation
 
-**UI.**
-- `Amendment.tsx` renders a three-column table: Consequence, Saved evidence, Proposed evidence.
-- Below it, a list of changed rows with one entry each. Selecting a row shows:
-  - original and corrected reading, timestamp and lot;
-  - calibration path and rule;
-  - the saved-policy arithmetic on both sides: correction, corrected value, U′, interval and verdict.
-- `Lab.tsx` requests the comparison on "Preview import". It drops the comparison when the lab revision moves. Import is enabled only for a comparison computed at the current revision, and the save still checks that revision on the server.
+- The existing save resolver checks the notebook revision under the sample lease. Lab offers import only at the preview revision and blocks import when the proposed look-back fails.
+- Customer notice drafts retain the hash and revision of their original assessment through the existing containment flow.
+- Use the existing table styles, theme tokens and narrow-screen labels. Step reads “Step change”. The Lots and customers column uses shipped results and reads “Not recorded as shipped” for other lots.
 
-**Rename.** The Step label changes from "Worst case" to "Step change" in `ONSETS` and the admin policy select.
+## Regression cases
 
-**Tests.**
-- `forge/test/amend.test.ts`:
-  - the v3 reference swap (03↔20: 49/8/8, 16 needing review, B leaves, Q2 1→0, Q4 7→8);
-  - the zero-consequence control (01↔17);
-  - the approval states;
-  - zero writes at the resolver;
-  - stale-revision refusal.
-- `forge/ui/test/amend.test.tsx`: the same reference case through the Lab UI, the detail view, and import bound to the revision.
+- Explicit mass-v3 Step swap of 03 and 20 keeps 49 conforming, 8 failing, 8 indeterminate and 16 needing review. Customer B leaves the list and Q2/Q4 move from 1 to 0 and 7 to 8.
+- The 01 and 17 swap is the zero-consequence control. It still changes the evidence identity and requires renewal of an existing approval.
+- Exercise a timestamp edit, row-only outcome changes, invalid arithmetic, stale revision refusal and the shipment column in focused tests.

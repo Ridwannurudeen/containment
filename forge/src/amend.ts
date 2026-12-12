@@ -8,17 +8,26 @@ import {
   type Model,
   type Overall,
 } from "../../shared/engine.ts";
-import type { ContainmentRecord } from "./containment.ts";
+import {
+  HELD_LABEL,
+  matchesLotIssue,
+  mirror,
+  type ContainmentRecord,
+} from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
-import type { Jira } from "./jira.ts";
+import type { Jira, JiraIssue } from "./jira.ts";
 import {
   authorizeLabRead,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
 import { parseMeasurement, type Lot } from "./records.ts";
-import type { LabService, LabSnapshot } from "./service.ts";
+import {
+  assertFiniteEvidence,
+  type LabService,
+  type LabSnapshot,
+} from "./service.ts";
 
 /** What the approval gate checks, stated exactly. */
 export const MATERIALITY =
@@ -60,9 +69,9 @@ export type FailureComparison =
   | {
       failureId: string;
       rows: ComparisonRow[];
-      /** An outcome, lot or shipped customer differs. */
+      /** An individual outcome, aggregate count or shipped-customer list differs. */
       consequence: boolean;
-      /** An existing hold or approval would need renewed review. */
+      /** A current approval would need renewed review. */
       renewal: boolean;
       /** In-scope measurements not in the proposal whose results are identical. */
       unchanged: number;
@@ -142,10 +151,39 @@ function approval(
   hold: NonNullable<ContainmentRecord["hold"]>,
   hash: string,
   revision: string,
+  mirrored: boolean,
 ): ApprovalState {
-  if (hold.hash !== hash || hold.revision !== revision)
+  if (
+    hold.hash !== hash ||
+    hold.revision !== revision ||
+    !mirrored ||
+    hold.signer === hold.by
+  )
     return "Requires renewed review";
   return hold.ready && hold.signer ? "Current" : "Held, awaiting approval";
+}
+
+function approvalMirror(
+  state: ContainmentRecord,
+  lotId: string,
+  projectId: string,
+  issue?: JiraIssue,
+  sourceKey?: string,
+): boolean {
+  if (
+    !sourceKey ||
+    state.lotId !== lotId ||
+    !issue?.fields.labels.includes(HELD_LABEL) ||
+    canonical(issue.properties?.["asfound-containment"]) !==
+      canonical(mirror(state, `/browse/${encodeURIComponent(sourceKey)}`))
+  )
+    return false;
+  try {
+    return matchesLotIssue(issue, projectId, lotId);
+  } catch {
+    // A missing or malformed Jira lot record invalidates the approval mirror.
+    return false;
+  }
 }
 
 /**
@@ -157,6 +195,8 @@ export function compareAmendment(
   input: unknown,
   /** Stored containment by lot issue id. */
   holds: ReadonlyMap<string, ContainmentRecord>,
+  /** The Jira items authorized by the resolver, when checking their approval mirrors. */
+  issues?: ReadonlyMap<string, JiraIssue>,
 ): AmendmentComparison {
   if (snapshot.records.some((entry) => !entry.ready))
     throw new Error(
@@ -171,7 +211,11 @@ export function compareAmendment(
   const editedIds = new Set(edited.map((row) => row.id));
   const merged = new Map(saved);
   for (const row of rows) merged.set(row.id, row);
-  const proposedLab = { ...snapshot.lab, measurements: [...merged.values()] };
+  // Match readSnapshot's order because the engine hashes the measurement array.
+  const measurements = [...merged.values()].sort((a, b) =>
+    a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  const proposedLab = { ...snapshot.lab, measurements };
   const lots = new Map(
     snapshot.records.flatMap(({ record, issueId }) =>
       record.kind === "lot"
@@ -211,6 +255,8 @@ export function compareAmendment(
         calibration,
         snapshot.settings.policy,
       );
+      assertFiniteEvidence(before);
+      assertFiniteEvidence(after);
     } catch (error: unknown) {
       return [
         {
@@ -261,18 +307,19 @@ export function compareAmendment(
           String(before.counts[overall]),
           String(after.counts[overall]),
         );
-    const review = (report: LookBackReport) => report.results.filter(flagged);
+    const savedReview = before.results.filter(flagged);
+    const proposedReview = after.results.filter(flagged);
     add(
       "outcome",
       "Measurements needing review",
-      String(review(before).length),
-      String(review(after).length),
+      String(savedReview.length),
+      String(proposedReview.length),
     );
     /** Shipment truth from the lot records, not the flagged-only customer list. */
-    const shipped = (report: LookBackReport) =>
+    const shipped = (review: MeasurementResult[]) =>
       [
         ...new Set(
-          review(report).flatMap((row) => {
+          review.flatMap((row) => {
             const lot: Lot | undefined = lots.get(row.lot)?.lot;
             return lot?.shipped ? [lot.customer] : [];
           }),
@@ -283,32 +330,47 @@ export function compareAmendment(
     add(
       "outcome",
       "Shipped customers needing review",
-      shipped(before),
-      shipped(after),
+      shipped(savedReview),
+      shipped(proposedReview),
     );
     const lotIds = [
       ...new Set([...before.results, ...after.results].map((row) => row.lot)),
     ].sort();
     for (const lotId of lotIds) {
-      const count = (report: LookBackReport) =>
-        String(review(report).filter((row) => row.lot === lotId).length);
+      const count = (review: MeasurementResult[]) =>
+        String(review.filter((row) => row.lot === lotId).length);
       const isShipped =
         lots.get(lotId)?.lot.shipped ??
         before.results.some((row) => row.lot === lotId && row.shipped);
       add(
         "outcome",
         `${lotId} flagged (${isShipped ? "shipped" : "unshipped"})`,
-        count(before),
-        count(after),
+        count(savedReview),
+        count(proposedReview),
       );
     }
     let held = false;
+    const sourceKey = snapshot.records.find(
+      (entry) => entry.issueId === failure.issueId,
+    )?.issueKey;
     for (const lotId of [...lots.keys()].sort()) {
       const issueId = lots.get(lotId)!.issueId;
-      const hold = issueId ? holds.get(issueId)?.hold : undefined;
-      if (!hold || hold.calibrationIssueId !== failure.issueId) continue;
+      if (!issueId) continue;
+      const state = holds.get(issueId);
+      const hold = state?.hold;
+      if (!state || !hold || hold.calibrationIssueId !== failure.issueId)
+        continue;
       held = true;
-      const current = approval(hold, before.hash, snapshot.revision);
+      const mirrored =
+        !issues ||
+        approvalMirror(
+          state,
+          lotId,
+          snapshot.settings.projectId,
+          issues.get(issueId),
+          sourceKey,
+        );
+      const current = approval(hold, before.hash, snapshot.revision, mirrored);
       add(
         "approval",
         `Existing ${lotId} approval`,
@@ -337,7 +399,10 @@ export function compareAmendment(
     const stable = untouched.filter(
       (row) => !alsoChanged.includes(row.measurementId),
     );
-    const anchor = edited.find((row) => proposedResults.has(row.id));
+    const anchor =
+      edited.find(
+        (row) => proposedResults.has(row.id) || savedResults.has(row.id),
+      ) ?? edited[0];
     const comparator = anchor
       ? [...stable].sort(
           (a, b) =>
@@ -352,8 +417,21 @@ export function compareAmendment(
       {
         failureId: failure.id,
         rows,
-        consequence: rows.some((row) => row.kind === "outcome" && row.changed),
-        renewal: rows.some((row) => row.kind === "approval" && row.changed),
+        consequence:
+          rows.some((row) => row.kind === "outcome" && row.changed) ||
+          before.results.some((row) => {
+            const next = proposedResults.get(row.measurementId);
+            return (
+              !next ||
+              next.overall !== row.overall ||
+              flagged(next) !== flagged(row)
+            );
+          }) ||
+          after.results.some((row) => !savedResults.has(row.measurementId)),
+        renewal: rows.some(
+          (row) =>
+            row.kind === "approval" && row.saved === "Current" && row.changed,
+        ),
         unchanged: stable.length,
         alsoChanged,
         ...(comparator
@@ -410,11 +488,15 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         throw new Error(
           "The lab changed or its revision is missing. Refresh before previewing.",
         );
-      if (!Array.isArray(input.rows) || input.rows.length === 0)
+      if (
+        !Array.isArray(input.rows) ||
+        input.rows.length === 0 ||
+        input.rows.length > 1000
+      )
         throw new Error(
           "Import at least one measurement and at most 1000 rows per batch.",
         );
-      const { verifySnapshot } = await authorizeLabRead(
+      const { issues, verifySnapshot } = await authorizeLabRead(
         dependencies.readDb,
         dependencies.user,
         site,
@@ -434,7 +516,7 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
       }
       return {
         ok: true,
-        value: compareAmendment(snapshot, input.rows, holds),
+        value: compareAmendment(snapshot, input.rows, holds, issues),
       };
     } catch (error: unknown) {
       return {

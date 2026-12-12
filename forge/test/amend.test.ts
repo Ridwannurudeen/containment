@@ -51,11 +51,23 @@ function v3Snapshot(): LabSnapshot {
       calibrations: records.flatMap(({ record }) =>
         record.kind === "calibration" ? [record.data] : [],
       ),
-      measurements: base.measurements,
+      measurements: [...base.measurements].sort(byTime),
       checks: base.checks,
     },
     failures: [{ id: V3.failureId, issueId: failure.issueId! }],
   };
+}
+
+function byTime(a: Measurement, b: Measurement) {
+  return a.at < b.at
+    ? -1
+    : a.at > b.at
+      ? 1
+      : a.id < b.id
+        ? -1
+        : a.id > b.id
+          ? 1
+          : 0;
 }
 
 function swapped(snapshot: LabSnapshot, a: string, b: string): Measurement[] {
@@ -233,6 +245,96 @@ test("rows identical to the saved evidence change nothing and leave an approval 
   );
 });
 
+test("moving a reading out of scope previews the persisted evidence hash and retains a comparator", () => {
+  const snapshot = v3Snapshot();
+  const saved = snapshot.lab.measurements.find(
+    (entry) => entry.id === "GP-BAL01-03",
+  )!;
+  const edited = { ...saved, at: "2022-10-25T09:00:00.000Z" };
+  const result = compareAmendment(snapshot, [edited], new Map());
+  const [failure] = failuresOf(result);
+  const persistedLab = {
+    ...snapshot.lab,
+    measurements: snapshot.lab.measurements
+      .map((entry) => (entry.id === edited.id ? edited : entry))
+      .sort(byTime),
+  };
+  const calibration = persistedLab.calibrations.find(
+    (entry) => entry.id === V3.failureId,
+  )!;
+  assert.equal(
+    failure.proposedHash,
+    reportForCalibration(persistedLab, calibration, "step").hash,
+  );
+  assert.equal(
+    result.changed[0].results[0].saved?.result.measurementId,
+    edited.id,
+  );
+  assert.equal(result.changed[0].results[0].proposed, undefined);
+  assert.equal(failure.unchanged, 64);
+  assert(failure.comparator);
+});
+
+test("equal aggregate counts can conceal a change in which measurements need review", () => {
+  const snapshot = v3Snapshot();
+  const result = compareAmendment(
+    snapshot,
+    swapped(snapshot, "GP-BAL01-01", "GP-BAL01-03"),
+    new Map(),
+  );
+  const [failure] = failuresOf(result);
+  assert(
+    failure.rows
+      .filter((entry) => entry.kind === "outcome")
+      .every((entry) => !entry.changed),
+  );
+  assert.deepEqual(
+    result.changed.map((entry) => entry.results[0].proposed?.flagged),
+    [true, false],
+  );
+  assert.equal(failure.consequence, true);
+});
+
+test("finite input that produces non-finite arithmetic yields a comparison error", () => {
+  const snapshot = v3Snapshot();
+  const saved = snapshot.lab.measurements.find(
+    (entry) => entry.id === "GP-BAL01-03",
+  )!;
+  const result = compareAmendment(
+    snapshot,
+    [{ ...saved, value: Number.MAX_VALUE }],
+    new Map(),
+  );
+  assert.match((result.failures[0] as { error: string }).error, /finite/i);
+});
+
+test("review flags can change without changing individual verdict labels or totals", () => {
+  const snapshot = v3Snapshot();
+  snapshot.lab.measurements.find((entry) => entry.id === "GP-BAL01-01")!.value =
+    99899;
+  snapshot.lab.measurements.find((entry) => entry.id === "GP-BAL01-03")!.value =
+    100101;
+  const result = compareAmendment(
+    snapshot,
+    swapped(snapshot, "GP-BAL01-01", "GP-BAL01-03"),
+    new Map(),
+  );
+  const [failure] = failuresOf(result);
+  assert(
+    failure.rows
+      .filter((entry) => entry.kind === "outcome")
+      .every((entry) => !entry.changed),
+  );
+  for (const {
+    results: [{ saved, proposed }],
+  } of result.changed) {
+    assert.equal(saved?.result.overall, "not accepted at release");
+    assert.equal(proposed?.result.overall, saved?.result.overall);
+    assert.notEqual(proposed?.flagged, saved?.flagged);
+  }
+  assert.equal(failure.consequence, true);
+});
+
 test("no recorded approval reads as none, and a hold bound to older evidence is not current", () => {
   const snapshot = v3Snapshot();
   const rows = swapped(snapshot, "GP-BAL01-03", "GP-BAL01-20");
@@ -263,6 +365,15 @@ test("no recorded approval reads as none, and a hold bound to older evidence is 
     ],
     ["Held, awaiting approval", "Requires renewed review"],
   );
+  assert.equal(failuresOf(awaiting)[0].renewal, false);
+  state.hold!.signer = state.hold!.by;
+  assert.equal(
+    row(
+      failuresOf(compareAmendment(snapshot, rows, holds))[0],
+      "Existing GP-26Q4 approval",
+    ).saved,
+    "Requires renewed review",
+  );
 });
 
 test("a proposal must keep each measurement's lot, instrument and the lot's recorded release terms", () => {
@@ -291,6 +402,10 @@ function resolverFixture() {
   const calls: string[] = [];
   const holds = approvedQ4(snapshot);
   let browse = true;
+  const labels = new Set(["asfound-held", "asfound-sample-v1"]);
+  let lotProperty = snapshot.records.find(
+    (entry) => entry.record.data.id === "GP-26Q4",
+  )!.record as unknown;
   const readDb = new Proxy(
     {
       async getSettings() {
@@ -324,9 +439,32 @@ function resolverFixture() {
         if (!browse) throw new Error("Browse denied");
       },
       async issue(id) {
+        const hold = holds.get(id)?.hold;
+        const calibration = snapshot.records.find(
+          (entry) => entry.issueId === hold?.calibrationIssueId,
+        );
         return {
           id,
-          fields: { project: { id: SETTINGS.projectId } },
+          key: snapshot.records.find((entry) => entry.issueId === id)?.issueKey,
+          fields: {
+            project: { id: SETTINGS.projectId },
+            labels: hold ? [...labels] : [],
+          },
+          properties: hold && {
+            asfound: lotProperty,
+            "asfound-containment": {
+              version: 1,
+              held: true,
+              lotId: "GP-26Q4",
+              calibrationIssueId: hold.calibrationIssueId,
+              hash: hold.hash,
+              revision: hold.revision,
+              generation: hold.generation,
+              heldBy: hold.by,
+              signedBy: hold.signer,
+              evidenceLink: `/browse/${calibration!.issueKey}`,
+            },
+          },
         } as JiraIssue;
       },
     },
@@ -348,6 +486,12 @@ function resolverFixture() {
     snapshot,
     calls,
     invoke,
+    removeLabel: (label: string) => {
+      labels.delete(label);
+    },
+    removeLotProperty: () => {
+      lotProperty = undefined;
+    },
     deny: () => {
       browse = false;
     },
@@ -393,6 +537,36 @@ test("previewAmendment reads only, checks the revision and returns the compariso
     await app.invoke({ revision: app.snapshot.revision, rows }),
     { ok: false, error: "Browse denied" },
   );
+});
+
+test("the stored approval requires renewed review when Jira's held marker is missing", async () => {
+  const app = resolverFixture();
+  app.removeLabel("asfound-held");
+  const rows = swapped(app.snapshot, "GP-BAL01-03", "GP-BAL01-20");
+  const reply = await app.invoke({ revision: app.snapshot.revision, rows });
+  assert(reply.ok);
+  assert.equal(
+    row(failuresOf(reply.value)[0], "Existing GP-26Q4 approval").saved,
+    "Requires renewed review",
+  );
+});
+
+test("the stored approval requires renewed review when Jira's lot identity is incomplete", async () => {
+  for (const invalidate of [
+    (app: ReturnType<typeof resolverFixture>) =>
+      app.removeLabel("asfound-sample-v1"),
+    (app: ReturnType<typeof resolverFixture>) => app.removeLotProperty(),
+  ]) {
+    const app = resolverFixture();
+    invalidate(app);
+    const rows = swapped(app.snapshot, "GP-BAL01-03", "GP-BAL01-20");
+    const reply = await app.invoke({ revision: app.snapshot.revision, rows });
+    assert(reply.ok);
+    assert.equal(
+      row(failuresOf(reply.value)[0], "Existing GP-26Q4 approval").saved,
+      "Requires renewed review",
+    );
+  }
 });
 
 test("the Lab resolver registers previewAmendment when it is supplied", async () => {
