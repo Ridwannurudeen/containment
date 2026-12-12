@@ -6,6 +6,7 @@ import api, {
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
+import { createAmendmentPreview } from "./amend.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
 import {
   DEFAULT_SAMPLE_ID,
@@ -249,6 +250,7 @@ interface LabDependencies {
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "sign"
   >;
+  previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
 }
 
 function contextId(value: unknown): string | undefined {
@@ -695,6 +697,8 @@ export function createLabResolver(dependencies: LabDependencies) {
       }
     };
   }
+  if (dependencies.previewAmendment)
+    handlers.previewAmendment = dependencies.previewAmendment;
   return makeResolver(handlers);
 }
 
@@ -791,6 +795,12 @@ export const labHandler = createLabResolver({
   service,
   appContext: getAppContext,
   containment,
+  previewAmendment: createAmendmentPreview({
+    readDb: db.readOnly(),
+    readService: new LabService(db.readOnly(), jira),
+    user,
+    appContext: getAppContext,
+  }),
 });
 
 const agentJira = new Jira(

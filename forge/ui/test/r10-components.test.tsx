@@ -485,7 +485,7 @@ test("R10 complete hypothetical check and explicit stability reach the engine wi
   });
   for (const [label, counts] of [
     ["Overall", ranking.overall],
-    ["Worst case", ranking.models.step],
+    ["Step change", ranking.models.step],
     ["Gradual", ranking.models.linear],
     ["Unknown timing", ranking.models.bounded],
   ] as const) {

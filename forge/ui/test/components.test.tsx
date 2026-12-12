@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import type { Measurement, Model } from "../../../shared/engine.ts";
 import { sampleLab } from "../../../shared/sample-lab.ts";
+import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import type { LabRecord } from "../../src/records.ts";
 import {
@@ -153,6 +154,8 @@ function fixture() {
         if (name === "signRelease") signed.add(lotId);
         if (name === "draftNotice") notices.add(lotId);
       }
+      if (name === "previewAmendment")
+        return compareAmendment(snapshot(), payload!.rows, new Map()) as T;
       if (name.endsWith("Snapshot") && flags.failRead)
         throw new Error("Jira permission denied. Check access and retry.");
       if (name.startsWith("save")) {
@@ -221,7 +224,7 @@ test("exploring onset recolours dots to that model's verdict and recounts the ca
   const header = () =>
     view.container.querySelector(".failure-heading")!.textContent;
   const before = header();
-  assert.match(before!, /Saved policy, Worst case:/);
+  assert.match(before!, /Saved policy, Step change:/);
   for (const [verdict, count] of Object.entries(report.counts))
     if (count > 0) assert(before!.includes(`${count} ${verdict}`), verdict);
   const dots = report.results.map((row) => ({
@@ -234,7 +237,7 @@ test("exploring onset recolours dots to that model's verdict and recounts the ca
   for (const [model, name] of [
     ["linear", "Gradual"],
     ["bounded", "Unknown timing"],
-    ["step", "Worst case Saved policy"],
+    ["step", "Step change Saved policy"],
   ] as const) {
     fireEvent.click(view.getByRole("radio", { name }));
     for (const { row, dot } of dots)
@@ -413,7 +416,9 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
   const panel = view.getByRole("tabpanel", { name: "Look-back" });
   const report = app.snapshot().report!;
   assert(within(panel).getByRole("heading", { name: "Look-back: REF-100G" }));
-  assert(within(panel).getByRole("radio", { name: "Worst case Saved policy" }));
+  assert(
+    within(panel).getByRole("radio", { name: "Step change Saved policy" }),
+  );
   assert.equal(
     panel.querySelectorAll(".measurement-dot").length,
     report.results.length,
@@ -1257,10 +1262,18 @@ test("CSV preview never writes and import uses the original revision and inherit
     },
   });
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  await view.findByRole("heading", {
+    name: "Saved evidence vs Proposed evidence",
+  });
   assert(view.getByRole("heading", { name: "1 measurements ready to import" }));
   assert.equal(
     app.calls.filter((call) => call.name.startsWith("save")).length,
     0,
+  );
+  assert.equal(
+    app.calls.find((call) => call.name === "previewAmendment")!.payload!
+      .revision,
+    app.snapshot().revision,
   );
   fireEvent.click(view.getByRole("button", { name: "Import 1 measurements" }));
   await waitFor(() =>

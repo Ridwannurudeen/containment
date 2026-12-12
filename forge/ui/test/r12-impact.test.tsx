@@ -305,7 +305,7 @@ test("R12 impact record renders the look-back facts and its evidence hash", asyn
   assert(record.getByText(/Record evidence hash \(SHA-256\)/));
   assert(record.getByText(report.hash));
   assert(record.getAllByText(new RegExp(report.failure.instrumentId)).length);
-  assert(record.getAllByText(/Worst case \(step\)/).length >= 1);
+  assert(record.getAllByText(/Step change \(step\)/).length >= 1);
   for (const lot of report.lots) assert(record.getAllByText(lot.lot).length);
   for (const group of report.customers)
     assert(record.getAllByText(group.customer).length);
