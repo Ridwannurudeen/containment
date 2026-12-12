@@ -1,4 +1,5 @@
 import { invoke, router, view } from "@forge/bridge";
+import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
 
 interface Bootstrap {
@@ -127,7 +128,7 @@ async function projectDetails(selected = ""): Promise<void> {
 
 function sampleState(): void {
   if (!state) return;
-  element("sample-state").textContent =
+  const progress =
     state.sample.count === 0
       ? state.settings
         ? "No sample records. Create the fictional sample lab in the saved space."
@@ -137,6 +138,10 @@ function sampleState(): void {
         : sampleChoice.value
           ? `${state.sample.count} sample records saved. Create sample lab resumes setup.`
           : `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`;
+  element("sample-state").textContent =
+    state.sample.count && state.sample.id === "thermal"
+      ? `${THERMAL_SAMPLE_NAME}. ${progress}`
+      : progress;
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;

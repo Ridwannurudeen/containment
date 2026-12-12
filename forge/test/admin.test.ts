@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { lookBack } from "../../shared/engine.ts";
 import {
@@ -380,6 +381,22 @@ describe("admin invocation boundary", () => {
       site: "site-a",
       input: String(300 + failure),
     });
+  });
+  test("the privacy inventory documents the default, optional and retained samples", async () => {
+    const policy = await readFile(
+      new URL("../../../../docs/privacy-policy-draft.md", import.meta.url),
+      "utf8",
+    );
+    const inventory = policy
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("| Sample labs and events"));
+    assert.ok(inventory);
+    assert.match(inventory, /`mass-v3` is the recommended default/);
+    assert.match(inventory, /`mass-v2` remains selectable/);
+    assert.match(inventory, /Existing thermal sites retain their sample/);
+    assert.match(inventory, /three fictional dated Jira work items/);
+    for (const event of SAMPLES["mass-v3"].events)
+      assert.ok(inventory.includes(event.kind), event.kind);
   });
   test("R12 removal (no optional samples) hides thermal at Create; a thermal site still reads", async () => {
     const app = fixture(["mass-v2"]);

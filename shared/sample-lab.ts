@@ -576,6 +576,10 @@ export interface Sample {
   events: readonly SampleEvent[];
 }
 
+// R12 item 6: drop "unreviewed sample" only when the review covers it.
+export const THERMAL_SAMPLE_NAME =
+  "Sterilisation temperature chain (°C), unreviewed sample";
+
 export const SAMPLES = {
   "mass-v2": {
     name: "Mass chain (balances, mg)",
@@ -594,8 +598,7 @@ export const SAMPLES = {
     events: SAMPLE_V3_EVENTS,
   },
   thermal: {
-    // R12 item 6: drop "unreviewed sample" only when the review covers it.
-    name: "Sterilisation temperature chain (°C), unreviewed sample",
+    name: THERMAL_SAMPLE_NAME,
     lab: sampleLabThermal,
     failure: SAMPLE_THERMAL_FAILURE,
     failureId: "CAL-PRT-OCT-FAILED",

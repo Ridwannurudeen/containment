@@ -571,11 +571,10 @@ for (const ready of [false, true])
     assert.equal(choice.disabled, true);
     assert.equal(button("create").disabled, true);
     assert.equal(button("run").disabled, !ready);
+    const sampleState = f.document.getElementById("sample-state")!.textContent!;
+    assert.ok(sampleState.includes(SAMPLES.thermal.name), sampleState);
     if (!ready)
-      assert.match(
-        f.document.getElementById("sample-state")!.textContent!,
-        /Reset sample lab/,
-      );
+      assert.match(sampleState, /Reset sample lab/);
     const confirmation = f.document.getElementById(
       "confirmation",
     ) as HTMLInputElement;
