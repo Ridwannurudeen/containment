@@ -102,8 +102,7 @@ function approvedQ4(snapshot: LabSnapshot): Map<string, ContainmentRecord> {
 }
 
 type Computed = Extract<FailureComparison, { rows: unknown }>;
-const failuresOf = (value: AmendmentComparison) =>
-  value.failures as Computed[];
+const failuresOf = (value: AmendmentComparison) => value.failures as Computed[];
 const row = (failure: Computed, label: string) =>
   failure.rows.find((entry) => entry.label === label)!;
 

@@ -35,7 +35,7 @@ export type PanelData = PanelView & {
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
 export const ONSETS: Record<Model, string> = {
-  step: "Worst case",
+  step: "Step change",
   linear: "Gradual",
   bounded: "Unknown timing",
 };
@@ -795,6 +795,13 @@ export function LookBack({
     exploredReport.results.filter(
       (row) => row.models[model].verdict === verdict,
     ).length;
+  /** The customer of a lot whose measurements are recorded as shipped; undefined otherwise. */
+  const shippedTo = (lot: string) => {
+    const row = report.results.find(
+      (entry) => entry.lot === lot && entry.shipped,
+    );
+    return row ? (row.customer ?? "Customer not recorded") : undefined;
+  };
   return (
     <>
       <header className="failure-heading">
@@ -908,7 +915,6 @@ export function LookBack({
                   entry.record.kind === "lot" &&
                   entry.record.data.id === lot.lot,
               );
-              const record = mapped?.record;
               return (
                 <tr key={lot.lot}>
                   <th scope="row">
@@ -924,9 +930,7 @@ export function LookBack({
                     )}
                   </th>
                   <td data-label="Customer">
-                    {record?.kind === "lot"
-                      ? record.data.customer
-                      : "Customer not recorded"}
+                    {shippedTo(lot.lot) ?? "Not recorded as shipped"}
                   </td>
                   <td data-label="Measurements">{lot.measurements}</td>
                   <td data-label="Verdict" className={classes[lot.verdict]}>

@@ -6,7 +6,9 @@ import {
   parseRecord,
   type LabRecord,
 } from "../../src/records.ts";
+import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
+import { Amendment } from "./Amendment.tsx";
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack, number } from "./Panel.tsx";
@@ -104,15 +106,19 @@ export function Lab({
   const [error, setError] = useState("");
   const [csv, setCsv] = useState("");
   const [preview, setPreview] = useState<Measurement[]>();
+  const [comparison, setComparison] = useState<AmendmentComparison>();
   const [recordDirty, setRecordDirty] = useState(false);
   const [csvDirty, setCsvDirty] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
   const [readingFile, setReadingFile] = useState(false);
   const fileRequest = useRef(0);
+  const compareRequest = useRef(0);
   useLayoutEffect(() => {
     fileRequest.current++;
+    compareRequest.current++;
     setCsv("");
     setPreview(undefined);
+    setComparison(undefined);
     setError("");
     setRecordDirty(false);
     setCsvDirty(false);
@@ -224,15 +230,20 @@ export function Lab({
     onDirty(csvDirty);
   }
 
+  function clearPreview() {
+    compareRequest.current++;
+    setPreview(undefined);
+    setComparison(undefined);
+  }
+
   function previewCsv() {
     setError("");
-    setPreview(undefined);
+    clearPreview();
+    let rows: Measurement[];
     try {
-      setPreview(
-        parseMeasurementCsv(
-          csv,
-          data.records.map((entry) => entry.record),
-        ),
+      rows = parseMeasurementCsv(
+        csv,
+        data.records.map((entry) => entry.record),
       );
     } catch (problem: unknown) {
       setError(
@@ -240,8 +251,33 @@ export function Lab({
           ? problem.message
           : "The CSV could not be read.",
       );
+      return;
     }
+    if (!client) {
+      setError("The comparison with the saved evidence is unavailable here.");
+      return;
+    }
+    setPreview(rows);
+    const request = ++compareRequest.current;
+    void client
+      .request<AmendmentComparison>("previewAmendment", {
+        revision: data.revision,
+        rows,
+      })
+      .then((value) => {
+        if (request === compareRequest.current) setComparison(value);
+      })
+      .catch((problem: unknown) => {
+        if (request !== compareRequest.current) return;
+        setPreview(undefined);
+        setError(
+          problem instanceof Error
+            ? problem.message
+            : "The comparison could not be computed. Preview again.",
+        );
+      });
   }
+  const comparisonCurrent = comparison?.revision === data.revision;
 
   return (
     <>
@@ -630,7 +666,7 @@ export function Lab({
                 const file = event.target.files?.[0];
                 if (!file) return;
                 setError("");
-                setPreview(undefined);
+                clearPreview();
                 if (file.size > 256 * 1024) {
                   setError("CSV must be no larger than 256 KiB (UTF-8).");
                   return;
@@ -670,7 +706,7 @@ export function Lab({
               onChange={(event) => {
                 setCsv(event.target.value);
                 setCsvDirty(Boolean(event.target.value));
-                setPreview(undefined);
+                clearPreview();
                 setError("");
                 onDirty(Boolean(event.target.value) || recordDirty);
               }}
@@ -687,7 +723,7 @@ export function Lab({
                 onClick={() => {
                   setCsv("");
                   setCsvDirty(false);
-                  setPreview(undefined);
+                  clearPreview();
                   setError("");
                   onDirty(recordDirty);
                 }}
@@ -705,32 +741,22 @@ export function Lab({
         {preview && (
           <div className="import-preview">
             <h3>{preview.length} measurements ready to import</h3>
-            <table className="preview-table">
-              <thead>
-                <tr>
-                  <th scope="col">Measurement</th>
-                  <th scope="col">Instrument</th>
-                  <th scope="col">Timestamp</th>
-                  <th scope="col">Value</th>
-                  <th scope="col">Lot</th>
-                </tr>
-              </thead>
-              <tbody>
-                {preview.map((row) => (
-                  <tr key={row.id}>
-                    <th scope="row">{row.id}</th>
-                    <td data-label="Instrument">{row.instrumentId}</td>
-                    <td data-label="Timestamp">{row.at}</td>
-                    <td data-label="Value">{number(row.value)}</td>
-                    <td data-label="Lot">{row.lot}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {comparison ? (
+              <Amendment comparison={comparison} />
+            ) : (
+              <p className="muted" aria-live="polite">
+                Comparing with the saved evidence…
+              </p>
+            )}
+            {comparison && !comparisonCurrent && (
+              <p className="problem">
+                The lab changed after this comparison. Preview the import again.
+              </p>
+            )}
             <button
               type="button"
               className="primary"
-              disabled={busy || recordDirty}
+              disabled={busy || recordDirty || !comparisonCurrent}
               onClick={() => {
                 setError("");
                 void saveMeasurements(preview).catch((problem: unknown) =>

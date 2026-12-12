@@ -261,7 +261,7 @@ test("the onset choices use the Saved policy wording", async () => {
       (option) => [option.value, option.textContent],
     ),
     [
-      ["step", "Worst case"],
+      ["step", "Step change"],
       ["linear", "Gradual"],
       ["bounded", "Unknown timing"],
     ],
