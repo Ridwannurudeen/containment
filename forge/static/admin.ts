@@ -7,7 +7,14 @@ interface Bootstrap {
   projects: { id: string; key: string; name: string }[];
   linkTypes: { id: string; name: string }[];
   recordsMode: SiteSettings["recordsMode"];
-  sample: { count: number; ready: boolean; id?: string };
+  sample: {
+    count: number;
+    ready: boolean;
+    id?: string;
+    creating?: boolean;
+    resetting?: boolean;
+    operation?: string;
+  };
   samples: { id: string; name: string }[];
   defaultSample: string;
   failure: { id: string; key?: string } | null;
@@ -15,12 +22,23 @@ interface Bootstrap {
 interface Progress {
   done: boolean;
   message: string;
+  operation?: string;
 }
 interface SelfTest {
   ok: boolean;
   checks: { name: string; ok: boolean; message: string }[];
+  optional?: {
+    name: string;
+    ok: boolean;
+    checked?: boolean;
+    message: string;
+  }[];
 }
-type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
+type Reply<T> =
+  | { ok: true; value: T; agentSync?: "pending" | "ready" | "unverified" }
+  | { ok: false; error: string; pending?: "storage" };
+
+class StoragePendingError extends Error {}
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -43,12 +61,15 @@ const run = element<HTMLButtonElement>("run");
 const reset = element<HTMLButtonElement>("reset");
 const confirmation = element<HTMLInputElement>("confirmation");
 const status = element("status");
+const agentSync = element("agent-sync");
 const problem = element("problem");
 const errorText = element("error");
 const retry = element<HTMLButtonElement>("retry");
 const openFailure = element<HTMLButtonElement>("open-failure");
 const selfTest = element<HTMLButtonElement>("self-test");
 const selfTestResults = element<HTMLOListElement>("self-test-results");
+const optionalChecks = element<HTMLDetailsElement>("optional-checks");
+const optionalResults = element<HTMLOListElement>("optional-results");
 let state: Bootstrap | undefined;
 let busy = false;
 let dirty = false;
@@ -61,20 +82,45 @@ async function request<T>(
 ): Promise<T> {
   const response = await invoke<Reply<T>>(name, payload);
   const reply = "body" in response ? response.body : response;
-  if (!reply.ok) throw new Error(reply.error);
+  if (!reply.ok) {
+    if (reply.pending === "storage") throw new StoragePendingError(reply.error);
+    throw new Error(reply.error);
+  }
+  if (reply.agentSync !== undefined) {
+    agentSync.hidden = reply.agentSync === "ready";
+    agentSync.textContent =
+      reply.agentSync === "pending"
+        ? "Agent synchronization is pending. Native Lab and Look-back remain available."
+        : reply.agentSync === "unverified"
+          ? "Agent synchronization could not be verified. Native Lab and Look-back remain available. Reload to check again."
+          : "";
+  }
   return reply.value;
 }
 
 function controls(): void {
+  const sampleStarted =
+    !!state?.sample.count ||
+    !!state?.sample.creating ||
+    !!state?.sample.resetting;
   fields.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
-  sampleChoice.disabled = busy || !state?.settings || !!state.sample.count;
-  create.disabled = busy || !state?.settings || dirty || !sampleChoice.value;
-  run.disabled = busy || !state?.sample.ready || !state.failure || dirty;
-  reset.disabled =
-    busy || !state?.sample.count || confirmation.value !== "RESET";
-  confirmation.disabled = busy || !state?.sample.count;
-  openFailure.disabled = busy;
+  sampleChoice.disabled = busy || !state?.settings || sampleStarted;
+  create.disabled =
+    busy ||
+    !state?.settings ||
+    !!state.sample.resetting ||
+    dirty ||
+    !sampleChoice.value;
+  run.disabled =
+    busy ||
+    !state?.sample.ready ||
+    !!state.sample.resetting ||
+    !state.failure ||
+    dirty;
+  reset.disabled = busy || !sampleStarted || confirmation.value !== "RESET";
+  confirmation.disabled = busy || !sampleStarted;
+  openFailure.disabled = busy || !state || !!state.sample.resetting;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
   selfTest.disabled = busy || dirty;
@@ -128,20 +174,21 @@ async function projectDetails(selected = ""): Promise<void> {
 
 function sampleState(): void {
   if (!state) return;
-  const progress =
-    state.sample.count === 0
-      ? state.settings
-        ? "No sample records. Create the fictional sample lab in the saved space."
-        : "Save settings, then create the fictional sample lab."
-      : state.sample.ready
-        ? `${state.sample.count} sample records ready.`
-        : sampleChoice.value
-          ? `${state.sample.count} sample records saved. Create sample lab resumes setup.`
-          : `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`;
+  const progress = state.sample.resetting
+    ? `${state.sample.count} sample records remain. Reset sample lab resumes deletion.`
+    : state.sample.ready
+      ? `${state.sample.count} sample records ready.`
+      : !sampleChoice.value
+        ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
+        : state.sample.count === 0 && state.sample.creating
+          ? "Sample setup was started. Create sample lab resumes setup."
+          : state.sample.count === 0
+            ? state.settings
+              ? "No sample records. Create the fictional sample lab in the saved space."
+              : "Save settings, then create the fictional sample lab."
+            : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
   element("sample-state").textContent =
-    state.sample.count && state.sample.id === "thermal"
-      ? `${THERMAL_SAMPLE_NAME}. ${progress}`
-      : progress;
+    state.sample.id === "thermal" ? `${THERMAL_SAMPLE_NAME}. ${progress}` : progress;
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
@@ -150,11 +197,36 @@ function sampleState(): void {
 function clearSelfTest(): void {
   selfTestResults.hidden = true;
   selfTestResults.replaceChildren();
+  optionalChecks.hidden = true;
+  optionalResults.hidden = true;
+  optionalResults.replaceChildren();
 }
 
 async function load(preserve = false): Promise<void> {
   clearSelfTest();
-  const next = await request<Bootstrap>("bootstrap");
+  let next: Bootstrap;
+  try {
+    next = await request<Bootstrap>("bootstrap");
+  } catch (error: unknown) {
+    if (preserve || !(error instanceof StoragePendingError)) throw error;
+    status.textContent = error.message;
+    let lastProgress = error.message;
+    let unchanged = 0;
+    for (;;) {
+      await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      try {
+        await request("prepareStorage");
+        break;
+      } catch (error: unknown) {
+        if (!(error instanceof StoragePendingError)) throw error;
+        status.textContent = error.message;
+        unchanged = error.message === lastProgress ? unchanged + 1 : 0;
+        lastProgress = error.message;
+        if (unchanged === 3) throw error;
+      }
+    }
+    return load(preserve);
+  }
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (!preserve) {
     options(
@@ -200,11 +272,16 @@ async function load(preserve = false): Promise<void> {
         ),
     ),
   );
-  sampleChoice.value = next.sample.count
-    ? (next.sample.id ?? "")
-    : next.defaultSample;
+  sampleChoice.value = next.sample.id ?? next.defaultSample;
   sampleState();
   status.textContent = "";
+  if (
+    !preserve &&
+    next.sample.operation &&
+    !next.sample.resetting &&
+    sampleChoice.value
+  )
+    await progress("createSample", { operation: next.sample.operation })();
 }
 
 async function action(
@@ -273,33 +350,73 @@ form.addEventListener("submit", (event) => {
   }, "Saving settings…");
 });
 
-async function progress(name: "createSample" | "resetSample"): Promise<void> {
-  clearSelfTest();
-  let result: Progress;
-  do {
-    result = await request<Progress>(
-      name,
-      name === "resetSample"
-        ? { confirmation: confirmation.value }
-        : { sample: sampleChoice.value },
-    );
+function progress(
+  name: "createSample" | "resetSample",
+  payload: Record<string, string | boolean>,
+): () => Promise<void> {
+  let reloadOnRetry = false;
+  return async () => {
+    if (reloadOnRetry) return load(true);
+    clearSelfTest();
+    let result: Progress;
+    try {
+      do {
+        result = await request<Progress>(name, payload);
+        status.textContent = result.message;
+        if (name === "createSample" && !result.done) {
+          if (!result.operation)
+            throw new Error(
+              "Sample progress could not be verified. Reload to resume setup.",
+            );
+          payload = { operation: result.operation };
+        }
+      } while (!result.done);
+    } catch (error: unknown) {
+      // Only a confirmed operation token is safe to replay after a failed start.
+      reloadOnRetry = name === "createSample" && !payload.operation;
+      try {
+        await load(true);
+      } catch {
+        state = undefined;
+        element("sample-state").textContent =
+          "Sample progress could not be read. Choose Retry to reload setup.";
+      }
+      throw error;
+    }
+    reloadOnRetry = true;
+    await load(true);
+    if (name === "resetSample") {
+      confirmation.value = "";
+      element<HTMLDetailsElement>("reset-panel").open = false;
+      element("look-back").hidden = true;
+    }
     status.textContent = result.message;
-  } while (!result.done);
-  await load(true);
-  if (name === "resetSample") {
-    confirmation.value = "";
-    element<HTMLDetailsElement>("reset-panel").open = false;
-    element("look-back").hidden = true;
-  }
-  status.textContent = result.message;
+  };
 }
 create.addEventListener("click", () => {
-  void action(() => progress("createSample"), "Creating sample lab…");
+  if (!state?.settings || !sampleChoice.value) return;
+  const { operation } = state.sample;
+  const sample = sampleChoice.value;
+  void action(
+    progress(
+      "createSample",
+      operation
+        ? { operation }
+        : {
+            sample,
+            projectId: state.settings.projectId,
+          },
+    ),
+    "Creating sample lab…",
+  );
 });
 confirmation.addEventListener("input", controls);
 reset.addEventListener("click", () => {
   if (confirmation.value !== "RESET") return;
-  void action(() => progress("resetSample"), "Resetting sample lab…");
+  void action(
+    progress("resetSample", { confirmation: confirmation.value }),
+    "Resetting sample lab…",
+  );
 });
 run.addEventListener("click", () => {
   void action(async () => {
@@ -350,10 +467,21 @@ selfTest.addEventListener("click", () => {
       item.append(name, message);
       selfTestResults.append(item);
     }
+    for (const check of result.optional ?? []) {
+      const item = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.ok ? "ready" : "needs attention"}`;
+      const message = document.createElement("p");
+      message.textContent = check.message;
+      item.append(name, message);
+      optionalResults.append(item);
+    }
+    optionalChecks.hidden = !result.optional?.length;
+    optionalResults.hidden = optionalChecks.hidden;
     selfTestResults.hidden = false;
     selfTestResults.focus();
     status.textContent = result.ok
-      ? "Setup self-test passed."
+      ? "Core setup self-test passed."
       : "Setup needs attention. Follow the fixes below, then run Self-test again.";
   }, "Checking lab setup…");
 });

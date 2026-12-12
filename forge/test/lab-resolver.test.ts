@@ -686,7 +686,7 @@ test("authorized lab, save, import and containment responses expose pending agen
   app.setAgentPending(false);
   assert.equal(
     ((await app.invoke("labSnapshot")) as { agentSync?: string }).agentSync,
-    undefined,
+    "ready",
   );
 });
 
@@ -740,6 +740,7 @@ test("storedEvidence returns one complete input for the verified panel item only
     {
       ok: true,
       value: { headline: "Remote", evidence: "complete evidence" },
+      agentSync: "ready",
     },
   );
   assert.deepEqual(app.calls.at(-1), {
@@ -761,7 +762,7 @@ test("storedEvidence returns one complete input for the verified panel item only
       { hash: request.hash, issueId: "99999" },
       extension,
     ),
-    { ok: true, value: { computed: "complete computed evidence" } },
+    { ok: true, value: { computed: "complete computed evidence" }, agentSync: "ready" },
   );
   assert.deepEqual(app.calls.at(-1), {
     name: "stored-computed",

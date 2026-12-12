@@ -27,6 +27,7 @@ import {
 export interface JiraResponse {
   status: number;
   ok: boolean;
+  headers?: Pick<Headers, "get">;
   text(): Promise<string>;
 }
 
@@ -282,6 +283,7 @@ export class JiraError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -337,6 +339,24 @@ export class Jira {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    if (response.status === 429) {
+      const after = response.headers?.get("Retry-After")?.trim();
+      const delay = after && /^\d+$/.test(after) ? Number(after) : NaN;
+      const reset = Date.parse(
+        response.headers?.get("X-RateLimit-Reset") ?? "",
+      );
+      const seconds =
+        Number.isSafeInteger(delay) && delay < Number.MAX_SAFE_INTEGER
+          ? delay
+          : Number.isFinite(reset)
+            ? Math.max(0, Math.ceil((reset - Date.now()) / 1000))
+            : 2;
+      throw new JiraError(
+        429,
+        `Jira reached its rate limit (HTTP 429). Wait at least ${seconds} seconds before retrying.`,
+        seconds,
+      );
+    }
     if (!response.ok)
       throw new JiraError(
         response.status,
@@ -463,6 +483,7 @@ export class Jira {
   private async setEventSetup(
     setup: EventSetup,
     store: EventSetupStore,
+    updateJira = true,
   ): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(setup), "utf8") > 32768)
       throw new Error(
@@ -474,6 +495,7 @@ export class Jira {
       if (!isDeepStrictEqual(await store.get(setup.standardIssueId), setup))
         throw error;
     }
+    if (!updateJira) return;
     try {
       await this.json(
         `/rest/api/3/issue/${segment(setup.standardIssueId)}/properties/asfound-event-setup`,
@@ -572,10 +594,12 @@ export class Jira {
           } catch (error: unknown) {
             if (
               error instanceof JiraError &&
-              [400, 401, 403, 422].includes(error.status)
+              [400, 401, 403, 422, 429].includes(error.status)
             ) {
               entry.pending = false;
-              await this.setEventSetup(setup, store);
+              // During throttling, clear the authoritative intent without
+              // another Jira request that could replace the retry window.
+              await this.setEventSetup(setup, store, error.status !== 429);
             }
             throw error;
           }
@@ -612,7 +636,8 @@ export class Jira {
         if (
           stored !== undefined &&
           storedEventSetup(stored, standardIssueId, projectId).events.some(
-            (entry) => !entry.removed,
+            (entry) =>
+              !entry.removed && (entry.pending || entry.issueId !== undefined),
           )
         )
           throw new Error(

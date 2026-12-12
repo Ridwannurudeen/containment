@@ -41,17 +41,32 @@ async function fixture(
   configured = true,
   loadError?: "SQL" | "Jira" | "types",
   saved: Record<string, string> = {},
-  sample: { count: number; ready: boolean; id?: string } = {
+  sample: {
+    count: number;
+    ready: boolean;
+    id?: string;
+    creating?: boolean;
+    operation?: string;
+    resetting?: boolean;
+  } = {
     count: 16,
     ready: true,
     id: "mass-v2",
   },
+  respond?: (name: string, payload?: unknown) => unknown | Promise<unknown>,
+  bootstrapAgentSync?: "pending" | "ready" | "unverified",
 ) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
     url: "http://localhost",
   });
   windows.push(dom);
+  const delays: number[] = [];
+  const setTimeout = dom.window.setTimeout.bind(dom.window);
+  dom.window.setTimeout = (handler, timeout, ...args) => {
+    if (timeout === 3000) delays.push(timeout);
+    return setTimeout(handler, timeout === 3000 ? 0 : timeout, ...args);
+  };
   const calls: string[] = [];
   const flags = { fail: false, needsFix: false, unsafe: false, loadError };
   const mutation: {
@@ -69,6 +84,8 @@ async function fixture(
       router: { open: async () => {} },
       async invoke(name: string, payload?: unknown) {
         calls.push(name);
+        const response = await respond?.(name, payload);
+        if (response !== undefined) return response;
         if (
           (name === "bootstrap" &&
             flags.loadError &&
@@ -123,6 +140,7 @@ async function fixture(
         if (name === "bootstrap")
           return {
             ok: true,
+            ...(bootstrapAgentSync ? { agentSync: bootstrapAgentSync } : {}),
             value: {
               settings: configured
                 ? {
@@ -184,6 +202,7 @@ async function fixture(
     flags,
     mutation,
     settled,
+    delays,
   };
 }
 
@@ -464,7 +483,8 @@ for (const [name, id] of [
   });
 
 test("a reset interrupted after deleting a batch cannot retain passed diagnostics", async () => {
-  const f = await fixture();
+  const sample = { count: 16, ready: true, id: "mass-v2", resetting: false };
+  const f = await fixture(true, undefined, {}, sample);
   f.button.click();
   await f.settled();
   const observed: { hidden: boolean; count: number }[] = [];
@@ -474,11 +494,15 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
       hidden: f.results.hidden,
       count: f.results.children.length,
     });
-    if (observed.length === 1)
+    if (observed.length === 1) {
+      sample.count--;
+      sample.ready = false;
+      sample.resetting = true;
       return {
         ok: true,
         value: { done: false, message: "Deleted one sample work item." },
       };
+    }
     throw new f.dom.window.Error("Connection interrupted after deletion.");
   };
   const confirmation = f.document.getElementById(
@@ -497,6 +521,67 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.results.hidden, true);
   assert.equal(f.results.children.length, 0);
   assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted after deletion/);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /15 sample records remain/);
+  for (const id of ["create", "run", "open-failure"])
+    assert.equal((f.document.getElementById(id) as HTMLButtonElement).disabled, true, id);
+  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, false);
+});
+
+test("Create interrupted after a saved batch restores persisted controls without auto-resuming", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v2", creating: false, operation: "" };
+  const f = await fixture(true, undefined, {}, sample);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    if (payloads.length === 1) {
+      Object.assign(sample, { count: 1, creating: true, operation: "original-operation" });
+      return { ok: true, value: { done: false, message: "Created first item.", operation: sample.operation } };
+    }
+    return { ok: false, error: "Connection interrupted during creation." };
+  };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2","projectId":"1"},{"operation":"original-operation"}]');
+  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted during creation/);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /1 sample records saved/);
+  assert.equal((f.document.getElementById("sample-choice") as HTMLSelectElement).disabled, true);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.equal((f.document.getElementById("reset") as HTMLButtonElement).disabled, false);
+});
+
+test("Retry after another tab resets a sample keeps the original continuation", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v2" };
+  const f = await fixture(true, undefined, {}, sample);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    if (payloads.length === 1)
+      return { ok: true, value: { done: false, message: "Created first item.", operation: "reset-operation" } };
+    return { ok: false, error: "This sample setup is no longer active." };
+  };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2","projectId":"1"},{"operation":"reset-operation"},{"operation":"reset-operation"}]');
+});
+
+test("Retry after an unacknowledged first Create refreshes without starting a new operation", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v2" };
+  const f = await fixture(true, undefined, {}, sample);
+  f.mutation.run = async () => { throw new f.dom.window.Error("Connection interrupted."); };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  const before = f.calls.filter((name) => name === "bootstrap").length;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "createSample").length, 1);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, before + 1);
 });
 
 test("Create preselects and recommends mass-v3 and sends the chosen sample", async () => {
@@ -529,7 +614,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
   await f.settled();
   assert.equal(
     JSON.stringify(payloads),
-    '[{"sample":"mass-v3"},{"sample":"mass-v2"}]',
+    '[{"sample":"mass-v3","projectId":"1"},{"sample":"mass-v2","projectId":"1"}]',
   );
 });
 
@@ -552,7 +637,7 @@ test("an interrupted mass-v2 site keeps its selected version when Create resumes
   };
   (f.document.getElementById("create") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2"}]');
+  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2","projectId":"1"}]');
 });
 
 for (const ready of [false, true])
@@ -561,6 +646,7 @@ for (const ready of [false, true])
       count: ready ? 13 : 4,
       ready,
       id: "thermal",
+      ...(!ready ? { creating: true, operation: "thermal-operation" } : {}),
     });
     const button = (id: string) =>
       f.document.getElementById(id) as HTMLButtonElement;
@@ -573,8 +659,16 @@ for (const ready of [false, true])
     assert.equal(button("run").disabled, !ready);
     const sampleState = f.document.getElementById("sample-state")!.textContent!;
     assert.ok(sampleState.includes(SAMPLES.thermal.name), sampleState);
-    if (!ready)
+    if (!ready) {
       assert.match(sampleState, /Reset sample lab/);
+      button("create").click();
+      assert.equal(f.calls.includes("createSample"), false);
+      f.mutation.run = async (name, payload) => {
+        assert.equal(name, "resetSample");
+        assert.equal(JSON.stringify(payload), '{"confirmation":"RESET"}');
+        return { ok: true, value: { done: true, message: "Reset completed." } };
+      };
+    }
     const confirmation = f.document.getElementById(
       "confirmation",
     ) as HTMLInputElement;
@@ -583,4 +677,308 @@ for (const ready of [false, true])
       new f.dom.window.Event("input", { bubbles: true }),
     );
     assert.equal(button("reset").disabled, false);
+    if (!ready) {
+      button("reset").click();
+      await f.settled();
+      assert.equal(f.calls.includes("resetSample"), true);
+      assert.equal(f.calls.includes("createSample"), false);
+    }
   });
+
+test("self-test refreshes the bootstrap sync notice after reconciliation", async () => {
+  let agentSync = "unverified";
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "selfTest"
+      ? {
+          ok: true,
+          agentSync,
+          value: {
+            ok: true,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            optional: [{ name: "Remote agent", ok: agentSync === "ready", message: "Registration checked." }],
+          },
+        }
+      : undefined,
+    "pending",
+  );
+  const notice = f.document.getElementById("agent-sync")!;
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent!, /Agent synchronization is pending/);
+  f.button.click();
+  await f.settled();
+  assert.equal(notice.hidden, false);
+  assert.match(
+    notice.textContent!,
+    /Agent synchronization could not be verified/,
+  );
+  agentSync = "ready";
+  f.button.click();
+  await f.settled();
+  assert.equal(notice.hidden, true);
+  assert.match(f.document.getElementById("optional-results")!.textContent!, /Remote agent: ready/);
+  assert.match(f.status.textContent!, /Core setup self-test passed/);
+});
+
+test("optional integration checks remain separate while core setup passes", async () => {
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "selfTest"
+      ? {
+          ok: true,
+          value: {
+            ok: true,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            optional: [
+              {
+                name: "Remote agent",
+                ok: false,
+                message:
+                  "Synchronization pending. Native investigation is available.",
+              },
+              {
+                name: "MCP",
+                ok: false,
+                checked: false,
+                message: "Not checked here. Use Lab.",
+              },
+            ],
+          },
+        }
+      : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const integrations = f.document.getElementById("optional-results")!;
+  assert.equal(f.results.children.length, 1);
+  assert.equal(integrations.children.length, 2);
+  assert.equal(integrations.hidden, false);
+  assert.match(integrations.textContent!, /Remote agent/);
+  assert.match(integrations.textContent!, /Native investigation/);
+  assert.match(integrations.textContent!, /MCP: not checked/);
+  assert.match(f.status.textContent!, /Core setup self-test passed/);
+  f.document
+    .getElementById("project")!
+    .dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.equal(integrations.hidden, true);
+  assert.equal(integrations.children.length, 0);
+});
+
+test("reloading an interrupted sample resumes its persisted choice before any records exist", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: "original-operation" };
+  const payloads: unknown[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "createSample") return undefined;
+    payloads.push(payload);
+    sample.count = 13;
+    sample.ready = true;
+    sample.creating = false;
+    return {
+      ok: true,
+      value: { done: true, message: "Resumed sample ready." },
+    };
+  });
+  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
+  assert.match(f.status.textContent!, /Resumed sample ready/);
+  assert.equal(
+    (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
+    "mass-v2",
+  );
+});
+
+test("cold SQL preparation advances separately from bootstrap and then loads settings", async () => {
+  let ready = false;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap" && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 8 of 18 ready.",
+      };
+    if (name === "prepareStorage") {
+      ready = true;
+      return { ok: true, value: {} };
+    }
+    return undefined;
+  });
+  assert.equal(f.calls.filter((name) => name === "prepareStorage").length, 1);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    false,
+  );
+  assert.deepEqual(f.delays, [3000]);
+});
+
+test("SQL preparation reports each pending batch and retries a failed batch only on Retry", async () => {
+  let ready = false;
+  let attempts = 0;
+  let failed = true;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap" && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 8 of 18 ready.",
+      };
+    if (name === "prepareStorage") {
+      attempts++;
+      if (attempts === 1)
+        return {
+          ok: false,
+          pending: "storage",
+          error: "Preparing lab storage. 16 of 18 ready.",
+        };
+      if (failed)
+        return { ok: false, error: "Storage is provisioning. Choose Retry." };
+      ready = true;
+      return { ok: true, value: {} };
+    }
+    return undefined;
+  });
+  assert.equal(attempts, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(
+    f.document.getElementById("error")!.textContent!,
+    /Storage is provisioning/,
+  );
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    true,
+  );
+  assert.deepEqual(f.delays, [3000, 3000]);
+  failed = false;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 3);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
+      .disabled,
+    false,
+  );
+});
+
+test("an interrupted reset with no remaining records stays recoverable and never starts Create", async () => {
+  const sample = {
+    count: 0,
+    ready: false,
+    id: "mass-v2",
+    creating: true,
+    resetting: true,
+  };
+  const f = await fixture(true, undefined, {}, sample, (name) => {
+    if (name !== "resetSample") return undefined;
+    sample.creating = false;
+    sample.resetting = false;
+    return { ok: true, value: { done: true, message: "Reset completed." } };
+  });
+  assert.equal(f.calls.includes("createSample"), false);
+  assert.equal(
+    (f.document.getElementById("create") as HTMLButtonElement).disabled,
+    true,
+  );
+  assert.equal(
+    (f.document.getElementById("run") as HTMLButtonElement).disabled,
+    true,
+  );
+  assert.match(
+    f.document.getElementById("sample-state")!.textContent!,
+    /Reset sample lab resumes/,
+  );
+  const confirmation = f.document.getElementById(
+    "confirmation",
+  ) as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(
+    new f.dom.window.Event("input", { bubbles: true }),
+  );
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(reset.disabled, false);
+  reset.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "resetSample").length, 1);
+  assert.match(f.status.textContent!, /Reset completed/);
+  assert.equal(
+    (f.document.getElementById("create") as HTMLButtonElement).disabled,
+    false,
+  );
+});
+
+test("a failed persisted Create with zero records keeps its choice and offers confirmed Reset", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: "original-operation" };
+  const f = await fixture(true, undefined, {}, sample, (name) =>
+    name === "createSample"
+      ? { ok: false, error: "Jira work item creation is unavailable. Retry." }
+      : undefined,
+  );
+  assert.equal(f.calls.filter((name) => name === "createSample").length, 1);
+  const choice = f.document.getElementById(
+    "sample-choice",
+  ) as HTMLSelectElement;
+  assert.equal(choice.disabled, true);
+  assert.equal(choice.value, "mass-v2");
+  const confirmation = f.document.getElementById(
+    "confirmation",
+  ) as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(
+    new f.dom.window.Event("input", { bubbles: true }),
+  );
+  assert.equal(
+    (f.document.getElementById("reset") as HTMLButtonElement).disabled,
+    false,
+  );
+});
+
+test("an interrupted mass-v3 sample resumes using its saved operation", async () => {
+  const sample = { count: 4, ready: false, id: "mass-v3", creating: true, operation: "original-operation" };
+  const payloads: unknown[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "createSample") return undefined;
+    payloads.push(payload);
+    sample.creating = false;
+    sample.ready = true;
+    return {
+      ok: true,
+      value: { done: true, message: "Saved sample resumed." },
+    };
+  });
+  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
+  assert.equal(
+    (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
+    "mass-v3",
+  );
+  assert.match(f.status.textContent!, /Saved sample resumed/);
+});
+
+test("SQL preparation that makes no progress yields to manual Retry", async () => {
+  let ready = false;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (["bootstrap", "prepareStorage"].includes(name) && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage. 0 of 18 ready. Retry shortly.",
+      };
+    if (name === "prepareStorage") return { ok: true, value: {} };
+    return undefined;
+  });
+  assert.equal(f.calls.filter((name) => name === "prepareStorage").length, 3);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(
+    f.document.getElementById("error")!.textContent!,
+    /Retry shortly/,
+  );
+  assert.equal(
+    (f.document.getElementById("retry") as HTMLButtonElement).disabled,
+    false,
+  );
+  ready = true;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+});

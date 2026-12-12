@@ -84,7 +84,9 @@ for (const name of [
 
 const source = (
   await Promise.all(
-    ["src/jira.ts", "src/workflow.ts"].map((file) => readFile(file, "utf8")),
+    ["src/jira.ts", "src/workflow.ts", "src/database.ts"].map((file) =>
+      readFile(file, "utf8"),
+    ),
   )
 ).join("\n");
 const tree = ts.createSourceFile(
@@ -97,9 +99,10 @@ const transportCalls = [];
 function visit(node) {
   if (
     ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression) &&
-    node.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
-    node.expression.name.text === "json"
+    ((ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      node.expression.name.text === "json") ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "requestProperty"))
   ) {
     const [url, method] = node.arguments;
     let route;

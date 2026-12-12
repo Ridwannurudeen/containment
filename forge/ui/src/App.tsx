@@ -24,6 +24,9 @@ export function App({
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [liveWarning, setLiveWarning] = useState("");
+  const [agentSync, setAgentSync] = useState<
+    "pending" | "ready" | "unverified"
+  >();
   const [dirty, setDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
   const dirtyRef = useRef(false);
@@ -77,6 +80,7 @@ export function App({
 
   useEffect(() => {
     active.current = true;
+    const stopAgentSync = client.onAgentSync?.(setAgentSync);
     void load();
     let stop: (() => Promise<void>) | undefined;
     const unavailable = () => {
@@ -94,6 +98,7 @@ export function App({
       .catch(unavailable);
     return () => {
       active.current = false;
+      stopAgentSync?.();
       requestId.current++;
       if (stop) void stop().catch(unavailable);
     };
@@ -254,6 +259,13 @@ export function App({
         {busy ? (data ? "Updating lab…" : "Loading lab…") : status}
       </p>
       {liveWarning && <p className="muted live-warning">{liveWarning}</p>}
+      {agentSync && agentSync !== "ready" && (
+        <p className="muted" role="status" aria-live="polite">
+          {agentSync === "pending"
+            ? "Agent synchronization is pending. Native Lab and Look-back remain available."
+            : "Agent synchronization could not be verified. Native Lab and Look-back remain available. Refresh to check again."}
+        </p>
+      )}
       {data ? (
         mode === "panel" ? (
           <Panel

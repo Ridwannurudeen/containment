@@ -19,10 +19,47 @@
         "path": "/rest/api/3/issue/{issueIdOrKey}/attachments",
         "retrievedAt": "2026-12-11T17:34:00.000Z",
         "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
+      },
+      {
+        "path": "/rest/forge/1/app/properties",
+        "retrievedAt": "2026-12-12T17:46:32.351Z",
+        "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
+      },
+      {
+        "path": "/rest/forge/1/app/properties/{propertyKey}",
+        "retrievedAt": "2026-12-12T17:46:32.351Z",
+        "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
       }
     ]
   },
   "paths": {
+    "/rest/forge/1/app/properties": {
+      "get": {
+        "operationId": "getForgeAppPropertyKeys",
+        "security": [{ "basicAuth": [] }, { "OAuth2": [] }],
+        "x-atlassian-oauth2-scopes": [
+          { "scheme": "OAuth2", "scopes": ["read:app-data:jira"], "state": "Beta" }
+        ]
+      }
+    },
+    "/rest/forge/1/app/properties/{propertyKey}": {
+      "put": {
+        "operationId": "putForgeAppProperty",
+        "security": [{ "basicAuth": [] }, { "OAuth2": [] }],
+        "x-atlassian-oauth2-scopes": [
+          { "scheme": "OAuth2", "scopes": [], "state": "Current" },
+          { "scheme": "OAuth2", "scopes": ["write:app-data:jira"], "state": "Beta" }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteForgeAppProperty",
+        "security": [{ "basicAuth": [] }, { "OAuth2": [] }],
+        "x-atlassian-oauth2-scopes": [
+          { "scheme": "OAuth2", "scopes": [], "state": "Current" },
+          { "scheme": "OAuth2", "scopes": ["write:app-data:jira"], "state": "Beta" }
+        ]
+      }
+    },
     "/rest/api/3/mypermissions": {
       "get": {
         "operationId": "getMyPermissions",
