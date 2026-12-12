@@ -148,7 +148,7 @@ test("R12 impact record hash is SHA-256 of the canonical record, independent of 
   assert.equal(hash, sha256(expected));
   assert.equal(
     hash,
-    "1ad3a8c591b24e1a92a0fcb6eec31cff61873704a2995c78a25b65ee77deb397",
+    "1a9b2952ffbb3e04fc2f43b1c0e2ccb1acbdf51856687829c958f12d9a4309de",
   );
   const shuffled = impactRecord(
     tiny.report as unknown as LookBackReport,
@@ -435,7 +435,7 @@ test("R12 impact record states when no hold has been placed", async () => {
   );
   fireEvent.click(record.getByText("Show the record"));
   await waitFor(() =>
-    assert(record.getByText("Unshipped lots with a flagged measurement")),
+    assert(record.getByText("Lots with a flagged measurement not shipped")),
   );
   assert(record.getAllByText(/No hold placed/).length);
   assert(

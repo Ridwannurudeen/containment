@@ -6,9 +6,11 @@ import {
   canonical,
   completeEvidence,
   impactRecord,
+  lotShipments,
   recordDocument,
   recordHash,
   type ImpactRecordData,
+  type LotShipment,
 } from "./impact-record.ts";
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 
@@ -28,6 +30,23 @@ function approval(hold?: { held: boolean; approved: boolean }) {
   return hold.approved
     ? "Held · second-person approval recorded"
     : "Held · awaiting second-person approval";
+}
+
+function shipment(lot?: LotShipment) {
+  if (!lot?.shipped) return "Not recorded as shipped";
+  return lot.shipped < lot.measurements
+    ? `${lot.shipped} of ${lot.measurements} measurements shipped`
+    : "Shipped";
+}
+
+function review(report: LookBackReport, lot: string) {
+  const status = [
+    ...(report.customers.some((group) => group.lots.includes(lot))
+      ? ["Flagged measurement shipped: customer review"]
+      : []),
+    ...(report.held.includes(lot) ? ["Flagged measurement not shipped"] : []),
+  ];
+  return status.join("; ") || "No flagged measurement";
 }
 
 /**
@@ -258,6 +277,7 @@ function RecordBody({
   hash: string;
 }) {
   const model = `${ONSETS[report.policy]} (${report.policy})`;
+  const shipments = lotShipments(report);
   return (
     <>
       <h2>Impact assessment record: {report.failure.instrumentId}</h2>
@@ -322,9 +342,11 @@ function RecordBody({
         <thead>
           <tr>
             <th scope="col">Lot</th>
-            <th scope="col">Customer</th>
+            <th scope="col">Customer (shipped)</th>
+            <th scope="col">Shipment</th>
             <th scope="col">Measurements</th>
             <th scope="col">Verdict ({model})</th>
+            <th scope="col">Review</th>
             <th scope="col">Containment</th>
           </tr>
         </thead>
@@ -332,12 +354,8 @@ function RecordBody({
           {report.lots.map((lot) => (
             <tr key={lot.lot}>
               <th scope="row">{lot.lot}</th>
-              <td>
-                {report.customers
-                  .filter((group) => group.lots.includes(lot.lot))
-                  .map((group) => group.customer)
-                  .join(", ") || "None recorded as shipped"}
-              </td>
+              <td>{shipments.get(lot.lot)?.customers.join(", ") || "None"}</td>
+              <td>{shipment(shipments.get(lot.lot))}</td>
               <td>{lot.measurements}</td>
               <td>
                 {lot.verdict}
@@ -354,14 +372,15 @@ function RecordBody({
                   </>
                 )}
               </td>
+              <td>{review(report, lot.lot)}</td>
               <td>{approval(holds.find((hold) => hold.lotId === lot.lot))}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <h3>Unshipped lots with a flagged measurement</h3>
+      <h3>Lots with a flagged measurement not shipped</h3>
       {report.held.length === 0 ? (
-        <p>No unshipped lot holds a flagged measurement.</p>
+        <p>No lot holds a flagged measurement that was not shipped.</p>
       ) : (
         <ul>
           {report.held.map((lot) => (

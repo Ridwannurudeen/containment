@@ -4,7 +4,7 @@ import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import type { EvidenceLoader } from "./Panel.tsx";
 
-export const RECORD_FORMAT = "asfound-impact-record/1";
+export const RECORD_FORMAT = "asfound-impact-record/2";
 
 /** One stored run with every text complete, as the record hashes it. */
 export interface CompleteEvidence {
@@ -44,6 +44,43 @@ export function canonical(value: unknown): string {
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+/** `NO_CUSTOMER` in shared/engine.ts; a test proves both are the same. */
+export const NO_CUSTOMER = "customer not recorded";
+
+/** One lot's shipment, from every result counted for it. */
+export interface LotShipment {
+  measurements: number;
+  shipped: number;
+  /** Customers of the shipped measurements only, sorted. */
+  customers: string[];
+}
+
+/**
+ * Shipment truth per lot, from every result in the look-back. The report's
+ * `customers` and `held` are review lists of flagged lots only, so they cannot
+ * say whether a conforming lot shipped.
+ */
+export function lotShipments(report: LookBackReport): Map<string, LotShipment> {
+  const lots = new Map<string, LotShipment>();
+  for (const result of report.results) {
+    const lot = lots.get(result.lot) ?? {
+      measurements: 0,
+      shipped: 0,
+      customers: [],
+    };
+    lot.measurements++;
+    if (result.shipped) {
+      lot.shipped++;
+      const who = result.customer ?? NO_CUSTOMER;
+      if (!lot.customers.includes(who)) lot.customers.push(who);
+    }
+    lots.set(result.lot, lot);
+  }
+  for (const lot of lots.values())
+    lot.customers.sort((a, b) => a.localeCompare(b));
+  return lots;
 }
 
 const byCanonical = <T>(values: T[]) =>

@@ -3021,7 +3021,7 @@ panel, "No hold placed" wording).
   assumptions, the complete stored evidence with confirmers, and "Computed
   evidence; disposition by a qualified person."
 - "Record evidence hash (SHA-256)" is Web Crypto SHA-256 over the canonical
-  JSON of `{format: "asfound-impact-record/1", report, holds, evidence}`,
+  JSON of `{format: "asfound-impact-record/2", report, holds, evidence}`,
   with holds, runs, inputs and confirmers sorted and the viewer-dependent
   `maySign` excluded. Shortened texts are loaded in full first; a failed load
   shows no hash, says so inside the record (so a printout says so too) and
