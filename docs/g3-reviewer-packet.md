@@ -4,6 +4,8 @@ For an independent metrology reviewer: please answer section 6 in writing and co
 
 **Status.** No technical review has taken place. Until a reviewer signs off, the product presents the three features below as screening guidance. A qualified person makes every disposition; the app supplies computed evidence.
 
+The [mass-v3 reference package](validation/README.md) includes the raw fictional inputs, original and amended exports, a hand-checkable workbook, and a swap census. Its calculator uses the published rules independently of the app engine. The [comparison record](validation/comparison.md) explains the uncertainty conventions found during verification. A qualified human reviewer independent of the app's builders is still required for true independence and G3 sign-off.
+
 ## 1. What the app does
 
 As-Found is an out-of-tolerance impact assessment for Jira. When a reference fails calibration, it finds every measurement that depended on it through the calibration chain and re-judges each under three onset models. Under review:
@@ -115,6 +117,7 @@ The app estimates no correlation, confirms no stability, reads no cause from a l
 7. **Ranking measure.** Is the count of settled rows, kept in three separate populations, a fair way to rank candidate checks?
 8. **Guard band.** Verdicts use the fixed guard band g, not U′ (in the pin example U′ = 0.255 mg, g = 0.2 mg). Is that acceptable for screening when U′ is shown alongside?
 9. **Screening label.** Where you do not approve a feature as stated, is the section 4 wording, labelled "screening guidance", enough for it to ship?
+10. **Relative residual uncertainty.** Does the calibration evidence support treating the post-adjustment residual uncertainty as a span component at the comparison load? What would the certificate need to record to justify that choice? See the [worked comparison](validation/comparison.md#expanded-uncertainty).
 
 ## 7. Sign-off
 
@@ -122,6 +125,7 @@ The app estimates no correlation, confirms no stability, reads no cause from a l
 |---|---|
 | Reviewer name | |
 | Qualification and relevant experience | |
+| Relationship to the app's builders and compensation, if any | |
 | Date | |
 | Verdict for A, pinned onset | approve as stated / approve as screening guidance only / reject |
 | Verdict for B, stability since calibration | approve as stated / approve as screening guidance only / reject |

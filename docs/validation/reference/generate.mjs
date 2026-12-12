@@ -57,13 +57,17 @@ function workbookCsv() {
     "lower_limit_mg", "upper_limit_mg", "expanded_uncertainty_mg", "k", "guard_band_mg",
     "verdict", "reason", "calibrations_child_first", "root_use_at", "step_observation", "bounded_earlier_observation",
     "step_bias_mg", "step_corrected_mg", "step_expanded_uncertainty_mg", "bounded_low_mg", "bounded_high_mg",
-    "july_verdict", "corrected_value_mg", "corrected_verdict",
+    "july_verdict", "corrected_value_mg", "corrected_verdict", "step_span_uncertainty_mg",
+    "july_step_additive_uncertainty_mg", "july_step_span_uncertainty_mg",
+    "corrected_step_additive_uncertainty_mg", "corrected_step_span_uncertainty_mg",
   ], results.baseline.rows.map((row, i) => [
     row.id, row.instrument, row.at, row.value, row.lot, row.shipped, row.customer,
     row.lower, row.upper, row.U, row.k, row.guard, row.verdict, row.reason,
     row.calibrationIds.join(" / "), row.rootUseAt, row.stepObservation, row.earlierObservation,
     round(row.stepBias), round(row.stepCorrected), round(row.stepU), round(row.boundedLow), round(row.boundedHigh),
     results.july.rows[i].verdict, results.corrected.rows[i].value, results.corrected.rows[i].verdict,
+    round(row.stepSpanU), round(results.july.rows[i].stepU), round(results.july.rows[i].stepSpanU),
+    round(results.corrected.rows[i].stepU), round(results.corrected.rows[i].stepSpanU),
   ]));
 }
 

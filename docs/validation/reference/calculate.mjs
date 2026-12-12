@@ -62,10 +62,17 @@ function assess(row, pin) {
   const boundedLow = Math.min(earlierCorrected, stepCorrected);
   const boundedHigh = Math.max(earlierCorrected, stepCorrected);
   const stepU = row.k * Math.hypot(row.U / row.k, stepState.u);
+  // For a residual specified as a span observation, all the relative
+  // load ratios telescope to measured load divided by source load.
+  const stepSpanU = row.k * Math.hypot(
+    row.U / row.k,
+    (step.U / step.k) * (row.value / standardNominals[rootUse.standard]),
+    ...path.map(({ U, k, point }) => (U / k) * (row.value / point)),
+  );
   const evidence = {
     ...row, calibrationIds, inScope: true, rootUseAt: rootUse.at,
     earlierObservation: earlier.id, stepObservation: step.id,
-    stepBias: stepState.bias, stepCorrected, stepU, boundedLow, boundedHigh,
+    stepBias: stepState.bias, stepCorrected, stepU, stepSpanU, boundedLow, boundedHigh,
   };
 
   // All recorded readings were inside the inner band. For these rows the
