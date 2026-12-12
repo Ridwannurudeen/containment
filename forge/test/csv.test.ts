@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { sampleLab } from "../../shared/sample-lab.ts";
-import { sampleRecords } from "../src/service.ts";
+import {
+  sampleLab,
+  SAMPLES,
+  type Sample,
+} from "../../shared/sample-lab.ts";
+import { sampleRecords as seedRecords } from "../src/service.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "../ui/src/csv.ts";
+
+// These fixtures model a site created with mass-v2, the previous default sample.
+const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
+  seedRecords(sample);
 
 const AT = "2026-10-05T09:00:00.000Z";
 const ROW = `IMPORT-01,BAL-01,${AT},100001,2289`;

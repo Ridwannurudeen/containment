@@ -4,6 +4,11 @@ import { afterEach, test } from "node:test";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { waitFor } from "@testing-library/dom";
+import {
+  DEFAULT_SAMPLE_ID,
+  SAMPLES,
+  SELECTABLE_SAMPLES,
+} from "../../shared/sample-lab.ts";
 
 const html = await readFile("static/index.html", "utf8");
 const bundle = await build({
@@ -140,14 +145,11 @@ async function fixture(
               ],
               recordsMode: "jira",
               sample,
-              samples: [
-                { id: "mass-v2", name: "Mass chain (balances, mg)" },
-                {
-                  id: "thermal",
-                  name: "Sterilisation temperature chain (°C), unreviewed sample",
-                },
-              ],
-              defaultSample: "mass-v2",
+              samples: SELECTABLE_SAMPLES.map((id) => ({
+                id,
+                name: SAMPLES[id].name,
+              })),
+              defaultSample: DEFAULT_SAMPLE_ID,
               failure: { id: "4", key: "DEMO-4" },
             },
           };
@@ -497,18 +499,18 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.document.getElementById("problem")!.hidden, false);
 });
 
-test("R12 Create sends the chosen sample; the default is preselected and thermal is labelled unreviewed", async () => {
+test("Create preselects and recommends mass-v3 and sends the chosen sample", async () => {
   const f = await fixture(true, undefined, {}, { count: 0, ready: false });
   const choice = f.document.getElementById(
     "sample-choice",
   ) as HTMLSelectElement;
   assert.equal(choice.disabled, false);
-  assert.equal(choice.value, "mass-v2");
+  assert.equal(choice.value, "mass-v3");
   assert.deepEqual(
     [...choice.options].map((option) => [option.value, option.textContent]),
     [
-      ["mass-v2", "Mass chain (balances, mg)"],
-      ["thermal", "Sterilisation temperature chain (°C), unreviewed sample"],
+      ["mass-v3", "Mass chain v3 (recommended)"],
+      ["mass-v2", SAMPLES["mass-v2"].name],
     ],
   );
   assert.equal(choice.closest("form"), null);
@@ -518,27 +520,67 @@ test("R12 Create sends the chosen sample; the default is preselected and thermal
     payloads.push(payload);
     return { ok: true, value: { done: true, message: "Ready." } };
   };
-  choice.value = "thermal";
-  choice.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
-  (f.document.getElementById("create") as HTMLButtonElement).click();
+  const create = f.document.getElementById("create") as HTMLButtonElement;
+  create.click();
   await f.settled();
-  assert.equal(JSON.stringify(payloads), '[{"sample":"thermal"}]');
+  choice.value = "mass-v2";
+  choice.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+  create.click();
+  await f.settled();
+  assert.equal(
+    JSON.stringify(payloads),
+    '[{"sample":"mass-v3"},{"sample":"mass-v2"}]',
+  );
 });
 
-test("R12 a seeded site shows its sample and locks the choice until Reset", async () => {
-  const f = await fixture(
-    true,
-    undefined,
-    {},
-    {
-      count: 13,
-      ready: true,
-      id: "thermal",
-    },
-  );
+test("an interrupted mass-v2 site keeps its selected version when Create resumes", async () => {
+  const f = await fixture(true, undefined, {}, {
+    count: 7,
+    ready: false,
+    id: "mass-v2",
+  });
   const choice = f.document.getElementById(
     "sample-choice",
   ) as HTMLSelectElement;
-  assert.equal(choice.value, "thermal");
+  assert.equal(choice.value, "mass-v2");
   assert.equal(choice.disabled, true);
+  const payloads: unknown[] = [];
+  f.mutation.run = async (name, payload) => {
+    assert.equal(name, "createSample");
+    payloads.push(payload);
+    return { ok: true, value: { done: true, message: "Ready." } };
+  };
+  (f.document.getElementById("create") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2"}]');
 });
+
+for (const ready of [false, true])
+  test(`an existing thermal site can Reset but cannot Create (ready: ${ready})`, async () => {
+    const f = await fixture(true, undefined, {}, {
+      count: ready ? 13 : 4,
+      ready,
+      id: "thermal",
+    });
+    const button = (id: string) =>
+      f.document.getElementById(id) as HTMLButtonElement;
+    const choice = f.document.getElementById(
+      "sample-choice",
+    ) as HTMLSelectElement;
+    assert.equal(choice.querySelector('option[value="thermal"]'), null);
+    assert.equal(choice.disabled, true);
+    assert.equal(button("create").disabled, true);
+    assert.equal(button("run").disabled, !ready);
+    const sampleState = f.document.getElementById("sample-state")!.textContent!;
+    assert.ok(sampleState.includes(SAMPLES.thermal.name), sampleState);
+    if (!ready)
+      assert.match(sampleState, /Reset sample lab/);
+    const confirmation = f.document.getElementById(
+      "confirmation",
+    ) as HTMLInputElement;
+    confirmation.value = "RESET";
+    confirmation.dispatchEvent(
+      new f.dom.window.Event("input", { bubbles: true }),
+    );
+    assert.equal(button("reset").disabled, false);
+  });

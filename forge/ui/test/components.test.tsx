@@ -2,15 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import type { Measurement, Model } from "../../../shared/engine.ts";
-import { sampleLab } from "../../../shared/sample-lab.ts";
+import { sampleLab, SAMPLES } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import type { LabRecord } from "../../src/records.ts";
-import {
-  sampleRecords,
-  SAMPLE_FAILURE_ID,
-  type PanelSnapshot,
-} from "../../src/service.ts";
+import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import {
@@ -22,6 +18,8 @@ import {
   type PanelData,
 } from "../src/Panel.tsx";
 import type { FullEvidence } from "../../src/service.ts";
+
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
@@ -50,7 +48,7 @@ const { cleanup, fireEvent, render, waitFor, within, act } =
 afterEach(cleanup);
 
 function fixture() {
-  const records = sampleRecords().map((record, index) => ({
+  const records = sampleRecords(SAMPLES["mass-v2"]).map((record, index) => ({
     record,
     issueId: String(10000 + index),
     issueKey: `LAB-${index + 1}`,

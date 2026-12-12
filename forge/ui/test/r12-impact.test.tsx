@@ -8,11 +8,10 @@ import {
   canonical as engineCanonical,
   type LookBackReport,
 } from "../../../shared/engine.ts";
-import { DEFAULT_SAMPLE } from "../../../shared/sample-lab.ts";
+import { SAMPLES } from "../../../shared/sample-lab.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import {
   sampleRecords,
-  SAMPLE_FAILURE_ID,
   type FullEvidence,
   type StoredEvidence,
 } from "../../src/service.ts";
@@ -30,6 +29,8 @@ import {
   RECORD_FORMAT,
   type CompleteEvidence,
 } from "../src/impact-record.ts";
+
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
@@ -63,13 +64,13 @@ const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
 function panelData(evidence: StoredEvidence[] = []): PanelData {
-  const records = sampleRecords().map((record, index) => ({
+  const records = sampleRecords(SAMPLES["mass-v2"]).map((record, index) => ({
     record,
     issueId: String(10000 + index),
     issueKey: `LAB-${index + 1}`,
     ready: true,
   }));
-  const lab = DEFAULT_SAMPLE.lab();
+  const lab = SAMPLES["mass-v2"].lab();
   lab.instruments = records.flatMap(({ record }) =>
     record.kind === "instrument" ? [record.data] : [],
   );

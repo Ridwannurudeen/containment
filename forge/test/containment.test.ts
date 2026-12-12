@@ -13,14 +13,15 @@ import {
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
-import { sampleLab } from "../../shared/sample-lab.ts";
+import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import {
   sampleRecords,
-  SAMPLE_FAILURE_ID,
   type PanelSnapshot,
 } from "../src/service.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
+
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
 const SITE = "fictional-site";
 const HOLDER = "fictional-holding-person";
@@ -28,7 +29,7 @@ const SIGNER = "fictional-second-person";
 
 function fixture() {
   const lab = sampleLab();
-  const records = sampleRecords().map((record, i) => ({
+  const records = sampleRecords(SAMPLES["mass-v2"]).map((record, i) => ({
     record,
     issueId: String(20000 + i),
     issueKey: `LAB-${i}`,

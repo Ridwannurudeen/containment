@@ -61,10 +61,14 @@ import type {
 import {
   eventIssueId,
   LabService,
-  SAMPLE_FAILURE_ID,
   sampleOf,
-  sampleRecords,
+  sampleRecords as seedRecords,
 } from "../src/service.ts";
+
+// These fixtures model a site created with mass-v2, the previous default sample.
+const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
+const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
+  seedRecords(sample);
 
 const SITE = "fictional-site";
 const SETTINGS: SiteSettings = {
@@ -816,10 +820,16 @@ for (const failure of ["503", "refused"] as const) {
   test(`R8 ${failure} registration leaves configure, create, save, import, look-back and reset usable`, async () => {
     const { db, fake, issueId } = await fixture();
     let unavailable = true;
-    const service = new LabService(db, new Jira(fake.transport), async () => {
-      assert.equal(db.leases.has(`${SITE}:sample`), true);
-      if (unavailable) throw new Error(`Remote registration ${failure}`);
-    });
+    const service = new LabService(
+      db,
+      new Jira(fake.transport),
+      async () => {
+        assert.equal(db.leases.has(`${SITE}:sample`), true);
+        if (unavailable) throw new Error(`Remote registration ${failure}`);
+      },
+      undefined,
+      SAMPLES["mass-v2"],
+    );
     await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
     assert.equal((await db.pendingNotebookSync(SITE)).length, 1);
     assert.equal((await service.createSample(SITE)).done, true);
@@ -871,10 +881,16 @@ test("R8 a 30-second registration hang times out across every Forge mutation wit
   const { db, fake, issueId } = await fixture();
   context.mock.timers.enable({ apis: ["setTimeout"] });
   let attempts = 0;
-  const service = new LabService(db, new Jira(fake.transport), async () => {
-    attempts++;
-    await new Promise<void>((resolve) => setTimeout(resolve, 30000));
-  });
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    async () => {
+      attempts++;
+      await new Promise<void>((resolve) => setTimeout(resolve, 30000));
+    },
+    undefined,
+    SAMPLES["mass-v2"],
+  );
   async function finish<T>(operation: Promise<T>): Promise<T> {
     const initialAttempts = attempts;
     let elapsed = 0;
@@ -2061,7 +2077,13 @@ function exportedNotebook(fake: FakeJira) {
 test("only a fully created sample publishes hash-bound SQL evidence on its Calibration anchor", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = new LabService(db, new Jira(fake.transport));
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    undefined,
+    SAMPLES["mass-v2"],
+  );
   for (let i = 0; i < sampleRecords().length; i++) {
     assert.equal((await service.createSample(SITE)).done, false);
     assert(
@@ -2420,6 +2442,8 @@ test("sample creation and reset revoke trust before SQL observations or reset st
     async (_site, _projectId, revision) => {
       registrations.push(revision);
     },
+    undefined,
+    SAMPLES["mass-v2"],
   );
   const putMeasurements = db.putMeasurements.bind(db);
   db.putMeasurements = async (site, rows) => {
@@ -4869,9 +4893,10 @@ test("R9 an id shared between samples always names identical content", () => {
 /** The old build's Create is interrupted by a lost create response on its seventh item. */
 async function interruptedV2(fake: FakeJira, db: MemoryNotebook) {
   db.settings.set(SITE, SETTINGS);
+  const jira = new Jira(fake.transport);
   const old = new LabService(
     db,
-    new Jira(fake.transport),
+    jira,
     undefined,
     undefined,
     SAMPLES["mass-v2"],
@@ -4883,13 +4908,7 @@ async function interruptedV2(fake: FakeJira, db: MemoryNotebook) {
     (entry) => !entry.issueId && !entry.ready,
   );
   assert.equal(pending.length, 1);
-  return new LabService(
-    db,
-    new Jira(fake.transport),
-    undefined,
-    undefined,
-    SAMPLES["mass-v3"],
-  );
+  return jira;
 }
 
 async function assertV3Created(service: LabService, db: MemoryNotebook) {
@@ -4908,10 +4927,33 @@ async function assertV3Created(service: LabService, db: MemoryNotebook) {
   );
 }
 
+test("after the default changes, resuming an identifiable mass-v2 sample recovers a lost work-item response", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = await interruptedV2(fake, db);
+  const service = new LabService(db, jira);
+  const sample = sampleOf(await db.listRecords(SITE));
+  assert.equal(sample, SAMPLES["mass-v2"]);
+  const created = new Set(fake.issues.keys());
+  await untilDone(() => service.createSample(SITE, sample));
+  assert.ok([...created].every((id) => fake.issues.has(id)));
+  assert.equal(fake.issues.size, sampleRecords(sample).length);
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === sample.failureId,
+  )!;
+  const report = (await service.run(SITE, failure.issueId!))!;
+  const explicit = await fixture();
+  assert.deepEqual(counts(report), STEP_COUNTS["mass-v2"]);
+  assert.equal(
+    report.hash,
+    (await explicit.service.run(SITE, explicit.issueId))!.hash,
+  );
+});
+
 test("R9 after the flip, Create and Reset recover an old-sample create whose response was lost", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = await interruptedV2(fake, db);
+  const service = new LabService(db, await interruptedV2(fake, db));
   await assert.rejects(
     service.createSample(SITE),
     /records of another sample\. Reset sample lab/,
@@ -4923,10 +4965,17 @@ test("R9 after the flip, Create and Reset recover an old-sample create whose res
   assert.equal(fake.issues.size, 21);
 });
 
-test("R9 after the flip, Reset drops an old-sample create that left no Jira item", async () => {
+test("R9 after withdrawing mass-v2, Reset drops an old-sample create that left no Jira item", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = await interruptedV2(fake, db);
+  const service = new LabService(
+    db,
+    await interruptedV2(fake, db),
+    undefined,
+    undefined,
+    SAMPLES["mass-v3"],
+    [],
+  );
   const mapped = new Set(
     (await db.listRecords(SITE)).map((entry) => entry.issueId),
   );
@@ -4939,10 +4988,17 @@ test("R9 after the flip, Reset drops an old-sample create that left no Jira item
   assert.equal(fake.issues.size, 21);
 });
 
-test("R9 limit: with Jira search stale, Reset drops another sample's lost create and its item stays", async () => {
+test("R9 limit: with Jira search stale, Reset drops a withdrawn sample's lost create and its item stays", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = await interruptedV2(fake, db);
+  const service = new LabService(
+    db,
+    await interruptedV2(fake, db),
+    undefined,
+    undefined,
+    SAMPLES["mass-v3"],
+    [],
+  );
   fake.hiddenSearch = true;
   await untilDone(() => service.resetSample(SITE));
   assert.deepEqual(await db.listRecords(SITE), []);
@@ -4977,26 +5033,33 @@ function assertResetClean(db: MemoryNotebook, fake: FakeJira) {
     );
 }
 
-test("R12 the default sample stays mass-v2 and Create without a choice seeds it", async () => {
-  assert.equal(DEFAULT_SAMPLE, SAMPLES["mass-v2"]);
-  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v2", "thermal"]);
+test("Create without a choice seeds mass-v3 and its dated work items", async () => {
+  const sample = SAMPLES["mass-v3"];
+  assert.equal(DEFAULT_SAMPLE, sample);
+  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v3", "mass-v2"]);
   assert.match(SAMPLES.thermal.name, /unreviewed sample/);
   assert.doesNotMatch(SAMPLES["mass-v2"].name, /review/i);
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = new LabService(db, new Jira(fake.transport));
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
   await untilDone(() => service.createSample(SITE));
   const records = await db.listRecords(SITE);
-  assert.equal(sampleOf(records), SAMPLES["mass-v2"]);
-  const explicit = await fixture();
+  assert.equal(sampleOf(records), sample);
+  assert.equal(records.length, sampleRecords(sample).length);
   const failure = records.find(
-    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    (entry) => entry.record.data.id === sample.failureId,
   )!;
   const report = (await service.run(SITE, failure.issueId!))!;
-  assert.deepEqual(counts(report), STEP_COUNTS["mass-v2"]);
-  assert.equal(
-    report.hash,
-    (await explicit.service.run(SITE, explicit.issueId))!.hash,
+  assert.deepEqual(counts(report), STEP_COUNTS["mass-v3"]);
+  const context = await service.investigationContext(
+    SITE,
+    failure.issueId!,
+    (id) => jira.issue(id),
+  );
+  assert.deepEqual(
+    context.onsetCandidates.map((entry) => entry.date),
+    sample.events.map((event) => event.at),
   );
 });
 
@@ -5114,10 +5177,17 @@ for (const [seeded, target] of [
     );
   });
 
-test("R12 a lost thermal create blocks Reset until Create with thermal recovers it", async () => {
+test("R12 while thermal is offered, a lost thermal create blocks Reset until Create recovers it", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();
-  const service = new LabService(db, new Jira(fake.transport));
+  const service = new LabService(
+    db,
+    new Jira(fake.transport),
+    undefined,
+    undefined,
+    SAMPLES["mass-v2"],
+    ["thermal"],
+  );
   for (let i = 0; i < 4; i++) await service.createSample(SITE, SAMPLES.thermal);
   fake.ambiguousCreate = true;
   await assert.rejects(
@@ -5139,20 +5209,20 @@ test("R12 a lost thermal create blocks Reset until Create with thermal recovers 
 });
 
 for (const lost of [false, true])
-  test(`R12 removal (no optional samples) still runs and resets a thermal site${lost ? " with a lost create" : ""}`, async () => {
+  test(`with thermal hidden, the default service still runs and resets a thermal site${lost ? " with a lost create" : ""}`, async () => {
     const db = new MemoryNotebook();
     const fake = new FakeJira();
     const jira = new Jira(fake.transport);
-    const before = new LabService(db, jira);
-    await untilDone(() => before.createSample(SITE, SAMPLES.thermal));
-    const removed = new LabService(
+    const before = new LabService(
       db,
       jira,
       undefined,
       undefined,
       SAMPLES["mass-v2"],
-      [],
+      ["thermal"],
     );
+    await untilDone(() => before.createSample(SITE, SAMPLES.thermal));
+    const removed = new LabService(db, jira);
     const failure = (await db.listRecords(SITE)).find(
       (entry) => entry.record.data.id === SAMPLES.thermal.failureId,
     )!;
@@ -5173,7 +5243,7 @@ for (const lost of [false, true])
     await untilDone(() => removed.resetSample(SITE));
     assertResetClean(db, fake);
     await untilDone(() => removed.createSample(SITE));
-    assert.equal(sampleOf(await db.listRecords(SITE)), SAMPLES["mass-v2"]);
+    assert.equal(sampleOf(await db.listRecords(SITE)), SAMPLES["mass-v3"]);
   });
 
 test("R12 thermal shares no record, label, row, lot, event or failure id with either mass sample", () => {

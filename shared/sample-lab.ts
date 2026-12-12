@@ -576,6 +576,10 @@ export interface Sample {
   events: readonly SampleEvent[];
 }
 
+// R12 item 6: drop "unreviewed sample" only when the review covers it.
+export const THERMAL_SAMPLE_NAME =
+  "Sterilisation temperature chain (°C), unreviewed sample";
+
 export const SAMPLES = {
   "mass-v2": {
     name: "Mass chain (balances, mg)",
@@ -586,7 +590,7 @@ export const SAMPLES = {
     events: [],
   },
   "mass-v3": {
-    name: "Mass chain, version 3 (balances, mg)",
+    name: "Mass chain v3",
     lab: sampleLabV3,
     failure: SAMPLE_V3_FAILURE,
     failureId: "CAL-REF100G-NOV-FAILED",
@@ -594,8 +598,7 @@ export const SAMPLES = {
     events: SAMPLE_V3_EVENTS,
   },
   thermal: {
-    // R12 item 6: drop "unreviewed sample" only when the review covers it.
-    name: "Sterilisation temperature chain (°C), unreviewed sample",
+    name: THERMAL_SAMPLE_NAME,
     lab: sampleLabThermal,
     failure: SAMPLE_THERMAL_FAILURE,
     failureId: "CAL-PRT-OCT-FAILED",
@@ -606,12 +609,16 @@ export const SAMPLES = {
 
 export type SampleId = keyof typeof SAMPLES;
 
-/** The sample Create seeds; switching the default changes this one line. */
-export const DEFAULT_SAMPLE_ID: SampleId = "mass-v2";
+/** The sample Create recommends and seeds without a choice. */
+export const DEFAULT_SAMPLE_ID: SampleId = "mass-v3";
 export const DEFAULT_SAMPLE: Sample = SAMPLES[DEFAULT_SAMPLE_ID];
 
-/** Samples Create offers besides the default (R12 item 6). */
-export const OPTIONAL_SAMPLES: readonly SampleId[] = ["thermal"];
+/**
+ * Samples Create offers besides the default. mass-v2 stays listed so a site
+ * created with the previous default can resume Create. Thermal is not offered;
+ * a site that already holds it still reads, runs and resets.
+ */
+export const OPTIONAL_SAMPLES: readonly SampleId[] = ["mass-v2"];
 
 /** The samples an administrator can choose at Create, default first. */
 export const SELECTABLE_SAMPLES: readonly SampleId[] = [
