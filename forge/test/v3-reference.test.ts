@@ -210,6 +210,11 @@ for (const name of ["baseline", "july", "corrected"] as const) {
       if (!row.inScope) continue;
       const actual = byId.get(row.id);
       assert.ok(actual, row.id);
+      for (const field of ["lot", "customer", "shipped"] as const) {
+        if (actual[field] !== row[field]) {
+          differences.push(`${row.id} ${field}: engine ${actual[field]}, reference ${row[field]}`);
+        }
+      }
       if (verdicts[actual.overall] !== row.verdict) {
         differences.push(`${row.id} verdict: engine ${actual.overall}, reference ${row.verdict}`);
       }
