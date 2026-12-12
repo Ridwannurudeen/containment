@@ -1,7 +1,9 @@
-import { errorCodes, ForgeSQLAPIError, migrationRunner, sql } from "@forge/sql";
-import { randomUUID } from "node:crypto";
+import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
+import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
+import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement } from "../../shared/engine.ts";
 import type { ContainmentRecord } from "./containment.ts";
+import type { JiraTransport } from "./jira.ts";
 import {
   type AcceptedCheck,
   type LabRecord,
@@ -20,7 +22,16 @@ export interface SqlMigration {
 }
 
 export interface SqlAdapter {
-  migrate(migrations: readonly SqlMigration[]): Promise<void>;
+  /**
+   * Runs the not-yet-applied `migrations` in order, asking `proceed` before
+   * reserving each statement. `withinDeadline` rechecks after reservation.
+   * Returns the number that remain unapplied.
+   */
+  migrate(
+    migrations: readonly SqlMigration[],
+    proceed: () => boolean,
+    withinDeadline?: () => boolean,
+  ): Promise<number>;
   execute(
     statement: string,
     parameters: SqlValue[],
@@ -64,6 +75,16 @@ export interface ReleaseGuard {
   issueId: string;
   changeId: string;
   from: string;
+}
+
+// Non-numeric containment keys cannot collide with Jira lot issue IDs.
+const RELEASE_GUARD_PREFIX = "release-guard:";
+
+function legacyReleaseGuardKey(issueId: string, changeId: string): string {
+  return (
+    RELEASE_GUARD_PREFIX +
+    createHash("sha256").update(JSON.stringify([issueId, changeId])).digest("hex")
+  );
 }
 
 export interface EvidenceConfirmer {
@@ -238,22 +259,258 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, standard_issue_id)
     )`,
   },
+  {
+    name: "asfound_019_sample_choice",
+    statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_id VARCHAR(64) NULL`,
+  },
+  {
+    name: "asfound_020_sample_creating",
+    statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_creating BOOLEAN NOT NULL DEFAULT FALSE`,
+  },
+  {
+    name: "asfound_021_sample_operation",
+    statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_operation VARCHAR(36) NULL`,
+  },
 ];
 
-const forgeSql: SqlAdapter = {
-  async migrate(migrations) {
-    for (const migration of migrations)
-      migrationRunner.enqueue(migration.name, migration.statement);
-    await migrationRunner.run();
-  },
-  async execute(statement, parameters) {
-    const result = await sql
-      .prepare<unknown>(statement)
-      .bindParams(...parameters)
+// Version 4 could already be present before the posting-state backfill ran.
+const SCHEMA_VERSION = 5;
+
+/** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
+const SCHEMA_STEP_STATEMENTS = 8;
+/** One schema step starts no statement after this, well inside the 25 s UI invocation limit. */
+const SCHEMA_STEP_MS = 10_000;
+const DDL_WINDOW_SECONDS = 60;
+// Leave space for ledger CREATE attempts from overlapping minute boundaries.
+const MIGRATION_DDL_BUDGET = 22;
+const DDL_ATTEMPT = "asfound-ddl-attempt";
+
+/** The schema is still being prepared; retrying continues where it stopped. */
+export class StoragePendingError extends Error {}
+
+function storagePending(remaining: number): StoragePendingError {
+  return new StoragePendingError(
+    remaining > 0
+      ? `Preparing lab storage for first use: ${MIGRATIONS.length - remaining} of ${MIGRATIONS.length} steps are ready. Retry continues setup.`
+      : "Finishing lab storage setup. Retry continues setup.",
+  );
+}
+
+function missingTable(error: unknown): boolean {
+  const debug =
+    error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
+  return (
+    error instanceof ForgeSQLAPIError &&
+    error.code === errorCodes.SQL_EXECUTION_ERROR &&
+    typeof debug === "object" &&
+    debug !== null &&
+    "code" in debug &&
+    debug.code === "ER_NO_SUCH_TABLE" &&
+    "errno" in debug &&
+    debug.errno === 1146
+  );
+}
+
+/** Use Jira's 201 (created) response to elect one cold worker across Forge runtimes. */
+export async function claimMigrationLedger(
+  request: JiraTransport,
+  installationId: string,
+  slot: number,
+): Promise<boolean> {
+  const namespace = createHash("sha256")
+    .update(installationId)
+    .digest("hex")
+    .slice(0, 24);
+  const prefix = `asfound-sql-ledger-${namespace}-`;
+  const key = `${prefix}${slot}`;
+  const requestProperty = (path: string, method: "GET" | "PUT" | "DELETE") =>
+    request(path, {
+      method,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      ...(method === "PUT" ? { body: "true" } : {}),
+    });
+  const listing = await requestProperty("/rest/forge/1/app/properties", "GET");
+  if (!listing.ok)
+    throw new Error(
+      `Jira could not read storage preparation claims (${listing.status}). Retry setup.`,
+    );
+  const body: unknown = JSON.parse(await listing.text());
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("keys" in body) ||
+    !Array.isArray(body.keys)
+  )
+    throw new Error("Jira returned invalid storage preparation claims.");
+  const keys = body.keys.flatMap((entry: unknown) =>
+    entry &&
+    typeof entry === "object" &&
+    "key" in entry &&
+    typeof entry.key === "string"
+      ? [entry.key]
+      : [],
+  );
+  if (keys.includes(key)) return false;
+
+  // Clean old claims before reserving another, including after a failed CREATE.
+  const expired = keys.filter((entry) => {
+    if (!entry.startsWith(prefix)) return false;
+    const suffix = entry.slice(prefix.length);
+    return /^\d+$/.test(suffix) && Number(suffix) < slot - 1;
+  });
+  await Promise.all(
+    expired.slice(0, 3).map(async (entry) => {
+      const deleted = await requestProperty(
+        `/rest/forge/1/app/properties/${entry}`,
+        "DELETE",
+      );
+      if (!deleted.ok && deleted.status !== 404)
+        throw new Error(
+          `Jira could not clear an expired storage preparation claim (${deleted.status}). Retry setup.`,
+        );
+    }),
+  );
+
+  const claim = await requestProperty(
+    `/rest/forge/1/app/properties/${key}`,
+    "PUT",
+  );
+  if (claim.status === 201) return true;
+  if (claim.status === 200) return false;
+  throw new Error(
+    `Jira could not reserve storage preparation (${claim.status}). Retry setup.`,
+  );
+}
+
+/**
+ * Forge SQL with a resumable runner over the platform's `__migrations` table:
+ * applied names are listed through the DML endpoint, so a warm schema costs no
+ * DDL, and each invocation applies only what `proceed` allows.
+ */
+export function forgeSqlAdapter(
+  client: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
+  claimLedger = (slot: number) =>
+    claimMigrationLedger(
+      (url, options) => api.asApp().requestJira(assumeTrustedRoute(url), options),
+      getAppContext().installationAri.installationId,
+      slot,
+    ),
+): SqlAdapter {
+  const pendingMigrations = async (migrations: readonly SqlMigration[]) => {
+    const { rows } = await client
+      .prepare<{ name: string }>("SELECT name FROM __migrations")
       .execute();
-    return { rows: result.rows };
-  },
-};
+    const applied = new Set(rows.map((row) => row.name));
+    return migrations.filter(({ name }) => !applied.has(name));
+  };
+  const bootstrapSlot = async () => {
+    const { rows } = await client
+      .prepare<{ server_time: number | string }>(
+        "SELECT UNIX_TIMESTAMP() AS server_time",
+      )
+      .execute();
+    const seconds = Number(rows[0]?.server_time);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0)
+      throw new Error("SQL did not return a clock for storage preparation.");
+    return Math.floor(seconds / DDL_WINDOW_SECONDS);
+  };
+  return {
+    async migrate(migrations, proceed, withinDeadline = () => true) {
+      let pending: readonly SqlMigration[];
+      try {
+        pending = await pendingMigrations(migrations);
+      } catch (error: unknown) {
+        if (!missingTable(error)) throw error;
+        if (!proceed()) return migrations.length;
+        const slot = await bootstrapSlot();
+        if (!(await claimLedger(slot))) return migrations.length;
+        try {
+          pending = await pendingMigrations(migrations);
+        } catch (probeError: unknown) {
+          if (!missingTable(probeError)) throw probeError;
+          if ((await bootstrapSlot()) !== slot || !withinDeadline())
+            return migrations.length;
+          await client.executeDDL(
+            "CREATE TABLE IF NOT EXISTS __migrations (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(255) NOT NULL, migratedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+          );
+          pending = migrations;
+        }
+      }
+      if (!pending.length) return 0;
+
+      // Migration ids are generated positive. Reserve -1 to serialize cold
+      // workers sharing a ledger, with server-clock takeover after a timeout.
+      const owner = `asfound-migration-lease:${randomUUID()}`;
+      await client
+        .prepare("INSERT IGNORE INTO __migrations (id, name) VALUES (-1, ?)")
+        .bindParams(owner)
+        .execute();
+      await client
+        .prepare(
+          `UPDATE __migrations SET name = ?, migratedAt = CURRENT_TIMESTAMP
+           WHERE id = -1 AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - 60`,
+        )
+        .bindParams(owner)
+        .execute();
+      try {
+        // Expired attempts are safe to remove even if another worker owns the lease.
+        await client
+          .prepare(
+            `DELETE FROM __migrations WHERE name = ?
+             AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - ?`,
+          )
+          .bindParams(
+            DDL_ATTEMPT,
+            DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1,
+          )
+          .execute();
+        const { rows: ledger } = await client
+          .prepare<{ id: number | string; name: string }>(
+            "SELECT id, name FROM __migrations",
+          )
+          .execute();
+        const applied = new Set(ledger.map(({ name }) => name));
+        pending = migrations.filter(({ name }) => !applied.has(name));
+        if (!ledger.some(({ id, name }) => String(id) === "-1" && name === owner))
+          return pending.length;
+        const spent = ledger.filter(({ name }) => name === DDL_ATTEMPT).length;
+        const available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
+        let done = 0;
+        for (const migration of pending.slice(0, available)) {
+          if (!proceed()) break;
+          // Keep the reservation even if the DDL or its checkpoint fails.
+          await client
+            .prepare("INSERT INTO __migrations (name) VALUES (?)")
+            .bindParams(DDL_ATTEMPT)
+            .execute();
+          if (!withinDeadline()) break;
+          await client.executeDDL(migration.statement);
+          await client
+            .prepare("INSERT INTO __migrations (name) VALUES (?)")
+            .bindParams(migration.name)
+            .execute();
+          done++;
+        }
+        return pending.length - done;
+      } finally {
+        await client
+          .prepare("DELETE FROM __migrations WHERE id = -1 AND name = ?")
+          .bindParams(owner)
+          .execute();
+      }
+    },
+    async execute(statement, parameters) {
+      const result = await client
+        .prepare<unknown>(statement)
+        .bindParams(...parameters)
+        .execute();
+      return { rows: result.rows };
+    },
+  };
+}
 
 interface RecordRow {
   record_json: string;
@@ -263,84 +520,135 @@ interface RecordRow {
 }
 
 export class Database {
-  private schema?: Promise<void>;
+  private schema?: { invocationId?: string; ready: Promise<void> };
   private readOnlyView = false;
+  private releaseIntakeView = false;
 
-  constructor(private readonly adapter: SqlAdapter = forgeSql) {}
+  constructor(
+    private readonly adapter: SqlAdapter = forgeSqlAdapter(),
+    private readonly now: () => number = Date.now,
+    private readonly options: {
+      deferSchema?: boolean;
+      invocationId?: () => string;
+    } = {},
+  ) {}
 
   readOnly(): Database {
-    const view = new Database({
-      async migrate() {
-        throw new Error("Database is read-only");
-      },
-      execute: async (statement, parameters) => {
-        if (
-          !/^\s*SELECT\b/i.test(statement) ||
-          statement.includes(";") ||
-          /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(
-            statement,
-          )
-        )
+    const view = new Database(
+      {
+        async migrate() {
           throw new Error("Database is read-only");
-        return this.adapter.execute(statement, parameters);
+        },
+        execute: async (statement, parameters) => {
+          if (
+            !/^\s*SELECT\b/i.test(statement) ||
+            statement.includes(";") ||
+            /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(
+              statement,
+            )
+          )
+            throw new Error("Database is read-only");
+          return this.adapter.execute(statement, parameters);
+        },
       },
-    });
+      this.now,
+      this.options,
+    );
     view.readOnlyView = true;
     return view;
   }
 
+  /** Queue release events against stable tables while newer migrations run. */
+  releaseGuardIntake(): Pick<
+    Database,
+    "getSettings" | "listRecords" | "getContainment" | "queueReleaseGuard"
+  > {
+    const view = new Database(this.adapter, this.now);
+    view.releaseIntakeView = true;
+    return view;
+  }
+
   async ensureSchema(): Promise<void> {
-    this.schema ??= this.initializeSchema().catch((error: unknown) => {
-      this.schema = undefined;
+    if (this.releaseIntakeView) return;
+    const invocationId = this.options.invocationId?.();
+    if (!this.schema || this.schema.invocationId !== invocationId)
+      this.schema = {
+        invocationId,
+        ready:
+          this.options.deferSchema && !this.readOnlyView
+            ? this.requirePreparedSchema()
+            : this.initializeSchema(),
+      };
+    const schema = this.schema;
+    try {
+      await schema.ready;
+    } catch (error: unknown) {
+      if (this.schema === schema) this.schema = undefined;
       throw error;
-    });
-    await this.schema;
+    }
+  }
+
+  private async requirePreparedSchema(): Promise<void> {
+    let remaining = MIGRATIONS.length;
+    try {
+      const { rows } = await this.adapter.execute(
+        "SELECT name FROM __migrations",
+        [],
+      );
+      if (!Array.isArray(rows))
+        throw new Error("SQL migration probe did not return rows");
+      const applied = new Set(
+        (rows as { name: string }[]).map((row) => row.name),
+      );
+      remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
+      if (remaining === 0 && (await this.schemaVersionReady())) return;
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+    }
+    throw storagePending(remaining);
+  }
+
+  private async schemaVersionReady(): Promise<boolean> {
+    const { rows } = await this.adapter.execute(
+      "SELECT version FROM asfound_schema WHERE version = ?",
+      [SCHEMA_VERSION],
+    );
+    if (!Array.isArray(rows))
+      throw new Error("SQL schema probe did not return rows");
+    return rows.some(
+      (row: unknown) =>
+        row !== null &&
+        typeof row === "object" &&
+        "version" in row &&
+        row.version === SCHEMA_VERSION,
+    );
   }
 
   private async initializeSchema(): Promise<void> {
+    const started = this.now();
     try {
-      const { rows } = await this.adapter.execute(
-        "SELECT version FROM asfound_schema WHERE version = ?",
-        [4],
-      );
-      if (!Array.isArray(rows))
-        throw new Error("SQL schema probe did not return rows");
+      const ready = await this.schemaVersionReady();
       if (this.readOnlyView) {
-        if (
-          !rows.some(
-            (row: unknown) =>
-              row !== null &&
-              typeof row === "object" &&
-              "version" in row &&
-              row.version === 4,
-          )
-        )
+        if (!ready)
           throw new Error(
-            "SQL schema version 4 is unavailable for read-only access",
+            `SQL schema version ${SCHEMA_VERSION} is unavailable for read-only access`,
           );
         return;
       }
     } catch (error) {
-      if (this.readOnlyView) throw error;
-      const debug =
-        error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
-      if (
-        !(
-          error instanceof ForgeSQLAPIError &&
-          error.code === errorCodes.SQL_EXECUTION_ERROR &&
-          typeof debug === "object" &&
-          debug !== null &&
-          "code" in debug &&
-          debug.code === "ER_NO_SUCH_TABLE" &&
-          "errno" in debug &&
-          debug.errno === 1146
-        )
-      )
-        throw error;
+      if (this.readOnlyView || !missingTable(error)) throw error;
     }
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
-    await this.adapter.migrate(MIGRATIONS);
+    let statements = 0;
+    const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
+    const remaining = await this.adapter.migrate(
+      MIGRATIONS,
+      () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(),
+      withinDeadline,
+    );
+    if (remaining > 0 || !withinDeadline())
+      throw storagePending(remaining);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -348,8 +656,13 @@ export class Database {
       [],
     );
     await this.adapter.execute(
+      `UPDATE asfound_settings SET sample_operation = ?
+       WHERE sample_creating = TRUE AND sample_operation IS NULL`,
+      [randomUUID()],
+    );
+    await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [4],
+      [SCHEMA_VERSION],
     );
   }
 
@@ -365,13 +678,19 @@ export class Database {
   }
 
   async getSettings(site: string): Promise<SiteSettings | undefined> {
-    const [row] = await this.rows<{ settings_json: string }>(
-      "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
-      [site],
-    );
-    return row === undefined
-      ? undefined
-      : parseSettings(JSON.parse(row.settings_json));
+    try {
+      const [row] = await this.rows<{ settings_json: string }>(
+        "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
+        [site],
+      );
+      return row === undefined
+        ? undefined
+        : parseSettings(JSON.parse(row.settings_json));
+    } catch (error: unknown) {
+      // An installation without the settings table cannot own a release.
+      if (this.releaseIntakeView && missingTable(error)) return undefined;
+      throw error;
+    }
   }
 
   async getSampleEvents(
@@ -436,6 +755,54 @@ export class Database {
     );
   }
 
+  /** The sample id Create persisted for this site, if any. */
+  async getSampleChoice(site: string): Promise<string | undefined> {
+    const [row] = await this.rows<{ sample_id: string | null }>(
+      "SELECT sample_id FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row?.sample_id ?? undefined;
+  }
+
+  async setSampleChoice(
+    site: string,
+    sampleId: string,
+    operation: string = randomUUID(),
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_id = ?, sample_creating = TRUE, sample_operation = ? WHERE site_id = ?",
+      [sampleId, operation, site],
+    );
+  }
+
+  async getSampleOperation(
+    site: string,
+    includeInactive = false,
+  ): Promise<string | undefined> {
+    const [row] = await this.rows<{ sample_operation: string | null }>(
+      `SELECT sample_operation FROM asfound_settings WHERE site_id = ?${includeInactive ? "" : " AND sample_creating = TRUE"}`,
+      [site],
+    );
+    return row?.sample_operation ?? undefined;
+  }
+
+  async isSampleCreating(site: string): Promise<boolean> {
+    const [row] = await this.rows<{ sample_creating: boolean | number }>(
+      "SELECT sample_creating FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return Boolean(row?.sample_creating);
+  }
+
+  async finishSampleCreation(site: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_creating = FALSE WHERE site_id = ?",
+      [site],
+    );
+  }
+
   async queueNotebookSync(
     site: string,
     projectId: string,
@@ -488,11 +855,25 @@ export class Database {
 
   async queueReleaseGuard(site: string, guard: ReleaseGuard): Promise<void> {
     await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_release_guards (site_id, issue_id, change_id, from_status) VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE from_status = VALUES(from_status)`,
-      [site, guard.issueId, guard.changeId, guard.from],
-    );
+    try {
+      await this.adapter.execute(
+        `INSERT INTO asfound_release_guards (site_id, issue_id, change_id, from_status) VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE from_status = VALUES(from_status)`,
+        [site, guard.issueId, guard.changeId, guard.from],
+      );
+    } catch (error: unknown) {
+      if (!this.releaseIntakeView || !missingTable(error)) throw error;
+      // Older versions could hold a lot before the release guard table existed.
+      await this.adapter.execute(
+        `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
+        [
+          site,
+          legacyReleaseGuardKey(guard.issueId, guard.changeId),
+          JSON.stringify(guard),
+        ],
+      );
+    }
   }
 
   async listReleaseGuards(site: string): Promise<ReleaseGuard[]> {
@@ -504,11 +885,30 @@ export class Database {
       "SELECT issue_id, change_id, from_status FROM asfound_release_guards WHERE site_id = ? ORDER BY issue_id, change_id",
       [site],
     );
-    return rows.map((row) => ({
+    const guards = rows.map((row) => ({
       issueId: row.issue_id,
       changeId: row.change_id,
       from: row.from_status,
     }));
+    const legacy = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+    );
+    if (!legacy.length) return guards;
+    for (const row of legacy) {
+      const guard = JSON.parse(row.state_json) as ReleaseGuard;
+      if (
+        !guards.some(
+          ({ issueId, changeId }) =>
+            issueId === guard.issueId && changeId === guard.changeId,
+        )
+      )
+        guards.push(guard);
+    }
+    return guards.sort(
+      (a, b) =>
+        a.issueId.localeCompare(b.issueId) || a.changeId.localeCompare(b.changeId),
+    );
   }
 
   async completeReleaseGuard(
@@ -521,6 +921,10 @@ export class Database {
       "DELETE FROM asfound_release_guards WHERE site_id = ? AND issue_id = ? AND change_id = ?",
       [site, issueId, changeId],
     );
+    await this.adapter.execute(
+      "DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
+      [site, legacyReleaseGuardKey(issueId, changeId)],
+    );
   }
 
   async isResetting(site: string): Promise<boolean> {
@@ -531,12 +935,22 @@ export class Database {
     return row?.resetting === 1 || row?.resetting === true;
   }
 
-  async setResetting(site: string, resetting: boolean): Promise<void> {
+  async setResetting(
+    site: string,
+    resetting: boolean,
+    operation?: string,
+  ): Promise<void> {
     await this.ensureSchema();
-    await this.adapter.execute(
-      "UPDATE asfound_settings SET resetting = ? WHERE site_id = ?",
-      [resetting ? 1 : 0, site],
-    );
+    if (operation)
+      await this.adapter.execute(
+        "UPDATE asfound_settings SET resetting = ?, sample_operation = ? WHERE site_id = ?",
+        [resetting ? 1 : 0, operation, site],
+      );
+    else
+      await this.adapter.execute(
+        "UPDATE asfound_settings SET resetting = ? WHERE site_id = ?",
+        [resetting ? 1 : 0, site],
+      );
   }
 
   async listRecords(site: string): Promise<MappedRecord[]> {
@@ -943,6 +1357,15 @@ export class Database {
     }
   }
 
+  async leaseSecondsRemaining(site: string, name: string): Promise<number> {
+    const [lease] = await this.rows<{ remaining: number }>(
+      `SELECT expires_at - UNIX_TIMESTAMP() AS remaining FROM asfound_leases
+       WHERE site_id = ? AND lease_name = ? AND expires_at > UNIX_TIMESTAMP()`,
+      [site, name],
+    );
+    return lease?.remaining ?? 0;
+  }
+
   async acquireLease(
     site: string,
     name: string,
@@ -1003,8 +1426,11 @@ export class Database {
        WHERE site_id = ? AND posting_state = 'legacy' AND comment_id IS NULL`,
       [site],
     );
+    await this.adapter.execute(
+      "DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+    );
     for (const table of [
-      "asfound_containment",
       "asfound_results",
       "asfound_runs",
       "asfound_measurements",
@@ -1016,6 +1442,9 @@ export class Database {
         site,
       ]);
     }
-    await this.setResetting(site, false);
+    await this.adapter.execute(
+      "UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE, sample_operation = NULL, resetting = FALSE WHERE site_id = ?",
+      [site],
+    );
   }
 }

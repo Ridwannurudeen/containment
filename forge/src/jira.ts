@@ -27,6 +27,7 @@ import {
 export interface JiraResponse {
   status: number;
   ok: boolean;
+  headers?: Pick<Headers, "get">;
   text(): Promise<string>;
 }
 
@@ -282,6 +283,7 @@ export class JiraError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -337,6 +339,24 @@ export class Jira {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    if (response.status === 429) {
+      const after = response.headers?.get("Retry-After")?.trim();
+      const delay = after && /^\d+$/.test(after) ? Number(after) : NaN;
+      const reset = Date.parse(
+        response.headers?.get("X-RateLimit-Reset") ?? "",
+      );
+      const seconds =
+        Number.isSafeInteger(delay) && delay < Number.MAX_SAFE_INTEGER
+          ? delay
+          : Number.isFinite(reset)
+            ? Math.max(0, Math.ceil((reset - Date.now()) / 1000))
+            : 2;
+      throw new JiraError(
+        429,
+        `Jira reached its rate limit (HTTP 429). Wait at least ${seconds} seconds before retrying.`,
+        seconds,
+      );
+    }
     if (!response.ok)
       throw new JiraError(
         response.status,
@@ -463,6 +483,7 @@ export class Jira {
   private async setEventSetup(
     setup: EventSetup,
     store: EventSetupStore,
+    updateJira = true,
   ): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(setup), "utf8") > 32768)
       throw new Error(
@@ -474,6 +495,7 @@ export class Jira {
       if (!isDeepStrictEqual(await store.get(setup.standardIssueId), setup))
         throw error;
     }
+    if (!updateJira) return;
     try {
       await this.json(
         `/rest/api/3/issue/${segment(setup.standardIssueId)}/properties/asfound-event-setup`,
@@ -481,6 +503,7 @@ export class Jira {
         setup,
       );
     } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 429) throw error;
       const current = await this.issue(setup.standardIssueId);
       if (
         !isDeepStrictEqual(current.properties?.["asfound-event-setup"], setup)
@@ -489,6 +512,7 @@ export class Jira {
     }
   }
 
+  /** Seed or repair at most one dated event before yielding to the caller. */
   async seedEvents(
     standardIssueId: string,
     projectId: string,
@@ -496,7 +520,7 @@ export class Jira {
     linkTypeId: string,
     events: SampleEvent[],
     store: EventSetupStore,
-  ): Promise<void> {
+  ): Promise<SampleEvent | undefined> {
     const standard = await this.issue(standardIssueId);
     const stored = await store.get(standardIssueId);
     if (
@@ -530,6 +554,7 @@ export class Jira {
         };
         setup.events.push(entry);
       }
+      const hadIssue = entry.issueId !== undefined;
       if (!entry.issueId) {
         const found = await this.findSample(projectId, entry.label);
         if (found) {
@@ -550,9 +575,15 @@ export class Jira {
           try {
             await this.setEventSetup(setup, store);
           } catch (error: unknown) {
-            if (isDeepStrictEqual(await store.get(standardIssueId), setup)) {
-              entry.pending = false;
-              await this.setEventSetup(setup, store);
+            try {
+              if (isDeepStrictEqual(await store.get(standardIssueId), setup)) {
+                entry.pending = false;
+                await this.setEventSetup(setup, store, false);
+              }
+            } catch (cleanupError: unknown) {
+              if (!(error instanceof JiraError && error.status === 429))
+                throw cleanupError;
+              error.cause = cleanupError;
             }
             throw error;
           }
@@ -572,10 +603,12 @@ export class Jira {
           } catch (error: unknown) {
             if (
               error instanceof JiraError &&
-              [400, 401, 403, 422].includes(error.status)
+              [400, 401, 403, 422, 429].includes(error.status)
             ) {
               entry.pending = false;
-              await this.setEventSetup(setup, store);
+              // During throttling, clear the authoritative intent without
+              // another Jira request that could replace the retry window.
+              await this.setEventSetup(setup, store, error.status !== 429);
             }
             throw error;
           }
@@ -591,10 +624,20 @@ export class Jira {
           entry.pending = false;
         }
         await this.setEventSetup(setup, store);
+      } else if (
+        !isDeepStrictEqual(standard.properties?.["asfound-event-setup"], setup)
+      ) {
+        // SQL may have persisted the issue before Jira throttled the mirror.
+        await this.setEventSetup(setup, store);
+        standard.properties = {
+          ...standard.properties,
+          "asfound-event-setup": structuredClone(setup),
+        };
       }
       const issue = await this.issue(entry.issueId);
       assertEventOwnership(issue, setup, entry);
-      await this.link(issue, standardIssueId, linkTypeId);
+      const linked = await this.link(issue, standardIssueId, linkTypeId);
+      if (!hadIssue || linked) return event;
     }
   }
 
@@ -612,7 +655,8 @@ export class Jira {
         if (
           stored !== undefined &&
           storedEventSetup(stored, standardIssueId, projectId).events.some(
-            (entry) => !entry.removed,
+            (entry) =>
+              !entry.removed && (entry.pending || entry.issueId !== undefined),
           )
         )
           throw new Error(
@@ -694,18 +738,19 @@ export class Jira {
     });
   }
 
-  async link(from: JiraIssue, to: string, typeId: string): Promise<void> {
+  async link(from: JiraIssue, to: string, typeId: string): Promise<boolean> {
     if (
       from.fields.issuelinks.some(
         (link) => link.type.id === typeId && link.outwardIssue?.id === to,
       )
     )
-      return;
+      return false;
     await this.json("/rest/api/3/issueLink", "POST", {
       type: { id: typeId },
       inwardIssue: { id: from.id },
       outwardIssue: { id: to },
     });
+    return true;
   }
 
   async setEvidence(issueId: string, evidence: LookBackSummary): Promise<void> {

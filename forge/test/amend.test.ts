@@ -137,6 +137,7 @@ function savedNotebook() {
   );
   const db = {
     getSettings: async () => SETTINGS,
+    isSampleCreating: async () => false,
     isResetting: async () => false,
     listRecords: async () => structuredClone(records),
     listMeasurements: async () => structuredClone([...measurements.values()]),

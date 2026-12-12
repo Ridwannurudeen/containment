@@ -17,6 +17,13 @@
       <p id="status" role="status" aria-live="polite" aria-atomic="true">
         Loading lab settings…
       </p>
+      <p
+        id="agent-sync"
+        class="subtle"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></p>
       <section id="start-here" aria-labelledby="start-title">
         <h2 id="start-title">Start here</h2>
         <ol class="steps">
@@ -54,6 +61,15 @@
           tabindex="-1"
           hidden
         ></ol>
+        <details id="optional-checks" open hidden>
+          <summary>Optional integrations</summary>
+          <ol
+            id="optional-results"
+            class="steps"
+            aria-label="Optional integration checks"
+            hidden
+          ></ol>
+        </details>
       </section>
       <form id="settings-form">
         <fieldset id="settings-fields" disabled>

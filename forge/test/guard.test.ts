@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createIssueUpdated } from "../src/index.ts";
+import { StoragePendingError } from "../src/database.ts";
 import type { SiteSettings } from "../src/records.ts";
 
 const SETTINGS: SiteSettings = {
@@ -44,15 +45,49 @@ function fixture(settings: SiteSettings | undefined) {
   const calls: unknown[][] = [];
   const pauses: number[] = [];
   let failures = 0;
+  let storagePending = 0;
   let candidate = true;
   const labPath = (key: string) => `/lab/${key}`;
+  const pendingGuards = new Map<string, { id?: string; from: string }>();
+  const containment = {
+    async queueReleaseGuard(
+      site: string,
+      issueId: string,
+      change: { id?: string; from: string },
+    ) {
+      calls.push(["queue", site, issueId, change]);
+      if (candidate) pendingGuards.set(issueId, change);
+      return candidate;
+    },
+    async revertRelease(
+      site: string,
+      issueId: string,
+      change: { id?: string; from: string },
+      path: typeof labPath,
+    ) {
+      if (storagePending > 0) {
+        storagePending -= 1;
+        throw new StoragePendingError("Preparing storage.");
+      }
+      calls.push(["guard", site, issueId, change, path === labPath]);
+      if (failures > 0) {
+        failures--;
+        throw new Error("Lab setup or another operation is running.");
+      }
+      pendingGuards.delete(issueId);
+    },
+  };
   const issueUpdated = createIssueUpdated({
     appContext: () => ({}),
-    db: {
+    releaseIntake: {
       async getSettings(site) {
         calls.push(["settings", site]);
         return settings;
       },
+    },
+    async prepareStorage() {
+      calls.push(["prepare-storage"]);
+      if (storagePending > 0) throw new StoragePendingError("Preparing storage.");
     },
     service: {
       async run(site, issueId) {
@@ -60,19 +95,7 @@ function fixture(settings: SiteSettings | undefined) {
         return undefined;
       },
     },
-    containment: {
-      async queueReleaseGuard(site, issueId, change) {
-        calls.push(["queue", site, issueId, change]);
-        return candidate;
-      },
-      async revertRelease(site, issueId, change, path) {
-        calls.push(["guard", site, issueId, change, path === labPath]);
-        if (failures > 0) {
-          failures--;
-          throw new Error("Lab setup or another operation is running.");
-        }
-      },
-    },
+    containment,
     labPath,
     async pause(ms) {
       pauses.push(ms);
@@ -80,6 +103,11 @@ function fixture(settings: SiteSettings | undefined) {
   });
   return {
     run: (event: unknown) => issueUpdated(event, { cloudId: "site-a" }),
+    async reconcile() {
+      for (const [issueId, change] of pendingGuards)
+        await containment.revertRelease("site-a", issueId, change, labPath);
+    },
+    pendingGuards,
     calls,
     pauses,
     fail(count: number) {
@@ -87,6 +115,9 @@ function fixture(settings: SiteSettings | undefined) {
     },
     notLab() {
       candidate = false;
+    },
+    upgradingStorage(steps = 1) {
+      storagePending = steps;
     },
   };
 }
@@ -114,6 +145,40 @@ test("the guard reads a changelog given as a bare list or without an id", async 
     guards(f.calls).map((call) => call[3]),
     [{ from: "10001" }, { from: "10001" }],
   );
+});
+
+test("a release is queued before the storage step that makes its guard runnable", async () => {
+  const f = fixture(SETTINGS);
+  f.upgradingStorage();
+  await f.run(statusEvent("Done"));
+  assert.deepEqual(f.pauses, []);
+  assert.deepEqual(f.calls.map(([name]) => name), [
+    "settings",
+    "queue",
+    "prepare-storage",
+    "guard",
+    "run",
+  ]);
+});
+
+test("a release is durably queued through an upgrade longer than the event's retries", async () => {
+  const f = fixture(SETTINGS);
+  f.upgradingStorage(3);
+  await f.run(statusEvent("Done"));
+  const guard = { id: "777", from: "10001" };
+  assert.deepEqual([...f.pendingGuards], [["20001", guard]]);
+  assert.deepEqual(f.calls.map(([name]) => name), [
+    "settings",
+    "queue",
+    "prepare-storage",
+  ]);
+  assert.deepEqual(f.pauses, []);
+
+  f.upgradingStorage(0);
+  await f.reconcile();
+  await f.reconcile();
+  assert.deepEqual(guards(f.calls), [["guard", "site-a", "20001", guard, true]]);
+  assert.equal(f.pendingGuards.size, 0);
 });
 
 test("settings without a release status guard the old Released status", async () => {

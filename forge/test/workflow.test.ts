@@ -95,6 +95,7 @@ function fixture() {
     ],
   ]);
   let shareAfterValidation = false;
+  let omitStatusAfterUpdate = false;
   let reads = 0;
   const calls: { path: string; method: string; body: unknown }[] = [];
   const request: JiraTransport = async (path, options) => {
@@ -143,6 +144,7 @@ function fixture() {
           ...structuredClone(update.workflows[0]),
           taskId: pending ? "pending-task" : null,
         };
+        if (omitStatusAfterUpdate) statuses.shift();
       }
       value = {
         workflows: [workflow],
@@ -188,6 +190,9 @@ function fixture() {
     },
     shareAfterValidation: () => {
       shareAfterValidation = true;
+    },
+    omitStatusAfterUpdate: () => {
+      omitStatusAfterUpdate = true;
     },
     edit: (changes: Record<string, unknown>) => {
       workflow = { ...workflow, ...changes };
@@ -281,6 +286,108 @@ test("workflow setup is idempotent and verifies the exact installed app and envi
     false,
   );
 });
+
+test("release-gate inspection reads every target transition without installing anything", async () => {
+  const app = fixture();
+  const before = app.workflow();
+  assert.equal((await app.setup.inspect(input)).installed, false);
+  assert.deepEqual(app.workflow(), before);
+  assert.deepEqual(
+    app.calls.map((call) => [call.path, call.method]),
+    [["/rest/api/3/workflows", "POST"]],
+  );
+  await app.setup.install(input);
+  app.calls.length = 0;
+  app.edit({ isEditable: false });
+  assert.equal((await app.setup.inspect(input)).installed, true);
+  assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
+});
+
+for (const state of [
+  "disabled",
+  "other environment",
+  "missing transition",
+  "pending",
+  "broad",
+] as const)
+  test(`release-gate inspection refuses ${state} evidence`, async () => {
+    const app = fixture();
+    await app.setup.install(input);
+    const transitions = app.workflow().transitions as Record<string, unknown>[];
+    if (state === "disabled" || state === "other environment") {
+      const validators = transitions[1].validators as {
+        ruleKey: string;
+        parameters?: Record<string, string>;
+      }[];
+      const gate = validators.find((rule) => rule.parameters?.key === extension)!;
+      if (state === "disabled") gate.parameters!.disabled = "true";
+      else
+        gate.parameters!.key = extension.replace(
+          "fictional-environment",
+          "other-environment",
+        );
+      app.edit({ transitions });
+    }
+    if (state === "missing transition") app.edit({ transitions: [] });
+    if (state === "pending") app.edit({ taskId: "pending-task" });
+    if (state === "broad") app.broad();
+    app.calls.length = 0;
+    assert.equal((await app.setup.inspect(input)).installed, false);
+    assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
+  });
+
+test("release-gate inspection validates its input and rejects malformed workflow data", async () => {
+  const app = fixture();
+  await assert.rejects(
+    app.setup.inspect({ ...input, projectId: "wrong" }),
+    /configuration/,
+  );
+  assert.equal(app.calls.length, 0);
+  app.edit({ transitions: "invalid" });
+  await assert.rejects(app.setup.inspect(input), /workflow response/);
+});
+
+for (const state of ["missing metadata", "missing workflow status", "conflicting metadata"] as const)
+  test(`incomplete release destinations with ${state} cannot verify coverage`, async () => {
+    const app = fixture();
+    assert.equal((await app.setup.install(input)).installed, true);
+    if (state === "missing metadata") app.statuses.shift();
+    if (state === "missing workflow status")
+      app.edit({ statuses: (app.workflow().statuses as unknown[]).slice(1) });
+    if (state === "conflicting metadata")
+      app.statuses.push({ ...app.statuses[1], id: "9", name: "Open" });
+    app.calls.length = 0;
+    const inspected = await app.setup.inspect(input);
+    assert.equal(inspected.installed, false);
+    assert.match(inspected.message, /destination.*status/i);
+    assert.equal((await app.setup.install(input)).installed, false);
+    assert.equal(app.calls.some((call) => call.path.includes("/update")), false);
+  });
+
+test("an accepted update stays unverified when its reread omits a destination status", async () => {
+  const app = fixture();
+  app.omitStatusAfterUpdate();
+  const result = await app.setup.install(input);
+  assert.equal(result.installed, false);
+  assert.match(result.message, /not verified/i);
+  assert.equal(app.calls.filter((call) => call.path.endsWith("/update")).length, 1);
+});
+
+for (const disabled of [true, false, 0, "unknown", null])
+  test(`release-gate inspection refuses an unsupported disabled value ${String(disabled)}`, async () => {
+    const app = fixture();
+    await app.setup.install(input);
+    const transitions = app.workflow().transitions as Record<string, unknown>[];
+    const validators = transitions[1].validators as {
+      parameters?: Record<string, unknown>;
+    }[];
+    const gate = validators.find((rule) => rule.parameters?.key === extension)!;
+    gate.parameters!.disabled = disabled;
+    app.edit({ transitions });
+    app.calls.length = 0;
+    assert.equal((await app.setup.inspect(input)).installed, false);
+    assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
+  });
 
 test("workflow setup supports project-scoped workflows and does not create missing statuses", async () => {
   const app = fixture();

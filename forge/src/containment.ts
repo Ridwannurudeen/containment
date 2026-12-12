@@ -159,6 +159,10 @@ export class ContainmentService {
     private readonly db: Store,
     private readonly jira: Jira,
     private readonly lab: Pick<LabService, "panelUnderLease">,
+    private readonly releaseIntake: Pick<
+      Store,
+      "listRecords" | "getContainment" | "queueReleaseGuard"
+    > = db,
   ) {}
 
   private async locked<T>(site: string, action: () => Promise<T>): Promise<T> {
@@ -600,8 +604,8 @@ export class ContainmentService {
     change: { id?: string; from: string },
   ): Promise<boolean> {
     const [records, state] = await Promise.all([
-      this.db.listRecords(site),
-      this.db.getContainment(site, issueId),
+      this.releaseIntake.listRecords(site),
+      this.releaseIntake.getContainment(site, issueId),
     ]);
     if (
       !state &&
@@ -623,7 +627,7 @@ export class ContainmentService {
       )
         return false;
     }
-    await this.db.queueReleaseGuard(site, {
+    await this.releaseIntake.queueReleaseGuard(site, {
       issueId,
       changeId: change.id ?? "",
       from: change.from,

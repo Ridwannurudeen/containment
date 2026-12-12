@@ -214,6 +214,43 @@ function fixture() {
   };
 }
 
+for (const mode of ["lab", "panel"] as const)
+  test(`agent synchronization is visible in ${mode} while native evidence remains usable`, async () => {
+    const app = fixture();
+    const listeners = new Set<
+      (value: "pending" | "ready" | "unverified") => void
+    >();
+    Object.assign(app.client, {
+      onAgentSync(
+        listener: (value: "pending" | "ready" | "unverified") => void,
+      ) {
+        listeners.add(listener);
+        listener("pending");
+        return () => listeners.delete(listener);
+      },
+    });
+    const view = await act(async () =>
+      render(<App mode={mode} client={app.client} />),
+    );
+    assert.match(view.container.textContent!, /Agent synchronization is pending/);
+    assert.equal(
+      (view.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled,
+      false,
+    );
+    assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    await act(async () =>
+      listeners.forEach((listener) => listener("unverified")),
+    );
+    assert.match(
+      view.container.textContent!,
+      /Agent synchronization could not be verified/,
+    );
+    await act(async () => listeners.forEach((listener) => listener("ready")));
+    assert.doesNotMatch(view.container.textContent!, /Agent synchronization/);
+    view.unmount();
+    assert.equal(listeners.size, 0);
+  });
+
 test("exploring onset recolours dots to that model's verdict and recounts the caption, never the header", () => {
   const app = fixture();
   const data = app.snapshot();
@@ -917,16 +954,15 @@ test("the panel app loads a complete stored input through the storedEvidence res
   });
   fireEvent.click(computed);
   assert(await view.findByText("Complete computed evidence"));
-  assert.deepEqual(app.calls.at(-1), {
-    name: "storedEvidence",
-    payload: { hash },
-  });
+  assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
+    { name: "storedEvidence", payload: { hash } },
+  ]);
   fireEvent.click(input);
   assert(await view.findByText("Complete remote evidence"));
-  assert.deepEqual(app.calls.at(-1), {
-    name: "storedEvidence",
-    payload: { hash, receipt },
-  });
+  assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
+    { name: "storedEvidence", payload: { hash } },
+    { name: "storedEvidence", payload: { hash, receipt } },
+  ]);
 });
 
 test("containment controls fail closed without an action handler", () => {

@@ -35,6 +35,8 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     assert.fail("Unexpected notebook mutation during evidence posting");
   const db: ConstructorParameters<typeof LabService>[0] = {
     getSettings: async () => notebook.settings,
+    getSampleChoice: async () => undefined,
+    isSampleCreating: async () => false,
     isResetting: async () => false,
     listRecords: async () => notebook.records,
     listMeasurements: async () => notebook.lab.measurements,
@@ -47,6 +49,7 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     putResults: async (_site, _issue, report) => {
       assert.equal(report.results.length, 57);
     },
+    leaseSecondsRemaining: unexpected,
     acquireLease: async (_site, name) => {
       if (leases.has(name)) return false;
       leases.add(name);
@@ -110,7 +113,10 @@ test("R8 actual remote handoff overlaps a delayed Forge POST without a second cr
     },
     listEvidenceConfirmers: async () => structuredClone(confirmers),
     pendingNotebookSync: async () => [],
+    getSampleOperation: async () => undefined,
     saveSettings: unexpected,
+    setSampleChoice: unexpected,
+    finishSampleCreation: unexpected,
     setResetting: unexpected,
     putRecord: unexpected,
     deleteRecord: unexpected,

@@ -3,16 +3,25 @@ import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
 import { sampleOf, sampleRecords } from "./service.ts";
+import type { WorkflowSetupResult } from "./workflow.ts";
 
 export interface SetupCheck {
   name: string;
   ok: boolean;
   message: string;
+  checked?: boolean;
 }
 
 export interface SetupResult {
   ok: boolean;
   checks: SetupCheck[];
+  optional: SetupCheck[];
+  agentSync: "pending" | "ready" | "unverified";
+}
+
+interface AgentCheck {
+  check: SetupCheck;
+  status: SetupResult["agentSync"];
 }
 
 type Notebook = Pick<
@@ -23,6 +32,8 @@ type Notebook = Pick<
   | "getSettings"
   | "isResetting"
   | "listRecords"
+  | "pendingNotebookSync"
+  | "isSampleCreating"
 >;
 type App = Pick<
   Jira,
@@ -44,6 +55,9 @@ export class SetupSelfTest {
   constructor(
     private readonly db: Notebook,
     private readonly jira: App,
+    private readonly inspectGate?: (
+      settings: SiteSettings,
+    ) => Promise<WorkflowSetupResult>,
   ) {}
 
   async run(site: string): Promise<SetupResult> {
@@ -53,7 +67,42 @@ export class SetupSelfTest {
       message:
         "Save the software space settings, then run the self-test again.",
     }));
-    const result = () => ({ ok: checks.every((check) => check.ok), checks });
+    const optional: SetupCheck[] = [
+      {
+        name: "Remote agent",
+        ok: false,
+        message:
+          "Save settings and finish sample creation to check the stored agent registration. Native Forge investigation remains available.",
+      },
+      {
+        name: "Release validator",
+        ok: false,
+        message:
+          "Save settings, then check the release gate on the configured workflow. Native investigation remains available before workflow protection is installed.",
+      },
+      {
+        name: "Teamwork Graph",
+        ok: false,
+        checked: false,
+        message:
+          "Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available.",
+      },
+      {
+        name: "MCP",
+        ok: false,
+        checked: false,
+        message:
+          "MCP exposure is not checked here. A site administrator can enable the app's tools in Connected apps. Panel and Lab remain available.",
+      },
+    ];
+    const result = (
+      agentSync: SetupResult["agentSync"] = "unverified",
+    ): SetupResult => ({
+      ok: checks.every((check) => check.ok),
+      checks,
+      optional,
+      agentSync,
+    });
     const set = (name: CheckName, ok: boolean, message: string) => {
       Object.assign(checks.find((check) => check.name === name)!, {
         ok,
@@ -89,6 +138,7 @@ export class SetupSelfTest {
     );
     const owner = randomUUID();
     let locked = false;
+    let settings: SiteSettings | undefined;
     try {
       locked = await this.db.acquireLease(site, "sample", owner, 300);
       if (!locked) {
@@ -100,7 +150,6 @@ export class SetupSelfTest {
           );
         return result();
       }
-      let settings: SiteSettings | undefined;
       try {
         settings = await this.db.getSettings(site);
         if (await this.db.isResetting(site)) {
@@ -142,18 +191,22 @@ export class SetupSelfTest {
             ["ADD_COMMENTS", "Add comments"],
             ["TRANSITION_ISSUES", "Transition work items"],
           ] as const;
-          for (const [permission, label] of permissions) {
-            try {
-              await this.jira.requirePermission(
-                configured.projectId,
-                permission,
-              );
-            } catch (error: unknown) {
-              if (error instanceof JiraError) throw error;
-              throw new SetupError(
-                `Grant the app role ${label} permission in the configured software space, then retry.`,
-              );
-            }
+          for (let offset = 0; offset < permissions.length; offset += 3) {
+            const batch = permissions.slice(offset, offset + 3);
+            const results = await Promise.allSettled(
+              batch.map(async ([permission, label]) => {
+                try {
+                  await this.jira.requirePermission(configured.projectId, permission);
+                } catch (error: unknown) {
+                  if (error instanceof JiraError) throw error;
+                  throw new SetupError(
+                    `Grant the app role ${label} permission in the configured software space, then retry.`,
+                  );
+                }
+              }),
+            );
+            const failed = results.find((result) => result.status === "rejected");
+            if (failed) throw failed.reason;
           }
           return "The app can browse, create, edit, link, comment and transition in this software space. These capability probes do not inspect OAuth grants.";
         },
@@ -253,6 +306,12 @@ export class SetupSelfTest {
               "Choose an existing work-item link type and save settings, then recreate or repair the sample links.",
             );
           const records = await readMappings();
+          const mirrored = records.filter((entry) => entry.issueId);
+          // Settle all reads in each batch before checking links or releasing the lease.
+          for (let offset = 0; offset < mirrored.length; offset += 4)
+            await Promise.allSettled(
+              mirrored.slice(offset, offset + 4).map((entry) => readIssue(entry)),
+            );
           for (const entry of records) {
             const issue = entry.issueId ? await readIssue(entry) : undefined;
             if (
@@ -351,6 +410,83 @@ export class SetupSelfTest {
         }
       }
     }
-    return result();
+    if (!settings) return result();
+    const configured = settings;
+    const probe = async <T>(
+      fallback: T,
+      operation: () => Promise<T>,
+    ): Promise<T> => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          operation().catch(() => fallback),
+          new Promise<T>((resolve) => {
+            timeout = setTimeout(() => resolve(fallback), 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+    const inspectGate = this.inspectGate;
+    const [remote, gate] = await Promise.all([
+      probe<AgentCheck>(
+        {
+          check: {
+            name: "Remote agent",
+            ok: false,
+            message:
+              "Agent registration was not confirmed. Retry this check after restoring SQL access. Native Forge investigation remains available.",
+          },
+          status: "unverified",
+        },
+        async () => {
+          const [creating, registrations, pending] = await Promise.all([
+            this.db.isSampleCreating(site),
+            this.db.pendingNotebookSync(site, true),
+            this.db.pendingNotebookSync(site),
+          ]);
+          const registration = registrations.find(
+            (entry) => entry.projectId === configured.projectId,
+          );
+          const syncing = creating || pending.length > 0;
+          const ok = Boolean(registration?.revision && !syncing);
+          return {
+            check: {
+              name: "Remote agent",
+              ok,
+              message: creating
+                ? "Sample creation is in progress. Resume it before synchronizing the agent. Native Forge investigation remains available."
+                : ok
+                  ? "The current project's notebook registration was acknowledged. Live agent availability and Rovo assignment access are not checked here."
+                  : syncing
+                    ? "Agent synchronization is pending. Native Forge investigation remains available while the stored revision is reconciled."
+                    : "The current project's completed notebook is not registered. Finish sample creation and retry synchronization. Native Forge investigation remains available.",
+            },
+            status: syncing ? "pending" : "ready",
+          };
+        },
+      ),
+      probe(
+        {
+          name: "Release validator",
+          ok: false,
+          message:
+            "The release validator was not confirmed. Retry this check or inspect every release transition in the workflow editor before relying on release protection.",
+        },
+        async () => {
+          if (!inspectGate) return optional[1];
+          const inspected = await inspectGate(configured);
+          return {
+            name: "Release validator",
+            ok: inspected.installed,
+            message: inspected.message,
+          };
+        },
+      ),
+    ]);
+    optional[0] = remote.check;
+    optional[1] = gate;
+    return result(remote.status);
   }
 }

@@ -377,21 +377,23 @@ test("R10 candidate pin changes real v3 evidence while saved counts and decision
       )?.overall !== "still conforms",
   )!;
   assert(changed, "the v3 asset-tag event must settle a formerly flagged row");
-  const view = render(<App mode="panel" client={app.client} />);
-  const pin = await view.findByRole("button", {
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
+  const pin = view.getByRole("button", {
     name: `Pin onset to ${app.tag.issueKey}`,
   });
   const header = view.container.querySelector(".failure-heading")!.textContent;
   const lots = view.container.querySelector(".lots-table")!.textContent;
   const original = structuredClone(saved);
-  fireEvent.click(pin);
-  await waitFor(() =>
-    assert.equal(
-      view
-        .getByRole("button", { name: new RegExp(`^${changed.measurementId},`) })
-        .getAttribute("data-verdict"),
-      changed.models.step.verdict,
-    ),
+  await act(async () => {
+    fireEvent.click(pin);
+  });
+  assert.equal(
+    view
+      .getByRole("button", { name: new RegExp(`^${changed.measurementId},`) })
+      .getAttribute("data-verdict"),
+    changed.models.step.verdict,
   );
   assert.equal(
     view.container.querySelector(".failure-heading")!.textContent,

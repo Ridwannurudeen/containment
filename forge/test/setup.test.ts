@@ -4,9 +4,11 @@ import { describe, test } from "node:test";
 import {
   Database,
   type MappedRecord,
+  type NotebookRegistration,
   type SqlAdapter,
   type SqlValue,
 } from "../src/database.ts";
+import { createAdminResolver } from "../src/index.ts";
 import {
   Jira,
   JiraError,
@@ -15,8 +17,8 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import type { SiteSettings } from "../src/records.ts";
-import { sampleRecords } from "../src/service.ts";
-import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
+import { SAMPLES, SELECTABLE_SAMPLES, type Sample } from "../../shared/sample-lab.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const configured: SiteSettings = {
@@ -98,6 +100,11 @@ function fixture(
   let renew = true;
   let acquisitions = 0;
   let linkTypes = [{ id: "102", name: "Relates" }];
+  const registrations: NotebookRegistration[] = [];
+  const pending: NotebookRegistration[] = [];
+  let gateInstalled = false;
+  let creating = false;
+  let optionalWait: Promise<void> | undefined;
   function fail(action: string) {
     const error = failures.get(action);
     if (error) throw error;
@@ -134,6 +141,16 @@ function fixture(
         fail("records");
         return records;
       },
+      async pendingNotebookSync(site, includeAcknowledged = false) {
+        assert.equal(site, "site-a");
+        await optionalWait;
+        fail("agent");
+        return includeAcknowledged ? registrations : pending;
+      },
+      async isSampleCreating(site) {
+        assert.equal(site, "site-a");
+        return creating;
+      },
     },
     {
       async requirePermission(projectId, permission) {
@@ -163,6 +180,18 @@ function fixture(
         fail("property");
       },
     },
+    async (saved) => {
+      assert.deepEqual(saved, settings);
+      await optionalWait;
+      fail("validator");
+      return {
+        installed: gateInstalled,
+        transitionCount: gateInstalled ? 2 : 0,
+        message: gateInstalled
+          ? "Release gate verified on 2 release transitions."
+          : "Add the release gate in the workflow editor.",
+      };
+    },
   );
   return {
     records,
@@ -171,6 +200,17 @@ function fixture(
     failure,
     project,
     failures,
+    registrations,
+    pending,
+    installGate() {
+      gateInstalled = true;
+    },
+    creating() {
+      creating = true;
+    },
+    pauseOptional(wait: Promise<void>) {
+      optionalWait = wait;
+    },
     run: () => app.run("site-a"),
     noSettings() {
       settings = undefined;
@@ -205,6 +245,118 @@ const find = (
 };
 
 describe("admin setup diagnostics", () => {
+  test("hanging optional probes leave core checks and lock cleanup usable, with immutable timeout results", { timeout: 2500 }, async () => {
+    const app = fixture();
+    app.registrations.push({
+      projectId: "100",
+      revision: "current",
+      anchorIssueId: "200",
+      generation: "ack",
+    });
+    app.installGate();
+    let resume!: () => void;
+    app.pauseOptional(
+      new Promise<void>((resolve) => {
+        resume = resolve;
+      }),
+    );
+    const running = app.run();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(app.calls.at(-1)?.action, "unlock");
+    assert(app.calls.some((call) => call.action === "property"));
+    const result = await running;
+    assert.equal(result.ok, true);
+    assert.equal(result.optional[0].ok, false);
+    assert.equal(result.optional[1].ok, false);
+    assert.equal(result.agentSync, "unverified");
+    assert.match(result.optional[0].message, /not confirmed.*retry/i);
+    assert.match(result.optional[1].message, /not confirmed.*retry/i);
+    const before = structuredClone(result);
+    resume();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(result, before);
+  });
+  test("creation still in progress suppresses an older acknowledged agent registration", async () => {
+    const app = fixture();
+    app.registrations.push({
+      projectId: "100",
+      revision: "previous",
+      anchorIssueId: "200",
+      generation: "ack",
+    });
+    app.creating();
+    const result = await app.run();
+    assert.equal(result.optional[0].ok, false);
+    assert.match(result.optional[0].message, /creation.*in progress/i);
+    assert.equal(result.agentSync, "pending");
+  });
+  test("optional integrations are reported separately from the five passing core checks", async () => {
+    const app = fixture();
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.checks.length, 5);
+    assert.deepEqual(
+      result.optional.map((check) => check.name),
+      ["Remote agent", "Release validator", "Teamwork Graph", "MCP"],
+    );
+    assert(result.optional.every((check) => !check.ok));
+    assert.equal(result.optional[2].checked, false);
+    assert.equal(result.optional[3].checked, false);
+    assert.match(result.optional[0].message, /not registered/);
+    assert.match(result.optional[1].message, /workflow editor/);
+    assert.match(result.optional[2].message, /not checked here.*linked Jira/i);
+    assert.match(result.optional[3].message, /not checked here.*Panel and Lab/i);
+  });
+  test("acknowledged current-project evidence and an inspected validator have independent readiness", async () => {
+    const app = fixture();
+    app.registrations.push({
+      projectId: "100",
+      revision: "current",
+      anchorIssueId: "200",
+      generation: "ack",
+    });
+    app.installGate();
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.optional[0].ok, true);
+    assert.equal(result.agentSync, "ready");
+    assert.match(
+      result.optional[0].message,
+      /acknowledged.*availability.*not checked/i,
+    );
+    assert.equal(result.optional[1].ok, true);
+    assert.match(result.optional[1].message, /verified on 2/);
+    assert.equal(result.optional[2].ok, false);
+    assert.equal(result.optional[3].ok, false);
+  });
+  for (const state of ["pending", "revoked", "other project"] as const)
+    test(`${state} remote registration cannot report agent readiness`, async () => {
+      const app = fixture();
+      const registration = {
+        projectId: state === "other project" ? "999" : "100",
+        revision: state === "revoked" ? null : "current",
+        anchorIssueId: "200",
+        generation: "generation",
+      };
+      app.registrations.push(registration);
+      if (state === "pending") app.pending.push(registration);
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      assert.equal(result.optional[0].ok, false);
+      assert.match(
+        result.optional[0].message,
+        state === "pending" ? /pending/ : /not registered/,
+      );
+    });
+  for (const action of ["agent", "validator"])
+    test(`${action} diagnostic failure preserves core readiness and sanitizes its response`, async () => {
+      const app = fixture();
+      app.failures.set(action, new Error("sensitive integration response"));
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      assert.equal(result.optional[action === "agent" ? 0 : 1].ok, false);
+      assert.doesNotMatch(JSON.stringify(result), /sensitive integration response/);
+    });
   test("checks app capabilities, real graph links, safe property target and isolated SQL", async () => {
     const app = fixture();
     const result = await app.run();
@@ -556,7 +708,7 @@ describe("Forge SQL diagnostic round trip", () => {
   function sqlFixture() {
     const sqlite = new DatabaseSync(":memory:");
     sqlite.function("UNIX_TIMESTAMP", () => 1_800_000_000);
-    const failure: { statement?: string; after?: boolean; leaveRow?: boolean } =
+    const failure: { statement?: string; after?: boolean; leaveRow?: boolean; delay?: () => Promise<void> } =
       {};
     const calls: { statement: string; parameters: SqlValue[] }[] = [];
     const adapter: SqlAdapter = {
@@ -579,8 +731,10 @@ describe("Forge SQL diagnostic round trip", () => {
                 .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
             );
         }
+        return 0;
       },
       async execute(statement, parameters) {
+        await failure.delay?.();
         calls.push({ statement, parameters });
         if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
           throw new Error(
@@ -617,6 +771,82 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
+  test("the mass-v3 self-test resolver fits one invocation with slow Jira and SQL", async (t) => {
+    const { sqlite, db, failure } = sqlFixture();
+    t.after(() => sqlite.close());
+    const site = "site-a";
+    const app = fixture("jira", SAMPLES["mass-v3"]);
+    await db.ensureSchema();
+    sqlite.prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
+      .run(site, JSON.stringify(configured));
+    const insert = sqlite.prepare(`INSERT INTO asfound_records
+      (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
+      VALUES (?, ?, ?, ?, ?, ?, TRUE)`);
+    for (const { record, issueId, issueKey } of app.records)
+      insert.run(site, record.kind, record.data.id, JSON.stringify(record), issueId!, issueKey!);
+
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+    const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    failure.delay = () => delay(250);
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let property: unknown;
+    const jira = new Jira(async (path, { method, body }) => {
+      calls.push(`${method} ${path}`);
+      peak = Math.max(peak, ++active);
+      await delay(1000);
+      active--;
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      let value: unknown;
+      if (pathname.endsWith("/mypermissions")) {
+        value = { permissions: { [searchParams.get("permissions")!]: { havePermission: true } } };
+      } else if (pathname === "/rest/api/3/project/100") {
+        value = app.project;
+      } else if (pathname.endsWith("/issuetypes")) {
+        value = { issueTypes: app.project.issueTypes, total: 1 };
+      } else if (pathname.endsWith("/issueLinkType")) {
+        value = { issueLinkTypes: [{ id: "102", name: "Relates" }] };
+      } else if (pathname.endsWith("/properties/asfound-self-test")) {
+        assert.equal(pathname, `/rest/api/3/issue/${app.failure.issueId}/properties/asfound-self-test`);
+        property = JSON.parse(body!);
+      } else if (searchParams.get("properties") === "asfound-self-test") {
+        value = { properties: { "asfound-self-test": property } };
+      } else {
+        value = app.issues.get(pathname.split("/").at(-1)!);
+        assert.ok(value, `Unexpected request ${path}`);
+      }
+      return { status: 200, ok: true, text: async () => value === undefined ? "" : JSON.stringify(value) };
+    });
+    const setup = new SetupSelfTest(db, jira, () => new Promise(() => {}));
+    const resolver = createAdminResolver({
+      db, jira, user: jira, service: new LabService(db, jira),
+      appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+      prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      installGate: async () => assert.fail("Unexpected gate installation"),
+      selfTest: (site) => setup.run(site),
+    });
+    let elapsed: number | undefined;
+    const running = resolver({ call: { functionKey: "selfTest", payload: {} }, context: { cloudId: site } })
+      .then((result) => { elapsed = Date.now(); return result; });
+    for (let tick = 0; tick < 180 && elapsed === undefined; tick++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(250);
+    }
+    assert.ok(elapsed !== undefined && elapsed < 25_000, `Resolver took ${elapsed} simulated ms`);
+    const response = await running as { ok: boolean; value: { ok: boolean } };
+    assert.equal(response.ok, true);
+    assert.equal(response.value.ok, true);
+    assert.equal(peak, 4);
+    const ownership = `GET /rest/api/3/issue/${app.failure.issueId}?fields=project,status,labels`;
+    assert.equal(calls.filter((call) => call.startsWith(ownership)).length, 2);
+    const firstWrite = calls.findIndex((call) => call.startsWith("PUT "));
+    assert.ok(calls[firstWrite - 1]?.startsWith(ownership));
+    assert.deepEqual(property, { version: 1, probe: null });
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM asfound_leases").get()?.count, 0);
+    t.diagnostic(`Self-test took ${elapsed} simulated ms across ${calls.length} Jira requests`);
+  });
+
   test("writes and reads an isolated expiring row then verifies deletion without touching other data", async () => {
     const app = sqlFixture();
     try {
