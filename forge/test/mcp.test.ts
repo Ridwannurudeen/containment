@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import api, { __getRuntime } from "@forge/api";
+import { sql as forgeSql } from "@forge/sql";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -137,34 +139,33 @@ function fixture(
     },
   };
   const db = new Database(adapter).readOnly();
-  const user = new Jira(
-    readOnlyJira(async (path, options) => {
-      requests.push(path);
-      assert.equal(options.method, "GET");
-      const response = (status: number, value: unknown) => ({
-        status,
-        ok: status === 200,
-        async text() {
-          return JSON.stringify(value);
-        },
-      });
-      if (path.startsWith("/rest/api/3/mypermissions?")) {
-        assert.equal(
-          new URLSearchParams(path.split("?")[1]).get("permissions"),
-          "BROWSE_PROJECTS",
-        );
-        return response(200, {
-          permissions: { BROWSE_PROJECTS: { havePermission: browse } },
-        });
-      }
-      const id = /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path)?.[1];
-      assert(id, `Unexpected Jira request ${path}`);
-      return response(
-        id === hidden || !items.has(id) ? 404 : 200,
-        items.get(id),
+  const request = readOnlyJira(async (path, options) => {
+    requests.push(path);
+    assert.equal(options.method, "GET");
+    const response = (status: number, value: unknown) => ({
+      status,
+      ok: status === 200,
+      async text() {
+        return JSON.stringify(value);
+      },
+    });
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      assert.equal(
+        new URLSearchParams(path.split("?")[1]).get("permissions"),
+        "BROWSE_PROJECTS",
       );
-    }),
-  );
+      return response(200, {
+        permissions: { BROWSE_PROJECTS: { havePermission: browse } },
+      });
+    }
+    const id = /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path)?.[1];
+    assert(id, `Unexpected Jira request ${path}`);
+    return response(
+      id === hidden || !items.has(id) ? 404 : 200,
+      items.get(id),
+    );
+  });
+  const user = new Jira(request);
   const service = new LabService(
     db,
     user,
@@ -201,6 +202,8 @@ function fixture(
     requests,
     service,
     invoke,
+    adapter,
+    request,
     cold() {
       coldSchema = true;
     },
@@ -483,6 +486,149 @@ test("each MCP and action invocation uses caller access and conceals inaccessibl
       restricted.hide(restricted.failure.issueId!);
       assert.deepEqual(await restricted.invoke(tool, input, assigned), refusal);
       assert.deepEqual(await app.invoke(tool, { ...input, issueId: "9000000" }, assigned), refusal);
+    }
+  }
+});
+
+test("registered MCP and action exports enforce runtime principal access and return their own tool result", async (context) => {
+  const app = fixture();
+  const runtime = {
+    aaid: "ordinary-reader",
+    appContext: {
+      appId: "fictional-app",
+      environmentId: "fictional-environment",
+      installationId: "fictional-installation",
+      invocationId: "registered-tools",
+    },
+    lambdaContext: {},
+  };
+  const previous = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "__forge_runtime__",
+  );
+  Object.defineProperty(globalThis, "__forge_runtime__", {
+    configurable: true,
+    value: runtime,
+  });
+  context.after(() => {
+    if (previous)
+      Object.defineProperty(globalThis, "__forge_runtime__", previous);
+    else Reflect.deleteProperty(globalThis, "__forge_runtime__");
+  });
+  const principalBrowse = new Map([
+    ["ordinary-reader", true],
+    ["assigning-reader", true],
+    ["unprivileged-reader", false],
+  ]);
+  const asUser = api.asUser.bind(api);
+  context.mock.method(api, "asUser", () => ({
+    ...asUser(),
+    async requestJira(
+      ...[route, options]: Parameters<
+        ReturnType<typeof api.asUser>["requestJira"]
+      >
+    ) {
+      assert.equal(options?.method, "GET");
+      const principal = __getRuntime().aaid!;
+      assert(principalBrowse.has(principal));
+      if (
+        route.value.startsWith("/rest/api/3/mypermissions?") &&
+        !principalBrowse.get(principal)
+      ) {
+        app.requests.push(route.value);
+        return new Response(
+          JSON.stringify({
+            permissions: { BROWSE_PROJECTS: { havePermission: false } },
+          }),
+        );
+      }
+      const reply = await app.request(route.value, {
+        method: "GET",
+        headers: options?.headers ?? {},
+      });
+      return new Response(await reply.text(), { status: reply.status });
+    },
+  }));
+  context.mock.method(api, "asApp", () =>
+    assert.fail("Registered tools attempted system-identity Jira access"),
+  );
+  const prepare = forgeSql.prepare.bind(forgeSql);
+  context.mock.method(
+    forgeSql,
+    "prepare",
+    (query: string, endpoint?: Parameters<typeof forgeSql.prepare>[1]) => {
+      const statement = prepare(query, endpoint);
+      context.mock.method(statement, "execute", async () => {
+        const { rows } = await app.adapter.execute(query, statement.params);
+        assert(Array.isArray(rows));
+        return { rows };
+      });
+      return statement;
+    },
+  );
+  const input = { issueId: app.failure.issueId };
+  const { report } = success<{ report: LookBackReport }>(
+    await agentRunLookback(input, {
+      ...CONTEXT,
+      principal: { accountId: runtime.aaid },
+    }),
+  );
+  const row = report.results[0];
+  const expectedSuspects = report.results.filter((entry) =>
+    ["now fails", "indeterminate", "not accepted at release"].includes(
+      entry.overall,
+    ),
+  );
+  for (const [handler, payload, expected] of [
+    [
+      agentCheckFitForUse,
+      { instrumentId: "BAL-01", at: "2026-12-11T00:00:00.000Z" },
+      { instrumentId: "BAL-01", refused: true },
+    ],
+    [agentRunLookback, input, { report, saved: false }],
+    [
+      agentListSuspectResults,
+      input,
+      {
+        hash: report.hash,
+        results: expectedSuspects,
+        total: expectedSuspects.length,
+      },
+    ],
+    [
+      agentExplainVerdict,
+      { ...input, hash: report.hash, measurementId: row.measurementId },
+      {
+        hash: report.hash,
+        results: [row],
+        assumptions: report.assumptions,
+      },
+    ],
+  ] as const) {
+    let ordinary: unknown;
+    for (const principal of principalBrowse.keys()) {
+      runtime.aaid = principal;
+      app.requests.length = 0;
+      app.sql.length = 0;
+      const reply = await handler(payload, {
+        ...CONTEXT,
+        principal: { accountId: principal },
+      });
+      if (principal === "unprivileged-reader") {
+        assert.deepEqual(reply, {
+          ok: false,
+          error: "The requested evidence is unavailable.",
+        });
+        assert.equal(app.requests.length, 1);
+        assert(!app.sql.some((query) => query.includes("FROM asfound_records")));
+      } else {
+        const value = success<Record<string, unknown>>(reply);
+        for (const [key, expectedValue] of Object.entries(expected))
+          assert.deepEqual(value[key], expectedValue, `${handler.name} ${key}`);
+        if (principal === "ordinary-reader") ordinary = reply;
+        else assert.deepEqual(reply, ordinary);
+        assert.equal(app.requests.length, app.records.length + 1);
+      }
     }
   }
 });

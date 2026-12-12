@@ -7,8 +7,8 @@ import type { LabSnapshot } from "./service.ts";
 export type InstallationContext = Pick<AppContext, "installation">;
 
 export class EvidenceUnavailable extends Error {
-  constructor() {
-    super("The requested evidence is unavailable.");
+  constructor(cause?: unknown) {
+    super("The requested evidence is unavailable.", { cause });
   }
 }
 
@@ -40,7 +40,7 @@ export async function readEvidenceIssue(
     if (issue.id === id && issue.fields.project.id === projectId) return issue;
   } catch (error: unknown) {
     if (error instanceof JiraError && error.status === 429) throw error;
-    throw new EvidenceUnavailable();
+    throw new EvidenceUnavailable(error);
   }
   throw new EvidenceUnavailable();
 }
@@ -101,10 +101,10 @@ export async function authorizeLabRead(
   };
   await requireEvidenceBrowse(user, settings.projectId);
   if (issueId) await read(issueId);
-  let records = await database.listRecords(site);
+  const mappedRecords = await database.listRecords(site);
   if (
     issueId &&
-    !records.some(
+    !mappedRecords.some(
       (entry) =>
         entry.issueId === issueId &&
         (!calibration || entry.record.kind === "calibration"),
@@ -114,7 +114,7 @@ export async function authorizeLabRead(
   await Promise.all(
     [
       ...new Set(
-        records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
+        mappedRecords.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
       ),
     ]
       .filter((id) => id !== issueId)
@@ -122,13 +122,19 @@ export async function authorizeLabRead(
         try {
           await read(id);
         } catch (error: unknown) {
-          if (!(error instanceof EvidenceUnavailable) || !(await resetItemRetired?.(id)))
+          if (
+            !(error instanceof EvidenceUnavailable) ||
+            !(error.cause instanceof JiraError) ||
+            error.cause.status !== 404 ||
+            !(await resetItemRetired?.(id))
+          )
             throw error;
         }
       }),
   );
-  if (resetItemRetired)
-    records = records.filter((entry) => !entry.issueId || issues.has(entry.issueId));
+  const records = resetItemRetired
+    ? mappedRecords.filter((entry) => !entry.issueId || issues.has(entry.issueId))
+    : mappedRecords;
   const verifyRecords = async (value: typeof records) => {
     await Promise.all(
       [...new Set(value.flatMap((entry) => entry.issueId ? [entry.issueId] : []))]
@@ -138,6 +144,7 @@ export async function authorizeLabRead(
   };
   return {
     records,
+    mappedRecords,
     issues,
     readIssue: read,
     verifyRecords,

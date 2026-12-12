@@ -6,6 +6,7 @@ import type {
   EvidenceConfirmer,
   EvidencePostClaim,
   EvidenceRendererInput,
+  MappedRecord,
 } from "../src/database.ts";
 import { renderEvidenceComment } from "../src/evidence-comment.ts";
 import {
@@ -16,7 +17,7 @@ import {
 import { Jira, JiraError, type JiraIssue } from "../src/jira.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
 import type { SiteSettings } from "../src/records.ts";
-import { LabService, sampleRecords, type LabSnapshot } from "../src/service.ts";
+import { LabService, legacyResetGeneration, sampleRecords, type LabSnapshot } from "../src/service.ts";
 
 const site = "fictional-site";
 const denied = { message: "The requested evidence is unavailable." };
@@ -64,7 +65,7 @@ async function fixture() {
   const properties = new Map<string, unknown>();
   const comments = new Map<string, unknown>();
   const requests: string[] = [];
-  const state = { locked: false, writes: 0, status: 200 };
+  const state = { locked: false, writes: 0, status: 200, rateLimitPath: "" };
   const db: Partial<Notebook> & Pick<Notebook, "listRecords"> = {
     async acquireLease() {
       state.locked = true;
@@ -78,6 +79,9 @@ async function fixture() {
     },
     async isResetting() {
       return false;
+    },
+    async getSampleOperation() {
+      return undefined;
     },
     async isSampleCreating() {
       return false;
@@ -143,12 +147,20 @@ async function fixture() {
   const user = new Jira(async (path, { method }) => {
     requests.push(path);
     assert.equal(method, "GET");
+    if (state.rateLimitPath && path.includes(state.rateLimitPath)) return {
+      ok: false,
+      status: 429,
+      headers: new Headers({ "Retry-After": "17" }),
+      text: async () => "Private Jira response",
+    };
     const url = new URL(path, "https://example.invalid");
     const id = url.pathname.split("/")[5];
     const keys = url.searchParams.get("properties")?.split(",") ?? [];
     let response: unknown;
     if (url.pathname.endsWith("/mypermissions"))
       response = { permissions: { BROWSE_PROJECTS: { havePermission: true } } };
+    else if (url.pathname.endsWith("/properties"))
+      response = { keys: [...properties.keys()].map((key) => ({ key })) };
     else if (url.pathname.includes("/comment/"))
       response = comments.get(url.pathname.split("/").at(-1)!);
     else if (keys[0]?.startsWith("asfound-evidence-"))
@@ -160,7 +172,7 @@ async function fixture() {
         ),
       };
     else response = items.get(id);
-    const status = response === undefined ? 404 : state.status;
+    const status = response === undefined ? 404 : url.pathname.endsWith("/properties") ? 200 : state.status;
     return {
       ok: status === 200,
       status,
@@ -265,6 +277,102 @@ test("the panel sizes only reproducible runs and exact caller-visible handoffs",
     );
 });
 
+const rateLimited = {
+  message: "Jira reached its rate limit (HTTP 429). Wait at least 17 seconds before retrying.",
+  status: 429,
+  retryAfterSeconds: 17,
+};
+
+test("panel and expansion preserve rate-limit guidance on chunked historical handoffs", async () => {
+  const f = await fixture();
+  const { receipt, payload } = f.addInput("v".repeat(35_000), "visible");
+  f.addInput("later input", "second");
+  f.state.rateLimitPath = handoffProperties(payload).find(({ key }) => key.endsWith("-0"))!.key;
+  await assert.rejects(f.service.panel(site, f.issueId, f.access), rateLimited);
+  assert(f.requests.at(-1)?.includes(f.state.rateLimitPath));
+  f.requests.length = 0;
+  await assert.rejects(f.service.storedInput(site, f.issueId, f.hash, receipt, f.access), rateLimited);
+  assert.equal(f.requests.length, 2);
+});
+
+test("a rate-limited acknowledged comment stops panel evidence assembly", async () => {
+  const f = await fixture();
+  f.confirmers.push({ hash: f.hash, accountId: "confirmed" });
+  f.claims.push({ hash: f.hash, owner: "owner", commentId: "55" });
+  f.state.rateLimitPath = "/comment/55";
+  await assert.rejects(f.service.panel(site, f.issueId, f.access), rateLimited);
+  assert(f.requests.at(-1)?.endsWith("/comment/55"));
+});
+
+test("a rate-limited handoff manifest stops sibling chunk reads and later batches", async () => {
+  const f = await fixture();
+  const receipts = Array.from({ length: 10 }, (_, i) =>
+    f.addInput(`${i} ${"v".repeat(35_000)}`, "visible").receipt,
+  ).sort();
+  f.state.rateLimitPath = receipts[0];
+  await assert.rejects(f.service.panel(site, f.issueId, f.access), rateLimited);
+  await new Promise<void>((complete) => setImmediate(complete));
+  assert.deepEqual(f.requests, [
+    `/rest/api/3/issue/${f.issueId}/properties`,
+    ...receipts.slice(0, 4).map((receipt) =>
+      `/rest/api/3/issue/${f.issueId}?fields=project&properties=asfound-evidence-${receipt}`,
+    ),
+  ]);
+});
+
+test("a request verifies a bounded page when 50 chunked handoffs match", async () => {
+  const f = await fixture();
+  const expected = new Map<number, string>();
+  for (let i = 0; i < 50; i++) {
+    const { input, payload } = f.addInput(`${i} ${"v".repeat(35_000)}`, "visible");
+    assert.equal(handoffProperties(payload).length, 3);
+    expected.set(i, input.evidence);
+  }
+  f.inputs.push({ hash: f.hash, receipt: "a".repeat(64), headline: "Private", evidence: "SQL only" });
+  let cursor: string | undefined;
+  let pages = 0;
+  do {
+    f.requests.length = 0;
+    const panel = await f.service.panel(site, f.issueId, f.access, cursor);
+    const inputs = panel.evidence[0].inputs;
+    assert.equal(inputs.length, pages < 6 ? 8 : 2);
+    assert.equal(f.requests.length, 1 + 2 * inputs.length);
+    assert(f.requests.length * 250 <= 4250, "250 ms/request scenario stays inside the page budget");
+    for (const input of inputs) {
+      const id = Number.parseInt(input.evidence, 10);
+      assert(expected.get(id)?.startsWith(input.evidence));
+      assert(expected.delete(id));
+    }
+    cursor = panel.evidenceCursor;
+    pages++;
+  } while (cursor && pages <= 7);
+  assert.equal(pages, 7);
+  assert.equal(cursor, undefined);
+  assert.equal(expected.size, 0);
+});
+
+test("a slow historical page stops scheduling proof reads after the deadline", async (t) => {
+  const f = await fixture();
+  const { receipt } = f.addInput("visible input", "visible");
+  let resolve!: (receipts: string[]) => void;
+  let start!: () => void;
+  const listing = new Promise<string[]>((complete) => { resolve = complete; });
+  const started = new Promise<void>((complete) => { start = complete; });
+  f.access.jira.evidenceReceipts = () => {
+    start();
+    return listing;
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = f.service.panel(site, f.issueId, f.access);
+  const refused = assert.rejects(pending, /Stored evidence took too long to verify/);
+  await started;
+  t.mock.timers.tick(8_000);
+  await refused;
+  resolve([receipt]);
+  await new Promise<void>((complete) => setImmediate(complete));
+  assert.deepEqual(f.requests, []);
+});
+
 test("a missing, inaccessible or changed source never reveals text, metadata or existence", async () => {
   const f = await fixture();
   const { service, issueId, hash, access, properties, state } = f;
@@ -308,6 +416,7 @@ test("the stored hash alone cannot authorize different computed text or a retire
   );
   f.runs[0] = report;
   const { receipt } = f.addInput("retired evidence", "prior-reader");
+  f.requests.length = 0;
   const failure = records.find((entry) => entry.issueId === issueId)!.record;
   assert(failure.kind === "calibration");
   failure.data.result = "pass";
@@ -340,7 +449,10 @@ test("only persisted confirmers on a caller-visible acknowledged comment for the
   assert.deepEqual((await service.panel(site, issueId, access)).evidence, [
     { hash, inputs: [], confirmers: ["seen"] },
   ]);
-  assert.deepEqual(f.requests, [`/rest/api/3/issue/${issueId}/comment/55`]);
+  assert.deepEqual(f.requests, [
+    `/rest/api/3/issue/${issueId}/properties`,
+    `/rest/api/3/issue/${issueId}/comment/55`,
+  ]);
   for (const value of [
     undefined,
     { id: "77", body },
@@ -394,6 +506,24 @@ test("admin look-back verifies under the sample lease before publishing or savin
     }),
     denied,
   );
+  assert(verified);
+  assert.equal(f.state.locked, false);
+  assert.equal(f.state.writes, 0);
+});
+
+test("sample reset reauthorizes the full saved mapping under lease before writing", async () => {
+  const f = await fixture();
+  let verified = false;
+  const verify = async (settings: SiteSettings, records: MappedRecord[]) => {
+    assert(f.state.locked);
+    assert.equal(settings.projectId, "100");
+    assert.deepEqual(records, f.records);
+    verified = true;
+    throw new EvidenceUnavailable();
+  };
+  await assert.rejects(f.service.resetSample(
+    site, { generation: legacyResetGeneration(f.records) }, verify,
+  ), denied);
   assert(verified);
   assert.equal(f.state.locked, false);
   assert.equal(f.state.writes, 0);

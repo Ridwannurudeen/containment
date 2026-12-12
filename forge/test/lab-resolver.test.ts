@@ -4,7 +4,7 @@ import { sampleLab, SAMPLE_FAILURE, SAMPLES } from "../../shared/sample-lab.ts";
 import { lookBack, type Calibration } from "../../shared/engine.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { createLabResolver } from "../src/index.ts";
-import { Jira, type JiraIssue } from "../src/jira.ts";
+import { Jira } from "../src/jira.ts";
 import type { MappedRecord } from "../src/database.ts";
 import type { SiteSettings } from "../src/records.ts";
 import {
@@ -363,16 +363,45 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   let canEdit = true;
   let canCreate = true;
   let actor: string | undefined = "person-a";
+  const principalBrowse = new Map([
+    ["person-a", true],
+    ["ordinary-reader", true],
+    ["assigning-reader", true],
+    ["unprivileged-reader", false],
+  ]);
   let deniedPermission: string | undefined;
   let failurePanel = false;
   let noticeId: string | undefined;
   let hiddenIssue: string | undefined;
   let movedIssue: string | undefined;
+  const issueStatuses = new Map<string, 403 | 404>();
   let itemEdit = true;
   let onRead: (() => void) | undefined;
   let onSave:
     | ((authorize?: (issueId: string) => Promise<void>) => Promise<void>)
     | undefined;
+  const jira = new Jira(async (path, options) => {
+    assert.equal(options.method, "GET");
+    const issueId = /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path)?.[1];
+    assert(issueId, path);
+    const status =
+      issueStatuses.get(issueId) ?? (issueId === hiddenIssue ? 403 : 200);
+    calls.push({ name: "jira-response", issueId, value: status });
+    return {
+      ok: status === 200,
+      status,
+      async text() {
+        return JSON.stringify({
+          id: issueId,
+          fields: {
+            project: {
+              id: issueId === movedIssue ? "99999" : SETTINGS.projectId,
+            },
+          },
+        });
+      },
+    };
+  });
   const resolver = createLabResolver({
     readDb: {
       async getSettings(site) {
@@ -428,7 +457,10 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: permission, issueId });
         if (permission === deniedPermission)
           throw new Error(`${permission} denied`);
-        if (permission === "BROWSE_PROJECTS" && !canBrowse)
+        if (
+          permission === "BROWSE_PROJECTS" &&
+          (!canBrowse || principalBrowse.get(actor ?? "") !== true)
+        )
           throw new Error("Browse denied");
         if (
           permission === "EDIT_ISSUES" &&
@@ -440,19 +472,13 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
       },
       async issue(issueId) {
         calls.push({ name: "user-issue", issueId });
-        if (issueId === hiddenIssue)
-          throw new Error("Item hidden by issue security");
-        return {
-          id: issueId,
-          fields: {
-            project: {
-              id: issueId === movedIssue ? "99999" : SETTINGS.projectId,
-            },
-          },
-        } as JiraIssue;
+        return jira.issue(issueId);
       },
       async evidenceHandoff() {
         return undefined;
+      },
+      async evidenceReceipts() {
+        return [];
       },
       async evidenceComment() {
         return undefined;
@@ -627,6 +653,9 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     hide: (issueId: string) => {
       hiddenIssue = issueId;
     },
+    issueStatus: (issueId: string, status: 403 | 404) => {
+      issueStatuses.set(issueId, status);
+    },
     move: (issueId: string) => {
       movedIssue = issueId;
     },
@@ -704,9 +733,7 @@ test("lab evidence matches for ordinary and assigning callers, and Browse denial
     assert.deepEqual(await app.invoke(name, payload), response, name);
 
     app.setActor("unprivileged-reader");
-    app.browse(false);
     assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
-    app.browse(true);
   }
   app.setActor("ordinary-reader");
   app.setAgentPending(false);
@@ -758,7 +785,7 @@ test("every lab evidence resolver stops at project denial for human and assigned
   }
 });
 
-test("panel and stored evidence refuse a hidden calibration like an unknown issue", async () => {
+test("panel and stored evidence refuse a hidden calibration like a readable unmapped issue", async () => {
   const app = fixture();
   app.hide(app.failure.issueId!);
   const refusal = { ok: false, error: "The requested evidence is unavailable." };
@@ -770,6 +797,43 @@ test("panel and stored evidence refuse a hidden calibration like an unknown issu
     assert.deepEqual(await app.invoke(name, payload, { issue: { id: "99111" } }), refusal);
   }
   assert(!app.calls.some((call) => call.name === "panel" || call.name.startsWith("stored-")));
+});
+
+test("panel and stored evidence conceal Jira 403 and 404 for mapped and unknown issues", async () => {
+  for (const status of [403, 404] as const) {
+    for (const mapped of [true, false]) {
+      for (const [name, payload] of [
+        ["panelSnapshot", {}],
+        ["storedEvidence", { hash: "b".repeat(64) }],
+      ] as const) {
+        const app = fixture();
+        const issueId = mapped ? app.failure.issueId! : "99111";
+        app.issueStatus(issueId, status);
+        assert.deepEqual(
+          await app.invoke(name, payload, { issue: { id: issueId } }),
+          ACCESS_DENIED,
+        );
+        assert(
+          app.calls.some(
+            (call) => call.name === "user-issue" && call.issueId === issueId,
+          ),
+        );
+        assert(
+          app.calls.some(
+            (call) =>
+              call.name === "jira-response" &&
+              call.issueId === issueId &&
+              call.value === status,
+          ),
+        );
+        assert(
+          !app.calls.some(
+            (call) => call.name === "panel" || call.name.startsWith("stored-"),
+          ),
+        );
+      }
+    }
+  }
 });
 
 test("panelSnapshot forwards the stored evidence projection returned by its service", async () => {

@@ -14,7 +14,7 @@ import {
   SELECTABLE_SAMPLES,
   type SampleId,
 } from "../../shared/sample-lab.ts";
-import { Database, StoragePendingError } from "./database.ts";
+import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
@@ -144,19 +144,34 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     };
   }
 
-  async function configuredAccess(site: string, resetOperation?: string) {
+  async function configuredAccess(site: string) {
     const settings = await dependencies.db.getSettings(site);
     if (!settings) throw new EvidenceUnavailable();
-    const recovering = resetOperation !== undefined &&
-      await dependencies.db.isResetting(site) &&
-      await dependencies.db.getSampleOperation(site, true) === resetOperation;
     return {
       settings,
       ...await authorizeLabRead(
-        dependencies.db, dependencies.user, site, settings, undefined, false,
-        recovering ? dependencies.resetItemRetired : undefined,
+        dependencies.db, dependencies.user, site, settings,
       ),
     };
+  }
+
+  async function resetSample(site: string, request: { generation: string } | { operation: string }) {
+    const settings = await dependencies.db.getSettings(site);
+    if (!settings) throw new EvidenceUnavailable();
+    await requireEvidenceBrowse(dependencies.user, settings.projectId);
+    const value = await dependencies.service.resetSample(
+      site,
+      request,
+      async (current: SiteSettings, records: MappedRecord[]) => {
+        if (current.projectId !== settings.projectId) throw new EvidenceUnavailable();
+        const access = await authorizeLabRead(
+          { listRecords: async () => records }, dependencies.user, site, current,
+          undefined, false, dependencies.resetItemRetired,
+        );
+        return access.records.length !== records.length;
+      },
+    );
+    return value.done ? value : { ...value, message: "Sample reset is in progress." };
   }
 
   define("bootstrap", async (site) => {
@@ -187,10 +202,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     // supply a newer generation for a previously displayed lab.
     const generation = await dependencies.db.getSampleOperation(site, true);
     const resetting = await dependencies.db.isResetting(site);
-    const { records } = await authorizeLabRead(
+    const { records, mappedRecords } = await authorizeLabRead(
       dependencies.db, dependencies.user, site, settings,
-      undefined, false, resetting && generation ? dependencies.resetItemRetired : undefined,
+      undefined, false, dependencies.resetItemRetired,
     );
+    const resetRequired = !resetting && records.length !== mappedRecords.length;
     const [
       projects,
       linkTypes,
@@ -221,6 +237,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     const ready =
       !creating &&
       !resetting &&
+      !resetRequired &&
       sampleRecords(sample).every((record) =>
         records.some(
           (entry) =>
@@ -245,13 +262,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         ready,
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
-        ...(operation && operation === generation && !resetting
+        ...(resetRequired ? { resetRequired } : {}),
+        ...(operation && operation === generation && !resetting && !resetRequired
           ? { operation }
           : {}),
         ...(resetting && generation
           ? { resetOperation: generation }
-          : records.length || creating || resetting
-            ? { generation: generation ?? legacyResetGeneration(records) }
+          : mappedRecords.length || creating || resetting
+            ? { generation: generation ?? legacyResetGeneration(mappedRecords) }
             : {}),
         id: (Object.keys(SAMPLES) as SampleId[]).find(
           (id) => SAMPLES[id] === sample,
@@ -360,9 +378,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid reset continuation. Reload to check the current sample.",
         );
-      await configuredAccess(site, operation);
-      const value = await dependencies.service.resetSample(site, { operation });
-      return value.done ? value : { ...value, message: "Sample reset is in progress." };
+      return resetSample(site, { operation });
     }
     if (confirmation !== "RESET")
       throw new Error("Type RESET to confirm sample deletion.");
@@ -373,8 +389,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error(
         "Reload to confirm the current sample lab before resetting it.",
       );
-    await configuredAccess(site);
-    return dependencies.service.resetSample(site, { generation });
+    return resetSample(site, { generation });
   });
   define("runLookBack", async (site) => {
     const { records, verifySnapshot } = await configuredAccess(site);
@@ -400,7 +415,7 @@ interface LabDependencies {
   db: Pick<Database, "getSettings" | "listRecords">;
   readDb: Pick<Database, "getSettings" | "listRecords">;
   readService: Pick<LabService, "whatIf" | "investigationContext">;
-  user: Pick<Jira, "requirePermission" | "issue" | "evidenceHandoff" | "evidenceComment">;
+  user: Pick<Jira, "requirePermission" | "issue" | "evidenceHandoff" | "evidenceComment" | "evidenceReceipts">;
   service: Pick<
     LabService,
     | "snapshot"
@@ -702,6 +717,16 @@ export function createLabResolver(dependencies: LabDependencies) {
           return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
+          const cursor = name === "panelSnapshot" && payload != null
+            ? payloadObject(payload).evidenceCursor
+            : undefined;
+          if (cursor !== undefined && (typeof cursor !== "string" || !/^\d{1,9}\.[0-9a-f]{64}$/.test(cursor)))
+            throw new Error("Refresh the panel before continuing stored evidence.");
+          if (cursor) {
+            const page = await dependencies.service.panel(site, panelIssueId!, evidence, cursor);
+            await verifySnapshot(page);
+            return { ok: true, value: { evidence: page.evidence, evidenceCursor: page.evidenceCursor } };
+          }
           const value =
             name === "labSnapshot"
               ? await dependencies.service.snapshot(site, access)
@@ -915,6 +940,7 @@ export const handler = createAdminResolver({
       await jira.issue(id);
       return false;
     } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 429) throw error;
       return error instanceof JiraError && error.status === 404;
     }
   },

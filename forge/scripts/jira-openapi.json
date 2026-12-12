@@ -34,6 +34,11 @@
         "path": "/rest/api/3/issue/{issueIdOrKey}/comment/{id}",
         "retrievedAt": "2026-12-12T19:22:34.165Z",
         "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
+      },
+      {
+        "path": "/rest/api/3/issue/{issueIdOrKey}/properties",
+        "retrievedAt": "2026-12-12T19:37:21.166Z",
+        "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
       }
     ]
   },
@@ -450,6 +455,16 @@
             ],
             "state": "Beta"
           }
+        ]
+      }
+    },
+    "/rest/api/3/issue/{issueIdOrKey}/properties": {
+      "get": {
+        "operationId": "getIssuePropertyKeys",
+        "security": [{ "basicAuth": [] }, { "OAuth2": ["read:jira-work"] }, {}],
+        "x-atlassian-oauth2-scopes": [
+          { "scheme": "OAuth2", "scopes": ["read:jira-work"], "state": "Current" },
+          { "scheme": "OAuth2", "scopes": ["read:issue.property:jira"], "state": "Beta" }
         ]
       }
     },

@@ -185,6 +185,9 @@ export interface PanelSnapshot extends LabSnapshot {
  * response carries: the size of one complete remote handoff.
  */
 export const PANEL_EVIDENCE_BYTES = 262_144;
+const PANEL_RECEIPTS_PER_PAGE = 8;
+const PANEL_RECEIPT_CONCURRENCY = 4;
+const PANEL_EVIDENCE_TIMEOUT_MS = 8_000;
 
 /** A stored remote input as the panel carries it. */
 export interface PanelEvidenceInput extends EvidenceText {
@@ -232,15 +235,18 @@ function prefixWithin(text: string, bytes: number): string {
   return text.slice(0, whole(low));
 }
 
-export interface PanelView extends PanelSnapshot {
+export interface EvidencePage {
   evidence: StoredEvidence[];
+  evidenceCursor?: string;
 }
+
+export interface PanelView extends PanelSnapshot, EvidencePage {}
 
 export interface EvidenceVisibility {
   issues: ReadonlyMap<string, JiraIssue>;
   readIssue(id: string): Promise<JiraIssue>;
   verifySnapshot(value: LabSnapshot): Promise<void>;
-  jira: Pick<Jira, "evidenceHandoff" | "evidenceComment">;
+  jira: Pick<Jira, "evidenceHandoff" | "evidenceComment" | "evidenceReceipts">;
 }
 
 export interface OnsetCandidate {
@@ -943,6 +949,7 @@ export class LabService {
   async resetSample(
     site: string,
     request?: { generation: string } | { operation: string },
+    verify?: (settings: SiteSettings, records: MappedRecord[]) => Promise<boolean>,
   ): Promise<
     | { done: false; message: string; operation: string }
     | { done: true; message: string }
@@ -953,6 +960,7 @@ export class LabService {
     try {
       const settings = await this.settings(site);
       let existing = await this.db.listRecords(site);
+      const missingMapping = await verify?.(settings, existing);
       const [resetting, generation] = await Promise.all([
         this.db.isResetting(site),
         this.db.getSampleOperation(site, true),
@@ -979,14 +987,16 @@ export class LabService {
           "Reset stopped: the notebook contains records outside the app's samples.",
         );
       if (existing.some((entry) => !entry.issueId && !entry.ready)) {
-        const retired = [this.sample, ...this.optional.map((id) => SAMPLES[id])].every(
+        const recover = missingMapping || [this.sample, ...this.optional.map((id) => SAMPLES[id])].every(
           (sample) => this.holdsAnotherSample(existing, sample),
         );
-        if (retired)
-          existing = await this.recoverLostCreates(site, settings, existing);
+        if (recover)
+          existing = await this.recoverLostCreates(site, settings, existing,
+            verify && (async (entry) => { await verify(settings, [entry]); }),
+          );
         if (existing.some((entry) => !entry.issueId && !entry.ready))
           throw new Error(
-            retired
+            recover
               ? "Reset stopped: a work-item create has an unknown outcome. Wait for Jira search to index it, then retry Reset sample lab."
               : "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
           );
@@ -1059,6 +1069,7 @@ export class LabService {
     site: string,
     settings: SiteSettings,
     existing: MappedRecord[],
+    verify?: (entry: MappedRecord) => Promise<void>,
   ): Promise<MappedRecord[]> {
     const recovered: MappedRecord[] = [];
     for (const entry of existing) {
@@ -1068,8 +1079,10 @@ export class LabService {
       }
       const found = await this.findSampleItem(settings, entry.record);
       if (found) {
+        const mapped = { ...entry, issueId: found.id, issueKey: found.key };
+        await verify?.(mapped);
         await this.db.putRecord(site, entry.record, found.id, found.key);
-        recovered.push({ ...entry, issueId: found.id, issueKey: found.key });
+        recovered.push(mapped);
       } else recovered.push(entry);
     }
     return recovered;
@@ -1346,13 +1359,16 @@ export class LabService {
     site: string,
     issueId: string,
     access?: EvidenceVisibility,
+    cursor?: string,
   ): Promise<PanelView> {
-    const snapshot = await this.snapshot(site, access);
+    const snapshot = cursor
+      ? await this.readSnapshot(site, access?.issues, access?.readIssue)
+      : await this.snapshot(site, access);
     await access?.verifySnapshot(snapshot);
     const view = this.panelSnapshot(snapshot, issueId);
     return {
       ...view,
-      evidence: await this.storedEvidence(site, issueId, view, access),
+      ...(await this.storedEvidence(site, issueId, view, access, cursor)),
     };
   }
 
@@ -1729,80 +1745,131 @@ export class LabService {
     access: EvidenceVisibility,
     projectId: string,
     issueId: string,
-    input: EvidenceRendererInput,
-  ): Promise<string[] | undefined> {
+    receipt: string,
+    readInput: (hash: string) => Promise<EvidenceText | undefined>,
+    controller?: AbortController,
+  ) {
+    const signal = controller?.signal;
+    let proof: { hash: string; source: EvidenceText; accounts: string[] };
     try {
       const payload = await access.jira.evidenceHandoff(
         issueId,
-        input.receipt,
+        receipt,
         projectId,
+        controller,
       );
       if (
         !payload ||
         payload.issueId !== issueId ||
-        payload.hash !== input.hash ||
         payload.revision === "0".repeat(64) ||
-        handoffReceipt(payload) !== input.receipt
+        handoffReceipt(payload) !== receipt
       )
         return undefined;
-      const source = evidenceInput(payload.body);
-      if (
-        source.headline !== input.headline ||
-        source.evidence !== input.evidence
-      )
-        return undefined;
-      return evidenceConfirmers(payload.body);
-    } catch {
+      proof = {
+        hash: payload.hash,
+        source: evidenceInput(payload.body),
+        accounts: evidenceConfirmers(payload.body),
+      };
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 429) throw error;
+      signal?.throwIfAborted();
       // An unreadable or malformed Jira source cannot authorize a stored copy.
       return undefined;
     }
+    signal?.throwIfAborted();
+    const input = await readInput(proof.hash);
+    if (
+      !input ||
+      proof.source.headline !== input.headline ||
+      proof.source.evidence !== input.evidence
+    )
+      return undefined;
+    return {
+      input: { hash: proof.hash, receipt, ...input },
+      accounts: proof.accounts,
+    };
   }
 
-  private async storedEvidence(
+  private async verifiedEvidenceRows(
     site: string,
     issueId: string,
     view: PanelSnapshot,
-    access?: EvidenceVisibility,
-  ): Promise<StoredEvidence[]> {
-    const currentHash = view.report?.hash;
-    if (access && !view.reports) return [];
-    let [runs, inputs, confirmers] = await Promise.all([
-      this.db.listRuns(site, issueId),
-      this.db.listEvidenceInputs(site, issueId),
-      this.db.listEvidenceConfirmers(site, issueId),
-    ]);
-    if (access) {
-      const current = new Map(
-        Object.values(view.reports!).map((report) => [report.hash, report]),
+    access: EvidenceVisibility,
+    cursor: string | undefined,
+    controller: AbortController,
+  ) {
+    const { signal } = controller;
+    const current = new Map(
+      Object.values(view.reports ?? {}).map((report) => [report.hash, report]),
+    );
+    const runs: LookBackReport[] = [];
+    const inputs: EvidenceRendererInput[] = [];
+    const visible = new Map(
+      [...current.keys()].map((hash) => [hash, new Set<string>()]),
+    );
+    if (!current.size && !cursor) return { runs, inputs, confirmers: [] };
+    let receipts: string[];
+    try {
+      receipts = await access.jira.evidenceReceipts(issueId);
+    } catch (error: unknown) {
+      if (error instanceof JiraError && [403, 404].includes(error.status))
+        throw new EvidenceUnavailable();
+      throw error;
+    }
+    const version = createHash("sha256")
+      .update(canonical([site, issueId, view.revision, receipts]))
+      .digest("hex");
+    const start = cursor ? Number(cursor.split(".")[0]) : 0;
+    if (
+      cursor &&
+      (cursor !== `${start}.${version}` ||
+        start < PANEL_RECEIPTS_PER_PAGE ||
+        start >= receipts.length ||
+        start % PANEL_RECEIPTS_PER_PAGE !== 0 ||
+        !current.size)
+    )
+      throw new Error("Stored evidence changed. Refresh the panel and retry.");
+    const end = Math.min(start + PANEL_RECEIPTS_PER_PAGE, receipts.length);
+    for (let offset = start; offset < end; offset += PANEL_RECEIPT_CONCURRENCY) {
+      signal.throwIfAborted();
+      const proofs = await Promise.all(
+        receipts
+          .slice(offset, Math.min(end, offset + PANEL_RECEIPT_CONCURRENCY))
+          .map((receipt) =>
+            this.visibleHandoff(
+              access,
+              view.settings.projectId,
+              issueId,
+              receipt,
+              async (hash) => current.has(hash)
+                ? this.db.getEvidenceInput(site, issueId, hash, receipt)
+                : undefined,
+              controller,
+            ),
+          ),
       );
-      runs = runs.filter(
-        (run) =>
-          current.has(run.hash) &&
-          canonical(current.get(run.hash)) === canonical(run),
-      );
-      const visible = new Map<string, Set<string>>();
-      for (const hash of current.keys()) visible.set(hash, new Set());
-      const verified: EvidenceRendererInput[] = [];
-      for (const input of inputs) {
-        const ids = visible.get(input.hash);
-        if (!ids) continue;
-        const accounts = await this.visibleHandoff(
-          access,
-          view.settings.projectId,
-          issueId,
-          input,
-        );
-        if (!accounts) continue;
-        verified.push(input);
-        for (const account of accounts) ids.add(account);
+      for (const proof of proofs) {
+        if (!proof) continue;
+        inputs.push(proof.input);
+        for (const id of proof.accounts) visible.get(proof.input.hash)!.add(id);
       }
-      inputs = verified;
-      const pending = new Set(
-        confirmers.flatMap(({ hash, accountId }) => {
-          const ids = visible.get(hash);
-          return ids && !ids.has(accountId) ? [hash] : [];
-        }),
+    }
+    signal.throwIfAborted();
+    const confirmers = await this.db.listEvidenceConfirmers(site, issueId);
+    if (!cursor) {
+      const saved = await Promise.all(
+        [...current.keys()].map((hash) => this.db.getRun(site, issueId, hash)),
       );
+      for (const row of saved)
+        if (
+          row && current.has(row.report.hash) &&
+          canonical(current.get(row.report.hash)) === canonical(row.report)
+        )
+          runs.push(row.report);
+      const pending = new Set(confirmers.flatMap(({ hash, accountId }) => {
+        const ids = visible.get(hash);
+        return ids && !ids.has(accountId) ? [hash] : [];
+      }));
       if (pending.size) {
         const [claims, legacy] = await Promise.all([
           this.db.listEvidenceClaims(site, issueId),
@@ -1813,21 +1880,66 @@ export class LabService {
             (entry) => entry.hash === hash && entry.commentId,
           )?.commentId;
           if (!commentId) continue;
+          signal.throwIfAborted();
           try {
             const body = await access.jira.evidenceComment(issueId, commentId);
             if (evidenceHash(body) === hash)
-              for (const id of evidenceConfirmers(body))
-                visible.get(hash)!.add(id);
-          } catch {
+              for (const id of evidenceConfirmers(body)) visible.get(hash)!.add(id);
+          } catch (error: unknown) {
+            if (error instanceof JiraError && error.status === 429) throw error;
             // Restricted and absent comments grant no access to SQL identities.
-            continue;
           }
         }
       }
-      confirmers = confirmers.filter(({ hash, accountId }) =>
-        visible.get(hash)?.has(accountId),
-      );
     }
+    return {
+      runs,
+      inputs,
+      confirmers: confirmers.filter(({ hash, accountId }) =>
+        visible.get(hash)?.has(accountId),
+      ),
+      ...(end < receipts.length ? { evidenceCursor: `${end}.${version}` } : {}),
+    };
+  }
+
+  private async storedEvidence(
+    site: string,
+    issueId: string,
+    view: PanelSnapshot,
+    access?: EvidenceVisibility,
+    cursor?: string,
+  ): Promise<EvidencePage> {
+    const currentHash = view.report?.hash;
+    let rows: Awaited<ReturnType<LabService["verifiedEvidenceRows"]>>;
+    if (access) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        rows = await Promise.race([
+          this.verifiedEvidenceRows(
+            site, issueId, view, access, cursor, controller,
+          ),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              const error = new Error("Stored evidence took too long to verify. Refresh the panel and retry.");
+              controller.abort(error);
+              reject(error);
+            }, PANEL_EVIDENCE_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+      }
+    } else {
+      const [runs, inputs, confirmers] = await Promise.all([
+        this.db.listRuns(site, issueId),
+        this.db.listEvidenceInputs(site, issueId),
+        this.db.listEvidenceConfirmers(site, issueId),
+      ]);
+      rows = { runs, inputs, confirmers };
+    }
+    const { runs, inputs, confirmers, evidenceCursor } = rows;
     const hashes = [
       ...new Set([
         ...runs.map((report) => report.hash),
@@ -1883,7 +1995,7 @@ export class LabService {
         ),
       };
     });
-    return hashes.map((hash) => {
+    const evidence = hashes.map((hash) => {
       const run = computed.findIndex((entry) => entry.hash === hash);
       const cut = shown[run];
       return {
@@ -1922,6 +2034,7 @@ export class LabService {
           .map((entry) => entry.accountId),
       };
     });
+    return { evidence, ...(evidenceCursor ? { evidenceCursor } : {}) };
   }
 
   private async currentEvidence(
@@ -1956,11 +2069,9 @@ export class LabService {
     if (
       access &&
       (!input ||
-        !(await this.visibleHandoff(access, current!.projectId, issueId, {
-          hash,
-          receipt,
-          ...input,
-        })))
+        !(await this.visibleHandoff(access, current!.projectId, issueId, receipt,
+          async (sourceHash) => sourceHash === hash ? input : undefined,
+        )))
     )
       throw new EvidenceUnavailable();
     if (!input)

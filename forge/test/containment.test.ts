@@ -366,6 +366,54 @@ test("containment verifies the lease-held evidence before replying or changing J
   assert.equal(f.states.size, 0);
 });
 
+for (const operation of ["hold", "sign", "draftNotice"] as const)
+  test(`${operation} stays pending if verification fails after Jira writes and retries without duplicates`, async () => {
+    const f = fixture();
+    const args = [SITE, f.failure.issueId, f.lot.id, f.report.hash] as const;
+    if (operation === "sign") await f.service.hold(...args, HOLDER);
+    const actor = operation === "sign" ? SIGNER : HOLDER;
+    const denied = new Error("The requested evidence is unavailable.");
+    let checks = 0;
+    const access = {
+      async verifySnapshot(snapshot: LabSnapshot) {
+        assert.equal(snapshot.revision, f.panel.revision);
+        if (++checks === 2) throw denied;
+      },
+      async readIssue(id: string) {
+        return f.issues.get(id)!;
+      },
+    };
+    const run = () => f.service[operation](...args, actor, undefined, access);
+    await assert.rejects(run, denied);
+    assert.equal(checks, 2);
+    const issueId = f.lot.issueId!;
+    const decision = operation === "draftNotice" ? "notice" : "hold";
+    const pending = f.states.get(issueId)!;
+    assert.equal(pending[decision]!.ready, false);
+    if (operation === "draftNotice") {
+      assert.equal(f.creates, 1);
+      const notice = f.issues.get(pending.notice!.issueId!)!;
+      assert.equal(notice.fields.issuelinks.length, 1);
+    } else {
+      assert.equal(f.comments.get(issueId)?.length, operation === "sign" ? 2 : 1);
+      assert.equal(await f.service.validateRelease(SITE, issueId, "Released"), false);
+    }
+
+    const issues = structuredClone(f.issues);
+    const comments = structuredClone(f.comments);
+    const result = await run();
+    assert.equal(checks, 4);
+    assert.equal(f.states.get(issueId)![decision]!.ready, true);
+    assert.deepEqual(f.issues, issues);
+    assert.deepEqual(f.comments, comments);
+    if (operation === "draftNotice")
+      assert.equal(result.noticeIssueId, pending.notice!.issueId);
+    else {
+      assert.equal(result.generation, pending.hold!.generation);
+      assert.equal(result.approved, operation === "sign");
+    }
+  });
+
 test("containment verifies prior decision sources before their status appears in a view", async () => {
   const f = fixture();
   await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER);

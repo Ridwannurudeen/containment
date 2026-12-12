@@ -45,6 +45,8 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let sampleCreating = false;
   let sampleResetting = false;
   const operation = "164cac38-8e9d-4c57-a855-4dccabef6764";
+  const resetOperation = "8e96dab7-307b-49e4-a897-d8e28c619f62";
+  let persistedOperation: string | undefined;
   let checks = 0;
   const calls: { name: string; site: string; input?: unknown }[] = [];
   const evidenceCalls: string[] = [];
@@ -84,6 +86,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     },
     async issue(id: string): Promise<JiraIssue> {
       const entry = records.find((record) => record.issueId === id);
+      if (retired.has(id)) throw new JiraError(404, `Private issue ${id}`);
       if (!entry || hidden.has(id))
         throw new JiraError(entry ? 403 : 404, `Private issue ${id}`);
       return {
@@ -120,8 +123,8 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       async getSampleChoice() {
         return sampleChoice;
       },
-      async getSampleOperation() {
-        return sampleCreating ? operation : undefined;
+      async getSampleOperation(_site, includeInactive = false) {
+        return includeInactive || sampleCreating ? persistedOperation : undefined;
       },
       async isResetting() {
         return sampleResetting;
@@ -163,7 +166,12 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         });
         return { done: true, message: "Ready" };
       },
-      async resetSample(site, request) {
+      async resetSample(site, request, verify) {
+        calls.push({ name: "records", site });
+        await verify?.(settings, records);
+        if (request && "operation" in request &&
+            (!sampleResetting || request.operation !== persistedOperation))
+          throw new Error("This sample reset is no longer active. Reload to check the current sample.");
         calls.push({ name: "reset", site, input: request });
         return { done: true, message: "Reset" };
       },
@@ -198,6 +206,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     calls,
     evidenceCalls,
     operation,
+    resetOperation,
     unconfigured() {
       configured = false;
     },
@@ -208,6 +217,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       hidden.add(issueId);
     },
     retireIssue(issueId: string) {
+      hidden.add(issueId);
       retired.add(issueId);
     },
     setAgentPending(value: boolean) {
@@ -228,6 +238,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     creating: (sample: SampleId, prefix = 0, legacy = false) => {
       sampleChoice = legacy ? undefined : sample;
       sampleCreating = !legacy;
+      persistedOperation = legacy ? undefined : operation;
       records = sampleRecords(SAMPLES[sample]).slice(0, prefix).map((record) => ({
         record,
         issueId: "200",
@@ -239,6 +250,10 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     },
     resetting: () => {
       sampleResetting = true;
+      persistedOperation = resetOperation;
+    },
+    finishCreation: () => {
+      sampleCreating = false;
     },
     empty: () => {
       records = [];
@@ -449,24 +464,50 @@ describe("admin invocation boundary", () => {
     });
     assert(!app.calls.some((call) => call.name === "configure"));
   });
-  test("an interrupted reset can retire an absent item without exposing its mapping", async () => {
+  test("an administrator can confirm the full legacy generation despite a deleted mapping", async () => {
+    const app = fixture();
+    const generation = await resetGeneration(app);
+    app.retireIssue("200");
+    const response = await app.invoke("bootstrap") as {
+      ok: boolean;
+      value: { sample: { count: number; ready: boolean; generation: string }; failure: unknown };
+    };
+    assert.equal(response.ok, true);
+    assert.equal(response.value.sample.generation, generation);
+    assert.equal(response.value.sample.count, 0);
+    assert.equal(response.value.sample.ready, false);
+    assert.equal(response.value.failure, null);
+    assert.deepEqual(await app.invoke("runLookBack"), {
+      ok: false,
+      error: "The requested evidence is unavailable.",
+    });
+    assert.deepEqual(await app.invoke("resetSample", { confirmation: "RESET", generation }), {
+      ok: true, value: { done: true, message: "Reset" }, agentSync: "ready",
+    });
+  });
+  test("an interrupted reset of a completed sample can retire an absent item without exposing its mapping", async () => {
     const app = fixture();
     app.creating("mass-v2", 1);
+    app.finishCreation();
     app.resetting();
     app.hideIssue("200");
     const refused = { ok: false, error: "The requested evidence is unavailable." };
     assert.deepEqual(await app.invoke("bootstrap"), refused);
-    assert.deepEqual(await app.invoke("resetSample", { operation: app.operation }), refused);
+    assert.deepEqual(await app.invoke("resetSample", { operation: app.resetOperation }), refused);
     app.retireIssue("200");
     const response = await app.invoke("bootstrap") as {
       ok: boolean;
       value: { sample: { count: number; resetOperation?: string }; failure: unknown };
     };
     assert.equal(response.ok, true);
-    assert.equal(response.value.sample.resetOperation, app.operation);
+    assert.equal(response.value.sample.resetOperation, app.resetOperation);
+    assert.equal("creating" in response.value.sample, false);
     assert.equal(response.value.sample.count, 0);
     assert.equal(response.value.failure, null);
-    assert.equal((await app.invoke("resetSample", { operation: app.operation }) as { ok: boolean }).ok, true);
+    assert.deepEqual(await app.invoke("resetSample", { operation: app.operation }), {
+      ok: false, error: "This sample reset is no longer active. Reload to check the current sample.",
+    });
+    assert.equal((await app.invoke("resetSample", { operation: app.resetOperation }) as { ok: boolean }).ok, true);
   });
   test("a hidden mapped work item denies configured lab operations even with Browse", async () => {
     const app = fixture();
@@ -571,7 +612,7 @@ describe("admin invocation boundary", () => {
       ready: false,
       creating: true,
       resetting: true,
-      resetOperation: app.operation,
+      resetOperation: app.resetOperation,
     });
   });
   test("Create passes only a listed sample choice to the service: mass-v3 and mass-v2, not thermal", async () => {
@@ -786,7 +827,8 @@ describe("admin invocation boundary", () => {
       await app.invoke("resetSample", { confirmation: "RESET", generation }),
       { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" },
     );
-    assert.deepEqual(await app.invoke("resetSample", { operation: app.operation }),
+    app.resetting();
+    assert.deepEqual(await app.invoke("resetSample", { operation: app.resetOperation }),
       { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" });
     assert.deepEqual(app.calls, [
       { name: "settings", site: "site-a" },
@@ -794,7 +836,7 @@ describe("admin invocation boundary", () => {
       { name: "reset", site: "site-a", input: { generation } },
       { name: "settings", site: "site-a" },
       { name: "records", site: "site-a" },
-      { name: "reset", site: "site-a", input: { operation: app.operation } },
+      { name: "reset", site: "site-a", input: { operation: app.resetOperation } },
     ]);
   });
   test("run ignores a browser supplied issue id and uses the trusted sample mapping", async () => {

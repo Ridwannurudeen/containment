@@ -1029,19 +1029,35 @@ export class Jira {
     return comment.id === commentId ? comment.body : undefined;
   }
 
+  async evidenceReceipts(issueId: string): Promise<string[]> {
+    const { keys } = await this.json<{ keys: { key: string }[] }>(
+      `/rest/api/3/issue/${segment(issueId)}/properties`,
+    );
+    return [...new Set(keys.flatMap(({ key }) => {
+      const receipt = /^asfound-evidence-([a-f0-9]{64})$/.exec(key)?.[1];
+      return receipt ? [receipt] : [];
+    }))].sort();
+  }
+
   async evidenceHandoff(
     issueId: string,
     receipt: string,
     projectId?: string,
+    controller?: AbortController,
   ): Promise<EvidenceHandoff | undefined> {
     const read = async (keys: string[]) => {
+      controller?.signal.throwIfAborted();
       const issue = await this.json<{
         id: string;
         fields: Pick<JiraIssue["fields"], "project">;
         properties?: Record<string, unknown>;
       }>(
         `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${keys.map(segment).join(",")}`,
-      );
+      ).catch((error: unknown) => {
+        if (error instanceof JiraError && error.status === 429)
+          controller?.abort(error);
+        throw error;
+      });
       if (
         projectId !== undefined &&
         (issue.id !== issueId || issue.fields.project.id !== projectId)

@@ -7,3 +7,9 @@
 - `amend.ts` and containment reads check the source calibration of saved holds. Linked work item candidates must be visible to the caller in the configured project.
 - Exercise all registered tools and resolvers under authorized, denied, and assigned invocation contexts. Test missing and inaccessible sources against the same public response and cover permission changes between reads.
 - Document Jira property publication and assigned remote intake, task retrieval and resume as cross-lane release dependencies. Keep the four local gates serialized under the wave lock.
+
+## Review follow-up
+
+- `index.ts` permits reset recovery for a confirmed absent Jira mapping. Bootstrap uses the full saved generation for confirmation and only projects authorized mappings. `service.ts` checks that generation and reauthorizes the saved mappings under the reset lease. Reset progress uses generic text.
+- `service.ts` preserves Jira rate-limit guidance on historical handoffs and comment reads. Bound historical verification work while retaining exact Jira proof before sizing a response.
+- Exercise registered production tool exports with principal-specific fixtures, completed-sample reset and continuation, distinct Jira denials, and containment verification before finalizing Jira writes.

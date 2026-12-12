@@ -647,6 +647,7 @@ function resolverFixture() {
         if (!browse) throw new Error("Browse denied");
       },
       async issue(id) {
+        calls.push("issue");
         const hold = holds.get(id)?.hold;
         const calibration = snapshot.records.find(
           (entry) => entry.issueId === hold?.calibrationIssueId,
@@ -777,13 +778,19 @@ test("amendment callers receive the same visible evidence without an orphaned ho
   app.clearHold();
   assert.deepEqual(orphaned, await app.invoke(payload));
 
-  app.deny();
   const denial = { ok: false, error: "The requested evidence is unavailable." };
+  const reads = app.calls.length;
+  for (const accountId of [null, "   "]) {
+    const reply = await app.invoke(payload, undefined, accountId);
+    assert.equal(app.calls.length, reads);
+    assert.deepEqual(reply, denial);
+  }
+
+  app.deny();
   assert.deepEqual(
     await app.invoke(payload, undefined, "unprivileged-reader"),
     denial,
   );
-  assert.deepEqual(await app.invoke(payload, undefined, null), denial);
 });
 
 test("the stored approval requires renewed review when Jira's held marker is missing", async () => {

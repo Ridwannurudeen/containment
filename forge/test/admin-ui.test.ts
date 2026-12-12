@@ -48,6 +48,7 @@ async function fixture(
     creating?: boolean;
     operation?: string;
     resetting?: boolean;
+    resetRequired?: boolean;
     generation?: string;
     resetOperation?: string;
   } = {
@@ -933,6 +934,28 @@ test("SQL preparation reports each pending batch and retries a failed batch only
       .disabled,
     false,
   );
+});
+
+test("a deleted pre-reset sample with zero visible records allows typed confirmation", async () => {
+  const generation = "a".repeat(64);
+  const sample = { count: 0, ready: false, id: "mass-v2", generation, resetRequired: true };
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "resetSample") return undefined;
+    assert.equal(JSON.stringify(payload), JSON.stringify({ confirmation: "RESET", generation }));
+    sample.resetRequired = false;
+    return { ok: true, value: { done: true, message: "Reset completed." } };
+  });
+  assert.equal((f.document.getElementById("create") as HTMLButtonElement).disabled, true);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(reset.disabled, false);
+  reset.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "resetSample").length, 1);
+  assert.match(f.status.textContent!, /Reset completed/);
 });
 
 test("an interrupted reset with no remaining records stays recoverable and never starts Create", async () => {
