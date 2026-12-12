@@ -40,8 +40,20 @@ export function App({
     setDirty(value);
   }
 
+  function clearContainment() {
+    setData((current) =>
+      current && "containment" in current
+        ? { ...current, containment: undefined }
+        : current,
+    );
+  }
+
   async function load(preserveStatus = false) {
     const sequence = ++requestId.current;
+    if (mode === "panel") {
+      clearContainment();
+      if (!preserveStatus) setStatus("");
+    }
     setBusy(true);
     setError("");
     try {
@@ -53,21 +65,30 @@ export function App({
       markDirty(false);
       setEditorVersion((value) => value + 1);
       if (!preserveStatus) setStatus("");
+      return next;
     } catch (problem: unknown) {
-      if (active.current && sequence === requestId.current)
+      if (active.current && sequence === requestId.current) {
+        if (mode === "panel") setStatus("");
         setError(
           problem instanceof Error
             ? problem.message
             : "The lab could not be loaded. Retry the request.",
         );
+      }
     } finally {
-      if (active.current && sequence === requestId.current) setBusy(false);
+      if (active.current && sequence === requestId.current && !saving.current)
+        setBusy(false);
     }
   }
 
   function invalidate(preserveStatus = false) {
     if (!active.current) return;
     if (saving.current) {
+      if (mode === "panel") {
+        requestId.current++;
+        clearContainment();
+        setStatus("");
+      }
       pendingInvalidation.current = true;
       return;
     }
@@ -141,8 +162,11 @@ export function App({
 
   async function contain(action: ContainmentAction, lotId: string) {
     if (!data || saving.current) return;
-    const report = (data as PanelData).report;
-    if (!report) return;
+    const { report, containment, revision } = data as PanelData;
+    if (!containment) return;
+    const recovering = action === "recoverNotice";
+    if (recovering ? !containment.historicalNoticeLots?.includes(lotId) : !report)
+      return;
     saving.current = true;
     setBusy(true);
     setError("");
@@ -150,17 +174,9 @@ export function App({
     try {
       await client.request(action, {
         lotId,
-        hash: report.hash,
-        revision: data.revision,
+        ...(!recovering ? { hash: report!.hash } : {}),
+        revision,
       });
-      setStatus(
-        action === "holdLot"
-          ? "Lot held. Release needs second-person approval."
-          : action === "signRelease"
-            ? "Second-person approval recorded. The lot remains held until its release transition."
-            : "Customer notice drafted for human review and sending.",
-      );
-      await load(true);
       try {
         await client.notify();
       } catch {
@@ -168,7 +184,31 @@ export function App({
           "Saved. Live updates are unavailable; refresh other panels to see this change.",
         );
       }
+      pendingInvalidation.current = false;
+      const next = (await load()) as PanelData | undefined;
+      if (
+        pendingInvalidation.current ||
+        next?.revision !== revision ||
+        next.report?.hash !== report?.hash
+      )
+        return;
+      const lot = next.containment?.holds.find((entry) => entry.lotId === lotId);
+      if (action === "holdLot" && lot?.held)
+        setStatus("Lot held. Release needs second-person approval.");
+      if (action === "signRelease" && lot?.approved)
+        setStatus(
+          "Second-person approval recorded. The lot remains held until its release transition.",
+        );
+      if (action === "draftNotice" && lot?.noticeIssueKey)
+        setStatus("Customer notice drafted for human review and sending.");
+      if (
+        recovering &&
+        next.containment &&
+        !next.containment.historicalNoticeLots?.includes(lotId)
+      )
+        setStatus("Historical notice completed.");
     } catch (problem: unknown) {
+      clearContainment();
       setError(
         problem instanceof Error
           ? problem.message
@@ -179,7 +219,7 @@ export function App({
       setBusy(false);
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate(true);
+        invalidate();
       }
     }
   }

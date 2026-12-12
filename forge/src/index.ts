@@ -347,7 +347,7 @@ interface LabDependencies {
   appContext(): InstallationContext;
   containment: Pick<
     ContainmentService,
-    "snapshot" | "hold" | "draftNotice" | "sign"
+    "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
   >;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
 }
@@ -372,6 +372,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     "saveMeasurements",
     "holdLot",
     "draftNotice",
+    "recoverNotice",
     "signRelease",
     "whatIf",
     "onsetCandidates",
@@ -391,6 +392,7 @@ export function createLabResolver(dependencies: LabDependencies) {
         const isContainment = [
           "holdLot",
           "draftNotice",
+          "recoverNotice",
           "signRelease",
         ].includes(name);
         const issueScoped =
@@ -589,11 +591,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             throw new Error(
               "The invoking Jira user could not be verified. Reload and retry.",
             );
-          if (
-            typeof input.lotId !== "string" ||
-            typeof input.hash !== "string" ||
-            !/^[a-f0-9]{64}$/.test(input.hash)
-          )
+          if (typeof input.lotId !== "string")
             throw new Error(
               "Choose a lot from the current look-back and refresh its evidence.",
             );
@@ -609,6 +607,20 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
             throw new Error(
               "The evidence revision is missing or invalid. Refresh the Look-back panel before continuing.",
+            );
+          if (name === "recoverNotice") {
+            const value = await dependencies.containment.recoverNotice(
+              site,
+              panelIssueId!,
+              input.lotId,
+              revision,
+              authorizeTarget,
+            );
+            return await withAgentSync(value, site, dependencies.service);
+          }
+          if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
+            throw new Error(
+              "Choose a lot from the current look-back and refresh its evidence.",
             );
           if (name === "draftNotice")
             await dependencies.user.requirePermission(
@@ -667,7 +679,15 @@ export function createLabResolver(dependencies: LabDependencies) {
               ? await dependencies.service.snapshot(site)
               : await dependencies.service.panel(site, panelIssueId!);
           await verifySnapshot(value);
-          if (name === "panelSnapshot" && "report" in value && value.report) {
+          if (
+            name === "panelSnapshot" &&
+            "report" in value &&
+            (value.report ||
+              records.some(
+                (entry) =>
+                  entry.issueId === panelIssueId && entry.record.kind === "calibration",
+              ))
+          ) {
             const containment = await dependencies.containment.snapshot(
               site,
               panelIssueId!,

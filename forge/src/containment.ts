@@ -21,6 +21,12 @@ interface EvidenceIdentity {
   revision: string;
 }
 
+class NoCurrentFailure extends Error {
+  constructor(readonly snapshot: PanelSnapshot) {
+    super("Open a failed calibration with current engine evidence.");
+  }
+}
+
 interface NoticeIdentity extends EvidenceIdentity {
   label: string;
 }
@@ -55,7 +61,9 @@ function changedEvidence(
   return [
     "The evidence changed.",
     `Reviewed evidence: calibration ${reviewed.calibrationIssueId}, look-back ${reviewed.hash}, Lab revision ${reviewed.revision}.`,
-    `Current evidence: calibration ${calibrationIssueId}, look-back ${snapshot.report?.hash}, Lab revision ${snapshot.revision}.`,
+    snapshot.report
+      ? `Current evidence: calibration ${calibrationIssueId}, look-back ${snapshot.report.hash}, Lab revision ${snapshot.revision}.`
+      : `Current evidence: no current failed calibration on item ${calibrationIssueId} at Lab revision ${snapshot.revision}.`,
   ].join(" ");
 }
 
@@ -64,7 +72,10 @@ function staleApproval(
   calibrationIssueId: string,
   snapshot: PanelSnapshot,
 ): string {
-  return `${changedEvidence(reviewed, calibrationIssueId, snapshot)} Reload the source Look-back and confirm a current hold before second-person approval. The gate binds approval to evidence identity and does not judge materiality.`;
+  const next = snapshot.report
+    ? "Reload the source Look-back and confirm a current hold before second-person approval."
+    : "Review the source calibration and the held lot before attempting release again.";
+  return `${changedEvidence(reviewed, calibrationIssueId, snapshot)} ${next} The gate binds approval to evidence identity and does not judge materiality.`;
 }
 
 export interface ContainmentRecord {
@@ -117,6 +128,25 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
+}
+
+export interface ContainmentView {
+  holds: LotContainmentView[];
+  historicalNoticeLots?: string[];
+}
+
+function historicalNotice(
+  snapshot: PanelSnapshot,
+  calibrationIssueId: string,
+  lotId: string,
+  notice: NoticeDraft | undefined,
+) {
+  if (
+    notice?.calibrationIssueId === calibrationIssueId &&
+    (notice.pending || notice.issueId) &&
+    !snapshot.report?.lots.some((lot) => lot.lot === lotId)
+  )
+    return notice;
 }
 
 type Store = Pick<
@@ -280,10 +310,7 @@ export class ContainmentService {
     expectedRevision?: string,
   ) {
     const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
-    if (!snapshot.report)
-      throw new Error(
-        "Open a failed calibration with current engine evidence.",
-      );
+    if (!snapshot.report) throw new NoCurrentFailure(snapshot);
     if (expectedHash !== undefined && expectedRevision !== undefined) {
       const displayed = {
         calibrationIssueId,
@@ -297,18 +324,10 @@ export class ContainmentService {
     }
     if (expectedHash !== undefined && expectedHash !== snapshot.report.hash)
       throw new Error("The evidence changed. Reload before continuing.");
-    const mapped =
-      lotId === undefined
-        ? undefined
-        : snapshot.records.find(
-            (entry) =>
-              entry.record.kind === "lot" && entry.record.data.id === lotId,
-          );
     if (
       lotId !== undefined &&
-      (!mapped?.issueId ||
-        (!allowUnaffectedLot &&
-          !snapshot.report.lots.some((lot) => lot.lot === lotId)))
+      !allowUnaffectedLot &&
+      !snapshot.report.lots.some((lot) => lot.lot === lotId)
     )
       throw new Error("Choose a mapped lot from the current engine evidence.");
     const calibration = snapshot.records.find(
@@ -317,21 +336,21 @@ export class ContainmentService {
     if (!calibration?.issueKey)
       throw new Error("The calibration has no evidence work-item link.");
     const evidenceLink = `/browse/${encodeURIComponent(calibration.issueKey)}`;
-    let issue: JiraIssue | undefined;
-    if (mapped?.issueId) {
-      issue = await this.jira.issue(mapped.issueId);
-      if (
-        !matchesLotIssue(
-          issue,
-          snapshot.settings.projectId,
-          mapped.record.data.id,
-        )
-      )
-        throw new Error(
-          "The lot work item no longer identifies this lab record.",
-        );
-    }
-    return { snapshot, report: snapshot.report, mapped, issue, evidenceLink };
+    const issue =
+      lotId === undefined ? undefined : await this.lotIssue(snapshot, lotId);
+    return { snapshot, report: snapshot.report, issue, evidenceLink };
+  }
+
+  private async lotIssue(snapshot: PanelSnapshot, lotId: string) {
+    const mapped = snapshot.records.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
+    );
+    if (!mapped?.issueId)
+      throw new Error("Choose a mapped lot from the current engine evidence.");
+    const issue = await this.jira.issue(mapped.issueId);
+    if (!matchesLotIssue(issue, snapshot.settings.projectId, lotId))
+      throw new Error("The lot work item no longer identifies this lab record.");
+    return issue;
   }
 
   async snapshot(
@@ -339,9 +358,9 @@ export class ContainmentService {
     calibrationIssueId: string,
     actor?: string,
     displayedRevision?: string,
-  ): Promise<{ holds: LotContainmentView[] }> {
+  ): Promise<ContainmentView> {
     return this.locked(site, async () => {
-      const { snapshot } = await this.current(site, calibrationIssueId);
+      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
       if (
         displayedRevision !== undefined &&
         displayedRevision !== snapshot.revision
@@ -349,11 +368,20 @@ export class ContainmentService {
         throw new Error(
           "The Lab revision changed while loading containment. Refresh the Look-back panel.",
         );
-      const holds = await Promise.all(
+      const lots = await Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
             : undefined;
+          const historical = historicalNotice(
+            snapshot,
+            calibrationIssueId,
+            lot.id,
+            state?.notice,
+          );
+          const historicalLot =
+            historical && !historical.ready ? lot.id : undefined;
+          if (!snapshot.report) return { historicalLot };
           const value = await view(
             state,
             lot.id,
@@ -383,10 +411,16 @@ export class ContainmentService {
                 value.maySign = false;
             }
           }
-          return value;
+          return { value, historicalLot };
         }),
       );
-      return { holds };
+      const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
+        historicalLot ? [historicalLot] : [],
+      );
+      return {
+        holds: lots.flatMap(({ value }) => (value ? [value] : [])),
+        ...(historicalNoticeLots.length ? { historicalNoticeLots } : {}),
+      };
     });
   }
 
@@ -591,7 +625,7 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
-        true,
+        false,
         expectedRevision,
       );
       await authorize?.(issue!.id, "edit");
@@ -663,6 +697,51 @@ export class ContainmentService {
       notice.pending = false;
       await this.db.putContainment(site, state);
       return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor);
+    });
+  }
+
+  async recoverNotice(
+    site: string,
+    calibrationIssueId: string,
+    lotId: string,
+    expectedRevision: string,
+    authorize: Authorize,
+  ): Promise<{ lotId: string }> {
+    return this.locked(site, async () => {
+      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      if (snapshot.revision !== expectedRevision)
+        throw new Error("The Lab revision changed. Refresh the Look-back panel.");
+      if (
+        !snapshot.records.some(
+          (entry) =>
+            entry.issueId === calibrationIssueId &&
+            entry.record.kind === "calibration",
+        )
+      )
+        throw new Error(
+          "Open the source calibration to resume its historical notice.",
+        );
+      const issue = await this.lotIssue(snapshot, lotId);
+      await authorize(issue.id, "edit");
+      await authorize(issue.id, "link");
+      const state = await this.db.getContainment(site, issue.id);
+      const notice = historicalNotice(
+        snapshot,
+        calibrationIssueId,
+        lotId,
+        state?.notice,
+      );
+      if (!state || !notice)
+        throw new Error(
+          "There is no interrupted historical notice for this lot. Refresh the Look-back panel.",
+        );
+      if (!notice.ready) {
+        await this.writeNotice(site, state, notice, snapshot, authorize);
+        notice.ready = true;
+        notice.pending = false;
+        await this.db.putContainment(site, state);
+      }
+      return { lotId };
     });
   }
 
@@ -961,13 +1040,18 @@ export class ContainmentService {
       )
     )
       return false;
-    const { snapshot, issue, evidenceLink } = await this.current(
+    const current = await this.current(
       site,
       hold.calibrationIssueId,
       state.lotId,
       undefined,
       true,
-    );
+    ).catch((error: unknown) => {
+      if (!onStale || !(error instanceof NoCurrentFailure)) throw error;
+      onStale(staleApproval(hold, hold.calibrationIssueId, error.snapshot));
+    });
+    if (!current) return false;
+    const { snapshot, issue, evidenceLink } = current;
     if (!matchesEvidence(hold, hold.calibrationIssueId, snapshot)) {
       onStale?.(staleApproval(hold, hold.calibrationIssueId, snapshot));
       return false;
