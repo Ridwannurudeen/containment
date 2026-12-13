@@ -7,8 +7,8 @@ A judge usually works alone. The person who holds a lot cannot approve it, so a 
 - The holder is the fixture actor `asfound-fixture-technician`, shown as a "fictional sample technician (a fixture, not a real person)" in the panel and comments. It is not a Jira account. Its Jira comment has no mention and says it is fictional.
 - It runs only inside `createSample`, only when the sample's own failed calibration and lot record are mapped and `GP-26Q4` is flagged in the saved report. Imported data never goes through it.
 - Idempotent: an existing ready hold (any holder) is left alone; an interrupted fixture hold is resumed; a hold by a person is never replaced. Reset deletes the containment rows, so the next Create places one new hold.
-- Repair hold on the fixture hold (for example after the label is removed) makes the repairing person the holder of a new hold, with no approval carried over. `configure` refuses a policy or release-status change between the two Create steps.
-- The fixture can only be the holder of that first hold. After an amendment changes the evidence, a person must place the new hold, and a different person approves it. This lane does not automate that.
+- Repair hold on the fixture hold of a sample lot keeps the fictional technician as holder (lane s2, docs/w2-s2.md): a new hold with a new generation and no approval carried over. On real data the repairing person is the holder. `configure` refuses a policy or release-status change between the two Create steps.
+- After an amendment changes the evidence, lane s2 re-places the sample hold under the same fictional technician, so a solo judge approves the current evidence and releases. A hold placed first by a person is never taken over, and imported or real data is never touched.
 
 ## 2. Release ratchet
 - `releaseAllowed` no longer lets a flagged lot with no hold through. A lot is flagged when the saved-policy report of any failed calibration lists it in `held` or `customers`.

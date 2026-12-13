@@ -2526,9 +2526,10 @@ test("the release status filter runs before the lease", async () => {
   assert.equal(f.leaseRequests, leases + 1);
 });
 
-test("Repair hold on the fixture hold makes the repairing person the holder and mentions no fixture account", async () => {
+test("Repair hold on a sample fixture hold keeps the fictional technician as holder, resumes an interrupted write and mentions no account", async () => {
   const f = v3Fixture();
   await f.place();
+  const first = f.states.get(f.lot.issueId!)!.hold!.generation;
   const issue = f.issues.get(f.lot.issueId!)!;
   issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
   f.faults.property = true;
@@ -2536,22 +2537,24 @@ test("Repair hold on the fixture hold makes the repairing person the holder and 
     f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision),
     /acknowledgement interrupted/,
   );
-  // The retry by the same person recovers; it is not deadlocked on the fixture.
+  // Another person recovers it; the interrupted write is not tied to a person.
   const view = await f.service.hold(
-    SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision,
+    SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision,
   );
   const state = f.states.get(f.lot.issueId!)!.hold!;
-  assert.equal(state.by, JUDGE);
+  assert.equal(state.by, FIXTURE_HOLDER);
+  assert.notEqual(state.generation, first);
   assert.equal(state.signer, undefined);
   assert.equal(state.ready, true);
-  assert.equal(view.fictionalHolder, false);
-  assert.doesNotMatch(
-    JSON.stringify(f.comments.get(f.lot.issueId!)).replaceAll(/fictional sample technician[^"]*/g, ""),
-    new RegExp(FIXTURE_HOLDER),
-  );
+  assert.equal(view.fictionalHolder, true);
+  assert.equal(view.maySign, true);
   assert.doesNotMatch(
     JSON.stringify(f.calls.filter(({ path }) => path.endsWith("/comment"))),
-    /"mention"[^}]*asfound-fixture-technician/,
+    /"mention"/,
+  );
+  assert.match(
+    JSON.stringify(f.comments.get(f.lot.issueId!)),
+    /fictional sample technician/,
   );
 });
 
@@ -2559,13 +2562,91 @@ test("an approved fixture hold needs a new approval after it is repaired", async
   const f = v3Fixture();
   await f.place();
   await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(await f.release(), true);
   const issue = f.issues.get(f.lot.issueId!)!;
   issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
-  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision);
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, FIXTURE_HOLDER);
   assert.equal(f.states.get(f.lot.issueId!)!.hold!.signer, undefined);
   assert.equal(await f.release(), false);
+  await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(await f.release(), true);
 });
 
+test("a solo judge loads the corrected evidence, repairs the hold, approves it and releases", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const dep = { db: f.db, jira: f.jira };
+  assert.equal(
+    await placeFixtureHold(dep, SITE, structuredClone(start), f.failure.issueId, SAMPLES["mass-v3"].failureId),
+    true,
+  );
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, JUDGE, undefined, start.revision);
+  assert.equal((await f.release()).result, true);
+  // The corrected export changes the evidence: the old approval is stale.
+  await f.lab.saveMeasurements(SITE, start.revision, swap(start, "GP-BAL01-03", "GP-BAL01-20"));
+  assert.equal((await f.release()).result, false);
+  const now = await f.panelNow();
+  const stale = (await f.containment.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(stale.gate, "stale");
+  // The judge repairs the hold. The fictional technician holds the new one.
+  const held = await f.containment.hold(SITE, f.failure.issueId, f.lot.id, now.report!.hash, JUDGE, undefined, now.revision);
+  assert.equal(held.fictionalHolder, true);
+  assert.equal(held.gate, "awaiting-approval");
+  assert.equal(held.maySign, true);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, FIXTURE_HOLDER);
+  assert.equal((await f.release()).result, false, "the old approval does not carry over");
+  const signed = await f.containment.sign(SITE, f.failure.issueId, f.lot.id, now.report!.hash, JUDGE, undefined, now.revision);
+  assert.equal(signed.gate, "approved");
+  assert.equal((await f.release()).result, true);
+  const impact = JSON.stringify(f.comments.get(f.lot.issueId!));
+  assert.match(impact, /fictional sample technician/);
+  assert.match(impact, /not a real quality decision/);
+});
+
+test("the person who repaired a sample fixture hold still cannot approve a hold they placed themselves", async () => {
+  const f = v3Fixture();
+  // A person holds another sample lot: they stay the holder and cannot approve it.
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q3", f.report.hash, JUDGE);
+  assert.equal(f.states.get(f.issues.get(f.panel.lots.find(({ id }) => id === "GP-26Q3")!.issueId!)!.id)!.hold!.by, JUDGE);
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, "GP-26Q3", f.report.hash, JUDGE, undefined, f.panel.revision),
+    /different person/,
+  );
+});
+
+test("a repair keeps the real user as holder for non-sample data and for a person's hold", async () => {
+  // A person's hold on the sample lot, repaired by a person: stays a person.
+  const person = v3Fixture();
+  await person.service.hold(SITE, person.failure.issueId, "GP-26Q4", person.report.hash, HOLDER);
+  await person.service.hold(SITE, person.failure.issueId, "GP-26Q4", person.report.hash, JUDGE);
+  assert.equal(person.states.get(person.lot.issueId!)!.hold!.by, HOLDER);
+
+  // A fixture-held lot whose failed calibration is not sample data.
+  const cal = v3Fixture();
+  await cal.place();
+  const calIssue = cal.issues.get(cal.failure.issueId)!;
+  calIssue.fields.labels = calIssue.fields.labels.filter((l) => l !== SAMPLE_LABEL);
+  await cal.service.hold(SITE, cal.failure.issueId, "GP-26Q4", cal.report.hash, JUDGE, undefined, cal.panel.revision);
+  assert.equal(cal.states.get(cal.lot.issueId!)!.hold!.by, JUDGE);
+  assert.doesNotMatch(
+    JSON.stringify(cal.comments.get(cal.lot.issueId!)).replaceAll(/fictional sample technician[^"]*/g, ""),
+    /Hold [0-9a-f-]+\.[^"]*fictional/,
+  );
+});
+
+test("Reset stays idempotent: the cleared fixture hold is placed once again", async () => {
+  const f = v3Fixture();
+  await f.place();
+  f.states.clear();
+  f.issues.get(f.lot.issueId!)!.fields.labels = [SAMPLE_LABEL];
+  assert.equal(await f.place(), true);
+  assert.equal(await f.place(), true);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, FIXTURE_HOLDER);
+  assert.equal(f.states.size, 1);
+});
 test("an interrupted approval stays on the approval path for the person who started it", async () => {
   const f = v3Fixture();
   await f.place();

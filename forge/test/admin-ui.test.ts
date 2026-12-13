@@ -233,6 +233,10 @@ test("Start here explains the non-contributor install/create/fail/watch journey 
   assert.match(text(6), /^Watch the gate refuse again\./);
   assert.match(text(6), /Repair hold/);
   assert.match(text(6), /different person/);
+  assert.match(text(6), /fictional\s+technician holds the repaired hold again/);
+  assert.match(text(6), /Approve release[^.]*then try the release transition\. It goes through/);
+  assert.match(text(6), /On real data, the person who repairs a hold stays its holder/);
+  assert.doesNotMatch(text(6), /refused release is the expected end/);
   assert.match(text(7), /^Keep the impact record\./);
   assert.match(text(7), /Print, Download or Attach to this work item/);
   assert.equal(
