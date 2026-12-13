@@ -818,7 +818,7 @@ export function consequence(report: LookBackReport) {
     report.held.length > 0 &&
       `Not shipped: ${list(
         report.held.map((lot) => {
-          const count = review.filter((row) => row.lot === lot).length;
+          const count = review.filter((row) => row.lot === lot && !row.shipped).length;
           return `lot ${lot}, ${count} ${count === 1 ? "result" : "results"}`;
         }),
       )}.`,
@@ -1082,6 +1082,12 @@ export function Panel({
   const historyTitle = useId();
   const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  // A failure for a lot with no row (a historical notice, or no current report) is shown on its own.
+  const looseFeedback =
+    containmentFeedback &&
+    !data.report?.lots.some((lot) => lot.lot === containmentFeedback.lotId)
+      ? containmentFeedback.content
+      : undefined;
   const historicalNotices = historicalLots.length > 0 && (
     <section aria-labelledby={historyTitle}>
       <h2 id={historyTitle}>Historical notices</h2>
@@ -1106,6 +1112,7 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
+        {looseFeedback}
         {historicalNotices}
         <StoredEvidenceList
           evidence={data.evidence}
@@ -1234,6 +1241,7 @@ export function Panel({
           </p>
         }
       />
+      {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList
         evidence={data.evidence}

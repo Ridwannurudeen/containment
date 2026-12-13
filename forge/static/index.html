@@ -36,7 +36,8 @@
           <li>
             <strong>Create the sample lab.</strong> Choose a software space and
             existing work-item and link types below. Save settings, then choose
-            Create sample lab. Run Self-test when setup finishes.
+            Create sample lab. Run Self-test when setup finishes, then choose
+            Install release gate so Jira can refuse a flagged lot at release.
           </li>
           <li>
             <strong>Fail a calibration.</strong> The sample already includes a
@@ -55,10 +56,11 @@
           <li>
             <strong>Approve the held lot.</strong> In the Look-back panel, use
             Review containment. On the sample, lot GP-26Q4 is already held by
-            the fictional sample technician, so you are the second person:
-            choose Approve release. Then try the release transition on the lot
-            in Jira. A flagged lot is refused at release until a different
-            person approves the current evidence.
+            the fictional sample technician. First try the release transition
+            on that lot in Jira: a flagged lot is refused until a different
+            person approves the current evidence. You are that second person,
+            so then choose Approve release. Leave the lot unreleased, so step 7
+            can show the gate refuse again.
           </li>
           <li>
             <strong>Load the corrected export.</strong> Use Edit lab, open CSV

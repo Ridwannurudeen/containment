@@ -38,3 +38,11 @@
 - The impact record states each lot's containment in gate terms: a flagged lot
   without a hold is "release refused"; an unflagged one needs no hold. The
   record's hashed format is unchanged.
+
+## Review round (Neon)
+
+- A failed historical-notice resume, or a failed reread, for a lot with no row is shown on its own beside the Look-back, with Refresh Look-back and focus.
+- Refresh Look-back and Refresh read afresh and clear a stale "could not be read" warning; a read overtaken by a live change reports nothing.
+- The impact record words a stale or repair hold like the gate. The hold's gate joins the hashed record data only for those two states, so other records keep their hashes.
+- The headline counts unshipped flagged results only. Load corrected export focuses Preview import on each press only.
+- Start here: step 2 installs the release gate; step 5 tries the release transition before approving, and leaves the lot unreleased.

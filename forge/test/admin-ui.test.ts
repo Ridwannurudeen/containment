@@ -242,6 +242,22 @@ test("Start here explains the non-contributor install/create/fail/watch journey 
   assert.equal(f.button.disabled, false);
 });
 
+test("Start here installs the release gate and shows the refusal before the approval", async () => {
+  const f = await fixture(false);
+  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+    (step) => step.textContent!.replace(/\s+/g, " ").trim(),
+  );
+  assert.match(steps[1], /Install release gate/);
+  assert.ok(
+    steps[1].indexOf("Create sample lab") < steps[1].indexOf("Install release gate"),
+    "the gate is installed after the sample exists",
+  );
+  const refused = steps[4].indexOf("release transition");
+  const approved = steps[4].indexOf("choose Approve release");
+  assert.ok(refused >= 0 && approved > refused, "Jira refuses before the approval is recorded");
+  assert.match(steps[4], /leave the lot unreleased/i);
+});
+
 test("a fresh site preselects every setup choice and the Done release status without saving", async () => {
   const f = await fixture(false);
   const value = (id: string) =>

@@ -31,16 +31,17 @@ type Hashed =
  * a flagged lot without a hold is refused at release; an unflagged one needs none.
  */
 function approval(
-  hold: { held: boolean; approved: boolean } | undefined,
+  hold: { held: boolean; approved: boolean; gate?: string } | undefined,
   flaggedLot: boolean,
 ) {
   if (!hold?.held)
     return flaggedLot
       ? "No hold placed · release refused while this lot is flagged"
       : "No hold needed · not flagged in this look-back";
-  return hold.approved
-    ? "Held · second-person approval recorded"
-    : "Held · awaiting second-person approval";
+  if (hold.approved) return "Held · second-person approval recorded";
+  if (hold.gate === "stale") return "Held · older evidence, a new hold is needed";
+  if (hold.gate === "repair") return "Held · hold needs repair";
+  return "Held · awaiting second-person approval";
 }
 
 function shipment(lot?: LotShipment) {

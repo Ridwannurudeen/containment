@@ -115,13 +115,11 @@ export function Lab({
   const fileRequest = useRef(0);
   const previewButton = useRef<HTMLButtonElement>(null);
   const corrected = correctedExport(data.lab);
-  const focusPreview = useRef(false);
+  const [focusPreview, setFocusPreview] = useState(0);
   useEffect(() => {
-    // After Load corrected export, continue at Preview import once it is enabled.
-    if (!focusPreview.current || !csv) return;
-    focusPreview.current = false;
-    previewButton.current?.focus();
-  }, [csv]);
+    // After Load corrected export, continue at Preview import. Only that button starts it.
+    if (focusPreview > 0) previewButton.current?.focus();
+  }, [focusPreview]);
   const compareRequest = useRef(0);
   useLayoutEffect(() => {
     fileRequest.current++;
@@ -737,7 +735,7 @@ export function Lab({
                   clearPreview();
                   setError("");
                   onDirty(true);
-                  focusPreview.current = true;
+                  setFocusPreview((count) => count + 1);
                 }}
               >
                 Load corrected export

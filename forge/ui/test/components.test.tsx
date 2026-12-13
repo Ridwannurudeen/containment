@@ -12,8 +12,10 @@ import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import { correctedExport } from "../src/corrected-export.ts";
 import { flagged } from "../../../shared/engine.ts";
+import { canonical, impactRecord } from "../src/impact-record.ts";
 import {
   Arithmetic,
+  consequence,
   MODELS,
   needsReview,
   number,
@@ -2304,4 +2306,147 @@ test("a stale or repair hold does not say it awaits approval, and a stale fixtur
   });
   assert.doesNotMatch(approved.row.textContent!, /that is you/i);
   assert.match(approved.row.textContent!, /not a real quality decision/i);
+});
+
+// ---- Review fixes (Neon) ----
+
+test("the consequence headline counts only unshipped flagged results for a partly shipped lot", () => {
+  const report = fixture("mass-v3").snapshot().report!;
+  const row = report.results.find((entry) => entry.lot === "GP-26Q4" && needsReview(entry))!;
+  const results = report.results.map((entry) =>
+    entry === row ? { ...entry, shipped: true } : entry,
+  );
+  assert.match(
+    consequence({ ...report, results }),
+    /Not shipped: lot GP-26Q4, 6 results\./,
+  );
+});
+
+for (const [gate, text] of [
+  ["stale", "Held · older evidence, a new hold is needed"],
+  ["repair", "Held · hold needs repair"],
+] as const)
+  test(`the impact record states a ${gate} hold as the gate does`, async () => {
+    const data = fixture("mass-v3").snapshot();
+    data.containment!.holds = data.containment!.holds.map((hold) =>
+      hold.lotId === "GP-26Q4" ? { ...hold, held: true, gate } : hold,
+    );
+    const view = render(<Panel data={data} openIssue={() => {}} />);
+    const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+    const details = record.getByText("Show the record").closest("details")!;
+    details.open = true;
+    fireEvent(details, new dom.window.Event("toggle"));
+    await record.findByText("Record evidence hash (SHA-256)");
+    const cell = within(record.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!)
+      .getByRole("cell", { name: /Held ·/ });
+    assert.equal(cell.textContent, text);
+  });
+
+test("a stale or repair hold changes the record's canonical data; ordinary holds keep it", () => {
+  const report = fixture("mass-v3").snapshot().report!;
+  const make = (gate?: "stale" | "repair" | "awaiting-approval") =>
+    canonical(
+      impactRecord(
+        report,
+        "g",
+        [{ lotId: "L", held: true, approved: false, maySign: false, ...(gate ? { gate } : {}) }],
+        [],
+      ),
+    );
+  assert.notEqual(make("stale"), make());
+  assert.notEqual(make("repair"), make("stale"));
+  assert.equal(make("awaiting-approval"), make());
+});
+
+for (const scenario of ["with a current report", "without a current report"])
+  test(`a rejected historical notice resume reports its failure and Refresh recovers ${scenario}`, async () => {
+    const app = fixture("mass-v3");
+    app.flags.empty = scenario.startsWith("without");
+    const request = app.client.request.bind(app.client);
+    let reject = true;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "recoverNotice" && reject)
+        throw new Error("The notice could not be resumed.");
+      const value = await request<T>(name, payload);
+      if (name === "panelSnapshot")
+        (value as PanelData).containment!.historicalNoticeLots = ["GP-OLD"];
+      return value;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    const resume = await view.findByRole("button", { name: "Resume notice for GP-OLD" });
+    resume.focus();
+    fireEvent.click(resume);
+    const alert = await view.findByRole("alert");
+    assert.match(alert.textContent!, /could not be resumed/);
+    assert.ok(document.activeElement === alert.closest(".problem"), "Focus moves to the failure");
+    reject = false;
+    const refresh = within(alert.closest(".problem") as HTMLElement).getByRole("button", {
+      name: "Refresh Look-back",
+    });
+    await act(async () => fireEvent.click(refresh));
+    assert.ok(view.queryByRole("alert") === null);
+    assert(await view.findByRole("button", { name: "Resume notice for GP-OLD" }));
+  });
+
+for (const recovery of ["Refresh Look-back", "Refresh"])
+  test(`${recovery} after a post-write read failure clears the warning and the failure takes focus`, async () => {
+    const app = fixture("mass-v3");
+    const view = render(<App mode="panel" client={app.client} />);
+    const hold = await view.findByRole("button", { name: "Hold lot GP-26Q4" });
+    hold.focus();
+    app.flags.failRead = true;
+    await act(async () => fireEvent.click(hold));
+    await waitFor(() =>
+      assert.match(view.getByRole("status").textContent!, /could not be read/),
+    );
+    const problem = view.container.querySelector<HTMLElement>(".problem")!;
+    assert.ok(document.activeElement === problem, "Focus moves to the failure");
+    app.flags.failRead = false;
+    await act(async () =>
+      fireEvent.click(
+        recovery === "Refresh"
+          ? within(view.getByRole("navigation", { name: "Investigation" })).getByRole("button", { name: "Refresh" })
+          : within(problem).getByRole("button", { name: "Refresh Look-back" }),
+      ),
+    );
+    await waitFor(() => assert.doesNotMatch(view.getByRole("status").textContent!, /could not be read/));
+    assert.ok(view.queryByRole("alert") === null);
+  });
+
+test("an invalidation that overtakes the post-write read never shows the read failure", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let overtake = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot" && overtake) {
+      overtake = false;
+      app.externalChange();
+    }
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const hold = await view.findByRole("button", { name: "Hold lot GP-26Q4" });
+  const seen: string[] = [];
+  const watcher = new dom.window.MutationObserver(() => seen.push(document.body.textContent ?? ""));
+  watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+  overtake = true;
+  await act(async () => fireEvent.click(hold));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  watcher.disconnect();
+  assert.ok(seen.length > 0);
+  assert.equal(seen.some((text) => /could not be read/.test(text)), false);
+});
+
+test("loading the corrected export twice leaves later typing in the CSV contents", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const load = view.getByRole("button", { name: "Load corrected export" });
+  fireEvent.click(load);
+  fireEvent.click(load);
+  const contents = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  contents.focus();
+  fireEvent.change(contents, { target: { value: `${contents.value}\n` } });
+  assert.ok(document.activeElement === contents);
 });

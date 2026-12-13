@@ -107,7 +107,8 @@ export function App({
   useLayoutEffect(() => {
     // A rejected write is reported beside its lot. If the keyboard is still on the
     // control that started it (or focus was lost), move it to that report.
-    if (!containment.unresolved?.error) return;
+    if (!containment.unresolved || !(containment.unresolved.error || error))
+      return;
     const focused = document.activeElement;
     if (
       focused === document.body ||
@@ -115,7 +116,7 @@ export function App({
       focused === null
     )
       containmentProblem.current?.focus();
-  }, [containment]);
+  }, [containment, error]);
 
   function markDirty(value: boolean) {
     dirtyRef.current = value;
@@ -193,7 +194,8 @@ export function App({
     destination: "containment" | "impact-record",
   ) {
     if (busy || saving.current) return;
-    void load(true, () => {
+    // A fresh read replaces any "could not be read" warning left by a write.
+    void load(false, () => {
       if (document.activeElement === button)
         document.getElementById(destination)?.focus();
     });
@@ -365,6 +367,8 @@ export function App({
       pendingInvalidation.current = false;
       const next = (await load(true)) as PanelData | undefined;
       if (!next) {
+        // A newer read already replaced this one and is about to start; it reports for itself.
+        if (pendingInvalidation.current) return;
         // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
         setStatus({
           message:
@@ -516,7 +520,7 @@ export function App({
               type="button"
               disabled={busy}
               onClick={() => {
-                if (!saving.current) void load(Boolean(unresolved));
+                if (!saving.current) void load();
               }}
             >
               {dirty ? "Discard edits and refresh" : "Refresh"}
