@@ -5,7 +5,7 @@ import type { Measurement, Model } from "../../../shared/engine.ts";
 import { sampleLab, SAMPLES } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
-import type { LabRecord } from "../../src/records.ts";
+import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
@@ -1808,4 +1808,161 @@ test("a stale or repair hold does not say it awaits approval, and a stale fixtur
   });
   assert.doesNotMatch(approved.row.textContent!, /that is you/i);
   assert.match(approved.row.textContent!, /not a real quality decision/i);
+});
+
+// ---- Lane o: a saved onset says "saved", otherwise the pin stays a preview ----
+
+function onsetData(saved?: { proposedBy: string; approvedBy: string }) {
+  const data = fixture().snapshot();
+  const failure = data.report!.failure;
+  const index = data.lab.calibrations.findIndex(
+    (entry) =>
+      entry.instrumentId === failure.instrumentId && entry.at === failure.at,
+  );
+  assert.notEqual(index, -1, "the failed calibration is in the lab");
+  if (saved)
+    data.lab.calibrations[index] = {
+      ...data.lab.calibrations[index],
+      savedOnset: {
+        date: "2026-07-14T09:00:00.000Z",
+        issueId: "40001",
+        issueKey: "LAB-EVT1",
+        ...saved,
+      },
+    } as OnsetCalibration;
+  return data;
+}
+
+const PROPOSAL = {
+  generation: "11111111-1111-4111-8111-111111111111",
+  date: "2026-07-14T09:00:00.000Z",
+  issueKey: "LAB-EVT1",
+  summary: "Fixed-asset audit: an adhesive label was applied.",
+  fictionalProposer: true,
+  maySign: true,
+  effect: {
+    reviewBefore: 16,
+    reviewAfter: 11,
+    customersBefore: ["Fictional Customer B", "Fictional Customer C"],
+    customersAfter: ["Fictional Customer C"],
+    heldBefore: ["GP-26Q4"],
+    heldAfter: ["GP-26Q4"],
+  },
+};
+
+test("without a saved onset the panel keeps its preview wording and never says saved onset", () => {
+  const view = render(<Panel data={onsetData()} openIssue={() => {}} />);
+  assert.doesNotMatch(view.container.textContent!, /Onset saved/);
+  assert.match(
+    view.container.textContent!,
+    /Exploring is not saved; the counts above, holds and notices use the saved policy\./,
+  );
+});
+
+test("a saved onset says saved, names its source ticket, proposer and approver, and the wording follows it", () => {
+  const view = render(
+    <Panel
+      data={onsetData({
+        proposedBy: "asfound-fixture-technician",
+        approvedBy: "fictional-approver",
+      })}
+      openIssue={() => {}}
+    />,
+  );
+  const line = view.getByRole("status", { name: "" });
+  assert.match(line.textContent!, /Onset saved: 14 Jul 2026, from LAB-EVT1/);
+  assert.match(line.textContent!, /fictional sample technician \(a fixture, not a real person\)/);
+  assert.match(line.textContent!, /approved by Atlassian account fictional-approver/);
+  assert.match(view.container.textContent!, /use the saved policy and the saved onset/);
+});
+
+test("a proposal says it is not saved, shows its effect, and a different person can approve it", () => {
+  const data = onsetData();
+  data.containment = { holds: data.containment!.holds, onset: { proposal: PROPOSAL } };
+  const calls: unknown[] = [];
+  const view = render(
+    <Panel
+      data={data}
+      openIssue={() => {}}
+      onContainment={() => {}}
+      onOnset={(action, input) => calls.push([action, input])}
+    />,
+  );
+  const block = view.getByRole("region", { name: "Proposed onset" });
+  assert.match(block.textContent!, /Proposed onset: 14 Jul 2026, from LAB-EVT1/);
+  assert.match(block.textContent!, /not saved/);
+  assert.match(block.textContent!, /from 16 to 11/);
+  assert.match(block.textContent!, /Fictional Customer B, Fictional Customer C to Fictional Customer C/);
+  assert.doesNotMatch(view.container.textContent!, /Onset saved/);
+  fireEvent.click(within(block).getByRole("button", { name: "Approve onset" }));
+  assert.deepEqual(calls, [["approveOnset", { generation: PROPOSAL.generation }]]);
+});
+
+test("the proposer sees Approve onset disabled with the reason attached", () => {
+  const data = onsetData();
+  const reason = "You proposed this onset, so a different person must approve it.";
+  data.containment = {
+    holds: data.containment!.holds,
+    onset: { proposal: { ...PROPOSAL, fictionalProposer: false, maySign: false, reason } },
+  };
+  const view = render(
+    <Panel data={data} openIssue={() => {}} onContainment={() => {}} onOnset={() => {}} />,
+  );
+  const approve = view.getByRole("button", { name: "Approve onset" });
+  assert(approve.hasAttribute("disabled"));
+  assert.equal(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent, reason);
+});
+test("proposing and approving an onset from the panel send the displayed revision and refresh", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const candidate = {
+    issueKey: "LAB-EVT1",
+    date: "2026-07-14T09:00:00.000Z",
+    dateSource: "asfound-event",
+    summary: "Fixed-asset audit: an adhesive label was applied.",
+    source: "jira-link",
+  };
+  let proposal: typeof PROPOSAL | undefined;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "onsetCandidates")
+      return { onsetCandidates: [candidate], checkProposals: [] } as T;
+    if (name === "proposeOnset") {
+      app.calls.push({ name, payload: structuredClone(payload) });
+      proposal = PROPOSAL;
+      return {} as T;
+    }
+    if (name === "approveOnset") {
+      app.calls.push({ name, payload: structuredClone(payload) });
+      proposal = undefined;
+      return {} as T;
+    }
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot" && proposal)
+      (value as PanelData).containment!.onset = { proposal };
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const revision = app.snapshot().revision;
+  fireEvent.click(
+    await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }),
+  );
+  const proposed = () => view.container.querySelector("section.onset-proposal");
+  await waitFor(() => assert.ok(proposed() !== null, "the proposal is shown"));
+  assert.deepEqual(app.calls.find((call) => call.name === "proposeOnset")!.payload, {
+    issueKey: "LAB-EVT1",
+    revision,
+  });
+  await waitFor(() =>
+    assert.match(view.container.textContent!, /Onset proposed\. It applies only after a different person approves it/),
+  );
+  fireEvent.click(within(proposed() as HTMLElement).getByRole("button", { name: "Approve onset" }));
+  await waitFor(() => assert.ok(proposed() === null, "the proposal is gone"));
+  assert.deepEqual(app.calls.find((call) => call.name === "approveOnset")!.payload, {
+    generation: PROPOSAL.generation,
+    revision,
+  });
+  await waitFor(() =>
+    assert.match(view.container.textContent!, /Onset saved\. Holds and approvals made on the earlier evidence need renewing/),
+  );
 });

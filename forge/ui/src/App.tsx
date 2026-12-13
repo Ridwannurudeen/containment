@@ -243,6 +243,50 @@ export function App({
     }
   }
 
+  /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
+  async function changeOnset(
+    action: "proposeOnset" | "approveOnset",
+    input: { issueKey?: string; generation?: string },
+  ) {
+    if (!data || saving.current || dirtyRef.current) return;
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await client.request(action, { ...input, revision: data.revision });
+      try {
+        await client.notify();
+      } catch {
+        setLiveWarning(
+          "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        );
+      }
+      // This panel reloads below; the update it just announced is not pending.
+      pendingInvalidation.current = false;
+      await load(true);
+      setStatus(
+        action === "proposeOnset"
+          ? "Onset proposed. It applies only after a different person approves it."
+          : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
+      );
+    } catch (problem: unknown) {
+      clearContainment();
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The onset could not be changed. Refresh and retry.",
+      );
+    } finally {
+      saving.current = false;
+      setBusy(false);
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate();
+      }
+    }
+  }
+
   async function acceptCheck(
     issueId: string | undefined,
     proposal: CheckProposalView,
@@ -348,6 +392,7 @@ export function App({
                 : undefined
             }
             onContainment={(action, lotId) => void contain(action, lotId)}
+            onOnset={(action, input) => void changeOnset(action, input)}
             attachRecord={client.attachRecord}
             loadEvidence={(hash, receipt) =>
               client.request<FullEvidence>(
