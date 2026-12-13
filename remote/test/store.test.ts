@@ -31,6 +31,20 @@ function databaseFile(t: TestContext): string {
 }
 
 describe("lab store", () => {
+  test("erasing a site removes its lab and look-backs from memory", (t) => {
+    const store = new LabStore(databaseFile(t));
+    try {
+      store.recordFailure("site", "CAL-PRIVATE", FAILURE, "step");
+      store.recordFailure("other", "CAL-OTHER", FAILURE, "step");
+      assert.ok(store.lookBackCount("site") > 0);
+      store.eraseLab("site");
+      assert.equal(store.lookBackCount("site"), 0);
+      assert.ok(store.lookBackCount("other") > 0);
+    } finally {
+      store.close();
+    }
+  });
+
   test("lab rows, reports and confirmers never reach the file database", (t) => {
     const file = databaseFile(t);
     const store = new LabStore(file);

@@ -1,3 +1,5 @@
+import { DEFAULT_RETENTION, type RetentionPolicy } from "./retention.js";
+
 export const FORGE_JWKS_URL =
   "https://forge.cdn.prod.atlassian-dev.net/.well-known/jwks.json";
 export const FIT_ISSUER = "forge/invocation-token";
@@ -13,6 +15,7 @@ export interface Config {
   host: string;
   logFile: string;
   dbFile: string;
+  retention: RetentionPolicy;
 }
 
 const APP_UUID =
@@ -54,5 +57,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     host: env.HOST ?? "127.0.0.1",
     logFile: env.LOG_FILE ?? "logs/invocations.jsonl",
     dbFile: env.DB_FILE ?? "data/asfound.db",
+    retention: {
+      taskDays: positiveNumber("TASK_RETENTION_DAYS", env.TASK_RETENTION_DAYS, DEFAULT_RETENTION.taskDays),
+      hashDays: positiveNumber("HASH_RETENTION_DAYS", env.HASH_RETENTION_DAYS, DEFAULT_RETENTION.hashDays),
+      logDays: positiveNumber("LOG_RETENTION_DAYS", env.LOG_RETENTION_DAYS, DEFAULT_RETENTION.logDays),
+      sweepMinutes: positiveNumber("RETENTION_SWEEP_MINUTES", env.RETENTION_SWEEP_MINUTES, DEFAULT_RETENTION.sweepMinutes),
+    },
   };
 }

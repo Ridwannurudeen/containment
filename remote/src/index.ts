@@ -17,6 +17,8 @@ const { app } = createApp({
   benchSecret: benchSecretFrom(process.env),
   keys: jose.createRemoteJWKSet(new URL(FORGE_JWKS_URL)),
   log,
+  logFile: config.logFile,
+  retention: config.retention,
   store: new LabStore(config.dbFile, { seedSample: false }),
 });
 

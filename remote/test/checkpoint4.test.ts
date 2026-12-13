@@ -71,6 +71,7 @@ test("structured assignment without text computes the current linked Jira notebo
       text(result),
       /^REF-100G look-back: 42 still conform, 0 now fail, 15 indeterminate/,
     );
+    const served = [...fixture.requests];
     const notebook = await readNotebook(
       fixture.fetchImpl,
       "https://jira.invalid",
@@ -85,9 +86,9 @@ test("structured assignment without text computes the current linked Jira notebo
     );
     assert.ok(text(result).includes(report.hash));
     assert.ok(
-      fixture.requests.every((entry) =>
-        entry.token?.startsWith("Bearer system-token"),
-      ),
+      served
+        .filter((entry) => entry.method === "GET")
+        .every((entry) => entry.token === "Bearer user-token-for-test"),
     );
     assert.equal(handoffs(fixture).length, 1);
     await call(harness, request);
@@ -168,7 +169,7 @@ test("incomplete chunks fail closed instead of returning partial measurement row
       "system-token",
       fixture.failure.issueKey,
     ),
-    /HTTP 404/,
+    /No Jira lab notebook is available/,
   );
 });
 
@@ -263,8 +264,9 @@ test("Space Instructions pause for review, Relevant Context is cited, and the co
     assert.match(text(done), /https:\/\/example.invalid\/certificate/);
     assert.match(
       JSON.stringify(handoffs(fixture)[0]),
-      /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/,
+      /"type":"mention","attrs":\{"id":"22222"\}/,
     );
+    assert.doesNotMatch(JSON.stringify(handoffs(fixture)[0]), /fictional-confirmer/);
   } finally {
     await harness.close();
   }
@@ -1299,7 +1301,7 @@ test(
       };
       const events = parseSse(
         await (
-          await harness.rpc(request, { "x-forge-oauth-system": "" })
+          await harness.rpc(request, { "x-forge-oauth-user": "" })
         ).text(),
       );
       assert.equal(events.length, 1, JSON.stringify(events));
@@ -1436,7 +1438,7 @@ test("the notebook index is read only from the pinned anchor and the anchor must
       assert.equal(refused.result?.task.status.state, "TASK_STATE_FAILED");
       assert.match(
         text(refused),
-        /not been authenticated by Forge|anchor/,
+        /not been authenticated by Forge|anchor|No Jira lab notebook is available/,
         String(anchorIssueId),
       );
     }
@@ -1729,8 +1731,9 @@ test("Forge posting first keeps the confirmer and context links in the remote ha
     const proof = JSON.stringify(handoffs(fixture)[0].body);
     assert.match(
       proof,
-      /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/,
+      /"type":"mention","attrs":\{"id":"22222"\}/,
     );
+    assert.doesNotMatch(proof, /fictional-confirmer/);
     assert.match(proof, /https:\/\/example.invalid\/procedure/);
     assert.match(proof, /https:\/\/example.invalid\/certificate/);
   } finally {

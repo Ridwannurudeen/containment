@@ -40,6 +40,33 @@ export function taskNamespace(
 
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+
+/**
+ * The person Forge signed as the invoker, as a digest bound to the site, so the same
+ * account cannot be linked across installations. Tasks belong to this actor alone.
+ */
+export function taskActor(context: Pick<ServerCallContext, "user">): string {
+  const user = context.user as ForgeUser | undefined;
+  const principal = user?.fit?.principal;
+  if (!user?.isAuthenticated || typeof principal !== "string" || !principal.trim())
+    throw new Error("Verified invoking user is required");
+  return digest(`actor:${user.fit.context?.cloudId ?? ""}:${principal}`);
+}
+
+export interface Retention {
+  /** Days a task, its continuation and its cached text may sit untouched. */
+  taskDays: number;
+  /** Days an evidence receipt or claim hash is kept. */
+  hashDays: number;
+}
+
+export interface PurgeResult {
+  tasks: number;
+  continuations: number;
+  hashes: number;
+}
+
+const DAY = 86_400_000;
 const uuid = (value: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const phases = [
@@ -114,24 +141,52 @@ export function openStateDatabase(file: string): DatabaseSync {
       namespace_hash TEXT NOT NULL, tenant_hash TEXT NOT NULL,
       id TEXT NOT NULL, context_id TEXT NOT NULL, state INTEGER,
       status_at TEXT, updated_at TEXT NOT NULL,
+      actor_hash TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (namespace_hash, tenant_hash, id)
     );
     CREATE TABLE IF NOT EXISTS continuations (
       namespace_hash TEXT NOT NULL, task_id TEXT NOT NULL, context_id TEXT NOT NULL,
       descriptor TEXT NOT NULL, updated_at TEXT NOT NULL,
+      actor_hash TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (namespace_hash, task_id)
     );
     CREATE TABLE IF NOT EXISTS lookback_hashes (
       namespace_hash TEXT NOT NULL, key_hash TEXT NOT NULL, hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT '',
+      retain INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (namespace_hash, key_hash, hash)
     );
   `);
+  const columns = (table: string) =>
+    new Set(
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((row) => row.name as string),
+    );
+  const addColumn = (table: string, name: string, definition: string) => {
+    if (!columns(table).has(name))
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  };
+  const hadRetain = columns("lookback_hashes").has("retain");
+  addColumn("tasks", "actor_hash", "TEXT NOT NULL DEFAULT ''");
+  addColumn("continuations", "actor_hash", "TEXT NOT NULL DEFAULT ''");
+  addColumn("lookback_hashes", "created_at", "TEXT NOT NULL DEFAULT ''");
+  addColumn("lookback_hashes", "retain", "INTEGER NOT NULL DEFAULT 0");
+  // A row from before retention may be a notebook pin or anchor, which cannot be told
+  // from a receipt by its hash. Keep it rather than expire an upgraded install's pin.
+  if (!hadRetain) db.exec("UPDATE lookback_hashes SET retain = 1");
+  // Rows written before tasks were bound to a person cannot be attributed.
+  db.exec(
+    "DELETE FROM continuations WHERE actor_hash = ''; DELETE FROM tasks WHERE actor_hash = '';",
+  );
+  db.prepare("UPDATE lookback_hashes SET created_at = ? WHERE created_at = ''").run(new Date().toISOString());
   return db;
 }
 
 export class DurableTaskStore implements TaskStore {
   private readonly db: DatabaseSync;
-  private readonly live = new Map<string, Task>();
+  private readonly live = new Map<string, { task: Task; at: number }>();
   constructor(
     file: string,
     private readonly namespaceForContext: (
@@ -155,11 +210,12 @@ export class DurableTaskStore implements TaskStore {
       throw new Error("Invalid status timestamp");
     const namespace = this.namespace(context);
     const tenant = digest(context.tenant ?? "");
+    const actor = taskActor(context);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db
+      const written = this.db
         .prepare(
-          "INSERT INTO tasks (namespace_hash, tenant_hash, id, context_id, state, status_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace_hash, tenant_hash, id) DO UPDATE SET context_id = excluded.context_id, state = excluded.state, status_at = excluded.status_at, updated_at = excluded.updated_at",
+          "INSERT INTO tasks (namespace_hash, tenant_hash, id, context_id, state, status_at, updated_at, actor_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace_hash, tenant_hash, id) DO UPDATE SET context_id = excluded.context_id, state = excluded.state, status_at = excluded.status_at, updated_at = excluded.updated_at WHERE tasks.actor_hash = excluded.actor_hash",
         )
         .run(
           namespace,
@@ -169,7 +225,9 @@ export class DurableTaskStore implements TaskStore {
           state ?? null,
           timestamp ?? null,
           new Date().toISOString(),
+          actor,
         );
+      if (!written.changes) throw new Error("Task not found");
       if (terminal(state))
         this.clearContinuation(this.namespaceForContext(context), task.id);
       this.db.exec("COMMIT");
@@ -177,7 +235,10 @@ export class DurableTaskStore implements TaskStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    this.live.set(`${namespace}:${tenant}:${task.id}`, structuredClone(task));
+    this.live.set(`${namespace}:${tenant}:${task.id}`, {
+      task: structuredClone(task),
+      at: Date.now(),
+    });
   }
 
   async load(
@@ -188,9 +249,11 @@ export class DurableTaskStore implements TaskStore {
     const tenant = digest(context.tenant ?? "");
     const row = this.db
       .prepare(
-        "SELECT id, context_id, state, status_at, updated_at FROM tasks WHERE namespace_hash = ? AND tenant_hash = ? AND id = ?",
+        "SELECT id, context_id, state, status_at, updated_at FROM tasks WHERE namespace_hash = ? AND tenant_hash = ? AND id = ? AND actor_hash = ?",
       )
-      .get(namespace, tenant, taskId) as unknown as TaskRow | undefined;
+      .get(namespace, tenant, taskId, taskActor(context)) as unknown as
+      | TaskRow
+      | undefined;
     return row ? this.materialize(row, namespace, tenant) : undefined;
   }
 
@@ -210,12 +273,12 @@ export class DurableTaskStore implements TaskStore {
       throw new Error("Invalid status timestamp");
     const namespace = this.namespace(context);
     const tenant = digest(context.tenant ?? "");
-    const scope = digest(`${namespace}:${tenant}`);
+    const scope = digest(`${namespace}:${tenant}:${taskActor(context)}`);
     let rows = this.db
       .prepare(
-        "SELECT id, context_id, state, status_at, updated_at FROM tasks WHERE namespace_hash = ? AND tenant_hash = ?",
+        "SELECT id, context_id, state, status_at, updated_at FROM tasks WHERE namespace_hash = ? AND tenant_hash = ? AND actor_hash = ?",
       )
-      .all(namespace, tenant) as unknown as TaskRow[];
+      .all(namespace, tenant, taskActor(context)) as unknown as TaskRow[];
     rows = rows.filter(
       (row) =>
         (!params.contextId || row.context_id === params.contextId) &&
@@ -280,7 +343,9 @@ export class DurableTaskStore implements TaskStore {
     namespace: string,
     taskId: string,
     continuation: Continuation,
+    actor: string,
   ): void {
+    if (!/^[a-f0-9]{64}$/.test(actor)) throw new Error("Invalid task actor");
     if (!uuid(taskId) || !uuid(continuation.contextId))
       throw new Error("Task and context IDs must be UUIDs");
     if (!phases.includes(continuation.phase))
@@ -319,9 +384,9 @@ export class DurableTaskStore implements TaskStore {
       contextHash: continuation.contextHash,
       invocationType: continuation.invocationType,
     };
-    this.db
+    const written = this.db
       .prepare(
-        "INSERT INTO continuations (namespace_hash, task_id, context_id, descriptor, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(namespace_hash, task_id) DO UPDATE SET context_id = excluded.context_id, descriptor = excluded.descriptor, updated_at = excluded.updated_at",
+        "INSERT INTO continuations (namespace_hash, task_id, context_id, descriptor, updated_at, actor_hash) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(namespace_hash, task_id) DO UPDATE SET context_id = excluded.context_id, descriptor = excluded.descriptor, updated_at = excluded.updated_at WHERE continuations.actor_hash = excluded.actor_hash",
       )
       .run(
         digest(namespace),
@@ -329,18 +394,23 @@ export class DurableTaskStore implements TaskStore {
         clean.contextId,
         JSON.stringify(clean),
         new Date().toISOString(),
+        actor,
       );
+    if (!written.changes) throw new Error("Task not found");
   }
 
   loadContinuation(
     namespace: string,
     taskId: string,
+    actor: string,
   ): Continuation | undefined {
     const row = this.db
       .prepare(
-        "SELECT descriptor FROM continuations WHERE namespace_hash = ? AND task_id = ?",
+        "SELECT descriptor FROM continuations WHERE namespace_hash = ? AND task_id = ? AND actor_hash = ?",
       )
-      .get(digest(namespace), taskId) as { descriptor: string } | undefined;
+      .get(digest(namespace), taskId, actor) as
+      | { descriptor: string }
+      | undefined;
     return row ? (JSON.parse(row.descriptor) as Continuation) : undefined;
   }
 
@@ -355,12 +425,13 @@ export class DurableTaskStore implements TaskStore {
   findActive(
     namespace: string,
     contextId: string,
+    actor: string,
   ): { taskId: string; continuation: Continuation } | undefined {
     const row = this.db
       .prepare(
-        "SELECT c.task_id, c.descriptor FROM continuations c JOIN tasks t ON t.namespace_hash = c.namespace_hash AND t.id = c.task_id WHERE c.namespace_hash = ? AND c.context_id = ? AND t.state NOT IN (3, 4, 5, 7) ORDER BY c.updated_at DESC, c.task_id DESC LIMIT 1",
+        "SELECT c.task_id, c.descriptor FROM continuations c JOIN tasks t ON t.namespace_hash = c.namespace_hash AND t.id = c.task_id WHERE c.namespace_hash = ? AND c.context_id = ? AND c.actor_hash = ? AND t.actor_hash = c.actor_hash AND t.state NOT IN (3, 4, 5, 7) ORDER BY c.updated_at DESC, c.task_id DESC LIMIT 1",
       )
-      .get(digest(namespace), contextId) as
+      .get(digest(namespace), contextId, actor) as
       | { task_id: string; descriptor: string }
       | undefined;
     return row
@@ -394,9 +465,9 @@ export class DurableTaskStore implements TaskStore {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid look-back hash");
     const result = this.db
       .prepare(
-        "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
+        "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash, created_at) VALUES (?, ?, ?, ?)",
       )
-      .run(digest(namespace), digest(key), hash);
+      .run(digest(namespace), digest(key), hash, new Date().toISOString());
     return Boolean(result.changes);
   }
 
@@ -405,9 +476,18 @@ export class DurableTaskStore implements TaskStore {
     const scope = digest(namespace);
     this.db
       .prepare(
-        "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?), (?, ?, ?)",
+        "INSERT OR IGNORE INTO lookback_hashes (namespace_hash, key_hash, hash, created_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
       )
-      .run(scope, digest(key), hash, scope, digest(`observed:${key}`), hash);
+      .run(
+        scope,
+        digest(key),
+        hash,
+        new Date().toISOString(),
+        scope,
+        digest(`observed:${key}`),
+        hash,
+        new Date().toISOString(),
+      );
   }
 
   removeHash(namespace: string, key: string, hash: string): void {
@@ -436,8 +516,22 @@ export class DurableTaskStore implements TaskStore {
     const scope = digest(namespace);
     const key = digest(`notebook:${projectId}`);
     const anchorKey = digest(`notebook-anchor:${projectId}`);
+    const now = new Date().toISOString();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // A null revision is the reset signal: a task paused on the old notebook cannot resume.
+      // Receipts and claims stay, because Forge still verifies handoffs already written.
+      // Its tasks are cancelled too, so a late "yes" after a re-pin is refused, not restarted.
+      if (revision === null) {
+        this.purgeScope(scope, { tasks: false, hashes: false });
+        this.db
+          .prepare(
+            "UPDATE tasks SET state = 5, updated_at = ? WHERE namespace_hash = ? AND state IS NOT NULL AND state NOT IN (3, 4, 5, 7)",
+          )
+          .run(now, scope);
+        for (const key of this.live.keys())
+          if (key.startsWith(`${scope}:`)) this.live.delete(key);
+      }
       this.db
         .prepare(
           "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
@@ -446,9 +540,9 @@ export class DurableTaskStore implements TaskStore {
       if (revision !== null)
         this.db
           .prepare(
-            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
+            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash, created_at, retain) VALUES (?, ?, ?, ?, 1)",
           )
-          .run(scope, key, revision);
+          .run(scope, key, revision, now);
       if (anchorIssueId !== undefined)
         this.db
           .prepare(
@@ -458,9 +552,9 @@ export class DurableTaskStore implements TaskStore {
       if (anchorIssueId)
         this.db
           .prepare(
-            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash) VALUES (?, ?, ?)",
+            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash, created_at, retain) VALUES (?, ?, ?, ?, 1)",
           )
-          .run(scope, anchorKey, anchorIssueId);
+          .run(scope, anchorKey, anchorIssueId, now);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -490,6 +584,89 @@ export class DurableTaskStore implements TaskStore {
     return row?.hash ?? null;
   }
 
+  /** Deletes every row of one installation: the uninstall and erase signal. */
+  purgeNamespace(namespace: string): PurgeResult {
+    const scope = digest(namespace);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.purgeScope(scope, { tasks: true, hashes: true });
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Deletes what has sat untouched past its retention window. Pins and anchors are kept. */
+  purgeExpired(retention: Retention, now = Date.now()): PurgeResult {
+    const taskCutoff = new Date(now - retention.taskDays * DAY).toISOString();
+    const hashCutoff = new Date(now - retention.hashDays * DAY).toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const stale = this.db
+        .prepare("SELECT namespace_hash, tenant_hash, id FROM tasks WHERE updated_at < ?")
+        .all(taskCutoff) as unknown as {
+        namespace_hash: string;
+        tenant_hash: string;
+        id: string;
+      }[];
+      const continuations = this.db
+        .prepare(
+          "DELETE FROM continuations WHERE updated_at < ? OR EXISTS (SELECT 1 FROM tasks WHERE tasks.namespace_hash = continuations.namespace_hash AND tasks.id = continuations.task_id AND tasks.updated_at < ?)",
+        )
+        .run(taskCutoff, taskCutoff).changes;
+      const tasks = this.db
+        .prepare("DELETE FROM tasks WHERE updated_at < ?")
+        .run(taskCutoff).changes;
+      const hashes = this.db
+        .prepare("DELETE FROM lookback_hashes WHERE retain = 0 AND created_at < ?")
+        .run(hashCutoff).changes;
+      this.db.exec("COMMIT");
+      for (const row of stale)
+        this.live.delete(`${row.namespace_hash}:${row.tenant_hash}:${row.id}`);
+      for (const [key, entry] of this.live)
+        if (entry.at < now - retention.taskDays * DAY) this.live.delete(key);
+      return {
+        tasks: Number(tasks),
+        continuations: Number(continuations),
+        hashes: Number(hashes),
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Runs inside the caller transaction. Continuations always go; tasks and hashes on request. */
+  private purgeScope(
+    scope: string,
+    include: { tasks: boolean; hashes: boolean },
+  ): PurgeResult {
+    const continuations = this.db
+      .prepare("DELETE FROM continuations WHERE namespace_hash = ?")
+      .run(scope).changes;
+    const hashes = include.hashes
+      ? this.db
+          .prepare("DELETE FROM lookback_hashes WHERE namespace_hash = ?")
+          .run(scope).changes
+      : 0;
+    let tasks = 0;
+    if (include.tasks) {
+      tasks = Number(
+        this.db.prepare("DELETE FROM tasks WHERE namespace_hash = ?").run(scope)
+          .changes,
+      );
+      for (const key of this.live.keys())
+        if (key.startsWith(`${scope}:`)) this.live.delete(key);
+    }
+    return {
+      tasks,
+      continuations: Number(continuations),
+      hashes: Number(hashes),
+    };
+  }
+
   close(): void {
     this.live.clear();
     this.db.close();
@@ -504,7 +681,7 @@ export class DurableTaskStore implements TaskStore {
   private materialize(row: TaskRow, namespace: string, tenant: string): Task {
     const live = this.live.get(`${namespace}:${tenant}:${row.id}`);
     return live
-      ? structuredClone(live)
+      ? structuredClone(live.task)
       : {
           id: row.id,
           contextId: row.context_id,

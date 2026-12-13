@@ -15,6 +15,7 @@ describe("remote runtime configuration", () => {
       host: "127.0.0.1",
       logFile: "logs/invocations.jsonl",
       dbFile: "data/asfound.db",
+      retention: { taskDays: 30, hashDays: 90, logDays: 14, sweepMinutes: 60 },
     });
   });
 

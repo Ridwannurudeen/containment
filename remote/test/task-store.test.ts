@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,12 +9,26 @@ import { ForgeUser } from "../src/fit.js";
 import { ServerCallContext } from "@a2a-js/sdk/server";
 import {
   DurableTaskStore,
+  taskActor,
   taskNamespace,
   type Continuation,
 } from "../src/task-store.js";
 
-const context = (namespace = "app:installation:site", tenant = "site") =>
-  new ServerCallContext({ tenant, state: new Map([["namespace", namespace]]) });
+const PRINCIPAL = "557058:owner";
+const ACTOR = taskActor({ user: owner(PRINCIPAL) });
+function owner(principal: string) {
+  return new ForgeUser({ principal }, undefined, undefined);
+}
+const context = (
+  namespace = "app:installation:site",
+  tenant = "site",
+  principal = PRINCIPAL,
+) =>
+  new ServerCallContext({
+    tenant,
+    user: owner(principal),
+    state: new Map([["namespace", namespace]]),
+  });
 const namespaceFor = (context: ServerCallContext) =>
   context.state.get("namespace") as string;
 const task = (state = TaskState.TASK_STATE_INPUT_REQUIRED): Task => ({
@@ -60,17 +74,18 @@ test("an unacknowledged continuation never routes a context reply to a missing t
     namespaceFor(context()),
     saved.id,
     continuation(saved.contextId),
+  ACTOR,
   );
   store.close();
   store = new DurableTaskStore(file, namespaceFor);
   try {
     assert.equal(
-      store.findActive(namespaceFor(context()), saved.contextId),
+      store.findActive(namespaceFor(context()), saved.contextId, ACTOR),
       undefined,
     );
     await store.save(saved, context());
     assert.equal(
-      store.findActive(namespaceFor(context()), saved.contextId)?.taskId,
+      store.findActive(namespaceFor(context()), saved.contextId, ACTOR)?.taskId,
       saved.id,
     );
   } finally {
@@ -138,6 +153,7 @@ test("durable task storage restores paused state but keeps text, metadata and ar
     namespaceFor(context()),
     saved.id,
     continuation(saved.contextId),
+  ACTOR,
   );
   store.close();
   const bytes = readFileSync(file).toString("utf8");
@@ -159,11 +175,12 @@ test("durable task storage restores paused state but keeps text, metadata and ar
       status: { ...saved.status!, message: undefined },
     });
     assert.deepEqual(
-      store.loadContinuation(namespaceFor(context()), saved.id),
+      store.loadContinuation(namespaceFor(context()), saved.id, ACTOR),
       continuation(saved.contextId),
+    ACTOR,
     );
     assert.equal(
-      store.findActive(namespaceFor(context()), saved.contextId)?.taskId,
+      store.findActive(namespaceFor(context()), saved.contextId, ACTOR)?.taskId,
       saved.id,
     );
   } finally {
@@ -180,6 +197,7 @@ test("task load, lists, hashes and continuations isolate app installations and t
       namespaceFor(context()),
       saved.id,
       continuation(saved.contextId),
+    ACTOR,
     );
     store.saveHash(namespaceFor(context()), "CAL-42", "a".repeat(64));
     for (const other of [
@@ -190,8 +208,8 @@ test("task load, lists, hashes and continuations isolate app installations and t
       assert.equal(await store.load(saved.id, other), undefined);
       assert.equal((await store.list(params(), other)).totalSize, 0);
     }
-    assert.equal(store.loadContinuation("other", saved.id), undefined);
-    assert.equal(store.findActive("other", saved.contextId), undefined);
+    assert.equal(store.loadContinuation("other", saved.id, ACTOR), undefined);
+    assert.equal(store.findActive("other", saved.contextId, ACTOR), undefined);
     assert.equal(store.hasHash("other", "CAL-42", "a".repeat(64)), false);
     assert.equal(
       store.hasHash(namespaceFor(context()), "CAL-42", "a".repeat(64)),
@@ -256,7 +274,7 @@ test("list filters and paginates durable tasks and applies history and artifact 
       /page size/,
     );
     assert.equal(
-      store.findActive(namespaceFor(context()), first.contextId),
+      store.findActive(namespaceFor(context()), first.contextId, ACTOR),
       undefined,
     );
   } finally {
@@ -273,7 +291,7 @@ test("continuations use a runtime whitelist and completed tasks clear continuati
     store.saveContinuation(namespaceFor(context()), saved.id, {
       ...continuation(saved.contextId),
       text: "private-extra-sentinel",
-    } as Continuation);
+    } as Continuation, ACTOR);
     assert.equal(
       readFileSync(file).includes(Buffer.from("private-extra-sentinel")),
       false,
@@ -283,7 +301,7 @@ test("continuations use a runtime whitelist and completed tasks clear continuati
         store.saveContinuation("scope", saved.id, {
           ...continuation(saved.contextId),
           issueKey: "free text",
-        }),
+        }, ACTOR),
       /issue key/,
     );
     assert.throws(
@@ -291,7 +309,7 @@ test("continuations use a runtime whitelist and completed tasks clear continuati
         store.saveContinuation("scope", saved.id, {
           ...continuation(saved.contextId),
           phase: "free text",
-        } as unknown as Continuation),
+        } as unknown as Continuation, ACTOR),
       /phase/,
     );
     await assert.rejects(
@@ -304,11 +322,11 @@ test("continuations use a runtime whitelist and completed tasks clear continuati
     saved.status!.state = TaskState.TASK_STATE_COMPLETED;
     await store.save(saved, context());
     assert.equal(
-      store.loadContinuation(namespaceFor(context()), saved.id),
+      store.loadContinuation(namespaceFor(context()), saved.id, ACTOR),
       undefined,
     );
     assert.equal(
-      store.findActive(namespaceFor(context()), saved.contextId),
+      store.findActive(namespaceFor(context()), saved.contextId, ACTOR),
       undefined,
     );
     const db = new DatabaseSync(file);
@@ -325,6 +343,7 @@ test("continuations use a runtime whitelist and completed tasks clear continuati
         "state",
         "status_at",
         "updated_at",
+        "actor_hash",
       ],
     );
     db.close();
@@ -422,6 +441,7 @@ test("terminal task state and continuation removal commit together", async (t) =
       namespaceFor(context()),
       saved.id,
       continuation(saved.contextId),
+    ACTOR,
     );
     const db = new DatabaseSync(file);
     db.exec(
@@ -441,7 +461,7 @@ test("terminal task state and continuation removal commit together", async (t) =
         (await restarted.load(saved.id, context()))?.status?.state,
         TaskState.TASK_STATE_INPUT_REQUIRED,
       );
-      assert.ok(restarted.findActive(namespaceFor(context()), saved.contextId));
+      assert.ok(restarted.findActive(namespaceFor(context()), saved.contextId, ACTOR));
     } finally {
       restarted.close();
     }
@@ -580,3 +600,179 @@ for (const releaseFirst of [false, true])
       restarted.close();
     }
   });
+
+const days = (count: number) => count * 86_400_000;
+
+test("a task belongs to the person who started it: others cannot load, list, save over or continue it", async (t) => {
+  const store = new DurableTaskStore(fileFor(t), namespaceFor);
+  try {
+    const saved = task();
+    const owner = context();
+    const other = context("app:installation:site", "site", "557058:other");
+    await store.save(saved, owner);
+    store.saveContinuation(
+      namespaceFor(owner),
+      saved.id,
+      continuation(saved.contextId),
+      taskActor(owner),
+    );
+    assert.equal(await store.load(saved.id, other), undefined);
+    assert.equal((await store.list(params(), other)).totalSize, 0);
+    await assert.rejects(store.save(saved, other), /Task not found/);
+    const otherActor = taskActor(other);
+    assert.equal(
+      store.loadContinuation(namespaceFor(owner), saved.id, otherActor),
+      undefined,
+    );
+    assert.equal(
+      store.findActive(namespaceFor(owner), saved.contextId, otherActor),
+      undefined,
+    );
+    assert.equal((await store.load(saved.id, owner))?.id, saved.id);
+    assert.throws(
+      () => taskActor({ user: new ForgeUser({}, undefined, undefined) }),
+      /invoking user/,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("retention deletes stale tasks, continuations and hashes but keeps notebook pins", async (t) => {
+  const file = fileFor(t);
+  const store = new DurableTaskStore(file, namespaceFor);
+  try {
+    const old = task();
+    const fresh = task();
+    const owner = context();
+    await store.save(old, owner);
+    await store.save(fresh, owner);
+    for (const saved of [old, fresh])
+      store.saveContinuation(
+        namespaceFor(owner),
+        saved.id,
+        continuation(saved.contextId),
+        ACTOR,
+      );
+    store.saveHash(namespaceFor(owner), "CAL-1", "a".repeat(64));
+    store.setNotebookRevision(namespaceFor(owner), "10", "b".repeat(64), "7");
+    const later = Date.now() + days(40);
+    // Touch the fresh task as the clock moves on; the old one stays untouched.
+    const clock = new Date(later - days(1)).toISOString();
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(clock, fresh.id);
+    db.prepare("UPDATE continuations SET updated_at = ? WHERE task_id = ?").run(clock, fresh.id);
+    db.close();
+    const first = store.purgeExpired({ taskDays: 30, hashDays: 90 }, later);
+    assert.deepEqual(first, { tasks: 1, continuations: 1, hashes: 0 });
+    assert.equal(await store.load(old.id, owner), undefined);
+    assert.equal((await store.load(fresh.id, owner))?.id, fresh.id);
+    assert.equal(store.loadContinuation(namespaceFor(owner), old.id, ACTOR), undefined);
+    assert.ok(store.loadContinuation(namespaceFor(owner), fresh.id, ACTOR));
+    const second = store.purgeExpired({ taskDays: 30, hashDays: 90 }, Date.now() + days(100));
+    assert.equal(second.hashes, 1);
+    assert.equal(store.hasHash(namespaceFor(owner), "CAL-1", "a".repeat(64)), false);
+    assert.equal(store.getNotebookRevision(namespaceFor(owner), "10"), "b".repeat(64));
+    assert.equal(store.getNotebookAnchor(namespaceFor(owner), "10"), "7");
+  } finally {
+    store.close();
+  }
+});
+
+test("another person cannot overwrite a continuation, and an expired task of one installation never removes another's", async (t) => {
+  const file = fileFor(t);
+  const store = new DurableTaskStore(file, namespaceFor);
+  try {
+    const mine = context();
+    const theirs = context("app:other:site");
+    const a = task();
+    await store.save(a, mine);
+    store.saveContinuation(namespaceFor(mine), a.id, continuation(a.contextId), ACTOR);
+    const intruder = taskActor({ user: owner("557058:intruder") });
+    assert.throws(() =>
+      store.saveContinuation(namespaceFor(mine), a.id, continuation(a.contextId), intruder),
+    );
+    // The same task id under another installation, whose own task is old, shares nothing.
+    const b = { ...task(), id: a.id };
+    await store.save(b, theirs);
+    store.saveContinuation(namespaceFor(theirs), b.id, continuation(b.contextId), ACTOR);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE tasks SET updated_at = ? WHERE namespace_hash <> ?").run(
+      new Date(Date.now() - days(60)).toISOString(),
+      createHash("sha256").update(namespaceFor(mine)).digest("hex"),
+    );
+    db.close();
+    store.purgeExpired({ taskDays: 30, hashDays: 90 });
+    assert.ok(store.loadContinuation(namespaceFor(mine), a.id, ACTOR));
+  } finally {
+    store.close();
+  }
+});
+
+test("erasing an installation removes every row it owns and nothing of another installation", async (t) => {
+  const file = fileFor(t);
+  const store = new DurableTaskStore(file, namespaceFor);
+  try {
+    const mine = context();
+    const theirs = context("app:other:site");
+    const a = task();
+    const b = task();
+    await store.save(a, mine);
+    await store.save(b, theirs);
+    store.saveContinuation(namespaceFor(mine), a.id, continuation(a.contextId), ACTOR);
+    store.saveHash(namespaceFor(mine), "CAL-1", "a".repeat(64));
+    store.saveHash(namespaceFor(theirs), "CAL-1", "a".repeat(64));
+    store.setNotebookRevision(namespaceFor(mine), "10", "b".repeat(64), "7");
+    assert.deepEqual(store.purgeNamespace(namespaceFor(mine)), { tasks: 1, continuations: 1, hashes: 3 });
+    assert.equal(await store.load(a.id, mine), undefined);
+    assert.equal(store.getNotebookRevision(namespaceFor(mine), "10"), null);
+    assert.equal((await store.load(b.id, theirs))?.id, b.id);
+    assert.equal(store.hasHash(namespaceFor(theirs), "CAL-1", "a".repeat(64)), true);
+  } finally {
+    store.close();
+  }
+});
+
+test("a database from before tasks were bound to a person drops its unattributable rows", (t) => {
+  const file = fileFor(t);
+  const db = new DatabaseSync(file);
+  db.exec(`
+    CREATE TABLE tasks (namespace_hash TEXT NOT NULL, tenant_hash TEXT NOT NULL, id TEXT NOT NULL, context_id TEXT NOT NULL, state INTEGER, status_at TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (namespace_hash, tenant_hash, id));
+    CREATE TABLE continuations (namespace_hash TEXT NOT NULL, task_id TEXT NOT NULL, context_id TEXT NOT NULL, descriptor TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (namespace_hash, task_id));
+    CREATE TABLE lookback_hashes (namespace_hash TEXT NOT NULL, key_hash TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (namespace_hash, key_hash, hash));
+    INSERT INTO tasks VALUES ('n', 't', 'i', 'c', 1, NULL, '2026-01-01T00:00:00.000Z');
+    INSERT INTO continuations VALUES ('n', 'i', 'c', '{}', '2026-01-01T00:00:00.000Z');
+    INSERT INTO lookback_hashes VALUES ('n', 'k', 'h');
+  `);
+  db.close();
+  const store = new DurableTaskStore(file, namespaceFor);
+  store.close();
+  const after = new DatabaseSync(file);
+  const count = (table: string) =>
+    (after.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  assert.equal(count("tasks"), 0);
+  assert.equal(count("continuations"), 0);
+  assert.equal(count("lookback_hashes"), 1);
+  assert.notEqual(
+    (after.prepare("SELECT created_at FROM lookback_hashes").get() as { created_at: string }).created_at,
+    "",
+  );
+  after.close();
+  // A pre-upgrade row may be a notebook pin or anchor, which cannot be told from a receipt,
+  // so it is never expired by the receipt clock.
+  const again = new DurableTaskStore(file, namespaceFor);
+  try {
+    assert.deepEqual(
+      again.purgeExpired({ taskDays: 30, hashDays: 90 }, Date.now() + days(400)),
+      { tasks: 0, continuations: 0, hashes: 0 },
+    );
+  } finally {
+    again.close();
+  }
+  const check = new DatabaseSync(file);
+  assert.equal(
+    (check.prepare("SELECT COUNT(*) AS n FROM lookback_hashes").get() as { n: number }).n,
+    1,
+  );
+  check.close();
+});

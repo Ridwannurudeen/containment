@@ -60,6 +60,23 @@ function benchFixture() {
 }
 
 const testSecret = "fictional-bench-integration-test-key-only";
+
+/** A signed recorded line, the only kind of reading that may become a proposal. */
+function recorded(response: JsonRpcEnvelope) {
+  const challenge = /Challenge: ([a-f0-9-]+)\./.exec(text(response))![1];
+  return chatReply(
+    "SendMessage",
+    response.result?.task.contextId,
+    signBenchReading(
+      {
+        ...virtualReading(challenge, new Date().toISOString()),
+        protocol: "mt-sics" as const,
+        line: "S S 100.0002 g",
+      },
+      testSecret,
+    ),
+  );
+}
 async function open(source: ReturnType<typeof benchFixture>, dbFile?: string) {
   const harness = await startHarness({
     loadNotebook: readNotebook,
@@ -93,7 +110,7 @@ test("as-found task asks for BAL-01 check before any reading or proposal write",
   }
 });
 
-test("virtual reading proposes complete check on the instrument with an unsaved preview", async () => {
+test("a virtual reading is a preview only and never becomes a proposal", async () => {
   const source = benchFixture();
   const original = JSON.stringify(source.fixture.lab);
   const { harness, response } = await open(source);
@@ -102,6 +119,28 @@ test("virtual reading proposes complete check on the instrument with an unsaved 
       harness,
       chatReply("SendMessage", response.result?.task.contextId, "virtual"),
     );
+    assert.equal(
+      result.result?.task.status.state,
+      "TASK_STATE_COMPLETED",
+      text(result),
+    );
+    assert.match(text(result), /not saved/);
+    assert.match(text(result), /Before.*After/s);
+    assert.match(text(result), /preview only.*never be accepted as evidence/s);
+    assert.deepEqual(source.writes, []);
+    assert.equal(JSON.stringify(source.fixture.lab), original);
+    assert.equal(source.fixture.comments.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a signed recorded reading proposes a complete check on the instrument with an unsaved preview", async () => {
+  const source = benchFixture();
+  const original = JSON.stringify(source.fixture.lab);
+  const { harness, response } = await open(source);
+  try {
+    const result = await call(harness, recorded(response));
     assert.equal(
       result.result?.task.status.state,
       "TASK_STATE_COMPLETED",
@@ -138,13 +177,13 @@ test("virtual reading proposes complete check on the instrument with an unsaved 
     );
     assert.equal(proposal.instrumentId, "BAL-01");
     assert.equal(proposal.referenceId, "REF-B");
-    assert.equal(proposal.value, -0.03);
+    assert.equal(proposal.value, 0.17);
     assert.ok(Math.abs(Number(proposal.U) - Math.sqrt(0.02)) < 1e-12);
     assert.equal(proposal.k, 2);
     assert.equal(proposal.lower, -0.5);
     assert.equal(proposal.upper, 0.5);
     assert.equal(proposal.point, 100000);
-    assert.match(String(proposal.source), /virtual.*fictional/);
+    assert.match(String(proposal.source), /mt-sics stable recorded line/);
     assert.deepEqual(source.writes[1].body, {
       update: { labels: [{ add: "asfound-check-proposed" }] },
     });
@@ -233,15 +272,25 @@ test("notebook drift invalidates a waiting reading before any proposal write", a
   }
 });
 
+test("a person without EDIT_ISSUES on the instrument gets no proposal write", async () => {
+  const source = benchFixture();
+  const { harness, response } = await open(source);
+  try {
+    source.fixture.lacking.add("22222:EDIT_ISSUES");
+    const result = await call(harness, recorded(response));
+    assert.notEqual(result.result?.task.status.state, "TASK_STATE_COMPLETED", text(result));
+    assert.equal(source.writes.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("proposal write denial is reported without completing or accepting the check", async () => {
   const source = benchFixture();
   const { harness, response } = await open(source);
   try {
     source.refuseWrites();
-    const result = await call(
-      harness,
-      chatReply("SendMessage", response.result?.task.contextId, "virtual"),
-    );
+    const result = await call(harness, recorded(response));
     assert.equal(
       result.result?.task.status.state,
       "TASK_STATE_FAILED",
@@ -609,10 +658,7 @@ test("label failure reports the unaccepted partial proposal, without claiming su
   source.refuseLabel();
   const { harness, response } = await open(source);
   try {
-    const result = await call(
-      harness,
-      chatReply("SendMessage", response.result?.task.contextId, "virtual"),
-    );
+    const result = await call(harness, recorded(response));
     assert.equal(
       result.result?.task.status.state,
       "TASK_STATE_FAILED",
