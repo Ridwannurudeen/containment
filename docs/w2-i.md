@@ -26,3 +26,15 @@
 - After a containment request, wait for a fresh Look-back before making an
   impact record. Show a rejection beside its lot and make Refresh read-only.
   Refresh retries failed evidence loading without repeating a queued export.
+- Lane I of review 15, desktop first. Under the look-back heading, a
+  consequence headline names the review count, shipped customers with their
+  lots and the unshipped lot. The arithmetic and interval strip open on the
+  first indeterminate result. Lab CSV import offers Load corrected export on
+  the mass-v3 sample, built from the lab's own rows and the two corrections
+  in numbers.md. Start here gains steps 5 to 8 (approve, corrected export,
+  refused again, impact record). Self-test lists "Reference arithmetic" first:
+  the engine recomputes mass-v3 and counts the rows of v3-reference.csv it
+  reproduces, so the 71 is computed at run time, never typed.
+- The impact record states each lot's containment in gate terms: a flagged lot
+  without a hold is "release refused"; an unflagged one needs no hold. The
+  record's hashed format is unchanged.
