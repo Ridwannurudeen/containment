@@ -622,6 +622,17 @@ export class LabService {
         throw new Error(
           "Reset the existing sample before changing its space, types or record storage mode.",
         );
+      // The sample hold is bound to the evidence in between its two Create
+      // steps; a change of policy or release status would make it stale.
+      if (
+        previous &&
+        (await this.db.isSampleCreating(site)) &&
+        (previous.policy !== settings.policy ||
+          previous.releaseStatus !== settings.releaseStatus)
+      )
+        throw new Error(
+          "Finish creating the sample lab before changing the policy or release status.",
+        );
       if (previous && previous.projectId !== settings.projectId)
         await this.registerNotebook(site, previous.projectId, null, null);
       const anchor = notebookAnchor(records);

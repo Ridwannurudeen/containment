@@ -8,6 +8,7 @@ import {
   commentBody,
   type JiraIssue,
 } from "./jira.ts";
+import { reportForCalibration } from "./core.ts";
 import { LEGACY_RELEASE_STATUS, parseRecord } from "./records.ts";
 import type { LabService, LabSnapshot, PanelSnapshot } from "./service.ts";
 
@@ -21,8 +22,6 @@ const SUPERSEDED_NOTICE_LABEL = "asfound-notice-superseded";
  * genuine second person. Every view and comment labels it fictional.
  */
 export const FIXTURE_HOLDER = "asfound-fixture-technician";
-export const FIXTURE_HOLDER_NAME =
-  "Fictional sample technician (fixture, not a real person)";
 export const FIXTURE_HOLD_LOT = "GP-26Q4";
 
 /** Lots with a flagged measurement in the report, shipped or not. */
@@ -327,7 +326,9 @@ async function view(
           ? "Approval needs a signed-in person."
           : hold.by === actor
             ? "You placed this hold, so a different person must approve it."
-            : "This hold already has second-person approval from someone else.";
+            : !hold.ready
+              ? "Another person started approving this hold and must finish that interrupted approval."
+              : "This hold already has second-person approval from someone else.";
     }
   }
   const notice = state?.notice;
@@ -496,8 +497,8 @@ export class ContainmentService {
                 )
             ) {
               value.approved = false;
-              value.gate = "repair";
               if (state.hold.ready || state.hold.signer !== actor) {
+                value.gate = "repair";
                 value.maySign = false;
                 value.reason =
                   "The Jira held marker no longer matches the saved hold. Repair the hold, then a different person approves it.";
@@ -556,8 +557,11 @@ export class ContainmentService {
         lotIssueId: issue!.id,
       };
       await verifyDecisionSources(access, state, calibrationIssueId);
+      // The fixture is not a Jira account and cannot finish a write or approve a
+      // repair: whoever repairs its hold becomes the holder of a new one.
       if (
         !state.hold ||
+        state.hold.by === FIXTURE_HOLDER ||
         state.hold.hash !== expectedHash ||
         state.hold.revision !== snapshot.revision ||
         state.hold.calibrationIssueId !== calibrationIssueId
@@ -1204,7 +1208,7 @@ export class ContainmentService {
     )
       return false;
     // The approval covers one calibration. Another flagging calibration has none.
-    const others = (await this.flaggedBy(site, lotIssueId)).filter(
+    const others = (await this.flaggedBy(site, lotIssueId, snapshot)).filter(
       ({ calibrationIssueId }) => calibrationIssueId !== hold.calibrationIssueId,
     );
     if (others.length) {
@@ -1222,20 +1226,27 @@ export class ContainmentService {
   private async flaggedBy(
     site: string,
     lotIssueId: string,
+    loaded?: PanelSnapshot,
   ): Promise<{ calibrationIssueId: string; lotId: string }[]> {
     const mapped = (await this.db.listRecords(site)).find(
       (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
     );
     if (!mapped) return [];
     const lotId = mapped.record.data.id;
-    const base = await this.lab.panelUnderLease(site, lotIssueId);
+    // One lab read: every failed calibration is evaluated in memory.
+    const base = loaded ?? (await this.lab.panelUnderLease(site, lotIssueId));
     const found: { calibrationIssueId: string; lotId: string }[] = [];
     for (const failure of base.failures) {
-      const snapshot =
-        failure.issueId === lotIssueId
-          ? base
-          : await this.lab.panelUnderLease(site, failure.issueId);
-      if (snapshot.report && flaggedLots(snapshot.report).has(lotId))
+      const calibration = base.lab.calibrations.find(
+        (entry) => entry.id === failure.id,
+      );
+      if (!calibration) continue;
+      const report = reportForCalibration(
+        base.lab,
+        calibration,
+        base.settings.policy,
+      );
+      if (flaggedLots(report).has(lotId))
         found.push({ calibrationIssueId: failure.issueId, lotId });
     }
     return found;

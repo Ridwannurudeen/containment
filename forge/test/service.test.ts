@@ -7334,12 +7334,14 @@ test("an interrupted fixture hold write is resumed by Create without a second ho
 });
 
 test("measurement import never places a fixture hold, and a sample without GP-26Q4 gets none", async () => {
-  const { db, service, issueId } = await fixture();
-  const before = [...db.containment.keys()];
+  const { db, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  // The sample hold exists; remove it so that only an import could place one.
+  assert(db.containment.size > 0);
+  db.containment.clear();
   const panel = await service.panel(SITE, issueId);
   const rows = panel.lab.measurements.slice(0, 1);
   await service.saveMeasurements(SITE, panel.revision, rows);
-  assert.deepEqual([...db.containment.keys()], before);
+  assert.equal(db.containment.size, 0);
 
   const thermalDb = new MemoryNotebook();
   const thermalFake = new FakeJira();
@@ -7355,4 +7357,26 @@ test("measurement import never places a fixture hold, and a sample without GP-26
     [...thermalDb.containment.keys()].filter((key) => key.startsWith(`${SITE}:`)).length,
     0,
   );
+});
+
+test("a policy or release-status change between the two Create hold steps is refused", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let message = "";
+  for (let i = 0; i < 40 && !message.includes("Bound the sample hold"); i++)
+    message = (await service.createSample(SITE)).message;
+  assert.match(message, /Bound the sample hold/);
+  await assert.rejects(
+    service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira"),
+    /Finish creating the sample/,
+  );
+  await assert.rejects(
+    service.configure(SITE, { ...SETTINGS, releaseStatus: "Shipped" }, "jira"),
+    /Finish creating the sample/,
+  );
+  await untilDone(() => service.createSample(SITE));
+  const { state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.ready, true);
+  await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
 });

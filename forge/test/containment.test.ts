@@ -2525,3 +2525,113 @@ test("the release status filter runs before the lease", async () => {
   assert.equal(await f.release("Done"), false);
   assert.equal(f.leaseRequests, leases + 1);
 });
+
+test("Repair hold on the fixture hold makes the repairing person the holder and mentions no fixture account", async () => {
+  const f = v3Fixture();
+  await f.place();
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
+  f.faults.property = true;
+  await assert.rejects(
+    f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision),
+    /acknowledgement interrupted/,
+  );
+  // The retry by the same person recovers; it is not deadlocked on the fixture.
+  const view = await f.service.hold(
+    SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision,
+  );
+  const state = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(state.by, JUDGE);
+  assert.equal(state.signer, undefined);
+  assert.equal(state.ready, true);
+  assert.equal(view.fictionalHolder, false);
+  assert.doesNotMatch(
+    JSON.stringify(f.comments.get(f.lot.issueId!)).replaceAll(/fictional sample technician[^"]*/g, ""),
+    new RegExp(FIXTURE_HOLDER),
+  );
+  assert.doesNotMatch(
+    JSON.stringify(f.calls.filter(({ path }) => path.endsWith("/comment"))),
+    /"mention"[^}]*asfound-fixture-technician/,
+  );
+});
+
+test("an approved fixture hold needs a new approval after it is repaired", async () => {
+  const f = v3Fixture();
+  await f.place();
+  await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.signer, undefined);
+  assert.equal(await f.release(), false);
+});
+
+test("an interrupted approval stays on the approval path for the person who started it", async () => {
+  const f = v3Fixture();
+  await f.place();
+  f.faults.property = true;
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision),
+    /acknowledgement interrupted/,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.properties = { ...issue.properties, "asfound-containment": {} };
+  const mine = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === "GP-26Q4",
+  )!;
+  assert.equal(mine.maySign, true);
+  assert.equal(mine.gate, "awaiting-approval");
+  const other = (await f.service.snapshot(SITE, f.failure.issueId, HOLDER)).holds.find(
+    ({ lotId }) => lotId === "GP-26Q4",
+  )!;
+  assert.equal(other.maySign, false);
+  assert.doesNotMatch(other.reason ?? "", /already has second-person approval/);
+});
+
+test("another person's interrupted approval is not described as recorded approval", async () => {
+  const f = v3Fixture();
+  await f.place();
+  f.faults.property = true;
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision),
+    /acknowledgement interrupted/,
+  );
+  const other = (await f.service.snapshot(SITE, f.failure.issueId, HOLDER)).holds.find(
+    ({ lotId }) => lotId === "GP-26Q4",
+  )!;
+  assert.match(other.reason!, /interrupted approval/);
+});
+
+test("a lot flagged by two failed calibrations needs one lab read and the approval of the flagging calibration only", async () => {
+  const f = v3Fixture();
+  const second = structuredClone(f.panel.records.find(({ issueId }) => issueId === f.failure.issueId)!);
+  // A second failed calibration (its own id) over the same lab data.
+  const secondId = "CAL-SECOND";
+  second.issueId = "29999";
+  second.issueKey = "LAB-X";
+  if (second.record.kind !== "calibration") throw new Error("fixture");
+  second.record.data.id = secondId;
+  f.panel.records.push(second);
+  f.panel.lab.calibrations.push(second.record.data);
+  f.panel.failures.push({ id: secondId, issueId: second.issueId });
+  let reads = 0;
+  const lab = {
+    async panelUnderLease(_site: string, issueId: string) {
+      reads++;
+      const copy = structuredClone(f.panel);
+      if (issueId === second.issueId) {
+        copy.report = reportForCalibration(copy.lab, second.record.data as never, "step");
+      }
+      return copy;
+    },
+  };
+  const service = new ContainmentService(f.db, f.jira, lab as never);
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
+  assert.equal(reads, 1, "one lab read for an unheld lot");
+  // Approve the first calibration's hold; the second still flags the lot.
+  await f.place();
+  await service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  reads = 0;
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
+  assert.equal(reads, 1, "one lab read for an approved lot");
+});

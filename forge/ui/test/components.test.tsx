@@ -1783,3 +1783,29 @@ test("an approved lot says the approval covers this evidence only", () => {
   assert.match(row.textContent!, /approved for this evidence/i);
   assert.match(row.textContent!, /second-person approval recorded/);
 });
+
+test("a stale or repair hold does not say it awaits approval, and a stale fixture hold does not promise solo approval", () => {
+  const stale = gatePanel({
+    held: true,
+    gate: "stale",
+    fictionalHolder: true,
+    reason: "The evidence changed after this hold was placed.",
+  });
+  assert.doesNotMatch(stale.row.textContent!, /awaiting second-person approval/i);
+  assert.match(stale.row.textContent!, /older evidence/i);
+  assert.doesNotMatch(stale.row.textContent!, /that is you/i);
+  assert.match(stale.row.textContent!, /fictional sample technician/i);
+  cleanup();
+  const repair = gatePanel({ held: true, gate: "repair", reason: "Repair the hold." });
+  assert.doesNotMatch(repair.row.textContent!, /awaiting second-person approval/i);
+  assert.match(repair.row.textContent!, /repair/i);
+  cleanup();
+  const approved = gatePanel({
+    held: true,
+    approved: true,
+    gate: "approved",
+    fictionalHolder: true,
+  });
+  assert.doesNotMatch(approved.row.textContent!, /that is you/i);
+  assert.match(approved.row.textContent!, /not a real quality decision/i);
+});

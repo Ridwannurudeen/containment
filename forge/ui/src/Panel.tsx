@@ -1060,15 +1060,23 @@ export function Panel({
                 <p>
                   {state.approved
                     ? "Held · second-person approval recorded"
-                    : "Held · awaiting second-person approval"}
+                    : state.gate === "stale"
+                      ? "Held · older evidence, a new hold is needed"
+                      : state.gate === "repair"
+                        ? "Held · hold needs repair"
+                        : "Held · awaiting second-person approval"}
                 </p>
               )}
               {state?.fictionalHolder && (
                 <p className="muted fixture-note">
                   This hold was placed by the fictional sample technician (a
-                  fixture, not a real person). A different person approves it;
-                  on sample data working alone, that is you. It is a
-                  walkthrough, not a real quality decision.
+                  fixture, not a real person).{" "}
+                  {state.approved
+                    ? "A different person approved it."
+                    : state.gate === "awaiting-approval" || !state.gate
+                      ? "A different person approves it; on sample data working alone, that is you."
+                      : ""}{" "}
+                  It is a walkthrough, not a real quality decision.
                 </p>
               )}
               <div className="actions">
