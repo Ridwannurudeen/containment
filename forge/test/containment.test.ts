@@ -29,9 +29,11 @@ import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import {
   LabService,
   sampleRecords,
+  type LabSnapshot,
   type PanelSnapshot,
 } from "../src/service.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
+import { EvidenceUnavailable } from "../src/read-auth.ts";
 
 const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
@@ -633,6 +635,87 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
 
+test("mass-v3 approval sequence: a principal without project access is refused identically and never sees evidence identities", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const old = start.report!;
+  const readable = new Set<string>();
+  const access = (allowed: boolean) => ({
+    async verifySnapshot(snapshot: LabSnapshot) {
+      if (!allowed) throw new EvidenceUnavailable();
+      readable.add(snapshot.revision);
+    },
+    async readIssue(id: string) {
+      if (!allowed) throw new EvidenceUnavailable();
+      return f.issues.get(id)!;
+    },
+  });
+  const member = access(true);
+  const outsider = access(false);
+  const refusals: string[] = [];
+  const outsiderAttempts = async (panel: PanelSnapshot, label: string) => {
+    const writes = f.calls.filter(({ method }) => method !== "GET").length;
+    const states = structuredClone(f.states);
+    const hash = panel.report?.hash ?? old.hash;
+    const attempts = [
+      () => f.containment.snapshot(SITE, f.failure.issueId, HOLDER, panel.revision, outsider),
+      // A stale pair, a current pair and a fabricated pair must all look alike.
+      ...[
+        [hash, panel.revision],
+        [old.hash, start.revision],
+        ["f".repeat(64), "e".repeat(64)],
+      ].map(([h, r]) => [
+        () => f.containment.hold(SITE, f.failure.issueId, f.lot.id, h, HOLDER, undefined, r, outsider),
+        () => f.containment.sign(SITE, f.failure.issueId, f.lot.id, h, SIGNER, undefined, r, outsider),
+        () => f.containment.draftNotice(SITE, f.failure.issueId, f.lot.id, h, HOLDER, undefined, r, outsider),
+      ]).flat(),
+      () => f.containment.recoverNotice(SITE, f.failure.issueId, f.lot.id, panel.revision, async () => {}, outsider),
+    ];
+    for (const attempt of attempts) {
+      const error = await attempt().then(
+        () => assert.fail(`${label}: outsider was served`),
+        (caught: unknown) => caught,
+      );
+      assert(error instanceof EvidenceUnavailable, label);
+      refusals.push((error as Error).message);
+      for (const identity of [old.hash, panel.report?.hash, start.revision, panel.revision])
+        if (identity) assert(!(error as Error).message.includes(identity), label);
+    }
+    assert.equal(f.calls.filter(({ method }) => method !== "GET").length, writes, `${label}: no Jira write`);
+    assert.deepEqual(f.states, states, `${label}: no state change`);
+  };
+  const hold = (hash: string, revision: string, who = member) =>
+    f.containment.hold(SITE, f.failure.issueId, f.lot.id, hash, HOLDER, undefined, revision, who);
+  const approve = (panel: PanelSnapshot, revision = panel.revision) =>
+    f.containment.sign(SITE, f.failure.issueId, f.lot.id, panel.report!.hash, SIGNER, undefined, revision, member);
+
+  await outsiderAttempts(start, "before any hold");
+  const first = await hold(old.hash, start.revision);
+  await outsiderAttempts(start, "after hold");
+  await approve(start);
+  assert.equal((await f.release()).result, true);
+  await outsiderAttempts(start, "after approval");
+
+  await f.lab.saveMeasurements(SITE, start.revision, swap(start, "GP-BAL01-03", "GP-BAL01-20"));
+  const revised = await f.panelNow();
+  assert.equal((await f.release()).result, false);
+  // E: a member holding the stale pair is told both identities. J: the outsider is not.
+  await assert.rejects(approve(start), (error: Error) => {
+    for (const identity of [old.hash, revised.report!.hash, start.revision, revised.revision])
+      assert(error.message.includes(identity), identity);
+    return true;
+  });
+  await outsiderAttempts(revised, "after correction");
+  const renewed = await hold(revised.report!.hash, revised.revision);
+  assert.notEqual(renewed.generation, first.generation);
+  await outsiderAttempts(revised, "after renewed hold");
+  await approve(revised);
+  assert.equal((await f.release()).result, true);
+  await outsiderAttempts(revised, "after second approval");
+  assert(readable.has(start.revision) && readable.has(revised.revision));
+  assert.equal(new Set(refusals).size, 1);
+  assert.equal(refusals[0], "The requested evidence is unavailable.");
+});
 test("the Jira validator explains why approval expires when its calibration is corrected to pass", async () => {
   const f = massV3();
   const reviewed = await f.panelNow();
@@ -687,6 +770,15 @@ test("the panel resolver completes original notice history when the source has n
       issue: (id) => f.jira.issue(id),
       async requirePermission(_project, permission) {
         assert.notEqual(permission, "CREATE_ISSUES");
+      },
+      async evidenceHandoff() {
+        return undefined;
+      },
+      async evidenceReceipts() {
+        return [];
+      },
+      async evidenceComment() {
+        return undefined;
       },
     },
   });
@@ -789,6 +881,91 @@ test("release blocks without an independent signature and permits the current se
       .maySign,
     false,
   );
+});
+
+test("containment verifies the lease-held evidence before replying or changing Jira", async () => {
+  const f = fixture();
+  const denied = new Error("The requested evidence is unavailable.");
+  const access = {
+    async verifySnapshot(snapshot: LabSnapshot) {
+      assert.equal(snapshot.revision, f.panel.revision);
+      throw denied;
+    },
+    async readIssue(id: string) {
+      return f.issues.get(id)!;
+    },
+  };
+  await assert.rejects(f.service.snapshot(SITE, f.failure.issueId, HOLDER, undefined, access), denied);
+  for (const operation of ["hold", "sign", "draftNotice"] as const)
+    await assert.rejects(f.service[operation](
+      SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER, undefined, undefined, access,
+    ), denied);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.states.size, 0);
+});
+
+for (const operation of ["hold", "sign", "draftNotice"] as const)
+  test(`${operation} stays pending if verification fails after Jira writes and retries without duplicates`, async () => {
+    const f = fixture();
+    const args = [SITE, f.failure.issueId, f.lot.id, f.report.hash] as const;
+    if (operation === "sign") await f.service.hold(...args, HOLDER);
+    const actor = operation === "sign" ? SIGNER : HOLDER;
+    const denied = new Error("The requested evidence is unavailable.");
+    let checks = 0;
+    const access = {
+      async verifySnapshot(snapshot: LabSnapshot) {
+        assert.equal(snapshot.revision, f.panel.revision);
+        if (++checks === 2) throw denied;
+      },
+      async readIssue(id: string) {
+        return f.issues.get(id)!;
+      },
+    };
+    const run = () => f.service[operation](...args, actor, undefined, undefined, access);
+    await assert.rejects(run, denied);
+    assert.equal(checks, 2);
+    const issueId = f.lot.issueId!;
+    const decision = operation === "draftNotice" ? "notice" : "hold";
+    const pending = f.states.get(issueId)!;
+    assert.equal(pending[decision]!.ready, false);
+    if (operation === "draftNotice") {
+      assert.equal(f.creates, 1);
+      const notice = f.issues.get(pending.notice!.issueId!)!;
+      assert.equal(notice.fields.issuelinks.length, 1);
+    } else {
+      assert.equal(f.comments.get(issueId)?.length, operation === "sign" ? 2 : 1);
+      assert.equal(await f.service.validateRelease(SITE, issueId, "Released"), false);
+    }
+
+    const issues = structuredClone(f.issues);
+    const comments = structuredClone(f.comments);
+    const result = await run();
+    assert.equal(checks, 4);
+    assert.equal(f.states.get(issueId)![decision]!.ready, true);
+    assert.deepEqual(f.issues, issues);
+    assert.deepEqual(f.comments, comments);
+    if (operation === "draftNotice")
+      assert.equal(result.noticeIssueId, pending.notice!.issueId);
+    else {
+      assert.equal(result.generation, pending.hold!.generation);
+      assert.equal(result.approved, operation === "sign");
+    }
+  });
+
+test("containment verifies prior decision sources before their status appears in a view", async () => {
+  const f = fixture();
+  await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER);
+  const state = f.states.get(f.lot.issueId!)!;
+  state.hold!.calibrationIssueId = "99999";
+  const denied = new Error("The requested evidence is unavailable.");
+  const access = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (id === "99999") throw denied;
+      return f.issues.get(id)!;
+    },
+  };
+  await assert.rejects(f.service.snapshot(SITE, f.failure.issueId, HOLDER, undefined, access), denied);
 });
 
 test("the validator ignores erased markers and forged approvals, and stale evidence invalidates approval", async () => {

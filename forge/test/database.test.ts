@@ -2783,7 +2783,7 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
       const service = new LabService(cold, jira, remote);
       const readService = new LabService(
         new Database(adapter).readOnly(),
-        jira,
+        user,
         remote,
       );
       const resolver = createLabResolver({
@@ -2896,11 +2896,10 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
           expected,
         );
       } else {
-        assert.equal(result.ok, false);
-        assert.match(
-          result.error!,
-          access === "browse-denied" ? /Browse space permission/ : /403/,
-        );
+        assert.deepEqual(result, {
+          ok: false,
+          error: "The requested evidence is unavailable.",
+        });
         assert.equal(
           adapter.calls.some(({ statement }) =>
             statement.includes("FROM asfound_measurements"),

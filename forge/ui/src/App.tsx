@@ -3,6 +3,7 @@ import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
 import type {
   CheckProposalView,
+  EvidencePage,
   FullEvidence,
   LabView,
   PanelView,
@@ -60,6 +61,24 @@ export function App({
       const next = await client.request<LabView | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
+      if ("evidence" in next && next.evidenceCursor) {
+        const byHash = new Map(next.evidence.map((entry) => [entry.hash, entry]));
+        let cursor: string | undefined = next.evidenceCursor;
+        while (cursor) {
+          if (!active.current || sequence !== requestId.current) return;
+          const page: EvidencePage = await client.request("panelSnapshot", { evidenceCursor: cursor });
+          for (const entry of page.evidence) {
+            const existing = byHash.get(entry.hash);
+            byHash.set(entry.hash, existing ? {
+              ...existing,
+              inputs: [...existing.inputs, ...entry.inputs],
+              confirmers: [...new Set([...existing.confirmers, ...entry.confirmers])].sort(),
+            } : entry);
+          }
+          cursor = page.evidenceCursor;
+        }
+        next.evidence = [...byHash.values()].sort((a, b) => a.hash.localeCompare(b.hash));
+      }
       if (!active.current || sequence !== requestId.current) return;
       setData(next);
       markDirty(false);
