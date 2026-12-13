@@ -107,7 +107,7 @@ function Detail({
 }) {
   const { unit, lower, upper, U, k, decisionRule } = entry.recorded;
   return (
-    <div className="amend-detail" aria-live="polite">
+    <div className="amend-detail">
       <h4>{entry.id}</h4>
       <dl className="measurement-facts">
         <div>
@@ -319,6 +319,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
                 <li key={entry.id}>
                   <button
                     type="button"
+                    aria-controls={`${id}-detail`}
                     aria-pressed={selected === `changed:${entry.id}`}
                     onClick={() => setSelected(`changed:${entry.id}`)}
                   >
@@ -343,6 +344,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               <li key={key} className="amend-comparator">
                 <button
                   type="button"
+                  aria-controls={`${id}-detail`}
                   aria-pressed={selected === key}
                   onClick={() => setSelected(key)}
                 >
@@ -358,9 +360,11 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               </li>
             ))}
           </ul>
-          {chosen && (
-            <Detail entry={chosen} policy={policy} incomplete={incomplete} />
-          )}
+          <div id={`${id}-detail`} aria-live="polite">
+            {chosen && (
+              <Detail entry={chosen} policy={policy} incomplete={incomplete} />
+            )}
+          </div>
         </>
       )}
     </section>

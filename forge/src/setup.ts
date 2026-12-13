@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
+import {
+  referenceAgreement,
+  type ReferenceAgreement,
+} from "./reference-check.ts";
 import { sampleOf, sampleRecords } from "./service.ts";
 import type { WorkflowSetupResult } from "./workflow.ts";
 
@@ -15,6 +19,8 @@ export interface SetupCheck {
 export interface SetupResult {
   ok: boolean;
   checks: SetupCheck[];
+  /** This build's engine against the frozen mass-v3 reference workbook. */
+  reference: SetupCheck;
   optional: SetupCheck[];
   agentSync: "pending" | "ready" | "unverified";
 }
@@ -58,9 +64,34 @@ export class SetupSelfTest {
     private readonly inspectGate?: (
       settings: SiteSettings,
     ) => Promise<WorkflowSetupResult>,
+    private readonly agreement: () => ReferenceAgreement = referenceAgreement,
   ) {}
 
+  /** Recomputes the fictional reference workbook; needs no site access. */
+  private reference(): SetupCheck {
+    const name = "Reference arithmetic";
+    try {
+      const { matched, total, mismatches } = this.agreement();
+      const ok = total > 0 && matched === total && mismatches.length === 0;
+      return {
+        name,
+        ok,
+        message: ok
+          ? `${matched} of ${total} reference rows match. This build's engine recomputed the fictional mass-v3 sample and reproduced every row of the frozen reference workbook in docs/validation: scope, saved Step verdict, Step-corrected value and Bounded range.`
+          : `${matched} of ${total} reference rows match. Rows that differ: ${mismatches.slice(0, 5).join(", ")}${mismatches.length > 5 ? ` and ${mismatches.length - 5} more` : ""}. Do not rely on this build's verdicts; reinstall the released version and run Self-test again.`,
+      };
+    } catch {
+      return {
+        name,
+        ok: false,
+        message:
+          "The reference workbook could not be recomputed. Do not rely on this build's verdicts; reinstall the released version and run Self-test again.",
+      };
+    }
+  }
+
   async run(site: string): Promise<SetupResult> {
+    const reference = this.reference();
     const checks: SetupCheck[] = checkNames.map((name) => ({
       name,
       ok: false,
@@ -98,8 +129,9 @@ export class SetupSelfTest {
     const result = (
       agentSync: SetupResult["agentSync"] = "unverified",
     ): SetupResult => ({
-      ok: checks.every((check) => check.ok),
+      ok: reference.ok && checks.every((check) => check.ok),
       checks,
+      reference,
       optional,
       agentSync,
     });

@@ -30,6 +30,8 @@ interface Progress {
 interface SelfTest {
   ok: boolean;
   checks: { name: string; ok: boolean; message: string }[];
+  /** This build's engine against the frozen reference workbook. */
+  reference?: { name: string; ok: boolean; message: string };
   optional?: {
     name: string;
     ok: boolean;
@@ -487,7 +489,10 @@ selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
     const result = await request<SelfTest>("selfTest");
-    for (const check of result.checks) {
+    for (const check of [
+      ...(result.reference ? [result.reference] : []),
+      ...result.checks,
+    ]) {
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.ok ? "passed" : "needs attention"}`;

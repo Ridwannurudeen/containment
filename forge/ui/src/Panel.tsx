@@ -7,6 +7,7 @@ import type {
   Overall,
   Verdict,
 } from "../../../shared/engine.ts";
+
 import type { MappedRecord } from "../../src/database.ts";
 import type {
   FullEvidence,
@@ -636,6 +637,7 @@ function StoredEvidenceList({
   currentHash?: string;
   loadEvidence?: EvidenceLoader;
 }) {
+  const id = useId();
   const [complete, setComplete] = useState<Record<string, FullEvidence>>({});
   const inFlight = useRef(new Set<string>());
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
@@ -664,6 +666,7 @@ function StoredEvidenceList({
   }
   function shortenedNote(note: string, hash: string, receipt?: string) {
     const key = `${hash}:${receipt ?? "computed"}`;
+    const target = `${id}-${key}`;
     return (
       <>
         <p className="muted">
@@ -671,10 +674,18 @@ function StoredEvidenceList({
           <button
             type="button"
             disabled={!loadEvidence || loading.has(key)}
-            onClick={() => void expand(hash, receipt)}
+            aria-controls={target}
+            onClick={(event) => {
+              if (document.activeElement === event.currentTarget)
+                document.getElementById(target)?.focus();
+              void expand(hash, receipt);
+            }}
           >
             Show complete evidence
           </button>
+          <span aria-live="polite">
+            {loading.has(key) && " Loading complete evidence…"}
+          </span>
         </p>
         {failed[key] && <p role="alert">{failed[key]}</p>}
       </>
@@ -710,7 +721,11 @@ function StoredEvidenceList({
             </summary>
             <p className="hash">Evidence hash: {entry.hash}</p>
             {entry.computed !== undefined && (
-              <pre className="evidence-text">
+              <pre
+                className="evidence-text"
+                id={`${id}-${entry.hash}:computed`}
+                tabIndex={-1}
+              >
                 {computed && "computed" in computed
                   ? computed.computed
                   : entry.computed}
@@ -729,7 +744,13 @@ function StoredEvidenceList({
               return (
                 <figure key={index}>
                   <figcaption>{shown.headline}</figcaption>
-                  <pre className="evidence-text">{shown.evidence}</pre>
+                  <pre
+                    className="evidence-text"
+                    id={cut ? `${id}-${entry.hash}:${cut.receipt}` : undefined}
+                    tabIndex={cut ? -1 : undefined}
+                  >
+                    {shown.evidence}
+                  </pre>
                   {cut &&
                     !full &&
                     shortenedNote(
@@ -764,6 +785,48 @@ function StoredEvidenceList({
  * onset recolours the dots and the caption only; the header counts, lots and
  * evidence stay the saved policy's.
  */
+/** "A", "A and B", "A, B and C". */
+function list(items: string[]) {
+  return items.length < 2
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
+ * The engine's `flagged`: a result that needs review. The engine module
+ * imports node:crypto, so the browser bundle carries this copy; a test proves
+ * the two agree.
+ */
+export function needsReview(row: MeasurementResult) {
+  return (
+    row.overall === "now fails" ||
+    row.overall === "indeterminate" ||
+    (row.overall === "not accepted at release" && Boolean(row.madeWorse))
+  );
+}
+
+/** What the saved-policy look-back means for customers and lots, in one sentence group. */
+export function consequence(report: LookBackReport) {
+  const review = report.results.filter(needsReview);
+  if (review.length === 0) return "No result needs review under the saved policy.";
+  const lots = (names: string[]) =>
+    `${names.length === 1 ? "lot" : "lots"} ${list(names)}`;
+  return [
+    `${review.length} ${review.length === 1 ? "result needs" : "results need"} review.`,
+    report.customers.length > 0 &&
+      `Shipped to ${list(report.customers.map((group) => `${group.customer} (${lots(group.lots)})`))}.`,
+    report.held.length > 0 &&
+      `Not shipped: ${list(
+        report.held.map((lot) => {
+          const count = review.filter((row) => row.lot === lot && !row.shipped).length;
+          return `lot ${lot}, ${count} ${count === 1 ? "result" : "results"}`;
+        }),
+      )}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function LookBack({
   report,
   lab,
@@ -785,6 +848,7 @@ export function LookBack({
   investigation?: InvestigationProps;
 }) {
   const group = useId();
+  const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
   const [model, setModel] = useState<Model>(report.policy);
   const investigationState = useInvestigation(
     investigation,
@@ -795,15 +859,17 @@ export function LookBack({
     )?.issueId,
   );
   const exploredReport = investigationState.preview?.report ?? report;
+  // Open on the first result the saved policy cannot decide, where the interval strip matters most.
+  const firstOpen = (rows: LookBackReport["results"]) =>
+    rows.find((row) => row.overall === "indeterminate") ??
+    rows.find((row) => row.overall === "now fails") ??
+    rows[0];
   const [selectedId, setSelectedId] = useState(
-    report.results.find((row) => row.overall === "now fails")?.measurementId ??
-      report.results[0]?.measurementId ??
-      "",
+    firstOpen(report.results)?.measurementId ?? "",
   );
   const selected =
     exploredReport.results.find((row) => row.measurementId === selectedId) ??
-    exploredReport.results.find((row) => row.overall === "now fails") ??
-    exploredReport.results[0];
+    firstOpen(exploredReport.results);
   const instrument = lab.instruments.find(
     (item) => item.id === report.failure.instrumentId,
   )!;
@@ -822,6 +888,7 @@ export function LookBack({
     <>
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
+        <p className="consequence">{consequence(report)}</p>
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
           {number(report.failure.asFound)} ± {number(report.failure.asFoundU)}{" "}
@@ -912,8 +979,10 @@ export function LookBack({
         />
       )}
       <ControlCharts report={report} />
-      <section aria-labelledby={`${group}-lots`}>
-        <h2 id={`${group}-lots`}>Lots and customers</h2>
+      <section aria-labelledby={lotsHeadingId}>
+        <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
+          Lots and customers
+        </h2>
         <table className="lots-table">
           <thead>
             <tr>
@@ -990,21 +1059,35 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  containmentFeedback,
   loadEvidence,
   investigation,
   attachRecord,
+  impact,
 }: {
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
+  containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
   attachRecord?(file: File): Promise<void>;
+  impact?: {
+    blocked: boolean;
+    containmentGeneration: number;
+    refresh(button: HTMLButtonElement): void;
+  };
 }) {
   const historyTitle = useId();
   const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  // A failure for a lot with no row (a historical notice, or no current report) is shown on its own.
+  const looseFeedback =
+    containmentFeedback &&
+    !data.report?.lots.some((lot) => lot.lot === containmentFeedback.lotId)
+      ? containmentFeedback.content
+      : undefined;
   const historicalNotices = historicalLots.length > 0 && (
     <section aria-labelledby={historyTitle}>
       <h2 id={historyTitle}>Historical notices</h2>
@@ -1029,6 +1112,7 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
+        {looseFeedback}
         {historicalNotices}
         <StoredEvidenceList
           evidence={data.evidence}
@@ -1049,6 +1133,7 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
+          const actionsBlocked = busy || Boolean(impact?.blocked);
           return (
             <>
               {state?.gate && (
@@ -1082,28 +1167,43 @@ export function Panel({
               <div className="actions">
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("holdLot", lotId)}
+                  aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
+                  onClick={() => {
+                    if (!actionsBlocked) onContainment?.("holdLot", lotId);
+                  }}
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("draftNotice", lotId)}
+                  aria-label={`Draft notice for lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
+                  onClick={() => {
+                    if (!actionsBlocked) onContainment?.("draftNotice", lotId);
+                  }}
                 >
                   Draft notice
                 </button>
                 {state?.held && (
                   <button
                     type="button"
-                    disabled={busy || !onContainment || !state.maySign}
+                    aria-label={`Approve release for lot ${lotId}`}
+                    disabled={
+                      !onContainment || (!state.maySign && !state.approved)
+                    }
+                    aria-disabled={actionsBlocked || !onContainment || !state.maySign}
                     aria-describedby={
                       !state.maySign && !state.approved && state.reason
                         ? `${reasonId}-${lotId}`
                         : undefined
                     }
-                    onClick={() => onContainment?.("signRelease", lotId)}
+                    onClick={() => {
+                      if (!actionsBlocked && state.maySign)
+                        onContainment?.("signRelease", lotId);
+                    }}
                   >
                     Approve release
                   </button>
@@ -1127,6 +1227,7 @@ export function Panel({
                     {state.reason}
                   </p>
                 )}
+              {containmentFeedback?.lotId === lotId && containmentFeedback.content}
             </>
           );
         }}
@@ -1140,22 +1241,26 @@ export function Panel({
           </p>
         }
       />
+      {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}
         loadEvidence={loadEvidence}
       />
-      {data.containment && (
-        <ImpactRecord
-          report={data.report}
-          lab={data.lab}
-          holds={data.containment.holds}
-          evidence={data.evidence}
-          loadEvidence={loadEvidence}
-          attach={attachRecord}
-        />
-      )}
+      <ImpactRecord
+        report={data.report}
+        lab={data.lab}
+        holds={data.containment?.holds ?? []}
+        evidence={data.evidence}
+        loadEvidence={loadEvidence}
+        attach={attachRecord}
+        snapshotEpoch={investigation?.snapshotEpoch}
+        busy={busy}
+        {...impact}
+        // Without a fresh containment read the record cannot be exported.
+        blocked={Boolean(impact?.blocked) || !data.containment}
+      />
     </>
   );
 }

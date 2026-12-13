@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import type { Measurement, Model } from "../../../shared/engine.ts";
-import { sampleLab, SAMPLES } from "../../../shared/sample-lab.ts";
+import { SAMPLES, type SampleId } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import type { LabRecord } from "../../src/records.ts";
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
+import { correctedExport } from "../src/corrected-export.ts";
+import { flagged } from "../../../shared/engine.ts";
+import { canonical, impactRecord } from "../src/impact-record.ts";
 import {
   Arithmetic,
+  consequence,
   MODELS,
+  needsReview,
   number,
   ONSETS,
   Panel,
@@ -47,8 +53,9 @@ const { cleanup, fireEvent, render, waitFor, within, act } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
-function fixture() {
-  const records = sampleRecords(SAMPLES["mass-v2"]).map((record, index) => ({
+function fixture(sampleId: SampleId = "mass-v2") {
+  const sample = SAMPLES[sampleId];
+  const records = sampleRecords(sample).map((record, index) => ({
     record,
     issueId: String(10000 + index),
     issueKey: `LAB-${index + 1}`,
@@ -65,13 +72,15 @@ function fixture() {
   };
   const calls: { name: string; payload?: Record<string, unknown> }[] = [];
   const watchers = new Set<() => void>();
+  const evidence: PanelData["evidence"] = [];
   let version = 1;
   const held = new Set<string>();
   const signed = new Set<string>();
   const notices = new Set<string>();
-  const measurements = sampleLab().measurements;
+  const measurements = sample.lab().measurements;
+  const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
   function snapshot(): PanelData {
-    const lab = sampleLab();
+    const lab = sample.lab();
     lab.instruments = records.flatMap(({ record }) =>
       record.kind === "instrument" ? [record.data] : [],
     );
@@ -80,7 +89,7 @@ function fixture() {
     );
     lab.measurements = measurements;
     const calibration = lab.calibrations.find(
-      (row) => row.id === SAMPLE_FAILURE_ID,
+      (row) => row.id === sample.failureId,
     )!;
     const reports = Object.fromEntries(
       MODELS.map((model) => [
@@ -101,13 +110,13 @@ function fixture() {
       lab,
       records,
       failures: [
-        { id: SAMPLE_FAILURE_ID, issueId: "10011", issueKey: "LAB-12" },
+        { id: sample.failureId, issueId: failure.issueId, issueKey: failure.issueKey },
       ],
       report: flags.empty ? null : reports.step,
       reports: flags.empty ? null : reports,
       lookBacks: flags.empty
         ? []
-        : [{ failureId: SAMPLE_FAILURE_ID, report: reports.step }],
+        : [{ failureId: sample.failureId, report: reports.step }],
       lots: records.flatMap(({ record, issueId, issueKey }) =>
         record.kind === "lot"
           ? [{ id: record.data.id, issueId, issueKey }]
@@ -133,7 +142,7 @@ function fixture() {
             : [],
         ),
       },
-      evidence: [],
+      evidence,
     });
   }
   const client: Client = {
@@ -205,6 +214,7 @@ function fixture() {
     client,
     calls,
     flags,
+    evidence,
     snapshot,
     watchers,
     externalChange: () => {
@@ -213,6 +223,469 @@ function fixture() {
     },
   };
 }
+
+test("the mass-v3 issue leads through the Lab amendment and back to containment and the impact record", async () => {
+  const app = fixture("mass-v3");
+  let view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const initial = app.snapshot();
+  const initialReport = initial.report!;
+  const journey = within(view.getByRole("navigation", { name: "Investigation" }));
+  fireEvent.click(journey.getByRole("button", { name: "Edit lab" }));
+  assert.equal(app.calls.at(-1)?.name, "openLab");
+  view.unmount();
+
+  view = render(<App mode="lab" client={app.client} />);
+  const firstTab = await view.findByRole("tab", { name: "Look-back" });
+  firstTab.focus();
+  fireEvent.keyDown(firstTab, { key: "End" });
+  assert.ok(document.activeElement === view.getByRole("tab", { name: "CSV import" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value: [
+        "id,instrumentId,at,value,lot",
+        "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100015,GP-26Q2",
+        "GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4",
+      ].join("\n"),
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  await view.findByRole("heading", { name: "Saved evidence vs Proposed evidence" });
+  assert.equal(app.snapshot().report!.hash, initialReport.hash);
+  assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
+  const importButton = view.getByRole("button", { name: "Import 2 measurements" });
+  importButton.focus();
+  fireEvent.click(importButton);
+  const returnButton = await view.findByRole("button", { name: "Return to failed calibration" });
+  await waitFor(() =>
+    assert(
+      document.activeElement === returnButton,
+      "Focus should continue at the saved amendment's return action",
+    ),
+  );
+  await act(async () => app.watchers.forEach((onChange) => onChange()));
+  assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
+  assert.ok(document.activeElement === returnButton);
+  fireEvent.click(returnButton);
+  assert.deepEqual(app.calls.at(-1), {
+    name: "openIssue",
+    payload: { key: initial.failures[0].issueKey },
+  });
+  assert.deepEqual(app.snapshot().report!.counts, initialReport.counts);
+  assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
+  view.unmount();
+
+  view = render(<App mode="panel" client={app.client} />);
+  const containment = await view.findByRole("link", { name: "Review containment" });
+  const destination = document.getElementById((containment as HTMLAnchorElement).hash.slice(1));
+  assert.equal(destination?.textContent, "Lots and customers");
+  assert.equal(destination.getAttribute("tabindex"), "-1");
+  destination.focus();
+  assert.ok(document.activeElement === destination);
+  const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
+  const revision = app.snapshot().revision;
+  fireEvent.click(hold);
+  await view.findByText("Held · awaiting second-person approval");
+  assert.deepEqual(app.calls.find((call) => call.name === "holdLot")?.payload, {
+    lotId: "GP-26Q4",
+    hash: app.snapshot().report!.hash,
+    revision,
+  });
+  const impact = view.getByRole("link", { name: "Impact record" }) as HTMLAnchorElement;
+  const impactDestination = document.getElementById(impact.hash.slice(1));
+  assert.equal(impactDestination?.textContent, "Impact assessment record");
+  assert.equal(impactDestination.getAttribute("tabindex"), "-1");
+  impactDestination.focus();
+  assert.ok(document.activeElement === impactDestination);
+  const summary = view.getByText("Show the record");
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  await view.findByRole("heading", { name: "Impact assessment record: REF-100G" });
+  const recordTables = details.querySelectorAll("table");
+  assert.equal(recordTables.length, 2);
+  for (const table of recordTables) {
+    const headings = [...table.querySelectorAll("thead th")].map((cell) => cell.textContent);
+    for (const row of table.querySelectorAll<HTMLTableRowElement>("tbody tr"))
+      [...row.cells].forEach((cell, index) => {
+        if (cell.tagName === "TD") assert.equal(cell.dataset.label, headings[index]);
+      });
+  }
+  summary.focus();
+  fireEvent.keyDown(summary, { key: "Escape" });
+  assert.equal(details.open, false);
+  assert.ok(document.activeElement === summary);
+});
+
+test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  const heading = await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const headline = view.container.querySelector(".consequence")!;
+  assert.equal(
+    headline.textContent,
+    "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
+  );
+  assert.ok(heading.nextElementSibling === headline, "The headline sits directly under the look-back heading");
+  const report = app.snapshot().report!;
+  assert.equal(headline.textContent!.startsWith(`${report.results.filter((row) => row.overall === "now fails" || row.overall === "indeterminate").length} results`), true);
+});
+
+test("the panel's review rule is the engine's flagged rule for every sample result", () => {
+  for (const id of Object.keys(SAMPLES) as SampleId[]) {
+    const sample = SAMPLES[id];
+    const records = sampleRecords(sample);
+    const failure = records.find((record) => record.data.id === sample.failureId);
+    assert.ok(failure?.kind === "calibration");
+    for (const policy of MODELS) {
+      const report = reportForCalibration(sample.lab(), failure.data, policy);
+      for (const row of report.results) assert.equal(needsReview(row), flagged(row), `${id} ${policy} ${row.measurementId}`);
+      for (const overall of ["not accepted at release"] as const)
+        for (const madeWorse of [true, false])
+          assert.equal(needsReview({ ...report.results[0], overall, madeWorse }), flagged({ ...report.results[0], overall, madeWorse }));
+    }
+  }
+});
+test("the consequence headline states a clean look-back plainly", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const report = data.report!;
+  const clean = {
+    ...data,
+    report: {
+      ...report,
+      results: report.results.map((row) => ({ ...row, overall: "still conforms" as const })),
+      customers: [],
+      held: [],
+    },
+  };
+  const view = render(<Panel data={clean} openIssue={() => {}} />);
+  assert.equal(
+    view.container.querySelector(".consequence")!.textContent,
+    "No result needs review under the saved policy.",
+  );
+});
+
+test("the arithmetic and interval strip open on the first undecided result", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const first = app.snapshot().report!.results.find((row) => row.overall === "indeterminate")!;
+  const arithmetic = view.getByRole("region", { name: first.measurementId });
+  assert(arithmetic.querySelector(".interval-strip"));
+  assert.match(arithmetic.textContent!, /indeterminate/);
+});
+test("the corrected export is the published two-row CSV, built from the sample's own rows", () => {
+  const numbers = readFileSync(new URL("../../../../../docs/numbers.md", import.meta.url), "utf8");
+  const published = /## Corrected export[\s\S]*?```csv\n([\s\S]*?)```/.exec(numbers)![1].trim();
+  const lab = SAMPLES["mass-v3"].lab();
+  assert.equal(correctedExport(lab), published);
+  assert.equal(correctedExport(SAMPLES["mass-v2"].lab()), undefined);
+  const corrected = {
+    ...lab,
+    measurements: lab.measurements.map((row) =>
+      row.id === "GP-BAL01-03" ? { ...row, value: 100015 } : row.id === "GP-BAL01-20" ? { ...row, value: 100034 } : row,
+    ),
+  };
+  assert.equal(correctedExport(corrected), undefined);
+});
+
+test("Load corrected export fills the CSV import and previews without writing", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const load = view.getByRole("button", { name: "Load corrected export" });
+  load.focus();
+  fireEvent.click(load);
+  const contents = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  assert.equal(contents.value, correctedExport(app.snapshot().lab));
+  assert.ok(document.activeElement === view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  await view.findByRole("heading", { name: "Saved evidence vs Proposed evidence" });
+  assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
+  cleanup();
+  const other = fixture();
+  const plain = render(<App mode="lab" client={other.client} />);
+  fireEvent.click(await plain.findByRole("tab", { name: "CSV import" }));
+  assert.ok(plain.queryByRole("button", { name: "Load corrected export" }) === null);
+});
+test("a failed work-item handoff retries the same navigation without refreshing a dirty Lab", async () => {
+  const app = fixture();
+  const key = app.snapshot().failures[0].issueKey!;
+  let finish: ((error?: Error) => void) | undefined;
+  app.client.openIssue = (next) => {
+    assert.equal(next, key);
+    return new Promise<void>((resolve, reject) => {
+      finish = (error) => (error ? reject(error) : resolve());
+    });
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const draft = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  fireEvent.change(draft, { target: { value: "draft stays here" } });
+  fireEvent.click(view.getByRole("button", { name: `Open ${key}` }));
+  assert.match(view.getByRole("status").textContent!, /Opening .*…/);
+  assert.ok(view.getByRole("status").closest('[aria-busy="true"]') === null);
+  await act(async () => finish!(new Error("Jira navigation unavailable")));
+  assert.match(view.getByRole("alert").textContent!, /Jira navigation unavailable/);
+  const retry = view.getByRole("button", { name: "Retry opening work item" });
+  retry.focus();
+  fireEvent.click(retry);
+  assert.ok(document.activeElement === retry);
+  assert.equal(retry.getAttribute("aria-disabled"), "true");
+  await act(async () => finish!(new Error("Jira navigation still unavailable")));
+  assert.ok(document.activeElement === retry);
+  assert.equal(retry.getAttribute("aria-disabled"), "false");
+  fireEvent.click(retry);
+  await act(async () => finish!());
+  assert.ok(view.queryByRole("alert") === null);
+  assert.equal(draft.value, "draft stays here");
+  assert.equal(app.calls.filter((call) => call.name === "labSnapshot").length, 1);
+});
+
+test("retrying a Lab read cannot silently discard a newly edited CSV", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  app.flags.failRead = true;
+  await act(async () => app.externalChange());
+  const error = view.getByRole("alert");
+  assert(within(error).getByRole("button", { name: "Retry" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: { value: "draft stays here" },
+  });
+  assert.ok(within(error).queryByRole("button", { name: "Retry" }) === null);
+  assert(view.getByRole("button", { name: "Discard edits and refresh" }));
+});
+
+test("containment stays busy and announces synchronization until publication finishes", async () => {
+  const app = fixture();
+  let finish: (() => void) | undefined;
+  app.client.notify = () => new Promise<void>((resolve) => { finish = resolve; });
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+  const hold = within(lot).getByRole("button", { name: "Hold lot 2292" });
+  hold.focus();
+  fireEvent.click(hold);
+  assert.match(view.getByRole("status").textContent!, /Placing hold/);
+  assert.equal(hold.getAttribute("aria-disabled"), "true");
+  assert.equal((hold as HTMLButtonElement).disabled, false);
+  await view.findByText("Syncing live updates…");
+  assert(view.getByRole("button", { name: "Refresh" }).hasAttribute("disabled"));
+  fireEvent.click(view.getByRole("button", { name: "Edit lab" }));
+  assert.equal(app.calls.some((call) => call.name === "openLab"), false);
+  assert.ok(view.getByText("Syncing live updates…").closest('[aria-busy="true"]') === null);
+  await act(async () => finish!());
+  assert.match(view.getByRole("status").textContent!, /Lot held/);
+  assert.ok(document.activeElement === hold);
+  assert.equal(hold.getAttribute("aria-disabled"), "false");
+});
+
+test("a confirmed hold blocks all stale impact exports until a read-only refresh succeeds", async (t) => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let finishHold!: () => void;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "holdLot")
+      await new Promise<void>((resolve) => (finishHold = resolve));
+    return request<T>(name, payload);
+  };
+  app.client.notify = async () => {};
+  const attachRecord = t.mock.fn(async (_file: File) => {});
+  app.client.attachRecord = attachRecord;
+  const printed: string[] = [];
+  t.mock.method(dom.window, "print", () => {
+    printed.push(document.querySelector(".impact-document")!.textContent!);
+  });
+  const download = t.mock.method(URL, "createObjectURL", () => "blob:fictional");
+  const view = render(<App mode="panel" client={app.client} />);
+  const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+  const summary = record.getByText("Show the record");
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  const disposition = () =>
+    within(record.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!)
+      .getByRole("cell", { name: /No hold placed|Held ·/ }).textContent;
+  const unflagged = () =>
+    within(record.getByRole("rowheader", { name: "GP-26Q1" }).closest("tr")!)
+      .getByRole("cell", { name: /No hold/ }).textContent;
+  await record.findByText("Record evidence hash (SHA-256)");
+  assert.equal(disposition(), "No hold placed · release refused while this lot is flagged");
+  assert.equal(unflagged(), "No hold needed · not flagged in this look-back");
+  const exports = ["Print", "Download", "Attach to this work item"].map(
+    (name) => record.getByRole("button", { name }) as HTMLButtonElement,
+  );
+  app.flags.failRead = true;
+  fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+  for (const button of exports) assert.equal(button.disabled, true, button.textContent!);
+  await act(async () => finishHold());
+  assert(app.snapshot().containment!.holds.some((entry) => entry.lotId === "GP-26Q4" && entry.held));
+  assert.match(view.getByRole("status").textContent!, /saved, but the refreshed look-back could not be read/);
+  for (const button of exports) {
+    assert.equal(button.disabled, true, button.textContent!);
+    fireEvent.click(button);
+  }
+  assert.ok(record.queryByText("Record evidence hash (SHA-256)") === null);
+  assert.equal(printed.length, 0);
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(attachRecord.mock.callCount(), 0);
+
+  const refresh = record.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  app.flags.failRead = false;
+  await act(async () => fireEvent.click(refresh));
+  await record.findByText("Record evidence hash (SHA-256)");
+  assert.ok(document.activeElement === record.getByRole("heading", { name: "Impact assessment record" }));
+  assert.equal(disposition(), "Held · awaiting second-person approval");
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+  assert.equal(printed.length, 0);
+  for (const button of exports) assert.equal(button.disabled, false);
+  fireEvent.click(exports[0]);
+  await waitFor(() => assert.match(printed[0], /GP-26Q4: Held · awaiting second-person approval/));
+});
+
+test("containment cancels a Print queued behind stored evidence", async (t) => {
+  const app = fixture("mass-v3");
+  app.evidence.push({
+    hash: "a".repeat(64),
+    computed: "Comp",
+    computedShortened: { characters: 17 },
+    inputs: [],
+    confirmers: [],
+  });
+  const request = app.client.request.bind(app.client);
+  const reads: ((value: FullEvidence) => void)[] = [];
+  let finishHold!: () => void;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "storedEvidence")
+      return await new Promise<FullEvidence>((resolve) => reads.push(resolve)) as T;
+    if (name === "holdLot")
+      await new Promise<void>((resolve) => (finishHold = resolve));
+    return request<T>(name, payload);
+  };
+  app.client.notify = async () => {};
+  const print = t.mock.method(dom.window, "print", () => {});
+  const view = render(<App mode="panel" client={app.client} />);
+  const trigger = await view.findByRole("button", { name: "Print" });
+  fireEvent.click(trigger);
+  assert.equal(reads.length, 1);
+  fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+  await act(async () => reads[0]({ computed: "Complete evidence" }));
+  assert.equal(print.mock.callCount(), 0);
+  await act(async () => finishHold());
+  assert.equal(reads.length, 2);
+  await act(async () => reads[1]({ computed: "Complete evidence" }));
+  await view.findByText("GP-26Q4: Held · awaiting second-person approval");
+  assert.equal(print.mock.callCount(), 0);
+  fireEvent.click(trigger);
+  assert.equal(print.mock.callCount(), 1);
+});
+
+test("Refresh retries failed record evidence on an unchanged snapshot without replaying Print", async (t) => {
+  const app = fixture("mass-v3");
+  const hash = "a".repeat(64);
+  app.evidence.push({
+    hash,
+    computed: "Comp",
+    computedShortened: { characters: 17 },
+    inputs: [],
+    confirmers: [],
+  });
+  const request = app.client.request.bind(app.client);
+  const reads: { resolve(value: FullEvidence): void; reject(error: Error): void }[] = [];
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name !== "storedEvidence") return request<T>(name, payload);
+    assert.deepEqual(payload, { hash });
+    return new Promise<FullEvidence>((resolve, reject) => reads.push({ resolve, reject })) as Promise<T>;
+  };
+  const print = t.mock.method(dom.window, "print", () => {});
+  const view = render(<App mode="panel" client={app.client} />);
+  const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+  const trigger = record.getByRole("button", { name: "Print" });
+  fireEvent.click(trigger);
+  assert.equal(reads.length, 1);
+  await act(async () => reads[0].reject(new Error("Stored evidence unavailable")));
+  assert.match(record.getByRole("alert").textContent!, /could not be loaded/);
+  assert.equal(print.mock.callCount(), 0);
+  assert(trigger.hasAttribute("disabled"));
+  const snapshot = app.snapshot();
+  await act(async () => fireEvent.click(view.getByRole("button", { name: "Refresh" })));
+  assert.deepEqual(app.snapshot(), snapshot);
+  assert.equal(reads.length, 2);
+  await act(async () => reads[1].resolve({ computed: "Complete evidence" }));
+  await record.findByText("Complete evidence");
+  assert.equal(print.mock.callCount(), 0);
+  fireEvent.click(trigger);
+  assert.equal(print.mock.callCount(), 1);
+});
+
+test("a save that supersedes a pending snapshot clears its busy state", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  let releaseSnapshot: (() => void) | undefined;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    const reply = await request<T>(name, payload);
+    if (name === "labSnapshot" &&
+        app.calls.filter((call) => call.name === "labSnapshot").length === 2)
+      await new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    return reply;
+  };
+  app.client.notify = async () => {};
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
+  const save = view.getByRole("button", { name: "Save changes" });
+  await act(async () => {
+    app.watchers.forEach((onChange) => onChange());
+    fireEvent.click(save);
+  });
+  assert(releaseSnapshot);
+  assert(app.calls.some((call) => call.name === "saveMeasurements"));
+  await act(async () => releaseSnapshot!());
+  assert.match(view.getByRole("status").textContent!, /Saved/);
+  assert.equal(view.getByRole("region", { name: "Lab content" }).getAttribute("aria-busy"), "false");
+});
+
+test("Escape dismisses inline evidence and returns focus to its summary", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={app.client} />);
+  const summary = await view.findByText("Evidence and assumptions");
+  const details = summary.closest("details")!;
+  details.open = true;
+  summary.focus();
+  fireEvent.keyDown(summary, { key: "Escape" });
+  assert.equal(details.open, false);
+  assert(document.activeElement === summary);
+});
+
+test("Escape cancels a queued print from its keyboard trigger", async (t) => {
+  const app = fixture();
+  const print = t.mock.method(dom.window, "print", () => {});
+  const view = render(<App mode="panel" client={app.client} />);
+  const trigger = await view.findByRole("button", { name: "Print" });
+  const summary = view.getByText("Show the record");
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  assert.equal(summary.closest("details")!.open, false);
+  assert.ok(document.activeElement === summary);
+
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  await view.findByRole("heading", { name: "Impact assessment record: REF-100G" });
+  assert.equal(print.mock.callCount(), 0);
+});
 
 for (const mode of ["lab", "panel"] as const)
   test(`agent synchronization is visible in ${mode} while native evidence remains usable`, async () => {
@@ -458,7 +931,7 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
     panel.querySelectorAll(".measurement-dot").length,
     report.results.length,
   );
-  assert.ok(within(panel).queryByRole("button", { name: "Hold" }) === null);
+  assert.ok(within(panel).queryByRole("button", { name: /^Hold lot / }) === null);
   assert.ok(within(panel).queryByRole("columnheader", { name: "Disposition" }) === null);
   assert.match(panel.textContent!, /second-person approval/);
   assert.ok(view.queryByRole("region", { name: "Stored evidence" }) === null);
@@ -646,7 +1119,7 @@ test("empty state contains no fictitious chain, timeline or containment action",
     view.getByRole("heading", { name: "No failed calibration on this item" }),
   );
   assert.equal(view.container.querySelectorAll(".measurement-dot").length, 0);
-  assert.ok(view.queryByRole("button", { name: "Hold" }) === null);
+  assert.ok(view.queryByRole("button", { name: /^Hold lot / }) === null);
 });
 
 test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
@@ -975,7 +1448,7 @@ test("containment controls fail closed without an action handler", () => {
   const view = render(
     <Panel data={fixture().snapshot()} openIssue={() => {}} />,
   );
-  for (const action of ["Hold", "Draft notice"])
+  for (const action of [/^Hold lot /, /^Draft notice for lot /])
     for (const button of view.getAllByRole("button", { name: action }))
       assert(button.hasAttribute("disabled"));
   assert(view.getByText(/Notices are drafts for a human to send/));
@@ -988,22 +1461,22 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
   const initialRevision = app.snapshot().revision;
-  fireEvent.click(within(lot).getByRole("button", { name: "Hold" }));
+  fireEvent.click(within(lot).getByRole("button", { name: "Hold lot 2292" }));
   await waitFor(() =>
     assert.match(lot.textContent!, /awaiting second-person approval/),
   );
   assert(
     within(lot)
-      .getByRole("button", { name: "Approve release" })
+      .getByRole("button", { name: "Approve release for lot 2292" })
       .hasAttribute("disabled"),
   );
   app.flags.secondPerson = true;
   await act(async () => app.externalChange());
-  fireEvent.click(within(lot).getByRole("button", { name: "Approve release" }));
+  fireEvent.click(within(lot).getByRole("button", { name: "Approve release for lot 2292" }));
   await waitFor(() =>
     assert.match(lot.textContent!, /second-person approval recorded/),
   );
-  fireEvent.click(within(lot).getByRole("button", { name: "Draft notice" }));
+  fireEvent.click(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }));
   fireEvent.click(
     await within(lot).findByRole("button", { name: "Open draft LAB-99" }),
   );
@@ -1019,17 +1492,36 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   });
 });
 
-test("failed containment preserves the lot state and reports the rejection", async () => {
-  const app = fixture();
+test("a rejected hold reports the failure beside the focused lot and Refresh never repeats the write", async () => {
+  const app = fixture("mass-v3");
   app.flags.failContainment = true;
   const view = render(<App mode="panel" client={app.client} />);
-  await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  fireEvent.click(view.getAllByRole("button", { name: "Hold" })[0]);
-  assert.match(
-    (await view.findByRole("alert")).textContent!,
-    /evidence changed/,
-  );
+  const link = await view.findByRole("link", { name: "Review containment" });
+  const destination = document.getElementById((link as HTMLAnchorElement).hash.slice(1))!;
+  destination.focus();
+  const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
+  const lot = within(hold.closest("tr")!);
+  hold.focus();
+  fireEvent.click(hold);
+  const alert = await lot.findByRole("alert");
+  assert.match(alert.textContent!, /evidence changed/);
+  assert.match(alert.textContent!, /Try Hold again if needed/);
+  assert.ok(document.activeElement === alert.closest(".problem"), "Focus moves to the failure beside the lot");
+  assert.equal(hold.getAttribute("aria-disabled"), "true");
   assert.ok(view.queryByText(/Held ·/) === null);
+  const refresh = lot.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  app.flags.failContainment = false;
+  await act(async () => fireEvent.click(refresh));
+  assert.ok(document.activeElement === destination);
+  assert.ok(lot.queryByRole("alert") === null);
+  assert.equal(hold.getAttribute("aria-disabled"), "false");
+  assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 2);
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+  assert.ok(view.queryByText(/Held ·/) === null);
+  fireEvent.click(hold);
+  await lot.findByText("Held · awaiting second-person approval");
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 2);
 });
 
 for (const trigger of ["realtime invalidation", "stale action rejection"])
@@ -1062,7 +1554,7 @@ for (const trigger of ["realtime invalidation", "stale action rejection"])
     await request("draftNotice", input);
     app.flags.secondPerson = true;
     const view = render(<App mode="panel" client={app.client} />);
-    fireEvent.click(await view.findByRole("button", { name: "Approve release" }));
+    fireEvent.click(await view.findByRole("button", { name: /^Approve release for lot / }));
     assert(await view.findByText(/Second-person approval recorded. The lot remains held/));
     const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
     assert(within(lot).getByRole("button", { name: "Open draft LAB-99" }));
@@ -1075,23 +1567,23 @@ for (const trigger of ["realtime invalidation", "stale action rejection"])
       assert.match((await view.findByRole("alert")).textContent!, /Jira permission denied/);
     } else {
       app.flags.failContainment = true;
-      fireEvent.click(within(lot).getByRole("button", { name: "Draft notice" }));
+      fireEvent.click(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }));
       assert.match((await view.findByRole("alert")).textContent!, /evidence changed/);
       assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The rejected action left the old draft visible");
-      fireEvent.click(view.getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(lot).getByRole("button", { name: "Refresh Look-back" }));
       await waitFor(() => assert.match(view.getByRole("alert").textContent!, /Jira permission denied/));
     }
     assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The failed snapshot left the old draft visible");
     assert(!view.queryAllByText(/second-person approval recorded/i).length);
-    assert(!view.queryAllByText("No hold placed").length);
-    assert(within(lot).getByRole("button", { name: "Draft notice" }).hasAttribute("disabled"));
+    assert(!view.queryAllByText(/No hold placed/).length);
+    assert(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }).hasAttribute("disabled"));
 
     app.flags.failRead = false;
-    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    fireEvent.click(trigger === "realtime invalidation" ? view.getByRole("button", { name: "Retry" }) : within(lot).getByRole("button", { name: "Refresh Look-back" }));
     assert(await within(lot).findByText(/awaiting second-person approval/));
     assert.ok(view.queryByRole("button", { name: "Open draft LAB-99" }) === null);
     assert.ok(view.queryByRole("alert") === null);
-    assert(!within(lot).getByRole("button", { name: "Draft notice" }).hasAttribute("disabled"));
+    assert(!within(lot).getByRole("button", { name: "Draft notice for lot 2292" }).hasAttribute("disabled"));
   });
 
 test("an action snapshot overtaken by invalidation cannot revive the old approval", async () => {
@@ -1113,7 +1605,7 @@ test("an action snapshot overtaken by invalidation cannot revive the old approva
   };
   app.flags.secondPerson = true;
   const view = render(<App mode="panel" client={app.client} />);
-  const approve = await view.findByRole("button", { name: "Approve release" });
+  const approve = await view.findByRole("button", { name: /^Approve release for lot / });
   pause = true;
   fireEvent.click(approve);
   await waitFor(() => assert(finish));
@@ -1193,7 +1685,7 @@ test("loading state stays neutral until its resolver reply arrives", async () =>
       }),
   };
   const view = render(<App mode="panel" client={client} />);
-  assert.match(view.getByRole("status").textContent!, /Loading lab/);
+  assert.match(view.getByRole("status").textContent!, /Loading Look-back/);
   assert.ok(view.queryByText("No failed calibration on this item") === null);
   await act(async () => finish!(app.snapshot()));
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
@@ -1361,7 +1853,10 @@ for (const interval of ["save response", "publication"]) {
       app.calls.filter((call) => call.name === "labSnapshot").length,
       2,
     );
-    assert.equal(view.getByRole("main").getAttribute("aria-busy"), "false");
+    assert.equal(
+      view.getByRole("region", { name: "Lab content" }).getAttribute("aria-busy"),
+      "false",
+    );
   });
 }
 
@@ -1643,7 +2138,10 @@ test("a discarded file read cannot revive an old CSV after refresh", async () =>
     ),
   );
   await waitFor(() =>
-    assert.equal(view.getByRole("main").getAttribute("aria-busy"), "false"),
+    assert.equal(
+      view.getByRole("region", { name: "Lab content" }).getAttribute("aria-busy"),
+      "false",
+    ),
   );
   await act(async () => finish!("abandoned file contents"));
   assert.equal(
@@ -1712,7 +2210,7 @@ test("the panel names the gate status of a flagged lot with no hold", () => {
   const { row } = gatePanel({ gate: "no-hold" });
   assert.match(row.textContent!, /release refused/i);
   assert.match(row.textContent!, /no hold/i);
-  assert.ok(within(row).queryByRole("button", { name: "Approve release" }) === null);
+  assert.ok(within(row).queryByRole("button", { name: /^Approve release for lot / }) === null);
 });
 
 test("the panel says a lot that is not flagged needs no hold", () => {
@@ -1729,7 +2227,7 @@ test("a disabled Approve names its reason and points to it", () => {
     maySign: false,
     reason,
   });
-  const approve = within(row).getByRole("button", { name: "Approve release" });
+  const approve = within(row).getByRole("button", { name: /^Approve release for lot / });
   assert(approve.hasAttribute("disabled"));
   assert(within(row).getByText(reason));
   const describedBy = approve.getAttribute("aria-describedby");
@@ -1740,7 +2238,7 @@ test("a disabled Approve names its reason and points to it", () => {
 
 test("an enabled Approve shows no reason", () => {
   const { row } = gatePanel({ held: true, gate: "awaiting-approval", maySign: true });
-  const approve = within(row).getByRole("button", { name: "Approve release" });
+  const approve = within(row).getByRole("button", { name: /^Approve release for lot / });
   assert(!approve.hasAttribute("disabled"));
   assert.equal(approve.getAttribute("aria-describedby"), null);
 });
@@ -1808,4 +2306,147 @@ test("a stale or repair hold does not say it awaits approval, and a stale fixtur
   });
   assert.doesNotMatch(approved.row.textContent!, /that is you/i);
   assert.match(approved.row.textContent!, /not a real quality decision/i);
+});
+
+// ---- Review fixes (Neon) ----
+
+test("the consequence headline counts only unshipped flagged results for a partly shipped lot", () => {
+  const report = fixture("mass-v3").snapshot().report!;
+  const row = report.results.find((entry) => entry.lot === "GP-26Q4" && needsReview(entry))!;
+  const results = report.results.map((entry) =>
+    entry === row ? { ...entry, shipped: true } : entry,
+  );
+  assert.match(
+    consequence({ ...report, results }),
+    /Not shipped: lot GP-26Q4, 6 results\./,
+  );
+});
+
+for (const [gate, text] of [
+  ["stale", "Held · older evidence, a new hold is needed"],
+  ["repair", "Held · hold needs repair"],
+] as const)
+  test(`the impact record states a ${gate} hold as the gate does`, async () => {
+    const data = fixture("mass-v3").snapshot();
+    data.containment!.holds = data.containment!.holds.map((hold) =>
+      hold.lotId === "GP-26Q4" ? { ...hold, held: true, gate } : hold,
+    );
+    const view = render(<Panel data={data} openIssue={() => {}} />);
+    const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+    const details = record.getByText("Show the record").closest("details")!;
+    details.open = true;
+    fireEvent(details, new dom.window.Event("toggle"));
+    await record.findByText("Record evidence hash (SHA-256)");
+    const cell = within(record.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!)
+      .getByRole("cell", { name: /Held ·/ });
+    assert.equal(cell.textContent, text);
+  });
+
+test("a stale or repair hold changes the record's canonical data; ordinary holds keep it", () => {
+  const report = fixture("mass-v3").snapshot().report!;
+  const make = (gate?: "stale" | "repair" | "awaiting-approval") =>
+    canonical(
+      impactRecord(
+        report,
+        "g",
+        [{ lotId: "L", held: true, approved: false, maySign: false, ...(gate ? { gate } : {}) }],
+        [],
+      ),
+    );
+  assert.notEqual(make("stale"), make());
+  assert.notEqual(make("repair"), make("stale"));
+  assert.equal(make("awaiting-approval"), make());
+});
+
+for (const scenario of ["with a current report", "without a current report"])
+  test(`a rejected historical notice resume reports its failure and Refresh recovers ${scenario}`, async () => {
+    const app = fixture("mass-v3");
+    app.flags.empty = scenario.startsWith("without");
+    const request = app.client.request.bind(app.client);
+    let reject = true;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "recoverNotice" && reject)
+        throw new Error("The notice could not be resumed.");
+      const value = await request<T>(name, payload);
+      if (name === "panelSnapshot")
+        (value as PanelData).containment!.historicalNoticeLots = ["GP-OLD"];
+      return value;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    const resume = await view.findByRole("button", { name: "Resume notice for GP-OLD" });
+    resume.focus();
+    fireEvent.click(resume);
+    const alert = await view.findByRole("alert");
+    assert.match(alert.textContent!, /could not be resumed/);
+    assert.ok(document.activeElement === alert.closest(".problem"), "Focus moves to the failure");
+    reject = false;
+    const refresh = within(alert.closest(".problem") as HTMLElement).getByRole("button", {
+      name: "Refresh Look-back",
+    });
+    await act(async () => fireEvent.click(refresh));
+    assert.ok(view.queryByRole("alert") === null);
+    assert(await view.findByRole("button", { name: "Resume notice for GP-OLD" }));
+  });
+
+for (const recovery of ["Refresh Look-back", "Refresh"])
+  test(`${recovery} after a post-write read failure clears the warning and the failure takes focus`, async () => {
+    const app = fixture("mass-v3");
+    const view = render(<App mode="panel" client={app.client} />);
+    const hold = await view.findByRole("button", { name: "Hold lot GP-26Q4" });
+    hold.focus();
+    app.flags.failRead = true;
+    await act(async () => fireEvent.click(hold));
+    await waitFor(() =>
+      assert.match(view.getByRole("status").textContent!, /could not be read/),
+    );
+    const problem = view.container.querySelector<HTMLElement>(".problem")!;
+    assert.ok(document.activeElement === problem, "Focus moves to the failure");
+    app.flags.failRead = false;
+    await act(async () =>
+      fireEvent.click(
+        recovery === "Refresh"
+          ? within(view.getByRole("navigation", { name: "Investigation" })).getByRole("button", { name: "Refresh" })
+          : within(problem).getByRole("button", { name: "Refresh Look-back" }),
+      ),
+    );
+    await waitFor(() => assert.doesNotMatch(view.getByRole("status").textContent!, /could not be read/));
+    assert.ok(view.queryByRole("alert") === null);
+  });
+
+test("an invalidation that overtakes the post-write read never shows the read failure", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let overtake = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot" && overtake) {
+      overtake = false;
+      app.externalChange();
+    }
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const hold = await view.findByRole("button", { name: "Hold lot GP-26Q4" });
+  const seen: string[] = [];
+  const watcher = new dom.window.MutationObserver(() => seen.push(document.body.textContent ?? ""));
+  watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+  overtake = true;
+  await act(async () => fireEvent.click(hold));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  watcher.disconnect();
+  assert.ok(seen.length > 0);
+  assert.equal(seen.some((text) => /could not be read/.test(text)), false);
+});
+
+test("loading the corrected export twice leaves later typing in the CSV contents", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const load = view.getByRole("button", { name: "Load corrected export" });
+  fireEvent.click(load);
+  fireEvent.click(load);
+  const contents = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  contents.focus();
+  fireEvent.change(contents, { target: { value: `${contents.value}\n` } });
+  assert.ok(document.activeElement === contents);
 });
