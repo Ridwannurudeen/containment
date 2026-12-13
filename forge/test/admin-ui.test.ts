@@ -305,7 +305,7 @@ test("Self-test renders all checks and removes stale results when settings are e
   await f.settled();
   assert.equal(f.results.hidden, false);
   assert.equal(f.results.children.length, 5);
-  assert.equal(f.document.activeElement, f.results);
+  assert.ok(f.document.activeElement === f.results);
   assert.match(f.status.textContent!, /self-test passed/);
   const project = f.document.getElementById("project")!;
   project.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
@@ -355,7 +355,7 @@ test("diagnostic messages are rendered as text rather than markup", async () => 
   f.button.click();
   await f.settled();
   assert.match(f.results.textContent!, /<img src=x/);
-  assert.equal(f.results.querySelector("img"), null);
+  assert.ok(f.results.querySelector("img") === null);
 });
 
 for (const error of ["SQL", "Jira", "types"] as const)
@@ -657,7 +657,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
       ["mass-v2", SAMPLES["mass-v2"].name],
     ],
   );
-  assert.equal(choice.closest("form"), null);
+  assert.ok(choice.closest("form") === null);
   const payloads: unknown[] = [];
   f.mutation.run = async (name, payload) => {
     assert.equal(name, "createSample");
@@ -712,7 +712,7 @@ for (const ready of [false, true])
     const choice = f.document.getElementById(
       "sample-choice",
     ) as HTMLSelectElement;
-    assert.equal(choice.querySelector('option[value="thermal"]'), null);
+    assert.ok(choice.querySelector('option[value="thermal"]') === null);
     assert.equal(choice.disabled, true);
     assert.equal(button("create").disabled, true);
     assert.equal(button("run").disabled, !ready);

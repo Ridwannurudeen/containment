@@ -458,20 +458,17 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
     panel.querySelectorAll(".measurement-dot").length,
     report.results.length,
   );
-  assert.equal(within(panel).queryByRole("button", { name: "Hold" }), null);
-  assert.equal(
-    within(panel).queryByRole("columnheader", { name: "Disposition" }),
-    null,
-  );
+  assert.ok(within(panel).queryByRole("button", { name: "Hold" }) === null);
+  assert.ok(within(panel).queryByRole("columnheader", { name: "Disposition" }) === null);
   assert.match(panel.textContent!, /second-person approval/);
-  assert.equal(view.queryByRole("region", { name: "Stored evidence" }), null);
-  assert.equal(view.queryByRole("button", { name: "Save changes" }), null);
+  assert.ok(view.queryByRole("region", { name: "Stored evidence" }) === null);
+  assert.ok(view.queryByRole("button", { name: "Save changes" }) === null);
   fireEvent.keyDown(lookBack, { key: "ArrowRight" });
   const edit = view.getByRole("tab", { name: "Record edit" });
   assert.equal(edit.getAttribute("aria-selected"), "true");
-  assert.equal(document.activeElement, edit);
+  assert.ok(document.activeElement === edit);
   assert(view.getByRole("tabpanel", { name: "Record edit" }));
-  assert.equal(view.queryByRole("tabpanel", { name: "Look-back" }), null);
+  assert.ok(view.queryByRole("tabpanel", { name: "Look-back" }) === null);
   fireEvent.change(view.getByLabelText("Recorded value"), {
     target: { value: "99977" },
   });
@@ -483,14 +480,11 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
   fireEvent.keyDown(view.getByRole("tab", { name: "CSV import" }), {
     key: "ArrowRight",
   });
-  assert.equal(document.activeElement, lookBack);
+  assert.ok(document.activeElement === lookBack);
   fireEvent.keyDown(lookBack, { key: "ArrowLeft" });
-  assert.equal(
-    document.activeElement,
-    view.getByRole("tab", { name: "CSV import" }),
-  );
+  assert.ok(document.activeElement === view.getByRole("tab", { name: "CSV import" }));
   fireEvent.keyDown(document.activeElement!, { key: "Home" });
-  assert.equal(document.activeElement, lookBack);
+  assert.ok(document.activeElement === lookBack);
   fireEvent.click(edit);
   assert.equal(
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,
@@ -605,10 +599,7 @@ test("several failed calibrations get a picker that switches the whole look-back
   fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
   fireEvent.change(picker, { target: { value: "CAL-BAL01-FAILED" } });
   assert(view.getByRole("heading", { name: "Look-back: BAL-01" }));
-  assert.equal(
-    view.queryByRole("heading", { name: "Look-back: REF-100G" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "Look-back: REF-100G" }) === null);
   assert(
     (
       view.getByRole("radio", {
@@ -626,7 +617,7 @@ test("a single failed calibration shows no picker", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  assert.equal(view.queryByLabelText("Failed calibration"), null);
+  assert.ok(view.queryByLabelText("Failed calibration") === null);
 });
 
 test("tree counts all affected descendants once and every timeline dot can select its result", () => {
@@ -655,7 +646,7 @@ test("empty state contains no fictitious chain, timeline or containment action",
     view.getByRole("heading", { name: "No failed calibration on this item" }),
   );
   assert.equal(view.container.querySelectorAll(".measurement-dot").length, 0);
-  assert.equal(view.queryByRole("button", { name: "Hold" }), null);
+  assert.ok(view.queryByRole("button", { name: "Hold" }) === null);
 });
 
 test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
@@ -696,7 +687,7 @@ test("stored evidence lists every confirmer and complete citation, also without 
   assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
   assert(section.getByText(/Computed evidence; disposition/));
   assert(section.getAllByText(new RegExp(hash)).length >= 1);
-  assert.equal(section.queryByText(/shortened/), null);
+  assert.ok(section.queryByText(/shortened/) === null);
 });
 
 test("a shortened stored input is marked and its complete text loads on request", async () => {
@@ -771,8 +762,8 @@ look-back ${hash}`,
       ),
     ),
   );
-  assert.equal(section.queryByText(/Shortened for the panel/), null);
-  assert.equal(section.queryByRole("alert"), null);
+  assert.ok(section.queryByText(/Shortened for the panel/) === null);
+  assert.ok(section.queryByRole("alert") === null);
   assert.deepEqual(requests, [
     [hash, receipt],
     [hash, receipt],
@@ -1023,7 +1014,7 @@ test("failed containment preserves the lot state and reports the rejection", asy
     (await view.findByRole("alert")).textContent!,
     /evidence changed/,
   );
-  assert.equal(view.queryByText(/Held ·/), null);
+  assert.ok(view.queryByText(/Held ·/) === null);
 });
 
 for (const trigger of ["realtime invalidation", "stale action rejection"])
@@ -1083,8 +1074,8 @@ for (const trigger of ["realtime invalidation", "stale action rejection"])
     app.flags.failRead = false;
     fireEvent.click(view.getByRole("button", { name: "Retry" }));
     assert(await within(lot).findByText(/awaiting second-person approval/));
-    assert.equal(view.queryByRole("button", { name: "Open draft LAB-99" }), null);
-    assert.equal(view.queryByRole("alert"), null);
+    assert.ok(view.queryByRole("button", { name: "Open draft LAB-99" }) === null);
+    assert.ok(view.queryByRole("alert") === null);
     assert(!within(lot).getByRole("button", { name: "Draft notice" }).hasAttribute("disabled"));
   });
 
@@ -1188,7 +1179,7 @@ test("loading state stays neutral until its resolver reply arrives", async () =>
   };
   const view = render(<App mode="panel" client={client} />);
   assert.match(view.getByRole("status").textContent!, /Loading lab/);
-  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  assert.ok(view.queryByText("No failed calibration on this item") === null);
   await act(async () => finish!(app.snapshot()));
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
 });
@@ -1201,11 +1192,11 @@ test("resolver error has a working retry and never masquerades as an empty resul
     (await view.findByRole("alert")).textContent!,
     /Jira permission denied/,
   );
-  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  assert.ok(view.queryByText("No failed calibration on this item") === null);
   app.flags.failRead = false;
   fireEvent.click(view.getByRole("button", { name: "Retry" }));
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  assert.equal(view.queryByRole("alert"), null);
+  assert.ok(view.queryByRole("alert") === null);
 });
 
 test("editing a measurement sends its current revision and retains its release evidence", async () => {
@@ -1450,10 +1441,7 @@ test("CSV preview never writes and import uses the original revision and inherit
   assert.equal(imported.id, "IMPORT-1");
   assert.equal(imported.U, 0.2);
   assert.deepEqual(imported.decisionRule, { kind: "guarded", guardBand: 0.2 });
-  assert.equal(
-    view.queryByRole("heading", { name: "1 measurements ready to import" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "1 measurements ready to import" }) === null);
 });
 
 test("invalid CSV displays its row error and cannot import a partial batch", async () => {
@@ -1469,7 +1457,7 @@ test("invalid CSV displays its row error and cannot import a partial batch", asy
   });
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
   assert.match(view.getByRole("alert").textContent!, /Row 2/);
-  assert.equal(view.queryByRole("button", { name: /^Import \d/ }), null);
+  assert.ok(view.queryByRole("button", { name: /^Import \d/ }) === null);
   assert.equal(
     app.calls.filter((call) => call.name.startsWith("save")).length,
     0,
