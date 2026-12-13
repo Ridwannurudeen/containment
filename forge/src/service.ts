@@ -33,6 +33,12 @@ import {
   CHECK_PROPOSAL_LABEL,
   type JiraIssue,
 } from "./jira.ts";
+import {
+  FIXTURE_HOLD_LOT,
+  FIXTURE_HOLDER,
+  finishFixtureHold,
+  startFixtureHold,
+} from "./containment.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
   evidenceHash,
@@ -405,7 +411,12 @@ type Notebook = Pick<
   | "completeNotebookSync"
   | "reset"
 > &
-  Partial<Pick<Database, "getSampleEvents" | "putSampleEvents">>;
+  Partial<
+    Pick<
+      Database,
+      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment"
+    >
+  >;
 
 function targets(record: LabRecord): string[] {
   if (record.kind === "calibration")
@@ -456,6 +467,13 @@ export class LabService {
       get: (issueId: string) => get(site, issueId),
       put: (issueId: string, setup: unknown) => put(site, issueId, setup),
     };
+  }
+
+  /** The containment store, when this notebook provides one (the Forge database does). */
+  private containmentStore() {
+    const get = this.db.getContainment?.bind(this.db);
+    const put = this.db.putContainment?.bind(this.db);
+    return get && put ? { getContainment: get, putContainment: put } : undefined;
   }
 
   private async attemptNotebookSync(
@@ -603,6 +621,17 @@ export class LabService {
       )
         throw new Error(
           "Reset the existing sample before changing its space, types or record storage mode.",
+        );
+      // The sample hold is bound to the evidence in between its two Create
+      // steps; a change of policy or release status would make it stale.
+      if (
+        previous &&
+        (await this.db.isSampleCreating(site)) &&
+        (previous.policy !== settings.policy ||
+          previous.releaseStatus !== settings.releaseStatus)
+      )
+        throw new Error(
+          "Finish creating the sample lab before changing the policy or release status.",
         );
       if (previous && previous.projectId !== settings.projectId)
         await this.registerNotebook(site, previous.projectId, null, null);
@@ -918,6 +947,51 @@ export class LabService {
       const failure = existing.find(
         (entry) => entry.record.data.id === sample.failureId,
       );
+      // The sample lot hold belongs to sample creation alone: a judge who works
+      // alone is then the genuine second person. Imported data never reaches
+      // it. Two steps (bind it to the evidence; write it to Jira) so that no
+      // Create step grows past the others.
+      const fixtureLot = existing.find(
+        (entry) =>
+          entry.record.kind === "lot" &&
+          entry.record.data.id === FIXTURE_HOLD_LOT,
+      );
+      const store = this.containmentStore();
+      if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
+        const saved = await store.getContainment(site, fixtureLot.issueId);
+        const deps = { db: store, jira: this.jira };
+        if (!saved?.hold) {
+          if (
+            await startFixtureHold(
+              store,
+              site,
+              this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
+              failure.issueId,
+              sample.failureId,
+            )
+          )
+            return {
+              done: false,
+              message: `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`,
+              operation: operationId,
+            };
+        } else if (
+          saved.hold.by === FIXTURE_HOLDER &&
+          !saved.hold.ready &&
+          (await finishFixtureHold(
+            deps,
+            site,
+            saved,
+            failure.issueKey,
+            settings.projectId,
+          ))
+        )
+          return {
+            done: false,
+            message: `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`,
+            operation: operationId,
+          };
+      }
       await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);
       return {

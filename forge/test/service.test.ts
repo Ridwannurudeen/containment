@@ -28,6 +28,8 @@ import {
 } from "../src/evidence-comment.ts";
 import {
   ContainmentService,
+  FIXTURE_HOLDER,
+  HELD_LABEL,
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { notebookAnchor, notebookExport } from "../src/notebook.ts";
@@ -72,6 +74,15 @@ const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
   seedRecords(sample);
 const DEFAULT_SAMPLE_BATCHES =
   sampleRecords(DEFAULT_SAMPLE).length + DEFAULT_SAMPLE.events.length;
+/** Create steps that place the fictional technician's hold on the sample lot. */
+const holdSteps = (sample: Sample) =>
+  sampleRecords(sample).some(
+    (record) => record.kind === "lot" && record.data.id === "GP-26Q4",
+  )
+    ? 2
+    : 0;
+/** Every Create step before the final publish. */
+const DEFAULT_SAMPLE_STEPS = DEFAULT_SAMPLE_BATCHES + holdSteps(DEFAULT_SAMPLE);
 
 const SITE = "fictional-site";
 const SETTINGS: SiteSettings = {
@@ -580,7 +591,7 @@ test("W1 an interrupted final index publish keeps sample creation pending until 
     registrations.push(revision);
   };
   const service = new LabService(db, new Jira(fake.transport), register);
-  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_STEPS; i++)
     await service.createSample(SITE);
   fake.failNotebookIndex = true;
   await assert.rejects(service.createSample(SITE), /503/);
@@ -747,7 +758,7 @@ for (const sync of ["acknowledged", "pending"] as const)
         if (sync === "pending") throw new Error("Remote unavailable");
       },
     );
-    for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
+    for (let i = 0; i < DEFAULT_SAMPLE_STEPS; i++)
       await service.createSample(SITE);
     await assert.rejects(
       service.createSample(SITE),
@@ -882,7 +893,7 @@ test("W1 configuration cannot publish a sample whose final creation step is pend
       registrations.push(revision);
     },
   );
-  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_STEPS; i++)
     await service.createSample(SITE);
   const records = await db.listRecords(SITE);
   await db.putMeasurements(
@@ -961,7 +972,7 @@ test("W1 automatic look-back waits until sample creation publication completes",
   const db = new MemoryNotebook();
   const fake = new FakeJira();
   const service = new LabService(db, new Jira(fake.transport));
-  for (let i = 0; i < DEFAULT_SAMPLE_BATCHES; i++)
+  for (let i = 0; i < DEFAULT_SAMPLE_STEPS; i++)
     await service.createSample(SITE);
   fake.failNotebookIndex = true;
   await assert.rejects(service.createSample(SITE), /503/);
@@ -972,7 +983,8 @@ test("W1 automatic look-back waits until sample creation publication completes",
   assert.equal(await service.run(SITE, failure.issueId!), undefined);
   await service.reconcile(SITE);
   assert.equal(db.runs.size, 0);
-  assert.equal(fake.comments.size, 0);
+  // Only the sample hold comment on the lot exists; no evidence comment yet.
+  assert.equal(fake.comments.has(failure.issueId!), false);
   assert.equal(
     fake.issues.get(failure.issueId!)!.properties?.["asfound-lookback"],
     undefined,
@@ -1247,7 +1259,7 @@ async function fixture(
     sample,
   );
   if (publicationPending) {
-    for (let step = 0; step < sampleRecords(sample).length + sample.events.length; step++)
+    for (let step = 0; step < sampleRecords(sample).length + sample.events.length + holdSteps(sample); step++)
       assert.equal((await service.createSample(SITE)).done, false);
     fake.failNotebookIndex = true;
     await assert.rejects(service.createSample(SITE), /503/);
@@ -7208,3 +7220,163 @@ for (const phase of ["intent", "mapping"] as const) {
     assert.equal(fake.issues.size, sampleRecords(sample).length + sample.events.length);
   });
 }
+
+
+// ---- Lane s: the fixture hold at sample creation ----
+
+async function fixtureHoldState(db: MemoryNotebook) {
+  const lots = (await db.listRecords(SITE)).filter(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === "GP-26Q4",
+  );
+  assert.equal(lots.length, 1);
+  return { lot: lots[0], state: await db.getContainment(SITE, lots[0].issueId!) };
+}
+
+const fixtureComments = (fake: FakeJira, issueId: string) =>
+  (fake.comments.get(issueId) ?? []).filter((entry) =>
+    JSON.stringify(entry.body).includes("held for review by the fictional sample technician"),
+  );
+
+test("Create places the GP-26Q4 hold as the fictional technician, and a solo judge can approve it", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  await untilDone(() => service.createSample(SITE));
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state?.hold?.ready, true);
+  assert.equal(state?.hold?.signer, undefined);
+  const issue = fake.issues.get(lot.issueId!)!;
+  assert(issue.fields.labels.includes(HELD_LABEL));
+  assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+  assert.doesNotMatch(
+    JSON.stringify(fake.comments.get(lot.issueId!)),
+    /"mention"/,
+  );
+  // The other lots are not held.
+  const held = [...db.containment.values()].filter(({ hold }) => hold);
+  assert.equal(held.length, 1);
+
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const panel = await service.panel(SITE, failure.issueId!);
+  assert.equal(state!.hold!.hash, panel.report!.hash);
+  assert.equal(state!.hold!.revision, panel.revision);
+  const containment = new ContainmentService(db, new Jira(fake.transport), service);
+  assert.equal(
+    await containment.validateRelease(SITE, lot.issueId!, "Released"),
+    false,
+  );
+  const judge = "fictional-solo-judge";
+  const view = (await containment.snapshot(SITE, failure.issueId!, judge, panel.revision)).holds.find(
+    ({ lotId }) => lotId === "GP-26Q4",
+  )!;
+  assert.equal(view.maySign, true);
+  assert.equal(view.fictionalHolder, true);
+  const approved = await containment.sign(
+    SITE,
+    failure.issueId!,
+    "GP-26Q4",
+    panel.report!.hash,
+    judge,
+    undefined,
+    panel.revision,
+  );
+  assert.equal(approved.approved, true);
+  assert.equal(
+    await containment.validateRelease(SITE, lot.issueId!, "Released"),
+    true,
+  );
+  // Create again after it finished: the same single hold.
+  const generation = state!.hold!.generation;
+  await untilDone(() => service.createSample(SITE));
+  assert.equal((await fixtureHoldState(db)).state?.hold?.generation, generation);
+  assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+});
+
+test("Reset recreates the fixture hold exactly once", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  await untilDone(() => service.createSample(SITE));
+  const first = await fixtureHoldState(db);
+  await untilDone(() => service.resetSample(SITE));
+  assertResetClean(db, fake);
+  await untilDone(() => service.createSample(SITE));
+  const second = await fixtureHoldState(db);
+  assert.notEqual(second.lot.issueId, first.lot.issueId);
+  assert.equal(second.state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(second.state?.hold?.ready, true);
+  assert.equal(fixtureComments(fake, second.lot.issueId!).length, 1);
+  assert.equal(
+    [...db.containment.values()].filter(({ hold }) => hold).length,
+    1,
+  );
+});
+
+test("an interrupted fixture hold write is resumed by Create without a second hold", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let message = "";
+  for (let i = 0; i < 40 && !message.includes("as the fictional sample technician"); i++)
+    message = (await service.createSample(SITE)).message;
+  const { lot, state } = await fixtureHoldState(db);
+  // Undo the last step as if its final save was lost.
+  state!.hold!.ready = false;
+  await db.putContainment(SITE, state!);
+  await untilDone(() => service.createSample(SITE));
+  const resumed = await fixtureHoldState(db);
+  assert.equal(resumed.state?.hold?.generation, state!.hold!.generation);
+  assert.equal(resumed.state?.hold?.ready, true);
+  assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+});
+
+test("measurement import never places a fixture hold, and a sample without GP-26Q4 gets none", async () => {
+  const { db, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  // The sample hold exists; remove it so that only an import could place one.
+  assert(db.containment.size > 0);
+  db.containment.clear();
+  const panel = await service.panel(SITE, issueId);
+  const rows = panel.lab.measurements.slice(0, 1);
+  await service.saveMeasurements(SITE, panel.revision, rows);
+  assert.equal(db.containment.size, 0);
+
+  const thermalDb = new MemoryNotebook();
+  const thermalFake = new FakeJira();
+  const thermal = new LabService(
+    thermalDb,
+    new Jira(thermalFake.transport),
+    undefined,
+    undefined,
+    SAMPLES.thermal,
+  );
+  await untilDone(() => thermal.createSample(SITE));
+  assert.equal(
+    [...thermalDb.containment.keys()].filter((key) => key.startsWith(`${SITE}:`)).length,
+    0,
+  );
+});
+
+test("a policy or release-status change between the two Create hold steps is refused", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let message = "";
+  for (let i = 0; i < 40 && !message.includes("Bound the sample hold"); i++)
+    message = (await service.createSample(SITE)).message;
+  assert.match(message, /Bound the sample hold/);
+  await assert.rejects(
+    service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira"),
+    /Finish creating the sample/,
+  );
+  await assert.rejects(
+    service.configure(SITE, { ...SETTINGS, releaseStatus: "Shipped" }, "jira"),
+    /Finish creating the sample/,
+  );
+  await untilDone(() => service.createSample(SITE));
+  const { state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.ready, true);
+  await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
+});
