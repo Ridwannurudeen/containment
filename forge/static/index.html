@@ -52,6 +52,35 @@
             measurement to inspect the arithmetic. Edit a value in Lab and save
             to update the panel; use Refresh if live updates are unavailable.
           </li>
+          <li>
+            <strong>Approve the held lot.</strong> In the Look-back panel, use
+            Review containment. On the sample, lot GP-26Q4 is already held by
+            the fictional sample technician, so you are the second person:
+            choose Approve release. Then try the release transition on the lot
+            in Jira. A flagged lot is refused at release until a different
+            person approves the current evidence.
+          </li>
+          <li>
+            <strong>Load the corrected export.</strong> Use Edit lab, open CSV
+            import, and choose Load corrected export, then Preview import. The
+            preview compares saved and proposed evidence before anything is
+            written. Import the two corrected measurements, then use Return to
+            failed calibration.
+          </li>
+          <li>
+            <strong>Watch the gate refuse again.</strong> The verdict totals
+            stay the same, but the lots and customers needing review change,
+            so the earlier approval no longer covers the evidence and release
+            is refused again. Use Repair hold, and a different person approves
+            the current evidence. Working alone, the refused release is the
+            expected end.
+          </li>
+          <li>
+            <strong>Keep the impact record.</strong> Use Impact record at the
+            top of the Look-back panel. Choose Print, Download or Attach to
+            this work item. The record carries the look-back, containment and
+            approval state and the stored evidence, with an evidence hash.
+          </li>
         </ol>
         <button id="self-test" type="button" disabled>Self-test</button>
         <ol

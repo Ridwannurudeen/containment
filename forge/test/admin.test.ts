@@ -197,6 +197,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       return {
         ok: true,
         checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+        reference: { name: "Reference arithmetic", ok: true, message: "Ready" },
         optional: [],
         agentSync: agentPending ? "pending" : "ready",
       };
@@ -361,6 +362,7 @@ describe("admin invocation boundary", () => {
         value: {
           ok: true,
           checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
+          reference: { name: "Reference arithmetic", ok: true, message: "Ready" },
           optional: [],
         },
       },

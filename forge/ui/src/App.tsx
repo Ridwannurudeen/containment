@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
 import type {
@@ -98,7 +104,7 @@ export function App({
       retryNavigation.current?.focus();
   }, [navigationError, opening]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // A rejected write is reported beside its lot. If the keyboard is still on the
     // control that started it (or focus was lost), move it to that report.
     if (!containment.unresolved?.error) return;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import type { Measurement, Model } from "../../../shared/engine.ts";
 import { SAMPLES, type SampleId } from "../../../shared/sample-lab.ts";
@@ -9,9 +10,12 @@ import type { LabRecord } from "../../src/records.ts";
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
+import { correctedExport } from "../src/corrected-export.ts";
+import { flagged } from "../../../shared/engine.ts";
 import {
   Arithmetic,
   MODELS,
+  needsReview,
   number,
   ONSETS,
   Panel,
@@ -311,6 +315,98 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.equal(document.activeElement, summary);
 });
 
+test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  const heading = await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const headline = view.container.querySelector(".consequence")!;
+  assert.equal(
+    headline.textContent,
+    "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
+  );
+  assert.ok(heading.nextElementSibling === headline, "The headline sits directly under the look-back heading");
+  const report = app.snapshot().report!;
+  assert.equal(headline.textContent!.startsWith(`${report.results.filter((row) => row.overall === "now fails" || row.overall === "indeterminate").length} results`), true);
+});
+
+test("the panel's review rule is the engine's flagged rule for every sample result", () => {
+  for (const id of Object.keys(SAMPLES) as SampleId[]) {
+    const sample = SAMPLES[id];
+    const records = sampleRecords(sample);
+    const failure = records.find((record) => record.data.id === sample.failureId);
+    assert.ok(failure?.kind === "calibration");
+    for (const policy of MODELS) {
+      const report = reportForCalibration(sample.lab(), failure.data, policy);
+      for (const row of report.results) assert.equal(needsReview(row), flagged(row), `${id} ${policy} ${row.measurementId}`);
+      for (const overall of ["not accepted at release"] as const)
+        for (const madeWorse of [true, false])
+          assert.equal(needsReview({ ...report.results[0], overall, madeWorse }), flagged({ ...report.results[0], overall, madeWorse }));
+    }
+  }
+});
+test("the consequence headline states a clean look-back plainly", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const report = data.report!;
+  const clean = {
+    ...data,
+    report: {
+      ...report,
+      results: report.results.map((row) => ({ ...row, overall: "still conforms" as const })),
+      customers: [],
+      held: [],
+    },
+  };
+  const view = render(<Panel data={clean} openIssue={() => {}} />);
+  assert.equal(
+    view.container.querySelector(".consequence")!.textContent,
+    "No result needs review under the saved policy.",
+  );
+});
+
+test("the arithmetic and interval strip open on the first undecided result", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const first = app.snapshot().report!.results.find((row) => row.overall === "indeterminate")!;
+  const arithmetic = view.getByRole("region", { name: first.measurementId });
+  assert(arithmetic.querySelector(".interval-strip"));
+  assert.match(arithmetic.textContent!, /indeterminate/);
+});
+test("the corrected export is the published two-row CSV, built from the sample's own rows", () => {
+  const numbers = readFileSync(new URL("../../../../../docs/numbers.md", import.meta.url), "utf8");
+  const published = /## Corrected export[\s\S]*?```csv\n([\s\S]*?)```/.exec(numbers)![1].trim();
+  const lab = SAMPLES["mass-v3"].lab();
+  assert.equal(correctedExport(lab), published);
+  assert.equal(correctedExport(SAMPLES["mass-v2"].lab()), undefined);
+  const corrected = {
+    ...lab,
+    measurements: lab.measurements.map((row) =>
+      row.id === "GP-BAL01-03" ? { ...row, value: 100015 } : row.id === "GP-BAL01-20" ? { ...row, value: 100034 } : row,
+    ),
+  };
+  assert.equal(correctedExport(corrected), undefined);
+});
+
+test("Load corrected export fills the CSV import and previews without writing", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const load = view.getByRole("button", { name: "Load corrected export" });
+  load.focus();
+  fireEvent.click(load);
+  const contents = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  assert.equal(contents.value, correctedExport(app.snapshot().lab));
+  assert.ok(document.activeElement === view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  await view.findByRole("heading", { name: "Saved evidence vs Proposed evidence" });
+  assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
+  cleanup();
+  const other = fixture();
+  const plain = render(<App mode="lab" client={other.client} />);
+  fireEvent.click(await plain.findByRole("tab", { name: "CSV import" }));
+  assert.ok(plain.queryByRole("button", { name: "Load corrected export" }) === null);
+});
 test("a failed work-item handoff retries the same navigation without refreshing a dirty Lab", async () => {
   const app = fixture();
   const key = app.snapshot().failures[0].issueKey!;
@@ -413,8 +509,12 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
   const disposition = () =>
     within(record.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!)
       .getByRole("cell", { name: /No hold placed|Held ·/ }).textContent;
+  const unflagged = () =>
+    within(record.getByRole("rowheader", { name: "GP-26Q1" }).closest("tr")!)
+      .getByRole("cell", { name: /No hold/ }).textContent;
   await record.findByText("Record evidence hash (SHA-256)");
-  assert.equal(disposition(), "No hold placed");
+  assert.equal(disposition(), "No hold placed · release refused while this lot is flagged");
+  assert.equal(unflagged(), "No hold needed · not flagged in this look-back");
   const exports = ["Print", "Download", "Attach to this work item"].map(
     (name) => record.getByRole("button", { name }) as HTMLButtonElement,
   );
@@ -1476,7 +1576,7 @@ for (const trigger of ["realtime invalidation", "stale action rejection"])
     }
     assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The failed snapshot left the old draft visible");
     assert(!view.queryAllByText(/second-person approval recorded/i).length);
-    assert(!view.queryAllByText("No hold placed").length);
+    assert(!view.queryAllByText(/No hold placed/).length);
     assert(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }).hasAttribute("disabled"));
 
     app.flags.failRead = false;

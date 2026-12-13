@@ -217,11 +217,24 @@ async function fixture(
 test("Start here explains the non-contributor install/create/fail/watch journey and manual gate", async () => {
   const f = await fixture(false);
   const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
-  assert.equal(steps.length, 4);
+  assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Result to Fail/);
   assert.match(steps[3].textContent!, /Look-back\s+panel/);
+  const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
+  assert.match(text(4), /^Approve the held lot\./);
+  assert.match(text(4), /Review containment/);
+  assert.match(text(4), /fictional sample technician/);
+  assert.match(text(4), /Approve release/);
+  assert.match(text(5), /^Load the corrected export\./);
+  assert.match(text(5), /CSV import/);
+  assert.match(text(5), /Load corrected export, then Preview import/);
+  assert.match(text(6), /^Watch the gate refuse again\./);
+  assert.match(text(6), /Repair hold/);
+  assert.match(text(6), /different person/);
+  assert.match(text(7), /^Keep the impact record\./);
+  assert.match(text(7), /Print, Download or Attach to this work item/);
   assert.equal(
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
@@ -745,6 +758,41 @@ for (const ready of [false, true])
     }
   });
 
+test("Self-test lists the computed reference-row agreement first", async () => {
+  const message = (matched: number) =>
+    `${matched} of 71 reference rows match. Computed now.`;
+  let matched = 71;
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "selfTest"
+      ? {
+          ok: true,
+          agentSync: "ready",
+          value: {
+            ok: matched === 71,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            reference: {
+              name: "Reference arithmetic",
+              ok: matched === 71,
+              message: message(matched),
+            },
+            optional: [],
+          },
+        }
+      : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const first = f.results.children[0];
+  assert.equal(f.results.children.length, 2);
+  assert.match(first.textContent!, /^Reference arithmetic: passed/);
+  assert.match(first.textContent!, /71 of 71 reference rows match/);
+  matched = 70;
+  f.button.click();
+  await f.settled();
+  assert.match(f.results.children[0].textContent!, /^Reference arithmetic: needs attention/);
+  assert.match(f.results.children[0].textContent!, /70 of 71 reference rows match/);
+  assert.match(f.status.textContent!, /Setup needs attention/);
+});
 test("self-test refreshes the bootstrap sync notice after reconciliation", async () => {
   let agentSync = "unverified";
   const f = await fixture(true, undefined, {}, undefined, (name) =>

@@ -26,8 +26,18 @@ type Hashed =
     }
   | { status: "failed"; source: string };
 
-function approval(hold?: { held: boolean; approved: boolean }) {
-  if (!hold?.held) return "No hold placed";
+/**
+ * The containment state of a lot in the record, in the release gate's terms:
+ * a flagged lot without a hold is refused at release; an unflagged one needs none.
+ */
+function approval(
+  hold: { held: boolean; approved: boolean } | undefined,
+  flaggedLot: boolean,
+) {
+  if (!hold?.held)
+    return flaggedLot
+      ? "No hold placed · release refused while this lot is flagged"
+      : "No hold needed · not flagged in this look-back";
   return hold.approved
     ? "Held · second-person approval recorded"
     : "Held · awaiting second-person approval";
@@ -329,6 +339,11 @@ function RecordBody({
 }) {
   const model = `${ONSETS[report.policy]} (${report.policy})`;
   const shipments = lotShipments(report);
+  // Lots with a flagged measurement, shipped or not.
+  const flaggedLots = new Set([
+    ...report.customers.flatMap((group) => group.lots),
+    ...report.held,
+  ]);
   return (
     <>
       <h2>Impact assessment record: {report.failure.instrumentId}</h2>
@@ -427,7 +442,10 @@ function RecordBody({
               </td>
               <td data-label="Review">{review(report, lot.lot)}</td>
               <td data-label="Containment">
-                {approval(holds.find((hold) => hold.lotId === lot.lot))}
+                {approval(
+                  holds.find((hold) => hold.lotId === lot.lot),
+                  flaggedLots.has(lot.lot),
+                )}
               </td>
             </tr>
           ))}
@@ -440,7 +458,11 @@ function RecordBody({
         <ul>
           {report.held.map((lot) => (
             <li key={lot}>
-              {lot}: {approval(holds.find((hold) => hold.lotId === lot))}
+              {lot}:{" "}
+              {approval(
+                holds.find((hold) => hold.lotId === lot),
+                true,
+              )}
             </li>
           ))}
         </ul>

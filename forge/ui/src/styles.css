@@ -214,6 +214,20 @@ footer {
 .failure-heading p {
   color: var(--muted);
 }
+/* The consequence headline: what the look-back means, before the arithmetic. */
+.failure-heading p.consequence {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0 0 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--warning);
+}
+.problem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .saved-policy {
   font-weight: 600;
 }
