@@ -629,12 +629,9 @@ test("R10 stale read-only preview cannot replace evidence after a source refresh
     ),
   );
   await act(async () => app.finishPreview());
-  assert.equal(
-    view.queryByRole("button", {
+  assert.ok(view.queryByRole("button", {
       name: `Open pinned context ${app.tag.issueKey}`,
-    }),
-    null,
-  );
+    }) === null);
   const row = app
     .snapshot()
     .report!.results.find((entry) => entry.models.step.verdict === "fails")!;
@@ -660,7 +657,7 @@ test("R10 preview failure is readable and a later successful preview clears the 
   await view.findByRole("button", {
     name: `Open pinned context ${app.tag.issueKey}`,
   });
-  assert.equal(view.queryByText("Preview permission denied"), null);
+  assert.ok(view.queryByText("Preview permission denied") === null);
 });
 
 test("R10 control chart preserves measured check value, uncertainty, limits and missing reference", async () => {
@@ -719,7 +716,7 @@ test("R10 what-if is keyboard-dismissable and input edits discard old preview ev
   const trigger = await view.findByRole("button", { name: "What-if" });
   fireEvent.click(trigger);
   const drawer = view.getByRole("region", { name: "What-if — not saved" });
-  assert.equal(document.activeElement, drawer);
+  assert.ok(document.activeElement === drawer);
   fireEvent.change(within(drawer).getByLabelText("As-found error"), {
     target: { value: "0" },
   });
@@ -728,16 +725,10 @@ test("R10 what-if is keyboard-dismissable and input edits discard old preview ev
   fireEvent.change(within(drawer).getByLabelText("As-found error"), {
     target: { value: "20" },
   });
-  assert.equal(
-    view.queryByRole("heading", { name: "Preview — not saved" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "Preview — not saved" }) === null);
   fireEvent.keyDown(drawer, { key: "Escape" });
-  assert.equal(
-    view.queryByRole("region", { name: "What-if — not saved" }),
-    null,
-  );
-  assert.equal(document.activeElement, trigger);
+  assert.ok(view.queryByRole("region", { name: "What-if — not saved" }) === null);
+  assert.ok(document.activeElement === trigger);
   assert.equal(app.calls.filter((call) => call.name === "whatIf").length, 1);
   assert(!app.calls.some((call) => call.name === "acceptCheckProposal"));
 });
@@ -777,7 +768,7 @@ test("R10 linked-context denial has a retry that restores candidates without cha
   app.flags.failContext = false;
   fireEvent.click(view.getByRole("button", { name: "Retry context" }));
   await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` });
-  assert.equal(view.queryByText("Linked context permission denied"), null);
+  assert.ok(view.queryByText("Linked context permission denied") === null);
   assert.deepEqual(app.snapshot(), saved);
   assert.equal(
     app.calls.filter((call) => call.name === "onsetCandidates").length,
@@ -809,7 +800,7 @@ test("R10 late context from an older lab revision cannot overwrite its current l
   assert(view.getByText(new RegExp(current)));
   await act(async () => app.finishContext(0));
   assert(view.getByText(new RegExp(current)));
-  assert.equal(view.queryByText(new RegExp(obsolete)), null);
+  assert.ok(view.queryByText(new RegExp(obsolete)) === null);
 });
 
 test("R10 retrying linked context during a preview cannot leave preview controls permanently busy", async () => {
@@ -1059,10 +1050,7 @@ test("R10-C dirty Lab preview sends its displayed revision and rejects changed r
   fireEvent.click(view.getByRole("button", { name: "Preview" }));
   await view.findByText(/Refresh before previewing/);
   assert.deepEqual(previewRevisions, [displayed.revision]);
-  assert.equal(
-    view.queryByRole("heading", { name: "Preview — not saved" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "Preview — not saved" }) === null);
   assert.equal(
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,
     "99995",
@@ -1118,17 +1106,11 @@ for (const mode of ["panel", "lab"] as const)
       assert(view.getByText(/Fictional refreshed linked event/));
       assert.equal(app.snapshot().revision, revision);
       if (pending) await act(async () => app.finishPreview());
-      assert.equal(
-        view.queryByRole("heading", { name: "Preview — not saved" }),
-        null,
-      );
+      assert.ok(view.queryByRole("heading", { name: "Preview — not saved" }) === null);
       assert.equal(Boolean(view.queryByText(/Computing preview/)), false);
-      assert.equal(
-        view.queryByRole("table", {
+      assert.ok(view.queryByRole("table", {
           name: "Previously indeterminate rows, counted separately for each assessment",
-        }),
-        null,
-      );
+        }) === null);
     });
 
 test("R10-C unchanged-revision refresh discovers newly added proposals", async () => {
@@ -1165,7 +1147,7 @@ test("R10-C late context cannot replace a refreshed context with an unchanged re
   await act(async () => app.finishContext(1));
   await view.findByText(/Fictional newest unchanged-revision event/);
   await act(async () => app.finishContext(0));
-  assert.equal(view.queryByText(new RegExp(obsolete)), null);
+  assert.ok(view.queryByText(new RegExp(obsolete)) === null);
   assert(view.getByText(/Fictional newest unchanged-revision event/));
 });
 
@@ -1291,8 +1273,8 @@ for (const failure of ["graph", "merged"] as const)
     assert(
       view.getByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }),
     );
-    assert.equal(view.queryByText(/Fictional merged context failure/), null);
-    assert.equal(view.queryByText(/· Teamwork Graph/), null);
+    assert.ok(view.queryByText(/Fictional merged context failure/) === null);
+    assert.ok(view.queryByText(/· Teamwork Graph/) === null);
     assert.equal(
       app.calls.filter((call) => call.name === "graphContext").length,
       failure === "graph" ? 0 : 1,
@@ -1303,7 +1285,7 @@ test("R12 without the graph capability the Jira links show alone and nothing men
   const app = fixture();
   const view = render(<App mode="panel" client={app.client} />);
   await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` });
-  assert.equal(view.queryByText(/Teamwork Graph/), null);
+  assert.ok(view.queryByText(/Teamwork Graph/) === null);
 });
 
 test("R12 the graph status shows with zero candidates and reports graph items not checked", async () => {

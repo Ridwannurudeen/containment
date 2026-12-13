@@ -48,6 +48,7 @@ async function fixture(
     creating?: boolean;
     operation?: string;
     resetting?: boolean;
+    resetRequired?: boolean;
     generation?: string;
     resetOperation?: string;
   } = {
@@ -305,7 +306,7 @@ test("Self-test renders all checks and removes stale results when settings are e
   await f.settled();
   assert.equal(f.results.hidden, false);
   assert.equal(f.results.children.length, 5);
-  assert.equal(f.document.activeElement, f.results);
+  assert.ok(f.document.activeElement === f.results);
   assert.match(f.status.textContent!, /self-test passed/);
   const project = f.document.getElementById("project")!;
   project.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
@@ -355,7 +356,7 @@ test("diagnostic messages are rendered as text rather than markup", async () => 
   f.button.click();
   await f.settled();
   assert.match(f.results.textContent!, /<img src=x/);
-  assert.equal(f.results.querySelector("img"), null);
+  assert.ok(f.results.querySelector("img") === null);
 });
 
 for (const error of ["SQL", "Jira", "types"] as const)
@@ -657,7 +658,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
       ["mass-v2", SAMPLES["mass-v2"].name],
     ],
   );
-  assert.equal(choice.closest("form"), null);
+  assert.ok(choice.closest("form") === null);
   const payloads: unknown[] = [];
   f.mutation.run = async (name, payload) => {
     assert.equal(name, "createSample");
@@ -712,7 +713,7 @@ for (const ready of [false, true])
     const choice = f.document.getElementById(
       "sample-choice",
     ) as HTMLSelectElement;
-    assert.equal(choice.querySelector('option[value="thermal"]'), null);
+    assert.ok(choice.querySelector('option[value="thermal"]') === null);
     assert.equal(choice.disabled, true);
     assert.equal(button("create").disabled, true);
     assert.equal(button("run").disabled, !ready);
@@ -933,6 +934,28 @@ test("SQL preparation reports each pending batch and retries a failed batch only
       .disabled,
     false,
   );
+});
+
+test("a deleted pre-reset sample with zero visible records allows typed confirmation", async () => {
+  const generation = "a".repeat(64);
+  const sample = { count: 0, ready: false, id: "mass-v2", generation, resetRequired: true };
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "resetSample") return undefined;
+    assert.equal(JSON.stringify(payload), JSON.stringify({ confirmation: "RESET", generation }));
+    sample.resetRequired = false;
+    return { ok: true, value: { done: true, message: "Reset completed." } };
+  });
+  assert.equal((f.document.getElementById("create") as HTMLButtonElement).disabled, true);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(reset.disabled, false);
+  reset.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "resetSample").length, 1);
+  assert.match(f.status.textContent!, /Reset completed/);
 });
 
 test("an interrupted reset with no remaining records stays recoverable and never starts Create", async () => {

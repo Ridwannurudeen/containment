@@ -3,6 +3,7 @@ import type { Measurement } from "../../../shared/engine.ts";
 import type { LabRecord } from "../../src/records.ts";
 import type {
   CheckProposalView,
+  EvidencePage,
   FullEvidence,
   LabView,
   PanelView,
@@ -51,6 +52,8 @@ export function App({
   const saveOrigin = useRef<Element | null>(null);
   const continuation = useRef<HTMLButtonElement>(null);
   const navigationOrigin = useRef<HTMLElement | null>(null);
+  const containmentOrigin = useRef<Element | null>(null);
+  const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
   const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
@@ -95,19 +98,60 @@ export function App({
       retryNavigation.current?.focus();
   }, [navigationError, opening]);
 
+  useEffect(() => {
+    // A rejected write is reported beside its lot. If the keyboard is still on the
+    // control that started it (or focus was lost), move it to that report.
+    if (!containment.unresolved?.error) return;
+    const focused = document.activeElement;
+    if (
+      focused === document.body ||
+      focused === containmentOrigin.current ||
+      focused === null
+    )
+      containmentProblem.current?.focus();
+  }, [containment]);
+
   function markDirty(value: boolean) {
     dirtyRef.current = value;
     setDirty(value);
   }
 
+  function clearContainment() {
+    setData((current) =>
+      current && "containment" in current
+        ? { ...current, containment: undefined }
+        : current,
+    );
+  }
+
   async function load(preserveStatus = false, onLoaded?: () => void) {
     const sequence = ++requestId.current;
+    // Containment state is shown only from a snapshot read after the last write.
+    if (mode === "panel") clearContainment();
     setLoading(true);
     if (!containment.unresolved) setError("");
     try {
       const next = await client.request<LabView | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
+      if ("evidence" in next && next.evidenceCursor) {
+        const byHash = new Map(next.evidence.map((entry) => [entry.hash, entry]));
+        let cursor: string | undefined = next.evidenceCursor;
+        while (cursor) {
+          if (!active.current || sequence !== requestId.current) return;
+          const page: EvidencePage = await client.request("panelSnapshot", { evidenceCursor: cursor });
+          for (const entry of page.evidence) {
+            const existing = byHash.get(entry.hash);
+            byHash.set(entry.hash, existing ? {
+              ...existing,
+              inputs: [...existing.inputs, ...entry.inputs],
+              confirmers: [...new Set([...existing.confirmers, ...entry.confirmers])].sort(),
+            } : entry);
+          }
+          cursor = page.evidenceCursor;
+        }
+        next.evidence = [...byHash.values()].sort((a, b) => a.hash.localeCompare(b.hash));
+      }
       if (!active.current || sequence !== requestId.current) return;
       onLoaded?.();
       setData(next);
@@ -121,8 +165,10 @@ export function App({
         setStatus((previous) =>
           previous?.savedRevision === next.revision ? previous : undefined,
         );
+      return next;
     } catch (problem: unknown) {
-      if (active.current && sequence === requestId.current)
+      if (active.current && sequence === requestId.current) {
+        if (mode === "panel") setStatus(undefined);
         setError(
           problem instanceof Error
             ? problem.message
@@ -130,6 +176,7 @@ export function App({
               ? "Look-back could not be loaded. Retry the request."
               : "The lab could not be loaded. Retry the request.",
         );
+      }
     } finally {
       if (active.current && sequence === requestId.current) setLoading(false);
     }
@@ -149,6 +196,11 @@ export function App({
   function invalidate(preserveStatus = false) {
     if (!active.current) return;
     if (saving.current) {
+      if (mode === "panel") {
+        requestId.current++;
+        clearContainment();
+        setStatus(undefined);
+      }
       pendingInvalidation.current = true;
       return;
     }
@@ -267,9 +319,18 @@ export function App({
 
   async function contain(action: ContainmentAction, lotId: string) {
     if (busy || saving.current || containment.unresolved) return;
-    const report = panel?.report;
-    if (!report) return;
+    const current = panel;
+    if (!current?.containment) return;
+    const { report, revision } = current;
+    const recovering = action === "recoverNotice";
+    if (
+      recovering
+        ? !current.containment.historicalNoticeLots?.includes(lotId)
+        : !report
+    )
+      return;
     saving.current = true;
+    containmentOrigin.current = document.activeElement;
     // Supersede any read that started before the containment request.
     requestId.current++;
     setLoading(false);
@@ -282,23 +343,55 @@ export function App({
         ? `Placing hold on ${lotId}…`
         : action === "signRelease"
           ? `Recording approval for ${lotId}…`
-          : `Drafting notice for ${lotId}…`,
+          : action === "recoverNotice"
+            ? `Resuming notice for ${lotId}…`
+            : `Drafting notice for ${lotId}…`,
     );
     setError("");
     setStatus(undefined);
     try {
-      await client.request(action, { lotId, hash: report.hash });
-      setStatus({
-        message:
-          action === "holdLot"
-            ? "Lot held. Release needs second-person approval."
-            : action === "signRelease"
-              ? "Second-person approval recorded. The lot remains held until its release transition."
-              : "Customer notice drafted for human review and sending.",
+      await client.request(action, {
+        lotId,
+        ...(!recovering ? { hash: report!.hash } : {}),
+        revision,
       });
-      await load(true);
       await publish();
+      pendingInvalidation.current = false;
+      const next = (await load(true)) as PanelData | undefined;
+      if (!next) {
+        // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
+        setStatus({
+          message:
+            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
+        });
+        return;
+      }
+      if (
+        pendingInvalidation.current ||
+        next?.revision !== revision ||
+        next.report?.hash !== report?.hash
+      )
+        return;
+      const lot = next.containment?.holds.find((entry) => entry.lotId === lotId);
+      if (action === "holdLot" && lot?.held)
+        setStatus({ message: "Lot held. Release needs second-person approval." });
+      if (action === "signRelease" && lot?.approved)
+        setStatus({
+          message:
+            "Second-person approval recorded. The lot remains held until its release transition.",
+        });
+      if (action === "draftNotice" && lot?.noticeIssueKey)
+        setStatus({
+          message: "Customer notice drafted for human review and sending.",
+        });
+      if (
+        recovering &&
+        next.containment &&
+        !next.containment.historicalNoticeLots?.includes(lotId)
+      )
+        setStatus({ message: "Historical notice completed." });
     } catch (problem: unknown) {
+      clearContainment();
       setContainment(({ generation }) => ({
         generation,
         unresolved: {
@@ -315,7 +408,7 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate(true);
+        invalidate();
       }
     }
   }
@@ -370,7 +463,7 @@ export function App({
     ? {
         lotId: unresolved.lotId,
         content: (
-          <div className="problem">
+          <div className="problem" ref={containmentProblem} tabIndex={-1}>
             <p role="alert">
               {unresolved.error} {error}{" "}
               {unresolved.error &&

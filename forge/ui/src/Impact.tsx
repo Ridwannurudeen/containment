@@ -89,7 +89,6 @@ export function ImpactRecord({
   const [open, setOpen] = useState(false);
   // Complete evidence loads on request only: once the record is opened or an action is pressed.
   const [requested, setRequested] = useState(false);
-  const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState<{
     action: "print" | "download" | "attach";
     containmentGeneration: number;
@@ -116,11 +115,9 @@ export function ImpactRecord({
       ? hashed
       : undefined;
   useEffect(() => {
-    if (failed) setRetry((value) => value + 1);
-    // A successful snapshot refresh retries a failed request even for identical inputs.
-  }, [snapshotEpoch]);
-  useEffect(() => {
-    if (!requested || blocked) return;
+    // A successful snapshot refresh (a new epoch) retries a failed request even for
+    // identical inputs; a record that is already ready is never rebuilt.
+    if (!requested || blocked || ready) return;
     let current = true;
     setHashed({ status: "loading" });
     void (async () => {
@@ -147,7 +144,7 @@ export function ImpactRecord({
       current = false;
     };
     // `source` is the canonical text of every input, so identity changes alone do not recompute.
-  }, [source, requested, retry, blocked, containmentGeneration]);
+  }, [source, requested, snapshotEpoch, blocked, containmentGeneration]);
   // The record is rendered only while open, and actions wait for the hash to settle.
   useEffect(() => {
     if (!pending) return;

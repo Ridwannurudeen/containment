@@ -13,7 +13,7 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { ContainmentView, GateStatus } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord } from "./Impact.tsx";
 import {
@@ -22,18 +22,34 @@ import {
   type InvestigationProps,
 } from "./WhatIf.tsx";
 
-export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+export type ContainmentAction =
+  | "holdLot"
+  | "draftNotice"
+  | "recoverNotice"
+  | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
   hash: string,
   receipt?: string,
 ) => Promise<FullEvidence>;
 export type PanelData = PanelView & {
-  containment?: { holds: LotContainmentView[] };
+  containment?: ContainmentView;
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
+/** What the release gate does with a lot, per the gate status of its view. */
+const GATE_TEXT: Record<GateStatus, string> = {
+  clear: "Gate: not flagged in this look-back, no hold needed.",
+  "no-hold": "Gate: release refused. This lot is flagged and has no hold.",
+  "awaiting-approval":
+    "Gate: release refused until a different person approves the hold.",
+  approved: "Gate: approved for this evidence only.",
+  stale:
+    "Gate: release refused. The hold or approval is for older evidence.",
+  repair: "Gate: release refused until the hold is repaired.",
+};
+
 export const ONSETS: Record<Model, string> = {
   step: "Step change",
   linear: "Gradual",
@@ -1017,6 +1033,26 @@ export function Panel({
     refresh(button: HTMLButtonElement): void;
   };
 }) {
+  const historyTitle = useId();
+  const reasonId = useId();
+  const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  const historicalNotices = historicalLots.length > 0 && (
+    <section aria-labelledby={historyTitle}>
+      <h2 id={historyTitle}>Historical notices</h2>
+      <div className="actions">
+        {historicalLots.map((lotId) => (
+          <button
+            key={lotId}
+            type="button"
+            disabled={busy || !onContainment}
+            onClick={() => onContainment?.("recoverNotice", lotId)}
+          >
+            Resume notice for {lotId}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
   if (!data.report)
     return (
       <>
@@ -1024,6 +1060,7 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
+        {historicalNotices}
         <StoredEvidenceList
           evidence={data.evidence}
           loadEvidence={loadEvidence}
@@ -1046,11 +1083,32 @@ export function Panel({
           const actionsBlocked = busy || Boolean(impact?.blocked);
           return (
             <>
+              {state?.gate && (
+                <p className="gate" data-gate={state.gate}>
+                  {GATE_TEXT[state.gate]}
+                </p>
+              )}
               {state?.held && (
                 <p>
                   {state.approved
                     ? "Held · second-person approval recorded"
-                    : "Held · awaiting second-person approval"}
+                    : state.gate === "stale"
+                      ? "Held · older evidence, a new hold is needed"
+                      : state.gate === "repair"
+                        ? "Held · hold needs repair"
+                        : "Held · awaiting second-person approval"}
+                </p>
+              )}
+              {state?.fictionalHolder && (
+                <p className="muted fixture-note">
+                  This hold was placed by the fictional sample technician (a
+                  fixture, not a real person).{" "}
+                  {state.approved
+                    ? "A different person approved it."
+                    : state.gate === "awaiting-approval" || !state.gate
+                      ? "A different person approves it; on sample data working alone, that is you."
+                      : ""}{" "}
+                  It is a walkthrough, not a real quality decision.
                 </p>
               )}
               <div className="actions">
@@ -1084,6 +1142,11 @@ export function Panel({
                       !onContainment || (!state.maySign && !state.approved)
                     }
                     aria-disabled={actionsBlocked || !onContainment || !state.maySign}
+                    aria-describedby={
+                      !state.maySign && !state.approved && state.reason
+                        ? `${reasonId}-${lotId}`
+                        : undefined
+                    }
                     onClick={() => {
                       if (!actionsBlocked && state.maySign)
                         onContainment?.("signRelease", lotId);
@@ -1096,12 +1159,21 @@ export function Panel({
                   <button
                     type="button"
                     className="text-button"
+                    disabled={busy}
                     onClick={() => openIssue(state.noticeIssueKey!)}
                   >
                     Open draft {state.noticeIssueKey}
                   </button>
                 )}
               </div>
+              {state?.held &&
+                !state.maySign &&
+                !state.approved &&
+                state.reason && (
+                  <p className="muted gate-reason" id={`${reasonId}-${lotId}`}>
+                    {state.reason}
+                  </p>
+                )}
               {containmentFeedback?.lotId === lotId && containmentFeedback.content}
             </>
           );
@@ -1109,11 +1181,14 @@ export function Panel({
         lotsNote={
           <p className="muted">
             Holds and notices use the saved policy, {ONSETS[data.report.policy]}
-            . Release requires second-person approval. Notices are drafts for a
-            human to send.
+            . A lot flagged in this look-back is refused at release until it
+            is held and a different person approves the current evidence. The
+            approval records who checked the evidence in Jira; the app does not
+            make the quality decision. Notices are drafts for a human to send.
           </p>
         }
       />
+      {historicalNotices}
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}
@@ -1129,6 +1204,8 @@ export function Panel({
         snapshotEpoch={investigation?.snapshotEpoch}
         busy={busy}
         {...impact}
+        // Without a fresh containment read the record cannot be exported.
+        blocked={Boolean(impact?.blocked) || !data.containment}
       />
     </>
   );

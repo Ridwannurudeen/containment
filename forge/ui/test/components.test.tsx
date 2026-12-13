@@ -277,11 +277,13 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   destination.focus();
   assert.equal(document.activeElement, destination);
   const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
+  const revision = app.snapshot().revision;
   fireEvent.click(hold);
   await view.findByText("Held · awaiting second-person approval");
   assert.deepEqual(app.calls.find((call) => call.name === "holdLot")?.payload, {
     lotId: "GP-26Q4",
     hash: app.snapshot().report!.hash,
+    revision,
   });
   const impact = view.getByRole("link", { name: "Impact record" }) as HTMLAnchorElement;
   const impactDestination = document.getElementById(impact.hash.slice(1));
@@ -421,7 +423,7 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
   for (const button of exports) assert.equal(button.disabled, true, button.textContent!);
   await act(async () => finishHold());
   assert(app.snapshot().containment!.holds.some((entry) => entry.lotId === "GP-26Q4" && entry.held));
-  assert.match(view.getByRole("status").textContent!, /Lot held/);
+  assert.match(view.getByRole("status").textContent!, /saved, but the refreshed look-back could not be read/);
   for (const button of exports) {
     assert.equal(button.disabled, true, button.textContent!);
     fireEvent.click(button);
@@ -827,20 +829,20 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
     panel.querySelectorAll(".measurement-dot").length,
     report.results.length,
   );
-  assert.equal(within(panel).queryByRole("button", { name: /^Hold lot / }), null);
+  assert.ok(within(panel).queryByRole("button", { name: /^Hold lot / }) === null);
   assert.equal(
     within(panel).queryByRole("columnheader", { name: "Disposition" }),
     null,
   );
   assert.match(panel.textContent!, /second-person approval/);
-  assert.equal(view.queryByRole("region", { name: "Stored evidence" }), null);
-  assert.equal(view.queryByRole("button", { name: "Save changes" }), null);
+  assert.ok(view.queryByRole("region", { name: "Stored evidence" }) === null);
+  assert.ok(view.queryByRole("button", { name: "Save changes" }) === null);
   fireEvent.keyDown(lookBack, { key: "ArrowRight" });
   const edit = view.getByRole("tab", { name: "Record edit" });
   assert.equal(edit.getAttribute("aria-selected"), "true");
-  assert.equal(document.activeElement, edit);
+  assert.ok(document.activeElement === edit);
   assert(view.getByRole("tabpanel", { name: "Record edit" }));
-  assert.equal(view.queryByRole("tabpanel", { name: "Look-back" }), null);
+  assert.ok(view.queryByRole("tabpanel", { name: "Look-back" }) === null);
   fireEvent.change(view.getByLabelText("Recorded value"), {
     target: { value: "99977" },
   });
@@ -852,14 +854,11 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
   fireEvent.keyDown(view.getByRole("tab", { name: "CSV import" }), {
     key: "ArrowRight",
   });
-  assert.equal(document.activeElement, lookBack);
+  assert.ok(document.activeElement === lookBack);
   fireEvent.keyDown(lookBack, { key: "ArrowLeft" });
-  assert.equal(
-    document.activeElement,
-    view.getByRole("tab", { name: "CSV import" }),
-  );
+  assert.ok(document.activeElement === view.getByRole("tab", { name: "CSV import" }));
   fireEvent.keyDown(document.activeElement!, { key: "Home" });
-  assert.equal(document.activeElement, lookBack);
+  assert.ok(document.activeElement === lookBack);
   fireEvent.click(edit);
   assert.equal(
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,
@@ -974,10 +973,7 @@ test("several failed calibrations get a picker that switches the whole look-back
   fireEvent.click(view.getByRole("radio", { name: "Unknown timing" }));
   fireEvent.change(picker, { target: { value: "CAL-BAL01-FAILED" } });
   assert(view.getByRole("heading", { name: "Look-back: BAL-01" }));
-  assert.equal(
-    view.queryByRole("heading", { name: "Look-back: REF-100G" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "Look-back: REF-100G" }) === null);
   assert(
     (
       view.getByRole("radio", {
@@ -995,7 +991,7 @@ test("a single failed calibration shows no picker", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  assert.equal(view.queryByLabelText("Failed calibration"), null);
+  assert.ok(view.queryByLabelText("Failed calibration") === null);
 });
 
 test("tree counts all affected descendants once and every timeline dot can select its result", () => {
@@ -1024,7 +1020,7 @@ test("empty state contains no fictitious chain, timeline or containment action",
     view.getByRole("heading", { name: "No failed calibration on this item" }),
   );
   assert.equal(view.container.querySelectorAll(".measurement-dot").length, 0);
-  assert.equal(view.queryByRole("button", { name: /^Hold lot / }), null);
+  assert.ok(view.queryByRole("button", { name: /^Hold lot / }) === null);
 });
 
 test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
@@ -1065,7 +1061,7 @@ test("stored evidence lists every confirmer and complete citation, also without 
   assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
   assert(section.getByText(/Computed evidence; disposition/));
   assert(section.getAllByText(new RegExp(hash)).length >= 1);
-  assert.equal(section.queryByText(/shortened/), null);
+  assert.ok(section.queryByText(/shortened/) === null);
 });
 
 test("a shortened stored input is marked and its complete text loads on request", async () => {
@@ -1140,8 +1136,8 @@ look-back ${hash}`,
       ),
     ),
   );
-  assert.equal(section.queryByText(/Shortened for the panel/), null);
-  assert.equal(section.queryByRole("alert"), null);
+  assert.ok(section.queryByText(/Shortened for the panel/) === null);
+  assert.ok(section.queryByRole("alert") === null);
   assert.deepEqual(requests, [
     [hash, receipt],
     [hash, receipt],
@@ -1276,7 +1272,7 @@ test("each shortened text loads once, independently, with code-point counts and 
   assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
 });
 
-test("the panel app loads a complete stored input through the storedEvidence resolver", async () => {
+test("the panel app merges verified evidence pages before exposing expanded records", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
   const receipt = "c".repeat(64);
@@ -1285,6 +1281,16 @@ test("the panel app loads a complete stored input through the storedEvidence res
     name: string,
     payload?: Record<string, unknown>,
   ): Promise<T> => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      app.calls.push({ name, payload });
+      return {
+        evidence: [{
+          hash,
+          inputs: [{ headline: "Later handoff", evidence: "Verified on the next page" }],
+          confirmers: ["confirmed-reader"],
+        }],
+      } as T;
+    }
     if (name === "storedEvidence") {
       app.calls.push({ name, payload });
       return (
@@ -1298,6 +1304,7 @@ test("the panel app loads a complete stored input through the storedEvidence res
       name === "panelSnapshot"
         ? {
             ...value,
+            evidenceCursor: `8.${"d".repeat(64)}`,
             evidence: [
               {
                 hash,
@@ -1321,6 +1328,10 @@ test("the panel app loads a complete stored input through the storedEvidence res
   const [computed, input] = await view.findAllByRole("button", {
     name: "Show complete evidence",
   });
+  assert(view.getByText("Verified on the next page"));
+  assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
+    { name: "panelSnapshot", payload: { evidenceCursor: `8.${"d".repeat(64)}` } },
+  ]);
   fireEvent.click(computed);
   assert(await view.findByText("Complete computed evidence"));
   assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
@@ -1350,14 +1361,11 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+  const initialRevision = app.snapshot().revision;
   fireEvent.click(within(lot).getByRole("button", { name: "Hold lot 2292" }));
   await waitFor(() =>
     assert.match(lot.textContent!, /awaiting second-person approval/),
   );
-  assert.deepEqual(app.calls.find((call) => call.name === "holdLot")!.payload, {
-    lotId: "2292",
-    hash: app.snapshot().report!.hash,
-  });
   assert(
     within(lot)
       .getByRole("button", { name: "Approve release for lot 2292" })
@@ -1373,6 +1381,12 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   fireEvent.click(
     await within(lot).findByRole("button", { name: "Open draft LAB-99" }),
   );
+  for (const action of ["holdLot", "signRelease", "draftNotice"])
+    assert.deepEqual(app.calls.find((call) => call.name === action)!.payload, {
+      lotId: "2292",
+      hash: app.snapshot().report!.hash,
+      revision: action === "holdLot" ? initialRevision : app.snapshot().revision,
+    });
   assert.deepEqual(app.calls.at(-1), {
     name: "openIssue",
     payload: { key: "LAB-99" },
@@ -1393,14 +1407,14 @@ test("a rejected hold reports the failure beside the focused lot and Refresh nev
   const alert = await lot.findByRole("alert");
   assert.match(alert.textContent!, /evidence changed/);
   assert.match(alert.textContent!, /Try Hold again if needed/);
-  assert.equal(document.activeElement, hold);
+  assert.ok(document.activeElement === alert.closest(".problem"), "Focus moves to the failure beside the lot");
   assert.equal(hold.getAttribute("aria-disabled"), "true");
   assert.equal(view.queryByText(/Held ·/), null);
   const refresh = lot.getByRole("button", { name: "Refresh Look-back" });
   refresh.focus();
   app.flags.failContainment = false;
   await act(async () => fireEvent.click(refresh));
-  assert.equal(document.activeElement, destination);
+  assert.ok(document.activeElement === destination);
   assert.equal(lot.queryByRole("alert"), null);
   assert.equal(hold.getAttribute("aria-disabled"), "false");
   assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 2);
@@ -1410,6 +1424,133 @@ test("a rejected hold reports the failure beside the focused lot and Refresh nev
   await lot.findByText("Held · awaiting second-person approval");
   assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 2);
 });
+
+for (const trigger of ["realtime invalidation", "stale action rejection"])
+  test(`an approved draft stays hidden after ${trigger} until a fresh snapshot succeeds`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    let revised = false;
+    app.client.request = async <T,>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ) => {
+      const value = await request<T>(name, payload);
+      if (name !== "panelSnapshot" || !revised) return value;
+      const panel = value as PanelData;
+      panel.containment!.holds = panel.containment!.holds.map((hold) => ({
+        lotId: hold.lotId,
+        held: hold.held,
+        approved: false,
+        maySign: false,
+      }));
+      return panel as T;
+    };
+    const initial = app.snapshot();
+    const input = {
+      lotId: "2292",
+      hash: initial.report!.hash,
+      revision: initial.revision,
+    };
+    await request("holdLot", input);
+    await request("draftNotice", input);
+    app.flags.secondPerson = true;
+    const view = render(<App mode="panel" client={app.client} />);
+    fireEvent.click(await view.findByRole("button", { name: /^Approve release for lot / }));
+    assert(await view.findByText(/Second-person approval recorded. The lot remains held/));
+    const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;
+    assert(within(lot).getByRole("button", { name: "Open draft LAB-99" }));
+    assert(within(lot).getByText(/Held · second-person approval recorded/));
+
+    revised = true;
+    app.flags.failRead = true;
+    if (trigger === "realtime invalidation") {
+      await act(async () => app.externalChange());
+      assert.match((await view.findByRole("alert")).textContent!, /Jira permission denied/);
+    } else {
+      app.flags.failContainment = true;
+      fireEvent.click(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }));
+      assert.match((await view.findByRole("alert")).textContent!, /evidence changed/);
+      assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The rejected action left the old draft visible");
+      fireEvent.click(within(lot).getByRole("button", { name: "Refresh Look-back" }));
+      await waitFor(() => assert.match(view.getByRole("alert").textContent!, /Jira permission denied/));
+    }
+    assert(!view.queryByRole("button", { name: "Open draft LAB-99" }), "The failed snapshot left the old draft visible");
+    assert(!view.queryAllByText(/second-person approval recorded/i).length);
+    assert(!view.queryAllByText("No hold placed").length);
+    assert(within(lot).getByRole("button", { name: "Draft notice for lot 2292" }).hasAttribute("disabled"));
+
+    app.flags.failRead = false;
+    fireEvent.click(trigger === "realtime invalidation" ? view.getByRole("button", { name: "Retry" }) : within(lot).getByRole("button", { name: "Refresh Look-back" }));
+    assert(await within(lot).findByText(/awaiting second-person approval/));
+    assert.ok(view.queryByRole("button", { name: "Open draft LAB-99" }) === null);
+    assert.ok(view.queryByRole("alert") === null);
+    assert(!within(lot).getByRole("button", { name: "Draft notice for lot 2292" }).hasAttribute("disabled"));
+  });
+
+test("an action snapshot overtaken by invalidation cannot revive the old approval", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const initial = app.snapshot();
+  const input = { lotId: "2292", hash: initial.report!.hash, revision: initial.revision };
+  await request("holdLot", input);
+  await request("draftNotice", input);
+  let pause = false;
+  let finish: (() => void) | undefined;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (pause && name === "panelSnapshot") {
+      pause = false;
+      await new Promise<void>((resolve) => { finish = resolve; });
+    }
+    return value;
+  };
+  app.flags.secondPerson = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  const approve = await view.findByRole("button", { name: /^Approve release for lot / });
+  pause = true;
+  fireEvent.click(approve);
+  await waitFor(() => assert(finish));
+  app.flags.failRead = true;
+  await act(async () => app.externalChange());
+  await act(async () => finish!());
+  assert.match((await view.findByRole("alert")).textContent!, /Jira permission denied/);
+  assert(!view.queryByRole("button", { name: "Open draft LAB-99" }));
+  assert(!view.queryAllByText(/second-person approval recorded/i).length);
+});
+
+for (const hasReport of [true, false])
+  test(`the panel recovers a historical notice ${hasReport ? "for an excluded lot" : "without a current report"}`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    const lotId = "2292";
+    let recoverable = true;
+    app.flags.empty = !hasReport;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      const value = await request<T>(name, payload);
+      if (name === "recoverNotice") {
+        recoverable = false;
+        return { lotId } as T;
+      }
+      if (name !== "panelSnapshot") return value;
+      const panel = value as PanelData;
+      if (panel.report)
+        panel.report.lots = panel.report.lots.filter((lot) => lot.lot !== lotId);
+      return {
+        ...panel,
+        containment: { ...panel.containment, historicalNoticeLots: recoverable ? [lotId] : [] },
+      } as T;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    const history = await view.findByRole("region", { name: "Historical notices" });
+    fireEvent.click(within(history).getByRole("button", { name: `Resume notice for ${lotId}` }));
+    assert(await view.findByText(/Historical notice completed/));
+    assert.deepEqual(app.calls.filter(({ name }) => name === "recoverNotice"), [
+      { name: "recoverNotice", payload: { lotId, revision: app.snapshot().revision } },
+    ]);
+    assert(!app.calls.some(({ name }) => name === "draftNotice"));
+    assert(!view.queryByRole("region", { name: "Historical notices" }));
+    assert(!view.queryByRole("button", { name: /Open draft/ }));
+  });
 
 test("Lab retains an explicit calibration expiry in the saved record", async () => {
   const app = fixture();
@@ -1459,11 +1600,11 @@ test("resolver error has a working retry and never masquerades as an empty resul
     (await view.findByRole("alert")).textContent!,
     /Jira permission denied/,
   );
-  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  assert.ok(view.queryByText("No failed calibration on this item") === null);
   app.flags.failRead = false;
   fireEvent.click(view.getByRole("button", { name: "Retry" }));
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  assert.equal(view.queryByRole("alert"), null);
+  assert.ok(view.queryByRole("alert") === null);
 });
 
 test("editing a measurement sends its current revision and retains its release evidence", async () => {
@@ -1711,10 +1852,7 @@ test("CSV preview never writes and import uses the original revision and inherit
   assert.equal(imported.id, "IMPORT-1");
   assert.equal(imported.U, 0.2);
   assert.deepEqual(imported.decisionRule, { kind: "guarded", guardBand: 0.2 });
-  assert.equal(
-    view.queryByRole("heading", { name: "1 measurements ready to import" }),
-    null,
-  );
+  assert.ok(view.queryByRole("heading", { name: "1 measurements ready to import" }) === null);
 });
 
 test("invalid CSV displays its row error and cannot import a partial batch", async () => {
@@ -1730,7 +1868,7 @@ test("invalid CSV displays its row error and cannot import a partial batch", asy
   });
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
   assert.match(view.getByRole("alert").textContent!, /Row 2/);
-  assert.equal(view.queryByRole("button", { name: /^Import \d/ }), null);
+  assert.ok(view.queryByRole("button", { name: /^Import \d/ }) === null);
   assert.equal(
     app.calls.filter((call) => call.name.startsWith("save")).length,
     0,
@@ -1944,4 +2082,129 @@ test("a file read error releases both editors and offers a readable failure", as
     view.getByLabelText("CSV contents").closest("fieldset")!.disabled,
     false,
   );
+});
+
+
+// ---- Lane s: gate status, the reason Approve is disabled, and true wording ----
+
+function gatePanel(
+  hold: Partial<NonNullable<PanelData["containment"]>["holds"][number]>,
+  lotId = "2292",
+) {
+  const app = fixture();
+  const data = app.snapshot();
+  data.containment = {
+    holds: data.containment!.holds.map((entry) =>
+      entry.lotId === lotId
+        ? { lotId, held: false, approved: false, maySign: false, ...hold }
+        : entry,
+    ),
+  };
+  const view = render(
+    <Panel data={data} openIssue={() => {}} onContainment={() => {}} />,
+  );
+  const row = view.getByRole("rowheader", { name: lotId }).closest("tr")!;
+  return { view, row, data };
+}
+
+test("the panel names the gate status of a flagged lot with no hold", () => {
+  const { row } = gatePanel({ gate: "no-hold" });
+  assert.match(row.textContent!, /release refused/i);
+  assert.match(row.textContent!, /no hold/i);
+  assert.ok(within(row).queryByRole("button", { name: /^Approve release for lot / }) === null);
+});
+
+test("the panel says a lot that is not flagged needs no hold", () => {
+  const { row } = gatePanel({ gate: "clear" });
+  assert.match(row.textContent!, /not flagged/i);
+  assert.doesNotMatch(row.textContent!, /release refused/i);
+});
+
+test("a disabled Approve names its reason and points to it", () => {
+  const reason = "You placed this hold, so a different person must approve it.";
+  const { row } = gatePanel({
+    held: true,
+    gate: "awaiting-approval",
+    maySign: false,
+    reason,
+  });
+  const approve = within(row).getByRole("button", { name: /^Approve release for lot / });
+  assert(approve.hasAttribute("disabled"));
+  assert(within(row).getByText(reason));
+  const describedBy = approve.getAttribute("aria-describedby");
+  assert(describedBy);
+  assert.equal(document.getElementById(describedBy!)?.textContent, reason);
+  assert.match(row.textContent!, /release refused until a different person approves/i);
+});
+
+test("an enabled Approve shows no reason", () => {
+  const { row } = gatePanel({ held: true, gate: "awaiting-approval", maySign: true });
+  const approve = within(row).getByRole("button", { name: /^Approve release for lot / });
+  assert(!approve.hasAttribute("disabled"));
+  assert.equal(approve.getAttribute("aria-describedby"), null);
+});
+
+test("a stale hold shows the evidence-changed reason and the repair state", () => {
+  const stale = gatePanel(
+    {
+      held: true,
+      gate: "stale",
+      reason: "The evidence changed after this hold was placed.",
+    },
+    "2292",
+  );
+  assert.match(stale.row.textContent!, /older evidence/i);
+  assert(within(stale.row).getByText(/evidence changed after this hold/));
+  cleanup();
+  const repair = gatePanel({ held: true, gate: "repair", reason: "Repair the hold." });
+  assert.match(repair.row.textContent!, /repaired/i);
+});
+
+test("the fictional technician is named as fictional and the approval is not called a quality decision", () => {
+  const { row, view } = gatePanel({
+    held: true,
+    gate: "awaiting-approval",
+    maySign: true,
+    fictionalHolder: true,
+  });
+  assert.match(row.textContent!, /fictional sample technician/i);
+  assert.match(row.textContent!, /not a real person/i);
+  assert.match(row.textContent!, /not a real quality decision/i);
+  assert.doesNotMatch(row.textContent!, /technician (approved|signed|reviewed)/i);
+  assert.match(view.container.textContent!, /different person approves it/i);
+  cleanup();
+  const person = gatePanel({ held: true, gate: "awaiting-approval", maySign: true });
+  assert.doesNotMatch(person.row.textContent!, /fictional/i);
+});
+
+test("an approved lot says the approval covers this evidence only", () => {
+  const { row } = gatePanel({ held: true, approved: true, gate: "approved" });
+  assert.match(row.textContent!, /approved for this evidence/i);
+  assert.match(row.textContent!, /second-person approval recorded/);
+});
+
+test("a stale or repair hold does not say it awaits approval, and a stale fixture hold does not promise solo approval", () => {
+  const stale = gatePanel({
+    held: true,
+    gate: "stale",
+    fictionalHolder: true,
+    reason: "The evidence changed after this hold was placed.",
+  });
+  assert.doesNotMatch(stale.row.textContent!, /awaiting second-person approval/i);
+  assert.match(stale.row.textContent!, /older evidence/i);
+  assert.doesNotMatch(stale.row.textContent!, /that is you/i);
+  assert.match(stale.row.textContent!, /fictional sample technician/i);
+  cleanup();
+  const repair = gatePanel({ held: true, gate: "repair", reason: "Repair the hold." });
+  assert.doesNotMatch(repair.row.textContent!, /awaiting second-person approval/i);
+  assert.match(repair.row.textContent!, /repair/i);
+  cleanup();
+  const approved = gatePanel({
+    held: true,
+    approved: true,
+    gate: "approved",
+    fictionalHolder: true,
+  });
+  assert.doesNotMatch(approved.row.textContent!, /that is you/i);
+  assert.match(approved.row.textContent!, /not a real quality decision/i);
 });

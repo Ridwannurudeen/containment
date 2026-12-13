@@ -303,6 +303,13 @@ test("release-gate inspection reads every target transition without installing a
   assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
 });
 
+test("workflow setup and inspection use the same normalized status name as release enforcement", async () => {
+  const app = fixture();
+  app.statuses[1].name = "  RELEASED ";
+  assert.equal((await app.setup.install(input)).transitionCount, 2);
+  assert.equal((await app.setup.inspect(input)).installed, true);
+});
+
 for (const state of [
   "disabled",
   "other environment",
