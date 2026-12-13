@@ -288,9 +288,9 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
  * saved: the recorded values of two BAL-03 weighings, both after the label,
  * are exchanged. GP-BAL03-03 (lot GP-26Q3) reads 100055 mg and fails; GP-BAL03-06
  * (lot GP-26Q4) reads 99964 mg and conforms. The exchange moves the failure
- * into the held lot. The BAL-01 exchange of 03 and 20 does not survive a saved
- * onset: GP-BAL01-03 is before the label, so under the saved onset GP-BAL01-20
- * would take a failing value and the verdict totals would move.
+ * into the held lot, so the totals match and the review set changes. The BAL-01
+ * exchange of 03 and 20 changes nothing once the onset is saved: BAL-01 was
+ * adjusted before the label, so every one of its readings conforms.
  */
 export const SAMPLE_V3_ONSET_AMENDMENT = [
   "GP-BAL03-03",

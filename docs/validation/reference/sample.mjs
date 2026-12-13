@@ -20,6 +20,8 @@ export const failure = {
 
 export const onset = { id: "EV-0714-TAG", at: at("2026-07-14") };
 export const amendment = ["GP-BAL01-03", "GP-BAL01-20"];
+// After the onset is saved: two BAL-03 weighings, both after 14 July (lots Q3 and Q4).
+export const onsetAmendment = ["GP-BAL03-03", "GP-BAL03-06"];
 
 export const standardNominals = { "REF-B": 100_000, "REF-100G": 100_000 };
 

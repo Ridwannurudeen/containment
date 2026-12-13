@@ -17,7 +17,7 @@ Jira already knew: a ticket linked to the failed standard records the 14 July as
 ## Sample
 - Create adds one step after the fixture hold: the fictional sample technician (`asfound-fixture-technician`, lane S) proposes the EV-0714-TAG ticket as the onset. A lone judge is the genuine second person.
 - When the judge approves a fixture proposal, the fixture hold on GP-26Q4 is rebound to the new evidence (a person's hold is never replaced), so the solo path to release stays open.
-- `SAMPLE_V3_ONSET_AMENDMENT` in `shared/sample-lab.ts`: swap the values of GP-BAL03-03 (Q3, a failing 100055 mg) and GP-BAL03-06 (Q4, a conforming 99964 mg). Both are after 14 July. Verdict totals stay 54 / 4 / 7 under the saved onset; GP-26Q3 drops from 5 to 4 flagged results and held lot GP-26Q4 rises from 6 to 7.
+- `SAMPLE_V3_ONSET_AMENDMENT` in `shared/sample-lab.ts`: swap the values of GP-BAL03-03 (Q3, a failing 100055 mg) and GP-BAL03-06 (Q4, a conforming 99964 mg). Both are after 14 July. Verdict totals stay 54 / 4 / 7 under the saved onset; GP-26Q3 drops from 5 to 4 flagged results and held lot GP-26Q4 rises from 6 to 7. The earlier BAL-01 pair (03 and 20) preserves totals trivially once the onset is saved, because BAL-01 was adjusted before the label and every reading conforms, so it changes no review set.
 ## Panel
 `Panel.tsx` says "Saved onset: <date>, from <ticket>, approved by <person>" when one exists, and keeps "preview" wording otherwise. A proposal shows its effect (review count and customers, before and after) and an Approve button for a different person.
 
