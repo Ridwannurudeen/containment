@@ -35,9 +35,9 @@ import type {
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
   LEGACY_RELEASE_STATUS,
-  onsetKey,
   type OnsetCalibration,
 } from "../src/records.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import {
   LabService,
   sampleRecords,
@@ -2921,4 +2921,69 @@ test("onset: the post-July amendment pair keeps the verdict totals under the sav
 test("onset: a proposal made on an older Lab revision is refused", async () => {
   const f = onsetFixture();
   await assert.rejects(f.propose("LAB-EVT1", HOLDER, "c".repeat(64)), /revision changed/);
+});
+test("onset: an interrupted fixture hold rebind keeps the proposal and a retry finishes it", async () => {
+  const f = onsetFixture();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const start = await f.panelNow();
+  await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+  const generation = (await f.proposalOf(JUDGE))!.generation;
+  f.faults.property = true;
+  await assert.rejects(f.approve(generation, JUDGE));
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied, undefined, "not saved while the hold write failed");
+  assert.equal((await f.proposalOf(JUDGE))?.generation, generation);
+  await f.approve(generation, JUDGE);
+  const july = await f.panelNow();
+  const hold = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(hold.by, FIXTURE_HOLDER);
+  assert.equal(hold.ready, true);
+  assert.equal(hold.hash, july.report!.hash);
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.approvedBy, JUDGE);
+});
+
+test("onset: approving the sample proposal asks for edit and transition only when a fixture hold needs rebinding", async () => {
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const asked = async (placeHold: boolean, held: boolean) => {
+    const f = onsetFixture();
+    if (placeHold) {
+      const start = await f.panelNow();
+      await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+      if (!held) f.issues.get(f.lot.issueId!)!.fields.status.name = "To Do";
+    }
+    const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+    await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+    const generation = (await f.proposalOf(JUDGE))!.generation;
+    const seen: string[] = [];
+    await f.containment.approveOnset(
+      SITE,
+      f.failure.issueId,
+      generation,
+      JUDGE,
+      async (id, action) => {
+        seen.push(`${id === f.lot.issueId ? "lot" : id}:${action}`);
+      },
+      undefined,
+      f.access,
+    );
+    return seen;
+  };
+  assert.deepEqual(await asked(false, true), [], "no fixture hold, no lot permission needed");
+  assert.deepEqual(await asked(true, true), ["lot:edit"]);
+  assert.deepEqual(await asked(true, false), ["lot:edit", "lot:transition"]);
+});
+
+test("onset: proposing and approving reuse the lab already read under the lease", async () => {
+  const f = onsetFixture();
+  let reads = 0;
+  const lab = f.lab as unknown as { readSnapshot: (...args: unknown[]) => unknown };
+  const original = lab.readSnapshot.bind(f.lab);
+  lab.readSnapshot = (...args) => {
+    reads++;
+    return original(...args);
+  };
+  const generation = (await f.propose()).proposal!.generation;
+  await f.approve(generation);
+  assert.equal(reads, 2, "one read under the lease per action, none for the ticket scan");
 });

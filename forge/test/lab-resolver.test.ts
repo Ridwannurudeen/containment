@@ -1570,3 +1570,58 @@ test("preview and context refuse a caller who cannot read the ticket behind a sa
     assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
   }
 });
+test("every lab read and save refuses a caller who cannot read the ticket behind a saved onset", async () => {
+  const ticket = "40001";
+  const cases: [string, (app: ReturnType<typeof fixture>) => unknown][] = [
+    ["labSnapshot", () => ({})],
+    ["panelSnapshot", () => ({})],
+    ["saveRecord", (app) => ({ revision: app.snapshot.revision, record: app.failure.record })],
+    ["saveMeasurements", (app) => ({ revision: app.snapshot.revision, rows: sampleLab().measurements })],
+    [
+      "acceptCheckProposal",
+      (app) => ({
+        issueId: app.failure.issueId,
+        instrumentIssueId: app.records.find((entry) => entry.record.kind === "instrument")!.issueId,
+        revision: app.snapshot.revision,
+        proposalHash: "a".repeat(64),
+      }),
+    ],
+  ];
+  for (const [name, payloadOf] of cases) {
+    const app = fixture();
+    if (name === "panelSnapshot" || name === "acceptCheckProposal") app.showFailedPanel();
+    app.snapshot.lab.calibrations = app.snapshot.lab.calibrations.map((entry, index) =>
+      index === 0
+        ? ({
+            ...entry,
+            savedOnset: {
+              date: "2026-07-14T09:00:00.000Z",
+              issueId: ticket,
+              issueKey: "LAB-77",
+              proposedBy: "fictional-proposer",
+              approvedBy: "fictional-approver",
+            },
+          } as Calibration)
+        : entry,
+    );
+    const payload = payloadOf(app);
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, true, name);
+    app.hide(ticket);
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
+  }
+});
+
+test("onset changes require a current revision and only the keys of their own action", async () => {
+  const app = fixture();
+  app.showFailedPanel();
+  const revision = app.snapshot.revision;
+  const generation = "11111111-1111-4111-8111-111111111111";
+  for (const [name, payload] of [
+    ["proposeOnset", { issueKey: "LAB-77" }],
+    ["approveOnset", { generation }],
+    ["proposeOnset", { issueKey: "LAB-77", revision, generation }],
+    ["approveOnset", { generation, revision, issueKey: "LAB-77" }],
+  ] as const)
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, false, JSON.stringify(payload));
+  assert(!app.calls.some(({ name }) => name.endsWith("-onset")));
+});

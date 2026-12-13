@@ -13,9 +13,9 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { reportForCalibration } from "./core.ts";
+import { onsetKey } from "./onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
-  onsetKey,
   parseRecord,
   type OnsetCalibration,
   type OnsetProposal,
@@ -200,6 +200,8 @@ export interface OnsetView {
     summary: string;
     /** The sample's fictional technician proposed it (a fixture, not a person). */
     fictionalProposer: boolean;
+    /** The caller proposed it, so a different person must approve it. */
+    proposedByYou: boolean;
     maySign: boolean;
     /** Why Approve is unavailable, when it is. */
     reason?: string;
@@ -1378,6 +1380,7 @@ export class ContainmentService {
         issueKey: proposal.issueKey,
         summary: proposal.summary,
         fictionalProposer: proposal.by === FIXTURE_HOLDER,
+        proposedByYou: !!actor && proposal.by === actor,
         maySign,
         ...(maySign
           ? {}
@@ -1425,6 +1428,7 @@ export class ContainmentService {
         issueKey,
         (id) => access.readIssue(id),
         (value) => access.verifySnapshot(value),
+        snapshot,
       );
       if (!source) throw new Error(ONSET_UNAVAILABLE);
       const saved = (found.calibration as OnsetCalibration).savedOnset;
@@ -1507,6 +1511,7 @@ export class ContainmentService {
         proposal.issueKey,
         (id) => access.readIssue(id),
         (value) => access.verifySnapshot(value),
+        snapshot,
       );
       if (!source || source.issueId !== proposal.issueId)
         throw new Error(ONSET_UNAVAILABLE);
@@ -1514,15 +1519,33 @@ export class ContainmentService {
         throw new Error(
           "The ticket's date changed after this onset was proposed. Propose it again.",
         );
-      const fixtureLot =
-        proposal.by === FIXTURE_HOLDER
-          ? snapshot.records.find(
-              (entry) =>
-                entry.record.kind === "lot" &&
-                entry.record.data.id === FIXTURE_HOLD_LOT,
-            )
+      // The engine must still accept the date for the evidence as it is now.
+      reportForCalibration(
+        snapshot.lab,
+        found.calibration,
+        snapshot.settings.policy,
+        { pinnedOnset: proposal.date },
+      );
+      // The sample hold moves with the onset, so the approver needs the
+      // permissions that move needs, and only when such a hold exists.
+      if (proposal.by === FIXTURE_HOLDER) {
+        const fixtureLot = snapshot.records.find(
+          (entry) =>
+            entry.record.kind === "lot" &&
+            entry.record.data.id === FIXTURE_HOLD_LOT,
+        );
+        const fixtureHold = fixtureLot?.issueId
+          ? (await this.db.getContainment(site, fixtureLot.issueId))?.hold
           : undefined;
-      if (fixtureLot?.issueId) await authorize?.(fixtureLot.issueId, "edit");
+        if (fixtureLot?.issueId && fixtureHold?.by === FIXTURE_HOLDER) {
+          await authorize?.(fixtureLot.issueId, "edit");
+          const status = (await access.readIssue(fixtureLot.issueId)).fields
+            .status.name;
+          if (!["held", "hold"].includes(status.trim().toLowerCase()))
+            await authorize?.(fixtureLot.issueId, "transition");
+        }
+      }
+      const previous = state.onset;
       state.onset = {
         applied: {
           date: proposal.date,
@@ -1533,8 +1556,17 @@ export class ContainmentService {
         },
       };
       await this.db.putContainment(site, state);
-      if (proposal.by === FIXTURE_HOLDER)
-        await this.rebindFixtureHold(site, calibrationIssueId);
+      if (proposal.by === FIXTURE_HOLDER) {
+        try {
+          await this.rebindFixtureHold(site, calibrationIssueId);
+        } catch (error: unknown) {
+          // Keep the proposal so the same approval can be retried and resume
+          // the interrupted hold, instead of leaving a half-moved hold.
+          state.onset = previous;
+          await this.db.putContainment(site, state);
+          throw error;
+        }
+      }
       return {};
     });
   }
@@ -1558,10 +1590,20 @@ export class ContainmentService {
     if (
       !saved?.hold ||
       saved.hold.by !== FIXTURE_HOLDER ||
-      matchesEvidence(saved.hold, calibrationIssueId, fresh) ||
       !flaggedLots(fresh.report).has(FIXTURE_HOLD_LOT)
     )
       return;
+    if (matchesEvidence(saved.hold, calibrationIssueId, fresh)) {
+      // Already moved by an interrupted approval: finish the write.
+      await finishFixtureHold(
+        { db: this.db, jira: this.jira },
+        site,
+        saved,
+        calibration.issueKey,
+        fresh.settings.projectId,
+      );
+      return;
+    }
     saved.hold = {
       calibrationIssueId,
       hash: fresh.report.hash,

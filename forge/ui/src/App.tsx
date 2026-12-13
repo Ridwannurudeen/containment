@@ -264,7 +264,8 @@ export function App({
       }
       // This panel reloads below; the update it just announced is not pending.
       pendingInvalidation.current = false;
-      await load(true);
+      const reloaded = await load(true);
+      if (!reloaded) return;
       setStatus(
         action === "proposeOnset"
           ? "Onset proposed. It applies only after a different person approves it."

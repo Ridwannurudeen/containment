@@ -52,6 +52,7 @@ import {
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
 import { EvidenceUnavailable } from "./read-auth.ts";
+import { onsetKey } from "./onset-key.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -60,7 +61,6 @@ import {
   parseWhatIf,
   type AcceptedCheck,
   type CheckProposal,
-  onsetKey,
   type LabRecord,
   type OnsetCalibration,
   type SavedOnset,
@@ -1547,13 +1547,16 @@ export class LabService {
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     graphIssueIds: string[] = [],
+    loaded?: LabSnapshot,
   ): Promise<{
     snapshot: LabSnapshot;
     onsetCandidates: (OnsetCandidate & { issueId: string })[];
     graphSkipped: number;
   }> {
-    const snapshot = await this.readSnapshot(site);
-    await verifySnapshot?.(snapshot);
+    // A caller that already read and verified the lab under its lease passes
+    // it in, so one invocation does not read every lab item again.
+    const snapshot = loaded ?? (await this.readSnapshot(site));
+    if (!loaded) await verifySnapshot?.(snapshot);
     // Candidates are dated against the unpinned look-back, so the ticket a
     // saved onset came from stays a candidate after it is saved.
     const report = this.panelSnapshot(
@@ -1703,12 +1706,15 @@ export class LabService {
     issueKey: string,
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    loaded?: LabSnapshot,
   ): Promise<(OnsetCandidate & { issueId: string }) | undefined> {
     const { onsetCandidates } = await this.onsetScan(
       site,
       issueId,
       readIssue,
       verifySnapshot,
+      [],
+      loaded,
     );
     return onsetCandidates.find(
       (entry) => entry.issueKey === issueKey && entry.source === "jira-link",

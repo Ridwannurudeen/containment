@@ -672,11 +672,13 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (
             Object.keys(input).some(
               (key) =>
-                !["issueId", "revision", "issueKey", "generation"].includes(key),
+                !(name === "proposeOnset"
+                  ? ["issueId", "revision", "issueKey"]
+                  : ["issueId", "revision", "generation"]
+                ).includes(key),
             ) ||
-            (revision !== undefined &&
-              (typeof revision !== "string" ||
-                !/^[a-f0-9]{64}$/.test(revision)))
+            typeof revision !== "string" ||
+            !/^[a-f0-9]{64}$/.test(revision)
           )
             throw new Error("Reload the Look-back panel before changing the onset.");
           // Both people need to be able to edit and comment on the calibration.
@@ -696,7 +698,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               panelIssueId!,
               input.issueKey,
               actor,
-              revision as string | undefined,
+              revision,
               access,
             );
             return await withAgentSync(value, site, dependencies.service, settings.projectId);
@@ -713,7 +715,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.generation,
             actor,
             authorizeTarget,
-            revision as string | undefined,
+            revision,
             access,
           );
           return await withAgentSync(value, site, dependencies.service, settings.projectId);

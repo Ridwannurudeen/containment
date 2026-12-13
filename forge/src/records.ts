@@ -77,13 +77,6 @@ export interface OnsetState {
 
 export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset };
 
-/**
- * Onset state lives in the containment table under this key, so it needs no
- * schema change and a sample reset removes it with every other decision.
- */
-export const onsetKey = (calibrationId: string) =>
-  `asfound-onset:${calibrationId}`;
-
 export interface WhatIfInput extends LookBackOptions {
   error?: number;
   check?: InterimCheck;

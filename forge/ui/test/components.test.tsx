@@ -1839,6 +1839,7 @@ const PROPOSAL = {
   issueKey: "LAB-EVT1",
   summary: "Fixed-asset audit: an adhesive label was applied.",
   fictionalProposer: true,
+  proposedByYou: false,
   maySign: true,
   effect: {
     reviewBefore: 16,
@@ -1965,4 +1966,102 @@ test("proposing and approving an onset from the panel send the displayed revisio
   await waitFor(() =>
     assert.match(view.container.textContent!, /Onset saved\. Holds and approvals made on the earlier evidence need renewing/),
   );
+});
+test("a proposal names who proposed it: you, another person or the fictional technician, with its summary closed by a full stop", () => {
+  const show = (proposal: Record<string, unknown>) => {
+    const data = onsetData();
+    data.containment = {
+      holds: data.containment!.holds,
+      onset: { proposal: { ...PROPOSAL, ...proposal } as typeof PROPOSAL },
+    };
+    const view = render(
+      <Panel data={data} openIssue={() => {}} onContainment={() => {}} onOnset={() => {}} />,
+    );
+    const text = view.getByRole("region", { name: "Proposed onset" }).textContent!;
+    cleanup();
+    return text;
+  };
+  const own = show({
+    fictionalProposer: false,
+    proposedByYou: true,
+    maySign: false,
+    summary: "Label applied",
+    reason: "You proposed this onset, so a different person must approve it.",
+  });
+  assert.match(own, /Label applied\. Proposed by you\./);
+  assert.doesNotMatch(own, /another person\./);
+  assert.match(show({ fictionalProposer: false, proposedByYou: false }), /Proposed by another person\./);
+  assert.match(show({ summary: "Ends with a stop." }), /Ends with a stop\. Proposed by/);
+});
+
+test("a saved ticket whose date changed can be proposed again, and the same ticket and date cannot", async () => {
+  for (const changed of [false, true]) {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    const candidate = {
+      issueKey: "LAB-EVT1",
+      date: changed ? "2026-07-15T09:00:00.000Z" : "2026-07-14T09:00:00.000Z",
+      dateSource: "asfound-event",
+      summary: "Fixed-asset audit: an adhesive label was applied.",
+      source: "jira-link",
+    };
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [candidate], checkProposals: [] } as T;
+      const value = await request<T>(name, payload);
+      if (name === "panelSnapshot") {
+        const data = value as PanelData;
+        const failure = data.report!.failure;
+        const index = data.lab.calibrations.findIndex(
+          (entry) => entry.instrumentId === failure.instrumentId && entry.at === failure.at,
+        );
+        data.lab.calibrations[index] = {
+          ...data.lab.calibrations[index],
+          savedOnset: {
+            date: "2026-07-14T09:00:00.000Z",
+            issueId: "40001",
+            issueKey: "LAB-EVT1",
+            proposedBy: "fictional-proposer",
+            approvedBy: "fictional-approver",
+          },
+        } as OnsetCalibration;
+      }
+      return value;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    await view.findByRole("heading", { name: "Look-back: REF-100G" });
+    await waitFor(() => assert.match(view.container.textContent!, /Linked onset candidates/));
+    const propose = view.queryByRole("button", { name: "Propose LAB-EVT1 as the saved onset" });
+    assert.equal(propose !== null, changed);
+    if (!changed) assert.match(view.container.textContent!, /Saved onset\./);
+    cleanup();
+  }
+});
+
+test("a failed reload after an onset change shows the error and no success message", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const candidate = {
+    issueKey: "LAB-EVT1",
+    date: "2026-07-14T09:00:00.000Z",
+    dateSource: "asfound-event",
+    summary: "Fixed-asset audit: an adhesive label was applied.",
+    source: "jira-link",
+  };
+  let proposed = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "onsetCandidates")
+      return { onsetCandidates: [candidate], checkProposals: [] } as T;
+    if (name === "proposeOnset") {
+      proposed = true;
+      return {} as T;
+    }
+    if (name === "panelSnapshot" && proposed) throw new Error("Reload failed.");
+    return request<T>(name, payload);
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  fireEvent.click(await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }));
+  await waitFor(() => assert.match(view.container.textContent!, /Reload failed\./));
+  assert.doesNotMatch(view.container.textContent!, /Onset proposed\./);
 });

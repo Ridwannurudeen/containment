@@ -153,7 +153,7 @@ function Timeline({
   graphSkipped,
   pinnedOnset,
   onPin,
-  savedKey,
+  saved,
   onPropose,
   openIssue,
 }: {
@@ -166,8 +166,8 @@ function Timeline({
   graphSkipped?: number;
   pinnedOnset?: string;
   onPin?(candidate: OnsetCandidate): void;
-  /** The ticket of the saved onset, if one is saved. */
-  savedKey?: string;
+  /** The ticket and date of the saved onset, if one is saved. */
+  saved?: { issueKey: string; date: string };
   onPropose?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
 }) {
@@ -274,7 +274,8 @@ function Timeline({
                     {candidate.source === "teamwork-graph" &&
                       " · Teamwork Graph"}
                   </p>
-                  {savedKey === candidate.issueKey ? (
+                  {saved?.issueKey === candidate.issueKey &&
+                  saved.date === candidate.date ? (
                     <p className="muted">Saved onset.</p>
                   ) : (
                     onPropose &&
@@ -899,10 +900,13 @@ export function LookBack({
         <section className="onset-proposal" aria-label="Proposed onset">
           <p>
             Proposed onset: {date(onset.proposal.date)}, from{" "}
-            {onset.proposal.issueKey}: {onset.proposal.summary} Proposed by{" "}
+            {onset.proposal.issueKey}:{" "}
+            {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
             {onset.proposal.fictionalProposer
               ? who(FIXTURE_ACCOUNT)
-              : "another person"}
+              : onset.proposal.proposedByYou
+                ? "you"
+                : "another person"}
             . It is not saved: nothing below uses it until a different person
             approves it.
           </p>
@@ -981,11 +985,12 @@ export function LookBack({
           graph={investigationState.graph}
           graphSkipped={investigationState.context?.graphSkipped}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
-          savedKey={savedOnset?.issueKey}
+          saved={savedOnset}
           onPropose={
             onset?.propose && !onset.busy
               ? (candidate) =>
-                  candidate.issueKey === savedOnset?.issueKey
+                  candidate.issueKey === savedOnset?.issueKey &&
+                  candidate.date === savedOnset.date
                     ? undefined
                     : onset.propose!(candidate)
               : undefined

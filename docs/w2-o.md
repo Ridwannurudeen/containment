@@ -33,3 +33,10 @@ Jira already knew: a ticket linked to the failed standard records the 14 July as
 - `forge/src/actions.ts`, `forge/src/amend.ts`: pass the caller's `readIssue` to `readSnapshot`.
 - `forge/ui/src/App.tsx`: one handler that calls the two resolvers and reloads.
 - No manifest change. The resolvers are on the existing `resolver` function; no new scope.
+## Review fixes (Neon)
+- The saved-onset ticket is now checked inside uthorizeLabRead.verifySnapshot, so every snapshot path (run look-back, check proposals, record and measurement saves) refuses a caller who cannot read it.
+- proposeOnset and pproveOnset require a 64-hex revision and accept only their own action's keys.
+- Approving validates the date against the engine first, authorizes the sample lot's edit (and transition when it is not held) only when a sample hold needs to move, and keeps the proposal if the hold move is interrupted, so the same approval can be retried and resumes it.
+- Proposing and approving pass the lab already read under the lease to the ticket scan instead of reading it again.
+- The onset row key is hashed when a calibration id would not fit the 128-character column (orge/src/onset-key.ts, outside records.ts because the browser bundle imports that file).
+- Panel: the proposer sees "Proposed by you"; the Propose button hides only for the same ticket and the same date; a failed reload after a change shows no success message.
