@@ -15,7 +15,7 @@ As-Found is a Forge app for Jira. Use the Look-back panel to investigate a faile
 
 ## Try the fictional sample
 
-Use the [site verification guide](scripts/verify-site.md) with the private installation link from the project owner. In a disposable Jira software space, create **Mass chain v3 (recommended)** and use the saved **Step change** policy. The fixture has 71 measurements, 65 in scope. The saved result is 49 still conform, 8 now fail and 8 indeterminate. Sixteen require review, including shipped results for customers B and C.
+Use the [site verification guide](scripts/verify-site.md) with the private installation link from the project owner. Start with a fresh installation and an isolated Jira software space. Create **Mass chain v3 (recommended)** and use the saved **Step change** policy. The fixture has 71 measurements, 65 in scope. The saved result is 49 still conform, 8 now fail and 8 indeterminate. Sixteen require review, including shipped results for customers B and C.
 
 The guide supplies a two-row correction. It keeps the totals and moves the review consequence: customer B leaves the shipped review list, customer C remains, and unshipped lot GP-26Q4 gains one result requiring review. An approval on the earlier evidence must be renewed. See [fixture figures and correction](docs/numbers.md).
 
@@ -42,11 +42,24 @@ Replace from `# Checkpoints 3–7: site verification` through the final sentence
 ````markdown
 # Verify As-Found in Jira
 
-Use the private production installation link supplied for this rehearsal. You need a Jira site administrator and an isolated Jira software space. Choose an existing non-subtask work-item type with no additional required create fields, an existing link type and an existing release destination. For a full approval rehearsal you also need a second authorized person. Both testers need Browse access to the mapped work items, plus Edit and Add comments on the lot. The tester performing an actual status move needs Transition permission. Drafting a notice also requires Create and Link permissions. Use only the fictional sample.
+Use the private production installation link supplied for this rehearsal. Have an Atlassian organization administrator install the app on the target Jira site while the build declares the Teamwork Graph scope `read:graph:issue:jira`. This applies even if you skip Graph. A Jira administrator with the **Administer Jira** global permission handles **Configure** and workflow setup. The same person can do both if they have both roles. [Teamwork Graph installation requirements](https://developer.atlassian.com/platform/teamwork-graph/limitations-and-considerations/)
 
-Review the [privacy policy]([OWNER: public HTTPS policy URL]) and agree to the [end-user terms]([OWNER: public HTTPS terms URL]) through [OWNER: proven agreement path]. Install in Jira and approve the requested permissions. An upgrade from an earlier version may show new permissions for Jira app properties and the remote. Complete any scope and upgrade approval as the site's administrator.
+Review the [privacy policy]([OWNER: public HTTPS policy URL]) and agree to the [end-user terms]([OWNER: public HTTPS terms URL]) through [OWNER: proven agreement path]. The installer separately grants the app permissions. When upgrading an earlier install, arrange renewed consent for any newly requested permissions, including Graph when it is added. Have the organization administrator available for the Graph consent and confirm the role and prompt on the exact build. [Forge app versions and consent](https://developer.atlassian.com/platform/forge/versions/)
+
+## Jira permissions for the rehearsal
+
+- **Setup and browsing.** Choose an isolated Jira software space, an existing non-subtask work-item type with no additional required create fields, an existing link type and an existing release destination. The app role needs Browse, Create, Edit, Link, Add comments and Transition in the space. Both testers need Browse in the space and access to all mapped work items and any drafts shown in the panel.
+- **Hold and approval.** The holder and the second person need Edit and Add comments on **GP-26Q4**. Anyone moving the Jira work item needs Transition permission, including the holder if there is an available Hold or Held transition. Use two distinct users for the full approval rehearsal.
+- **CSV import.** The importer needs Edit in the software space and on both mapped lot work items, **GP-26Q2** and **GP-26Q4**.
+- **Draft notice.** The drafter needs Create in the software space plus Browse access, Edit, Add comments and Link on the selected lot and the new draft. Check that the permission scheme and work-item security grant this access on creation. If Jira creates the draft but the app cannot finish linking it, restore access before retrying.
+
+## Upgrade a populated installation
+
+Before upgrading, capture the existing sample or notebook identity, settings, Jira mappings, measurements and evidence. After the approved upgrade, run **Self-test**, open the existing lab and verify those details against the baseline. Keep the existing lab intact. Avoid Reset or reseeding during the upgrade check. Create resumes the existing sample and preserves stored readings, including amendments. Use a separate fresh installation and isolated Jira space for the v3 numerical rehearsal below.
 
 ## Set up the lab and run the saved assessment
+
+Use an empty As-Found installation and the fictional sample. If you already started this fresh v3 setup, resume that same creation operation.
 
 1. In Manage apps, open **As-Found → Configure**. Select the disposable software space and the existing work-item and link types. Keep **Step change** as the saved policy. Select **Post as the app** for the evidence comment. Use the real target status for release, normally **Done** in a fresh space. Click **Save settings**.
 2. Select **Mass chain v3 (recommended)** and click **Create sample lab**. Let setup finish. If interrupted, reopen Configure and use **Create sample lab** to resume. Verify that only one sample is created. If core readiness is pending, follow the displayed repair/retry message.
@@ -56,7 +69,9 @@ Review the [privacy policy]([OWNER: public HTTPS policy URL]) and agree to the [
 ## Verify the actual release transition
 
 1. In Configure, use **Install release gate** as a Jira administrator and verify **As-Found release gate** on every transition to your selected release status. If prompted to set it up manually, add the validator in the workflow editor to each such transition and publish the workflow after checking its associations. The app cannot create a missing destination or safely configure a shared workflow automatically. Use an exclusive workflow in the disposable space. A post-transition revert is separate from validator enforcement and can fail if a return transition is unavailable.
-2. As person A, in Look-back hold **GP-26Q4**. Open that lot in Jira and try the configured transition. Check that Jira refuses it. Verify A cannot use **Approve release** on their own hold. With a second authorized person B, record approval in Look-back. Leave the lot held and **do not perform the release yet**. With only one tester, continue the import and keep the lot pending.
+2. As person A, in Look-back hold **GP-26Q4**. Open its mapped lot work item in Jira and try the configured release transition. Check for the As-Found second-person approval refusal. Verify A cannot use **Approve release** on their own hold.
+3. If testing MCP enforcement, connect an authorized client to Atlassian's Jira MCP server. While Q4 is held and before anyone approves release, call `transitionJiraIssue` for the mapped lot work item and the configured release transition. Verify the same As-Found refusal and unchanged Jira status history. A move followed by a revert is post-transition recovery. A tool or permission error leaves enforcement unproven. [Atlassian Jira MCP tools](https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/)
+4. With a second authorized person B, record approval in Look-back. Leave the lot held until the amendment is saved and approval is renewed. With only one tester, continue the import and keep the lot pending.
 
 ## Correct two recorded values
 
@@ -70,7 +85,7 @@ GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4
 
 1. Check that the proposed swap retains the row identities, times and lots. Saved and proposed totals are each 49 still conform, 8 now fail, 8 indeterminate and 16 requiring review. GP-26Q2 moves from one result to zero; GP-26Q4 moves from seven to eight. B leaves the shipped review list and C remains. The preview leaves the saved record and hold unchanged.
 2. Select **Import 2 measurements**, refresh the failed Calibration and run the saved look-back again if needed. Verify the updated customer list and attempt the same Jira transition. With two testers, confirm the prior approval is stale and Jira refuses the release. Use **Repair hold** to bind the hold to the current evidence, obtain fresh approval from a different authorized person, and verify the actual transition now succeeds. In the single-user path leave the hold pending.
-3. If testing customer notices, use the panel to create a draft and follow its Jira link. Verify the customer, lot, evidence link and look-back hash. Drafts are separate Jira work items and can remain after sample Reset.
+3. If testing customer notices, use the panel to create a draft for shipped lot **GP-26Q3** (customer C) and follow its Jira link. Verify the customer, lot, evidence link and look-back hash. Drafts are separate Jira work items and can remain after sample Reset.
 
 ## Optional integrations
 
@@ -78,7 +93,7 @@ GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4
 | --- | --- | --- |
 | Rovo agent | Use an assignment-capable Jira software space and available Rovo access. When the current notebook is registered, assign the sample failed Calibration to As-Found. Confirm its supported interaction and current evidence; verify the write-back setting and any read-only instructions. | Native Look-back and Lab. |
 | Virtual bench | On a fresh fictional baseline, send **As-found check BAL-01** in Rovo and reply **virtual** when asked. Inspect the simulated source. For the Jira proposal, enable **Post as the app** and use instructions that permit write-back. Once the remote-to-Forge proposal handoff is verified for this release, refresh the panel and use **Proposed checks → Preview check**. An authorized user can then use **Accept check**. | Use the local What-if input when the proposal is unavailable. |
-| MCP | In Atlassian Administration, an administrator opens **Apps → Sites → your site → Connected apps → As-Found** and turns on the desired tools. In the external client, add `https://mcp.atlassian.com/forge/<appId>` using the UUID portion of the installed Forge app ID. Select your site in the OAuth consent flow. Pass the Calibration `issueId` to `run_lookback` as a string of digits. Call `explain_verdict` with that `issueId`, `hash` set to the returned `value.report.hash` and `lotId` set to `GP-26Q4`. Verify the live result and visibility. Use the separate Atlassian Jira MCP transition tool to verify enforcement if that integration is enabled. | Look-back and Lab. |
+| MCP | In Atlassian Administration, an administrator opens **Apps → Sites → your site → Connected apps → As-Found** and turns on the desired tools. In the external client, add `https://mcp.atlassian.com/forge/<appId>` using the UUID portion of the installed Forge app ID. Select your site in the OAuth consent flow. Pass the Calibration `issueId` to `run_lookback` as a string of digits. Call `explain_verdict` with that `issueId`, `hash` set to the returned `value.report.hash` and `lotId` set to `GP-26Q4`. Verify the live result and visibility. The separate Jira MCP enforcement check is in the [release transition sequence](#verify-the-actual-release-transition). | Look-back and Lab. |
 | Teamwork Graph | With applicable consent and user access, open the failed Calibration's **Look-back → Measurement timeline → Linked onset candidates**. Verify any Graph candidates are labeled, then check their dates and source work items. | Direct linked Jira evidence. |
 | Realtime | In two tabs, save a permitted edit and check the other tab can refresh to current data. | Use the visible manual Refresh. |
 | Impact record | Print, download HTML and attach separately. Attaching requires permission to create attachments on the Calibration. Review the file for context and confirmer information before sharing. | Printer/PDF or HTML download. |

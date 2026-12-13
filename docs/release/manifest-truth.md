@@ -57,3 +57,16 @@ Add `- report:personal-data` under `permissions.scopes` with the reporting and e
 - In the public agent card at `remote/src/server.ts:104–108`, use “Reads a failed Calibration and computes look-back evidence using recorded decision rules and the saved policy. Where configured and permitted, the agent queues evidence for Forge to post in Jira.” In the A2UI approval card at `remote/src/agent.ts:2279–2283`, use “Compute the look-back. Forge can post the evidence when this site's settings and instructions allow it.” The structured path asks for confirmation when required by Space Instructions and queues the Jira handoff only under permitted system write-back. See `remote/src/agent.ts:1745–1776,1797–1850`.
 - In `remote/src/agent.ts:734,1103`, use “This task survived a restart. Send the original failure request again to continue.” At `remote/src/agent.ts:629`, use “Send the same Space Instructions or Relevant Context again to continue this restored task.” The restart database omits chat and context bodies. Live task objects can retain full text in memory. See `remote/src/task-store.ts:144–180,279–352,493–522`.
 - Mark superseded checkpoint descriptions with “Historical checkpoint. See `docs/data-flows.md` for current notebook registration, retained identifiers, write-back and Reset, and `NOTICE` for the bench bridge's dependencies.” Apply to `docs/m2-remote.md:9–23`, which describes synchronous dependence, digest-only trust and comment-only confirmation, and `docs/r12-serial.md:48–55`, which predates the bench-bridge NOTICE inventory. The exact README and judge-guide replacements are in [owner-applied edits](readme-proposed-changes.md).
+
+## Remove the A2UI extension declaration
+
+Delete `forge/manifest.yml:204-207` (the `extensions` list with `https://a2ui.org/a2a-extension/a2ui/v0.9`). Rovo does not render A2UI cards today, so the declaration advertises a capability a judge cannot see. In the same change remove the A2UI entry from the public agent card (`remote/src/server.ts:72-97`) and the A2UI wording from the README text in [owner-applied edits](readme-proposed-changes.md). The text fallback in `remote/src/agent.ts:2272-2358` already carries every question, so behaviour is unchanged. Source owners apply this with the card change, because the manifest and card should agree.
+
+## Decide whether to keep the Teamwork Graph scope
+
+`forge/manifest.yml:249` declares `read:graph:issue:jira`. Atlassian documents that installing or upgrading with a Graph scope needs an organization administrator and fresh consent (see `docs/r12-graph.md:30-38`). That raises the bar for a judge who only has Jira site admin rights, even if the judge never opens Graph.
+
+- **Drop it** unless a live run on the production build shows Graph returns at least one onset candidate that direct linked Jira evidence does not. Dropping removes `forge/ui/src/graph.ts` use from What-if (`forge/ui/src/WhatIf.tsx:71-119`), the Graph paragraphs in the policy and data-flow inventory, and the organization-administrator requirement in the judge guide and checklist.
+- **Keep it** only with that live evidence. Then the judge guide must say an organization administrator installs the app, and every upgrade needs renewed consent.
+
+Owner decision, due before the production candidate is frozen. The proposed README and guide text assume the scope is kept.
