@@ -23,6 +23,7 @@ import {
   LEGACY_RELEASE_STATUS,
   parseMeasurement,
   parseRecord,
+  type OnsetCalibration,
   type SiteSettings,
 } from "./records.ts";
 import {
@@ -436,6 +437,15 @@ interface LabDependencies {
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
 }
 
+/** The ticket behind a saved onset must be readable by the caller. */
+async function verifyOnsetSources(
+  snapshot: { lab: { calibrations: OnsetCalibration[] } },
+  readIssue: (id: string) => Promise<unknown>,
+) {
+  for (const entry of snapshot.lab.calibrations)
+    if (entry.savedOnset) await readIssue(entry.savedOnset.issueId);
+}
+
 function contextId(value: unknown): string | undefined {
   if (!value || typeof value !== "object" || !("id" in value)) return undefined;
   return typeof value.id === "string" && /^\d+$/.test(value.id)
@@ -585,6 +595,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   previewInput,
                   async (snapshot) => {
                     await verifySnapshot(snapshot);
+                    await verifyOnsetSources(snapshot, readIssue);
                     if (snapshot.revision !== revision)
                       throw new Error(
                         "The lab changed or its revision is missing. Refresh before previewing.",
@@ -595,7 +606,10 @@ export function createLabResolver(dependencies: LabDependencies) {
                   site,
                   panelIssueId!,
                   (id) => dependencies.user.issue(id),
-                  verifySnapshot,
+                  async (snapshot) => {
+                    await verifySnapshot(snapshot);
+                    await verifyOnsetSources(snapshot, readIssue);
+                  },
                   graphIssueIds as string[] | undefined,
                 );
           return { ok: true, value };

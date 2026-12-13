@@ -7,7 +7,7 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { canonical } from "../../shared/engine.ts";
+import { canonical, flagged } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
@@ -74,13 +74,16 @@ const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
   seedRecords(sample);
 const DEFAULT_SAMPLE_BATCHES =
   sampleRecords(DEFAULT_SAMPLE).length + DEFAULT_SAMPLE.events.length;
-/** Create steps that place the fictional technician's hold on the sample lot. */
+/**
+ * Create steps that place the fictional technician's hold on the sample lot,
+ * and the one in which the same fixture proposes the dated ticket as the onset.
+ */
 const holdSteps = (sample: Sample) =>
-  sampleRecords(sample).some(
+  (sampleRecords(sample).some(
     (record) => record.kind === "lot" && record.data.id === "GP-26Q4",
   )
     ? 2
-    : 0;
+    : 0) + (sample.events.some((event) => event.kind === "asset tag") ? 1 : 0);
 /** Every Create step before the final publish. */
 const DEFAULT_SAMPLE_STEPS = DEFAULT_SAMPLE_BATCHES + holdSteps(DEFAULT_SAMPLE);
 
@@ -7379,4 +7382,55 @@ test("a policy or release-status change between the two Create hold steps is ref
   const { state } = await fixtureHoldState(db);
   assert.equal(state?.hold?.ready, true);
   await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
+});
+
+// Lane o: Create proposes the dated sample ticket as the onset; a lone judge approves it.
+test("Create proposes the 14 July ticket as the onset as the fictional technician; a solo judge saves it and still releases", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  const messages: string[] = [];
+  await untilDone(async () => {
+    const result = await service.createSample(SITE);
+    messages.push(result.message);
+    return result;
+  });
+  assert.equal(messages.filter((message) => /Proposed the dated sample ticket/.test(message)).length, 1);
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const before = await service.panel(SITE, failure.issueId!);
+  // Proposed, not saved: the saved look-back is unchanged.
+  assert.equal(before.report!.pinnedOnset, undefined);
+  assert.equal(before.report!.results.filter(flagged).length, 16);
+  const containment = new ContainmentService(db, jira, service);
+  const judge = "fictional-solo-judge";
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => jira.issue(id),
+  };
+  const view = await containment.snapshot(SITE, failure.issueId!, judge, before.revision, access);
+  const proposal = view.onset!.proposal!;
+  assert.equal(proposal.fictionalProposer, true);
+  assert.equal(proposal.maySign, true);
+  assert.equal(proposal.date, "2026-07-14T09:00:00.000Z");
+  assert.equal(proposal.effect.reviewAfter, 11);
+  await containment.approveOnset(SITE, failure.issueId!, proposal.generation, judge, undefined, before.revision, access);
+  const after = await service.panel(SITE, failure.issueId!);
+  assert.equal(after.report!.pinnedOnset, "2026-07-14T09:00:00.000Z");
+  assert.equal(after.report!.results.filter(flagged).length, 11);
+  assert.deepEqual(after.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  // The fixture hold follows the new evidence; the judge is still the second person.
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state?.hold?.hash, after.report!.hash);
+  assert.equal(state?.hold?.ready, true);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), false);
+  await containment.sign(SITE, failure.issueId!, "GP-26Q4", after.report!.hash, judge, undefined, after.revision);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
+  // Create after it finished proposes nothing new.
+  await untilDone(() => service.createSample(SITE));
+  const again = await containment.snapshot(SITE, failure.issueId!, judge, undefined, access);
+  assert.equal(again.onset, undefined);
 });

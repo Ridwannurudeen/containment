@@ -998,36 +998,47 @@ export class LabService {
       }
       // The sample ticket that dates the onset is proposed by the same
       // fictional technician; the judge approves it as the second person.
+      // One Jira read: the ticket the event ledger recorded for the event.
       const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
-      if (store && failure?.issueId && onsetEvent) {
+      const eventStandard = existing.find(
+        (entry) =>
+          entry.record.kind === "instrument" &&
+          entry.record.data.id === onsetEvent?.instrumentId,
+      );
+      if (store && failure?.issueId && onsetEvent && eventStandard?.issueId) {
         const saved = await store.getContainment(
           site,
           onsetKey(sample.failureId),
         );
-        if (!saved?.onset) {
-          const source = (
-            await this.onsetScan(site, failure.issueId, (id) =>
-              this.jira.issue(id),
-            )
-          ).onsetCandidates.find(
-            (entry) =>
-              entry.source === "jira-link" && entry.date === onsetEvent.at,
-          );
-          if (
-            source &&
-            (await placeFixtureOnsetProposal(
-              store,
-              site,
-              sample.failureId,
-              source,
-            ))
-          )
-            return {
-              done: false,
-              message: `Proposed the dated sample ticket ${source.issueKey} as the onset, as the fictional sample technician, so you can approve it.`,
-              operation: operationId,
-            };
-        }
+        const ledger = saved?.onset
+          ? undefined
+          : ((await this.eventStore(site).get(eventStandard.issueId)) as
+              | { events?: { event?: { id?: string }; issueId?: string }[] }
+              | undefined);
+        const ticketId = ledger?.events?.find(
+          (entry) => entry.event?.id === onsetEvent.id,
+        )?.issueId;
+        const ticket = ticketId ? await this.jira.issue(ticketId) : undefined;
+        const at = (ticket?.properties?.["asfound-event"] as { at?: unknown })
+          ?.at;
+        if (
+          ticket &&
+          ticket.id === ticketId &&
+          ticket.fields.project.id === settings.projectId &&
+          at === onsetEvent.at &&
+          typeof ticket.fields.summary === "string" &&
+          (await placeFixtureOnsetProposal(store, site, sample.failureId, {
+            date: onsetEvent.at,
+            issueId: ticket.id,
+            issueKey: ticket.key,
+            summary: ticket.fields.summary,
+          }))
+        )
+          return {
+            done: false,
+            message: `Proposed the dated sample ticket ${ticket.key} as the onset, as the fictional sample technician, so you can approve it.`,
+            operation: operationId,
+          };
       }
       await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);

@@ -12,10 +12,10 @@ Jira already knew: a ticket linked to the failed standard records the 14 July as
 - State is one row in the existing `asfound_containment` table under the key `asfound-onset:<calibration id>` (type `OnsetState` in `records.ts`: an optional `proposal` and an optional `applied`). No schema change and no new Forge scope. Sample reset already deletes every non-guard containment row, so it removes saved onsets.
 - `LabService.notebook` attaches the applied onset to a copy of the failed calibration as `savedOnset` (`date`, `issueKey`, `issueId`, `proposedBy`, `approvedBy`). The stored record is never mutated.
 - `core.ts` turns `savedOnset.date` into `pinnedOnset` (an explicit preview option still wins). The look-back hash and the Lab revision both cover the calibration, so every hold, approval and notice bound to the old identity stops matching (lane E rule: the messages name both identities).
-- Caller access (lane J): `readSnapshot` reads the saved ticket as the caller whenever a caller transport is given, and `ContainmentService` reads it after `verifySnapshot`. Panel replies are refused as a whole when the ticket is hidden.
+- Caller access (lane J): `readSnapshot` reads the saved ticket as the caller whenever a caller transport is given (panel, Lab, agent actions, amendment preview), `ContainmentService` reads it after `verifySnapshot`, and the preview and context resolvers read it in `index.ts`. Replies are refused as a whole when the ticket is hidden, with the neutral lane J message. A proposal whose ticket the caller cannot read is not shown to them.
 
 ## Sample
-- Create adds one step after the fixture hold: the fictional sample technician (`asfound-fixture-technician`, lane S) proposes the EV-0714-TAG ticket as the onset. A lone judge is the genuine second person.
+- Create adds one step after the fixture hold (one Jira read: the ticket the event ledger recorded): the fictional sample technician (`asfound-fixture-technician`, lane S) proposes the EV-0714-TAG ticket as the onset. A lone judge is the genuine second person.
 - When the judge approves a fixture proposal, the fixture hold on GP-26Q4 is rebound to the new evidence (a person's hold is never replaced), so the solo path to release stays open.
 - `SAMPLE_V3_ONSET_AMENDMENT` in `shared/sample-lab.ts`: swap the values of GP-BAL03-03 (Q3, a failing 100055 mg) and GP-BAL03-06 (Q4, a conforming 99964 mg). Both are after 14 July. Verdict totals stay 54 / 4 / 7 under the saved onset; GP-26Q3 drops from 5 to 4 flagged results and held lot GP-26Q4 rises from 6 to 7. The earlier BAL-01 pair (03 and 20) preserves totals trivially once the onset is saved, because BAL-01 was adjusted before the label and every reading conforms, so it changes no review set.
 ## Panel
@@ -26,3 +26,10 @@ Jira already knew: a ticket linked to the failed standard records the 14 July as
 
 ## Tests
 `forge/test/containment.test.ts` (propose, approve, self-approval, hidden ticket, stale approvals, gate, fixture, solo path), `numbers.test.ts`, `v3-reference.test.ts`, `forge/ui/test/components.test.tsx`.
+
+## Outside the listed files (smallest additive changes)
+- `forge/src/core.ts`: a saved onset on the calibration becomes `pinnedOnset`.
+- `forge/src/index.ts`: two resolvers (`proposeOnset`, `approveOnset`) on the existing access contract; the saved ticket is checked on preview and context reads.
+- `forge/src/actions.ts`, `forge/src/amend.ts`: pass the caller's `readIssue` to `readSnapshot`.
+- `forge/ui/src/App.tsx`: one handler that calls the two resolvers and reloads.
+- No manifest change. The resolvers are on the existing `resolver` function; no new scope.

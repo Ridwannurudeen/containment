@@ -104,9 +104,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
       tool === "check_fit_for_use" ? undefined : (value.issueId as string),
       tool !== "check_fit_for_use",
     );
+    // The caller's read covers the ticket behind a saved onset too.
     const snapshot = await dependencies.service.readSnapshot(
       site,
       access.issues,
+      access.readIssue,
     );
     await access.verifySnapshot(snapshot);
     if (snapshot.records.some((entry) => !entry.ready))
