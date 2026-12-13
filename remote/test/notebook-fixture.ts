@@ -1,8 +1,29 @@
 import { createHash } from "node:crypto";
 import { canonical } from "../../shared/engine.ts";
+import { tokenAccount } from "./helpers.js";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { sampleRecords } from "../../forge/src/service.ts";
 import type { SiteSettings } from "../../forge/src/records.ts";
+
+/**
+ * True when every Jira read went out as the person and the app token only wrote,
+ * looked up its own comments, or asked who the app is.
+ */
+export function readsOnlyAsPerson(
+  requests: { path: string; token: string | null; method?: string }[],
+  person = "Bearer user-token-for-test",
+): boolean {
+  return requests.every((request) => {
+    if (request.path === "/rest/api/3/myself") return true;
+    const method = request.method ?? "GET";
+    const write =
+      request.path.endsWith("/comment") ||
+      (method !== "GET" && !request.path.endsWith("/search/jql"));
+    return write
+      ? Boolean(request.token?.startsWith("Bearer system-token"))
+      : request.token === person;
+  });
+}
 
 export function notebookFixture(policy: SiteSettings["policy"] = "step") {
   const settings: SiteSettings = {
@@ -29,7 +50,11 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
   const properties = new Map<string, unknown>();
   const comments: unknown[] = [];
   let lastCommentId = 0;
-  const requests: { path: string; token: string | null }[] = [];
+  const requests: { path: string; token: string | null; method?: string }[] = [];
+  /** Accounts that cannot see the project: Jira answers 404 for every work item. */
+  const hiddenFrom = new Set<string>();
+  /** Permissions an account lacks, as `${accountId}:${PERMISSION}`. */
+  const lacking = new Set<string>();
   const issues = new Map(
     records.map((entry) => {
       const record = entry.record;
@@ -102,9 +127,31 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     requests.push({
       path,
       token: new Headers(init?.headers).get("authorization"),
+      method: init?.method ?? "GET",
     });
+    const who = tokenAccount(new Headers(init?.headers).get("authorization"));
     if (path === "/rest/api/3/myself")
-      return Response.json({ accountId: "asfound-app", accountType: "app" });
+      return who
+        ? Response.json(who)
+        : Response.json({ accountId: "asfound-app", accountType: "app" });
+    if (path === "/rest/api/3/mypermissions") {
+      const names =
+        new URL(String(input)).searchParams.get("permissions")?.split(",") ??
+        [];
+      return Response.json({
+        permissions: Object.fromEntries(
+          names.map((name) => [
+            name,
+            { havePermission: !lacking.has(`${who?.accountId}:${name}`) },
+          ]),
+        ),
+      });
+    }
+    if (who && hiddenFrom.has(who.accountId))
+      return Response.json(
+        { errorMessages: ["Issue does not exist or you do not have permission to see it."] },
+        { status: 404 },
+      );
     if (path === "/rest/api/3/search/jql")
       return Response.json({ issues: [...issues.values()], isLast: true });
     const match =
@@ -194,6 +241,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     properties,
     comments,
     requests,
+    hiddenFrom,
+    lacking,
     fetchImpl,
     anchorIssueId,
     get revision() {

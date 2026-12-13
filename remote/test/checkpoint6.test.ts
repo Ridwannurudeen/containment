@@ -13,7 +13,7 @@ import {
   type Harness,
   type JsonRpcEnvelope,
 } from "./helpers.js";
-import { notebookFixture } from "./notebook-fixture.js";
+import { notebookFixture, readsOnlyAsPerson } from "./notebook-fixture.js";
 
 const taskKey = "LAB-900";
 const taskText = (response: JsonRpcEnvelope) =>
@@ -174,11 +174,8 @@ test("an assigned measurement completes with a posted app refusal for a recorded
     /Measurement declined/,
   );
   assert.match(taskText(response), /Posted on LAB-900 as the app/);
-  assert.ok(
-    source.fixture.requests.every((request) =>
-      request.token?.startsWith("Bearer system-token"),
-    ),
-  );
+  // Evidence is read as the person; only the app's own comment lookup and post use the system token.
+  assert.ok(readsOnlyAsPerson(source.fixture.requests));
 });
 
 for (const status of ["Lapsed", "Expired", "Failed", "Suspect"])
@@ -464,7 +461,10 @@ for (const self of [
     let mutations = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
-      if (path === "/rest/api/3/myself")
+      if (
+        path === "/rest/api/3/myself" &&
+        new Headers(init?.headers).get("authorization")?.includes("system")
+      )
         return "status" in self
           ? new Response(null, { status: self.status })
           : Response.json(self.value);
@@ -502,7 +502,10 @@ test("a visible matching refusal cannot bypass unresolved app identity", async (
   let mutations = 0;
   const fetchImpl: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
-    if (path === "/rest/api/3/myself")
+    if (
+      path === "/rest/api/3/myself" &&
+      new Headers(init?.headers).get("authorization")?.includes("system")
+    )
       return Response.json({ accountType: "app" });
     if (path.endsWith("/comment") && init?.method && init.method !== "GET")
       mutations++;

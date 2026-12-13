@@ -81,7 +81,11 @@ test("assignment and write-back logs retain correlation and timing without perso
     .setProtectedHeader({ alg: "RS256", kid: KID })
     .sign(harness.keys.privateKey);
   const traceId = "c0ffee0123456789c0ffee0123456789";
-  const headers = { authorization: `Bearer ${token}`, "x-b3-traceid": traceId };
+  const headers = {
+    authorization: `Bearer ${token}`,
+    "x-b3-traceid": traceId,
+    "x-forge-oauth-user": `user-${principal}`,
+  };
   const request = assignmentRequest("SendMessage");
   const data = request.params.message.parts[1].data;
   assert.ok(data);

@@ -38,6 +38,20 @@ export interface FitOptions {
   expiresIn?: string | number;
   issuedAt?: number;
   apiBaseUrl?: string;
+  /** The account that invoked the agent; Forge signs it as `principal`. */
+  principal?: string;
+}
+
+export const PRINCIPAL = "22222";
+
+/** The Jira account behind a fake bearer token: `user-<id>` or the legacy test token. */
+export function tokenAccount(authorization: string | null | undefined) {
+  const token = String(authorization ?? "").replace(/^Bearer /, "");
+  if (token.includes("system")) return { accountId: "asfound-app", accountType: "app" };
+  if (token === "user-token-for-test") return { accountId: PRINCIPAL, accountType: "atlassian" };
+  const named = /^user-([\w:.-]+)$/.exec(token);
+  if (named) return { accountId: named[1], accountType: "atlassian" };
+  return undefined;
 }
 
 /** Signs a token shaped like a Forge Invocation Token for an agentConnector endpoint call. */
@@ -65,6 +79,7 @@ export async function signFit(
       },
     },
     context: { cloudId: "c0ffee00-0000-4000-8000-000000000000" },
+    principal: options.principal ?? PRINCIPAL,
   })
     .setProtectedHeader({ alg: "RS256", kid: KID })
     .setIssuer("forge/invocation-token")
@@ -183,6 +198,18 @@ export async function startFakeJira(): Promise<FakeJira> {
       );
       return;
     }
+    if (req.method === "GET" && req.url === "/rest/api/3/myself") {
+      const who = tokenAccount(req.headers.authorization);
+      res.writeHead(who ? 200 : 401, { "content-type": "application/json" });
+      res.end(JSON.stringify(who ?? {}));
+      return;
+    }
+    if (req.method === "GET" && /^\/rest\/api\/3\/mypermissions\?/.test(req.url ?? "")) {
+      const names = new URL(req.url ?? "", "http://x").searchParams.get("permissions")?.split(",") ?? [];
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ permissions: Object.fromEntries(names.map((name) => [name, { havePermission: true }])) }));
+      return;
+    }
     if (
       req.method === "POST" &&
       /\/rest\/api\/3\/issue\/[^/]+\/comment$/.test(req.url ?? "")
@@ -244,7 +271,11 @@ export interface Harness {
   keys: TestKeys;
   jira: FakeJira;
   token: () => Promise<string>;
-  rpc: (body: object, headers?: Record<string, string>) => Promise<Response>;
+  rpc: (
+    body: object,
+    headers?: Record<string, string>,
+    principal?: string,
+  ) => Promise<Response>;
   close: () => Promise<void>;
 }
 
@@ -317,12 +348,12 @@ export async function startHarness(
     keys,
     jira,
     token,
-    rpc: async (body, headers = {}) =>
+    rpc: async (body, headers = {}, principal = PRINCIPAL) =>
       fetch(`${url}${RPC_PATH}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${await token()}`,
+          authorization: `Bearer ${await signFit(keys.privateKey, { apiBaseUrl: jira.baseUrl, principal })}`,
           "x-forge-oauth-user": "user-token-for-test",
           "x-forge-oauth-system": "system-token-for-test",
           ...headers,

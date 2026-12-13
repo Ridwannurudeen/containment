@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Jira, type JiraIssue } from "../../forge/src/jira.ts";
+import { Jira, JiraError, type JiraIssue } from "../../forge/src/jira.ts";
 import { MAX_NOTEBOOK_CHUNKS } from "../../forge/src/notebook.ts";
 import {
   parseCheck,
@@ -39,6 +39,17 @@ export type NotebookLoader = (
   anchorFor?: (projectId: string) => string | null,
 ) => Promise<Notebook | undefined>;
 
+/** One refusal for a missing, hidden or forbidden source, so it never says which. */
+export class NotebookAccessError extends Error {
+  constructor() {
+    super(
+      "No Jira lab notebook is available to you for this task. Ask a Jira administrator to confirm your access to the lab project and that its setup has finished.",
+    );
+  }
+}
+
+const denied = (status: number) => [401, 403, 404].includes(status);
+
 const UNAUTHENTICATED =
   "The notebook revision has not been authenticated by Forge. Save the lab settings or finish Create sample lab and retry.";
 
@@ -76,18 +87,30 @@ export const readNotebook: NotebookLoader = async (
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
     );
+    if (denied(response.status)) throw new NotebookAccessError();
     if (!response.ok)
       throw new Error(
         `Jira notebook read returned HTTP ${response.status}. Check the app permissions and finish sample setup.`,
       );
     return response.json();
   }
-  const jira = new Jira(async (path, options) =>
+  const client = new Jira(async (path, options) =>
     fetchImpl(`${apiBaseUrl.replace(/\/$/, "")}${path}`, {
       ...options,
       headers: { ...options.headers, Authorization: `Bearer ${token}` },
     }),
   );
+  const jira = {
+    issue: async (id: string): Promise<JiraIssue> => {
+      try {
+        return await client.issue(id);
+      } catch (error) {
+        if (error instanceof JiraError && denied(error.status))
+          throw new NotebookAccessError();
+        throw error;
+      }
+    },
+  };
   let issue: JiraIssue;
   let anchorId: string | undefined;
   if (!issueKey && projectId && anchorFor) {
@@ -95,7 +118,8 @@ export const readNotebook: NotebookLoader = async (
     if (!anchorId) throw new Error(UNAUTHENTICATED);
     try {
       issue = await jira.issue(anchorId);
-    } catch {
+    } catch (error) {
+      if (error instanceof NotebookAccessError) throw error;
       throw new Error(
         "The pinned notebook anchor cannot be read. Save the lab settings or finish Create sample lab and retry.",
       );
@@ -146,7 +170,8 @@ export const readNotebook: NotebookLoader = async (
       let pinned: JiraIssue;
       try {
         pinned = await jira.issue(anchorId);
-      } catch {
+      } catch (error) {
+        if (error instanceof NotebookAccessError) throw error;
         throw new Error(
           "The pinned notebook anchor cannot be read. Save the lab settings or finish Create sample lab and retry.",
         );

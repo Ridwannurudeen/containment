@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { SAMPLE_FAILURE } from "../../shared/sample-lab.ts";
 import { LabStore } from "../src/store.js";
 import { readNotebook } from "../src/notebook.js";
-import { notebookFixture } from "./notebook-fixture.js";
+import { notebookFixture, readsOnlyAsPerson } from "./notebook-fixture.js";
 import {
   assignmentRequest,
   eventState,
@@ -82,11 +82,8 @@ for (const [method, result, statusName] of [
         text,
         /computed evidence; disposition by a qualified person/,
       );
-      assert.ok(
-        fixture.requests.every(
-          (read) => read.token === "Bearer system-token-for-test",
-        ),
-      );
+      // Evidence is read as the person; the app token only writes the handoff.
+      assert.ok(readsOnlyAsPerson(fixture.requests));
       assert.equal(fixture.comments.length, 0);
       const handoffs = [...fixture.properties.entries()].filter(([key]) =>
         key.startsWith("asfound-evidence-"),
