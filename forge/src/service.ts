@@ -33,6 +33,12 @@ import {
   CHECK_PROPOSAL_LABEL,
   type JiraIssue,
 } from "./jira.ts";
+import {
+  FIXTURE_HOLD_LOT,
+  FIXTURE_HOLDER,
+  finishFixtureHold,
+  startFixtureHold,
+} from "./containment.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
   evidenceHash,
@@ -397,6 +403,8 @@ type Notebook = Pick<
   | "listEvidenceConfirmers"
   | "deleteEvidence"
   | "putResults"
+  | "getContainment"
+  | "putContainment"
   | "leaseSecondsRemaining"
   | "acquireLease"
   | "releaseLease"
@@ -918,6 +926,50 @@ export class LabService {
       const failure = existing.find(
         (entry) => entry.record.data.id === sample.failureId,
       );
+      // The sample lot hold belongs to sample creation alone: a judge who works
+      // alone is then the genuine second person. Imported data never reaches
+      // it. Two steps (bind it to the evidence; write it to Jira) so that no
+      // Create step grows past the others.
+      const fixtureLot = existing.find(
+        (entry) =>
+          entry.record.kind === "lot" &&
+          entry.record.data.id === FIXTURE_HOLD_LOT,
+      );
+      if (failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
+        const saved = await this.db.getContainment(site, fixtureLot.issueId);
+        const deps = { db: this.db, jira: this.jira };
+        if (!saved?.hold) {
+          if (
+            await startFixtureHold(
+              this.db,
+              site,
+              this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
+              failure.issueId,
+              sample.failureId,
+            )
+          )
+            return {
+              done: false,
+              message: `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`,
+              operation: operationId,
+            };
+        } else if (
+          saved.hold.by === FIXTURE_HOLDER &&
+          !saved.hold.ready &&
+          (await finishFixtureHold(
+            deps,
+            site,
+            saved,
+            failure.issueKey,
+            settings.projectId,
+          ))
+        )
+          return {
+            done: false,
+            message: `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`,
+            operation: operationId,
+          };
+      }
       await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);
       return {

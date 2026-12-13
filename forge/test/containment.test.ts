@@ -4,7 +4,9 @@ import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
   draftNoticeText,
+  FIXTURE_HOLDER,
   HELD_LABEL,
+  placeFixtureHold,
   UNAPPROVED_LABEL,
 } from "../src/containment.ts";
 import {
@@ -1401,26 +1403,32 @@ test("retrying a second signature creates one audit and safe views contain no ac
   assert.equal(current.approved, false);
 });
 
-test("release gating follows the administrator's destination status and unheld lots remain available", async () => {
-  const f = fixture();
+test("release gating follows the administrator's destination status; unflagged unheld lots remain available", async () => {
+  const f = fixture(SAMPLES["mass-v3"]);
   f.panel.settings.releaseStatus = "Quality released";
+  const clear = f.panel.lots.find(({ id }) => id === "GP-26Q1")!;
+  const flaggedLot = f.panel.lots.find(({ id }) => id === "GP-26Q4")!;
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Quality released"),
+    await f.service.validateRelease(SITE, clear.issueId!, "Quality released"),
     true,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, flaggedLot.issueId!, "Quality released"),
+    false,
   );
   await f.service.hold(
     SITE,
     f.failure.issueId,
-    f.lot.id,
+    "GP-26Q1",
     f.report.hash,
     HOLDER,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "QUALITY RELEASED"),
+    await f.service.validateRelease(SITE, clear.issueId!, "QUALITY RELEASED"),
     false,
   );
   assert.equal(
-    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    await f.service.validateRelease(SITE, clear.issueId!, "Released"),
     true,
   );
 });
@@ -2321,4 +2329,199 @@ test("revert guard without a Jira change id still comments once", async () => {
   assert.equal(posted.length, 1);
   assert.doesNotMatch(posted[0], /Jira change/);
   assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+});
+
+
+// ---- Lane s: solo judge path and gate truth ----
+
+const JUDGE = "fictional-solo-judge";
+
+function v3Fixture() {
+  const f = fixture(SAMPLES["mass-v3"]);
+  f.panel.settings.releaseStatus = "Done";
+  const lot = f.panel.lots.find(({ id }) => id === "GP-26Q4")!;
+  const place = () =>
+    placeFixtureHold(
+      { db: f.db, jira: f.jira },
+      SITE,
+      structuredClone(f.panel),
+      f.failure.issueId,
+      SAMPLES["mass-v3"].failureId,
+    );
+  const release = (target = "Done", id = lot.issueId!) =>
+    f.service.validateRelease(SITE, id, target);
+  return Object.assign(f, { lot, place, release });
+}
+
+test("fixture hold: a solo judge approves the fictional technician's hold and release follows", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const state = f.states.get(f.lot.issueId!)!;
+  assert.equal(state.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state.hold?.ready, true);
+  assert.equal(state.hold?.signer, undefined);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  assert(issue.fields.labels.includes(HELD_LABEL));
+  assert.equal(issue.fields.status.name, "Held");
+  // The comment names the fixture as fictional and mentions nobody.
+  const posted = JSON.stringify(f.comments.get(f.lot.issueId!));
+  assert.match(posted, /fictional sample technician/);
+  assert.doesNotMatch(posted, /"mention"/);
+  assert.equal(await f.release(), false);
+  const before = await f.service.snapshot(SITE, f.failure.issueId, JUDGE);
+  const held = before.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  assert.equal(held.fictionalHolder, true);
+  assert.equal(held.maySign, true);
+  assert.equal(held.gate, "awaiting-approval");
+  assert.equal(held.reason, undefined);
+  const view = await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    "GP-26Q4",
+    f.report.hash,
+    JUDGE,
+    undefined,
+    f.panel.revision,
+  );
+  assert.equal(view.approved, true);
+  assert.equal(view.gate, "approved");
+  assert.equal(await f.release(), true);
+  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));
+  assert.match(approval, /not a real quality decision/);
+});
+
+test("fixture hold: placing twice and resuming an interrupted write keep one hold", async () => {
+  const f = v3Fixture();
+  f.faults.label = true;
+  await assert.rejects(f.place(), /acknowledgement interrupted/);
+  const first = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(first.ready, false);
+  assert.equal(await f.place(), true);
+  const resumed = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(resumed.generation, first.generation);
+  assert.equal(resumed.ready, true);
+  const writes = f.calls.filter(({ method }) => method !== "GET").length;
+  assert.equal(await f.place(), true);
+  assert.equal(
+    f.calls.filter(({ method }) => method !== "GET").length,
+    writes,
+    "a second call writes nothing",
+  );
+  const comments = (f.comments.get(f.lot.issueId!) ?? []).filter((entry) =>
+    JSON.stringify(entry.body).includes("fictional sample technician"),
+  );
+  assert.equal(comments.length, 1);
+});
+
+test("fixture hold never replaces a person's hold and never applies to other data", async () => {
+  const f = v3Fixture();
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER);
+  const person = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(await f.place(), false);
+  assert.deepEqual(f.states.get(f.lot.issueId!)!.hold, person);
+
+  const other = v3Fixture();
+  const writes = other.calls.filter(({ method }) => method !== "GET").length;
+  // A failed calibration that is not the registered sample's failure.
+  assert.equal(
+    await placeFixtureHold(
+      { db: other.db, jira: other.jira },
+      SITE,
+      structuredClone(other.panel),
+      other.failure.issueId,
+      "CAL-IMPORTED",
+    ),
+    false,
+  );
+  assert.equal(other.states.size, 0);
+  // A lot work item that does not carry the sample label is never written to.
+  other.issues.get(other.lot.issueId!)!.fields.labels = [];
+  await assert.rejects(other.place(), /no longer identifies/);
+  assert.equal(
+    other.calls.filter(({ method }) => method !== "GET").length,
+    writes,
+  );
+});
+
+test("a person still cannot approve their own hold, and the gate says why", async () => {
+  const f = v3Fixture();
+  await f.place();
+  const other = f.panel.lots.find(({ id }) => id === "GP-26Q3")!;
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q3", f.report.hash, JUDGE);
+  await assert.rejects(
+    f.service.sign(
+      SITE,
+      f.failure.issueId,
+      "GP-26Q3",
+      f.report.hash,
+      JUDGE,
+      undefined,
+      f.panel.revision,
+    ),
+    /different person/,
+  );
+  const holds = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds;
+  const own = holds.find(({ lotId }) => lotId === "GP-26Q3")!;
+  assert.equal(own.maySign, false);
+  assert.equal(own.fictionalHolder, false);
+  assert.equal(own.gate, "awaiting-approval");
+  assert.match(own.reason!, /placed this hold/);
+  assert.equal(await f.release("Done", other.issueId!), false);
+});
+
+test("release refuses a flagged lot with no hold and allows a clear lot", async () => {
+  const f = v3Fixture();
+  const reasons: string[] = [];
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", (reason) =>
+      reasons.push(reason),
+    ),
+    false,
+  );
+  assert.match(reasons[0], /GP-26Q4 is flagged/);
+  assert.match(reasons[0], /second-person approval/);
+  const clear = f.panel.lots.find(({ id }) => id === "GP-26Q1")!;
+  assert.equal(f.report.held.includes("GP-26Q1"), false);
+  assert.equal(await f.release("Done", clear.issueId!), true);
+  const views = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds;
+  assert.equal(views.find(({ lotId }) => lotId === "GP-26Q1")!.gate, "clear");
+  assert.equal(views.find(({ lotId }) => lotId === "GP-26Q4")!.gate, "no-hold");
+});
+
+test("an approval stops opening release after an amendment, and the gate and reason say so", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  assert.equal((await f.release()).result, false);
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  await f.containment.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    start.report!.hash,
+    JUDGE,
+    undefined,
+    start.revision,
+  );
+  assert.equal((await f.release()).result, true);
+  await f.lab.saveMeasurements(
+    SITE,
+    start.revision,
+    swap(start, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.equal((await f.release()).result, false);
+  const views = (await f.containment.snapshot(SITE, f.failure.issueId, JUDGE)).holds;
+  const stale = views.find(({ lotId }) => lotId === f.lot.id)!;
+  assert.equal(stale.gate, "stale");
+  assert.equal(stale.maySign, false);
+  assert.match(stale.reason!, /evidence changed/);
+});
+
+test("the release status filter runs before the lease", async () => {
+  const f = v3Fixture();
+  const leases = f.leaseRequests;
+  assert.equal(await f.release("In Progress"), true);
+  assert.equal(await f.release("In Progress", "999999"), true);
+  assert.equal(f.leaseRequests, leases);
+  assert.equal(await f.release("Done"), false);
+  assert.equal(f.leaseRequests, leases + 1);
 });

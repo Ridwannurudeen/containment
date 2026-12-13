@@ -13,7 +13,7 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { ContainmentView } from "../../src/containment.ts";
+import type { ContainmentView, GateStatus } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord } from "./Impact.tsx";
 import {
@@ -38,6 +38,18 @@ export type PanelData = PanelView & {
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
+/** What the release gate does with a lot, per the gate status of its view. */
+const GATE_TEXT: Record<GateStatus, string> = {
+  clear: "Gate: not flagged in this look-back, no hold needed.",
+  "no-hold": "Gate: release refused. This lot is flagged and has no hold.",
+  "awaiting-approval":
+    "Gate: release refused until a different person approves the hold.",
+  approved: "Gate: approved for this evidence only.",
+  stale:
+    "Gate: release refused. The hold or approval is for older evidence.",
+  repair: "Gate: release refused until the hold is repaired.",
+};
+
 export const ONSETS: Record<Model, string> = {
   step: "Step change",
   linear: "Gradual",
@@ -991,6 +1003,7 @@ export function Panel({
   attachRecord?(file: File): Promise<void>;
 }) {
   const historyTitle = useId();
+  const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
   const historicalNotices = historicalLots.length > 0 && (
     <section aria-labelledby={historyTitle}>
@@ -1038,11 +1051,24 @@ export function Panel({
           );
           return (
             <>
+              {state?.gate && (
+                <p className="gate" data-gate={state.gate}>
+                  {GATE_TEXT[state.gate]}
+                </p>
+              )}
               {state?.held && (
                 <p>
                   {state.approved
                     ? "Held · second-person approval recorded"
                     : "Held · awaiting second-person approval"}
+                </p>
+              )}
+              {state?.fictionalHolder && (
+                <p className="muted fixture-note">
+                  This hold was placed by the fictional sample technician (a
+                  fixture, not a real person). A different person approves it;
+                  on sample data working alone, that is you. It is a
+                  walkthrough, not a real quality decision.
                 </p>
               )}
               <div className="actions">
@@ -1064,6 +1090,11 @@ export function Panel({
                   <button
                     type="button"
                     disabled={busy || !onContainment || !state.maySign}
+                    aria-describedby={
+                      !state.maySign && !state.approved && state.reason
+                        ? `${reasonId}-${lotId}`
+                        : undefined
+                    }
                     onClick={() => onContainment?.("signRelease", lotId)}
                   >
                     Approve release
@@ -1080,14 +1111,24 @@ export function Panel({
                   </button>
                 )}
               </div>
+              {state?.held &&
+                !state.maySign &&
+                !state.approved &&
+                state.reason && (
+                  <p className="muted gate-reason" id={`${reasonId}-${lotId}`}>
+                    {state.reason}
+                  </p>
+                )}
             </>
           );
         }}
         lotsNote={
           <p className="muted">
             Holds and notices use the saved policy, {ONSETS[data.report.policy]}
-            . Release requires second-person approval. Notices are drafts for a
-            human to send.
+            . A lot flagged in this look-back is refused at release until it
+            is held and a different person approves the current evidence. The
+            approval records who checked the evidence in Jira; the app does not
+            make the quality decision. Notices are drafts for a human to send.
           </p>
         }
       />

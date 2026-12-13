@@ -1684,3 +1684,102 @@ test("a file read error releases both editors and offers a readable failure", as
     false,
   );
 });
+
+
+// ---- Lane s: gate status, the reason Approve is disabled, and true wording ----
+
+function gatePanel(
+  hold: Partial<NonNullable<PanelData["containment"]>["holds"][number]>,
+  lotId = "2292",
+) {
+  const app = fixture();
+  const data = app.snapshot();
+  data.containment = {
+    holds: data.containment!.holds.map((entry) =>
+      entry.lotId === lotId
+        ? { lotId, held: false, approved: false, maySign: false, ...hold }
+        : entry,
+    ),
+  };
+  const view = render(
+    <Panel data={data} openIssue={() => {}} onContainment={() => {}} />,
+  );
+  const row = view.getByRole("rowheader", { name: lotId }).closest("tr")!;
+  return { view, row, data };
+}
+
+test("the panel names the gate status of a flagged lot with no hold", () => {
+  const { row } = gatePanel({ gate: "no-hold" });
+  assert.match(row.textContent!, /release refused/i);
+  assert.match(row.textContent!, /no hold/i);
+  assert.ok(within(row).queryByRole("button", { name: "Approve release" }) === null);
+});
+
+test("the panel says a lot that is not flagged needs no hold", () => {
+  const { row } = gatePanel({ gate: "clear" });
+  assert.match(row.textContent!, /not flagged/i);
+  assert.doesNotMatch(row.textContent!, /release refused/i);
+});
+
+test("a disabled Approve names its reason and points to it", () => {
+  const reason = "You placed this hold, so a different person must approve it.";
+  const { row } = gatePanel({
+    held: true,
+    gate: "awaiting-approval",
+    maySign: false,
+    reason,
+  });
+  const approve = within(row).getByRole("button", { name: "Approve release" });
+  assert(approve.hasAttribute("disabled"));
+  assert(within(row).getByText(reason));
+  const describedBy = approve.getAttribute("aria-describedby");
+  assert(describedBy);
+  assert.equal(document.getElementById(describedBy!)?.textContent, reason);
+  assert.match(row.textContent!, /release refused until a different person approves/i);
+});
+
+test("an enabled Approve shows no reason", () => {
+  const { row } = gatePanel({ held: true, gate: "awaiting-approval", maySign: true });
+  const approve = within(row).getByRole("button", { name: "Approve release" });
+  assert(!approve.hasAttribute("disabled"));
+  assert.equal(approve.getAttribute("aria-describedby"), null);
+});
+
+test("a stale hold shows the evidence-changed reason and the repair state", () => {
+  const stale = gatePanel(
+    {
+      held: true,
+      gate: "stale",
+      reason: "The evidence changed after this hold was placed.",
+    },
+    "2292",
+  );
+  assert.match(stale.row.textContent!, /older evidence/i);
+  assert(within(stale.row).getByText(/evidence changed after this hold/));
+  cleanup();
+  const repair = gatePanel({ held: true, gate: "repair", reason: "Repair the hold." });
+  assert.match(repair.row.textContent!, /repaired/i);
+});
+
+test("the fictional technician is named as fictional and the approval is not called a quality decision", () => {
+  const { row, view } = gatePanel({
+    held: true,
+    gate: "awaiting-approval",
+    maySign: true,
+    fictionalHolder: true,
+  });
+  assert.match(row.textContent!, /fictional sample technician/i);
+  assert.match(row.textContent!, /not a real person/i);
+  assert.match(row.textContent!, /not a real quality decision/i);
+  assert.doesNotMatch(row.textContent!, /technician (approved|signed|reviewed)/i);
+  assert.match(view.container.textContent!, /different person approves it/i);
+  cleanup();
+  const person = gatePanel({ held: true, gate: "awaiting-approval", maySign: true });
+  assert.doesNotMatch(person.row.textContent!, /fictional/i);
+});
+
+test("an approved lot says the approval covers this evidence only", () => {
+  const { row } = gatePanel({ held: true, approved: true, gate: "approved" });
+  assert.match(row.textContent!, /approved for this evidence/i);
+  assert.match(row.textContent!, /second-person approval recorded/);
+});
