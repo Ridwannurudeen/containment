@@ -524,6 +524,8 @@ export function createApp(options: AppOptions): {
       });
       agent.purgeInstallation(namespace);
       const purged = taskStore.purgeNamespace(namespace);
+      if (user.fit.context?.cloudId)
+        options.store.eraseLab(user.fit.context.cloudId);
       log({ event: "data.deleted", ...purged });
       res.json({ deleted: purged });
     },

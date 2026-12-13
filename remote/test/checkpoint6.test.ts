@@ -178,6 +178,16 @@ test("an assigned measurement completes with a posted app refusal for a recorded
   assert.ok(readsOnlyAsPerson(source.fixture.requests));
 });
 
+test("a person without ADD_COMMENTS gets no measurement refusal comment", async () => {
+  const source = measurementFixture();
+  currentCalibration(source.fixture, "CAL-BAL01-JUN").validUntil =
+    "2026-07-01T00:00:00.000Z";
+  source.fixture.lacking.add("22222:ADD_COMMENTS");
+  const { response } = await assigned(source);
+  assert.equal(source.fixture.comments.length, 0);
+  assert.doesNotMatch(taskText(response), /Posted on LAB-900 as the app/);
+});
+
 for (const status of ["Lapsed", "Expired", "Failed", "Suspect"])
   test(`an authoritative instrument ${status} status refuses a new measurement`, async () => {
     const source = measurementFixture();

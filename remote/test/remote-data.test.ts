@@ -27,12 +27,21 @@ const handoffs = (fixture: ReturnType<typeof notebookFixture>) =>
   ).length;
 
 /** A task paused on its confirmation question, ready for "yes". */
-async function paused() {
+async function paused(
+  onPermissions?: (harness: Harness, fixture: ReturnType<typeof notebookFixture>) => Promise<void>,
+) {
   const fixture = notebookFixture();
+  let current: Harness | undefined;
   const harness = await startHarness({
     loadNotebook: readNotebook,
-    fetchImpl: fixture.fetchImpl,
+    fetchImpl: async (input, init) => {
+      const response = await fixture.fetchImpl(input, init);
+      if (onPermissions && new URL(String(input)).pathname === "/rest/api/3/mypermissions")
+        await onPermissions(current!, fixture);
+      return response;
+    },
   });
+  current = harness;
   assert.equal((await pinNotebook(harness, fixture)).status, 204);
   const request = assignmentRequest(
     "SendMessage",
@@ -81,10 +90,29 @@ test("a notebook revision pinned after the question opened is refused and nothin
   }
 });
 
-test("the reset signal drops a paused task so a late yes writes nothing", async () => {
+test("a notebook that moves while the permission check is in flight writes nothing", async () => {
+  let moved = false;
+  const { fixture, harness, yes } = await paused(async (current, source) => {
+    if (moved) return;
+    moved = true;
+    const next = { revision: "1".repeat(64), anchorIssueId: source.anchorIssueId };
+    assert.equal((await pinNotebook(current, next)).status, 204);
+  });
+  try {
+    const answer = await yes();
+    assert.equal(moved, true);
+    assert.notEqual(state(answer), "TASK_STATE_COMPLETED", text(answer));
+    assert.equal(handoffs(fixture), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("the reset signal drops a paused task so a late yes after re-pinning writes nothing", async () => {
   const { fixture, harness, yes } = await paused();
   try {
     assert.equal((await pinNotebook(harness, null)).status, 204);
+    assert.equal((await pinNotebook(harness, fixture)).status, 204);
     const answer = await yes();
     assert.notEqual(state(answer), "TASK_STATE_COMPLETED", text(answer));
     assert.equal(handoffs(fixture), 0);

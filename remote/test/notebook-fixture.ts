@@ -55,6 +55,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
   const hiddenFrom = new Set<string>();
   /** Permissions an account lacks, as `${accountId}:${PERMISSION}`. */
   const lacking = new Set<string>();
+  /** "accountId:ISSUE-KEY" pairs whose own work item is hidden while the rest stays readable. */
+  const hiddenIssues = new Set<string>();
   const issues = new Map(
     records.map((entry) => {
       const record = entry.record;
@@ -147,6 +149,15 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
         ),
       });
     }
+    // Real Jira answers a search the caller cannot see with 200 and no issues.
+    if (
+      who &&
+      /\/issue\/[^/]+$/.test(path) &&
+      hiddenIssues.has(`${who.accountId}:${path.split("/").pop()}`)
+    )
+      return new Response("", { status: 404 });
+    if (who && hiddenFrom.has(who.accountId) && path === "/rest/api/3/search/jql")
+      return Response.json({ issues: [], isLast: true });
     if (who && hiddenFrom.has(who.accountId))
       return Response.json(
         { errorMessages: ["Issue does not exist or you do not have permission to see it."] },
@@ -243,6 +254,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     requests,
     hiddenFrom,
     lacking,
+    hiddenIssues,
     fetchImpl,
     anchorIssueId,
     get revision() {

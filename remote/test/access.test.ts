@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readNotebook } from "../src/notebook.js";
+import { NotebookAccessError, readNotebook } from "../src/notebook.js";
 import {
   assignmentRequest,
   chatReply,
@@ -96,6 +96,24 @@ test("a user without project access gets the same refusal as a missing work item
   }
 });
 
+test("an assigned work item the user cannot read is refused uniformly, whether or not they can see a notebook", async () => {
+  const { fixture, harness } = await open();
+  const refusal = new NotebookAccessError().message;
+  try {
+    // BOB sees nothing: Jira answers the unscoped search with 200 and no issues.
+    const hidden = await call(harness, assign(fixture.failure.issueKey), BOB);
+    assert.equal(state(hidden), "TASK_STATE_FAILED", text(hidden));
+    assert.equal(text(hidden), refusal);
+    // ALICE sees the notebook but not this one work item.
+    fixture.hiddenIssues.add(`${ALICE.id}:${fixture.failure.issueKey}`);
+    const partial = await call(harness, assign(fixture.failure.issueKey), ALICE);
+    assert.equal(state(partial), "TASK_STATE_FAILED", text(partial));
+    assert.equal(text(partial), refusal);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("an assigned agent holding only the system token reads nothing and refuses", async () => {
   const { fixture, harness } = await open();
   try {
@@ -174,6 +192,18 @@ test("another person cannot poll, list or answer the task, and learns nothing ab
       BOB,
     );
     assert.equal(JSON.stringify(hijack).includes("TASK_STATE_COMPLETED"), false);
+    const unknownReply = await call(
+      harness,
+      { ...chatReply("SendMessage", contextId, "yes"), params: {
+        message: { ...chatReply("SendMessage", contextId, "yes").params.message, taskId: crypto.randomUUID() },
+      } },
+      BOB,
+    );
+    assert.equal(hijack.error?.code, unknownReply.error?.code);
+    assert.equal(
+      hijack.error?.message.replace(taskId, "ID"),
+      unknownReply.error?.message.replace(/[0-9a-f-]{36}/, "ID"),
+    );
     assert.equal(
       [...fixture.properties.keys()].some((key) => key.startsWith("asfound-evidence-")),
       false,
@@ -186,6 +216,35 @@ test("another person cannot poll, list or answer the task, and learns nothing ab
       ALICE,
     );
     assert.equal(state(finished), "TASK_STATE_COMPLETED", text(finished));
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a follow-up without the person's token does not reuse the token from the first turn", async () => {
+  const { fixture, harness } = await open();
+  try {
+    const request = assign(fixture.failure.issueKey);
+    request.params.message.parts[0] = {
+      text: "## Space Instructions\nconfirm first\n",
+    } as never;
+    const started = await call(harness, request, ALICE);
+    assert.equal(state(started), "TASK_STATE_INPUT_REQUIRED", text(started));
+    const taskId = started.result?.task.id as string;
+    const contextId = started.result?.task.contextId as string;
+    const reads = fixture.requests.length;
+    const reply = chatReply("SendMessage", contextId, "yes");
+    const tokenless = await call(
+      harness,
+      { ...reply, params: { message: { ...reply.params.message, taskId } } },
+      AGENT,
+    );
+    assert.notEqual(state(tokenless), "TASK_STATE_COMPLETED", text(tokenless));
+    assert.equal(fixture.requests.length, reads);
+    assert.equal(
+      [...fixture.properties.keys()].some((key) => key.startsWith("asfound-evidence-")),
+      false,
+    );
   } finally {
     await harness.close();
   }
@@ -267,6 +326,22 @@ test("a restart keeps the task for its owner, resumes it once, and never for ano
     await harness.close();
   }
 });
+
+for (const permission of ["EDIT_ISSUES", "ADD_COMMENTS"])
+  test(`a person lacking only ${permission} gets no evidence handoff`, async () => {
+    const { fixture, harness } = await open();
+    try {
+      fixture.lacking.add(`22222:${permission}`);
+      const result = await call(harness, assign(fixture.failure.issueKey), ALICE);
+      assert.equal(state(result), "TASK_STATE_FAILED", text(result));
+      assert.equal(
+        [...fixture.properties.keys()].some((key) => key.startsWith("asfound-evidence-")),
+        false,
+      );
+    } finally {
+      await harness.close();
+    }
+  });
 
 test("a person who may read but lacks comment or edit permission gets no app write", async () => {
   const { fixture, harness } = await open();

@@ -22,4 +22,4 @@ Problem: the remote read Jira and notebook evidence with the app's system token,
 - Deletion signals: `POST /notebook-trust` with a null revision (reset) and the new `POST /data-deletion` (uninstall or erase) delete the installation's rows.
 
 ## Manifest truth (not edited here)
-The remote stores task state and hashes on disk, so `compute` alone is not true. Declare storage for the remote and classify it for end-user data (see `docs/remote-data.md`). A Forge function must call `/data-deletion` on uninstall or erase. A Forge function must call `/notebook-trust` with a null revision on sample reset. No new Forge scope: `read:jira-work` already covers `myself` and `mypermissions`.
+The remote stores task state and hashes on disk, so `compute` alone is not true. Declare storage for the remote and classify it for end-user data (see `docs/remote-data.md`). A Forge function must call `/data-deletion` on uninstall or erase. A Forge function must call `/notebook-trust` with a null revision on sample reset. No new Forge scope: `read:jira-user` (already in the manifest) covers `myself`, and `read:jira-work` covers `mypermissions` and the evidence reads.

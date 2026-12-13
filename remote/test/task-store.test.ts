@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -679,6 +679,36 @@ test("retention deletes stale tasks, continuations and hashes but keeps notebook
   }
 });
 
+test("another person cannot overwrite a continuation, and an expired task of one installation never removes another's", async (t) => {
+  const file = fileFor(t);
+  const store = new DurableTaskStore(file, namespaceFor);
+  try {
+    const mine = context();
+    const theirs = context("app:other:site");
+    const a = task();
+    await store.save(a, mine);
+    store.saveContinuation(namespaceFor(mine), a.id, continuation(a.contextId), ACTOR);
+    const intruder = taskActor({ user: owner("557058:intruder") });
+    assert.throws(() =>
+      store.saveContinuation(namespaceFor(mine), a.id, continuation(a.contextId), intruder),
+    );
+    // The same task id under another installation, whose own task is old, shares nothing.
+    const b = { ...task(), id: a.id };
+    await store.save(b, theirs);
+    store.saveContinuation(namespaceFor(theirs), b.id, continuation(b.contextId), ACTOR);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE tasks SET updated_at = ? WHERE namespace_hash <> ?").run(
+      new Date(Date.now() - days(60)).toISOString(),
+      createHash("sha256").update(namespaceFor(mine)).digest("hex"),
+    );
+    db.close();
+    store.purgeExpired({ taskDays: 30, hashDays: 90 });
+    assert.ok(store.loadContinuation(namespaceFor(mine), a.id, ACTOR));
+  } finally {
+    store.close();
+  }
+});
+
 test("erasing an installation removes every row it owns and nothing of another installation", async (t) => {
   const file = fileFor(t);
   const store = new DurableTaskStore(file, namespaceFor);
@@ -728,4 +758,21 @@ test("a database from before tasks were bound to a person drops its unattributab
     "",
   );
   after.close();
+  // A pre-upgrade row may be a notebook pin or anchor, which cannot be told from a receipt,
+  // so it is never expired by the receipt clock.
+  const again = new DurableTaskStore(file, namespaceFor);
+  try {
+    assert.deepEqual(
+      again.purgeExpired({ taskDays: 30, hashDays: 90 }, Date.now() + days(400)),
+      { tasks: 0, continuations: 0, hashes: 0 },
+    );
+  } finally {
+    again.close();
+  }
+  const check = new DatabaseSync(file);
+  assert.equal(
+    (check.prepare("SELECT COUNT(*) AS n FROM lookback_hashes").get() as { n: number }).n,
+    1,
+  );
+  check.close();
 });

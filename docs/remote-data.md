@@ -18,7 +18,7 @@ Rows written before tasks were bound to a person are deleted on start (`task-sto
 
 ### Invocation log (`LOG_FILE`, default `logs/invocations.jsonl`)
 
-JSON lines appended at `log.ts:17`. Each `invocation` line (`server.ts:169-194`) holds the time, RPC method, request ID, invocation type, work item key, task UUID, FIT issue and expiry times, whether user and system tokens were present, and the trace ID. Other lines record events such as rejected authentication, write-back status, retention failures and deletions, with counts or error class only. Logs hold no token, account ID, task text, request body or IP address (tested in `test/log.test.ts`).
+JSON lines appended at `log.ts:17`. Each `invocation` line (`server.ts:169-194`) holds the time, RPC method, request ID, invocation type, work item key, task UUID, FIT issue and expiry times, whether user and system tokens were present, and the trace ID. Other lines record events such as rejected authentication, write-back status, retention failures and deletions, with counts or error class only. Every line is also written to the process standard output (`log.ts:18`), which the retention trim does not touch. The host must rotate or discard that stream within `LOG_RETENTION_DAYS`. Logs hold no token, account ID, task text, request body or IP address (tested in `test/log.test.ts`).
 
 ## In memory only
 
@@ -27,7 +27,8 @@ Lost on restart. Nothing here is written to disk.
 | Item | Where | Cleared |
 | --- | --- | --- |
 | Running task sessions, including the notebook read as the person and an in-memory lab copy | `agent.ts:439`, `agent.ts:1575-1579` | When the task ends, on reset, or on erase (`agent.ts:480`). |
-| Full task objects for `GetTask` replies | `task-store.ts:185` | With their rows by the retention sweep and on erase. |
+| Full task objects for `GetTask` replies (task text and evidence report, not size-capped) | `task-store.ts:185` | With their rows by the retention sweep, on reset and on erase. |
+| Sample lab and look-back copy for the default store | `store.ts` (in-memory database) | On erase (`LabStore.eraseLab`). |
 | Context to task mapping, write-back queue | `agent.ts:441-442` | When the task ends, on reset, or on erase. |
 | Bench reading nonces | `bench.ts:150` | When they expire. At most 2048. |
 | The working lab store | `store.ts:156` (`:memory:`) | On restart. |
@@ -43,7 +44,7 @@ Defaults are in `retention.ts:14`. Each can be set by environment variable (`con
 | Invocation log lines | 14 days | `LOG_RETENTION_DAYS` |
 | Sweep interval | 60 minutes | `RETENTION_SWEEP_MINUTES` |
 
-The sweep runs at start and then on the interval (`server.ts:217-236`), using `purgeExpired` (`task-store.ts:588`) and `trimLog` (`retention.ts:22`). The trim also drops log lines without a readable timestamp. Notebook pins and anchors are not time-limited. They hold no personal data and are replaced or removed by Forge.
+The sweep runs at start and then on the interval (`server.ts:217-236`), using `purgeExpired` (`task-store.ts:588`) and `trimLog` (`retention.ts:22`). The trim also drops log lines without a readable timestamp. Notebook pins and anchors are not time-limited. Rows written before retention existed cannot be told apart from receipts, so an upgraded database keeps them until erase or reset. They hold no personal data and are replaced or removed by Forge.
 
 ## Deletion signals
 

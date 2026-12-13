@@ -512,6 +512,11 @@ export class LabStore {
     }
   }
 
+  /** Erase signal: drops every row of one site from memory and does not reseed the sample. */
+  eraseLab(cloudId: string): void {
+    this.clearLab(cloudId);
+  }
+
   resetLab(cloudId: string): void {
     this.clearLab(cloudId);
     if (this.options.seedSample !== false) this.seed(cloudId);

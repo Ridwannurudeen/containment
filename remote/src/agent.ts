@@ -154,8 +154,6 @@ interface Session {
   };
   /** Builds the confirm question from the lab as it stands now. */
   ask?: () => string;
-  /** Atlassian account that triggered the task. */
-  userAccountId?: string;
   /** Atlassian account that answered yes. */
   confirmedBy?: string;
   measurementInstrumentId?: string;
@@ -481,7 +479,15 @@ export class AsFoundAgent implements AgentExecutor {
     for (const [taskId, session] of this.sessions) {
       if (session.namespace !== namespace) continue;
       session.canceled = true;
-      if (session.store !== this.options.store) session.store.close();
+      // An execution still running on this session must finish before its store closes.
+      const running = [...this.executions]
+        .filter(([key]) => key.endsWith(`:${taskId}`))
+        .map(([, execution]) => execution);
+      const close = () => {
+        if (session.store !== this.options.store) session.store.close();
+      };
+      if (running.length) void Promise.all(running).then(close, close);
+      else close();
       this.sessions.delete(taskId);
       session.finish();
     }
@@ -591,7 +597,7 @@ export class AsFoundAgent implements AgentExecutor {
       rc.context.user instanceof ForgeUser ? rc.context.user : undefined;
     let existing = this.sessions.get(rc.taskId);
     if (existing?.namespace && existing.namespace !== taskNamespace(rc.context))
-      throw new Error("Task installation does not match");
+      throw new Error("Task not found");
     if (existing?.actor && existing.actor !== taskActor(rc.context))
       throw new Error("Task not found");
     if (!existing && this.options.taskStore instanceof DurableTaskStore) {
@@ -624,9 +630,13 @@ export class AsFoundAgent implements AgentExecutor {
     }
     existing.ctx = rc.context;
     existing.a2ui = a2uiDeclared(rc);
-    if (user?.userToken) existing.userToken = user.userToken;
-    if (user?.systemToken && user.systemToken !== existing.systemToken) {
-      existing.systemToken = user.systemToken;
+    // Tokens belong to this turn: a follow-up without the person's token must not reuse the last one.
+    if (user?.userToken !== existing.userToken) {
+      existing.userToken = user?.userToken;
+      delete existing.verifiedReader;
+    }
+    if (user?.systemToken !== existing.systemToken) {
+      existing.systemToken = user?.systemToken;
       delete existing.commentFinder;
     }
 
@@ -967,7 +977,6 @@ export class AsFoundAgent implements AgentExecutor {
       invocationType: data?.invocationType,
       issueKey: restoredIssue ?? data?.issue?.fields?.key,
       openFailures: [],
-      userAccountId: data?.userAccountId,
       cloudId: user?.fit.context?.cloudId ?? "",
       requestedAt: restoredAt ?? new Date().toISOString(),
       apiBaseUrl: user?.fit.app?.apiBaseUrl,
@@ -1119,7 +1128,11 @@ export class AsFoundAgent implements AgentExecutor {
     }
     if (this.options.loadNotebook) {
       // A sentence is a chat fallback; assigned work uses the Calibration property.
-      if (!(await this.loadLab(bus, session))) return;
+      // An unreadable assigned item is looked up by its own key, never by an unscoped
+      // search: Jira answers that search with 200 and whichever notebook the person sees.
+      const unreadable =
+        session.issueKey && request.readError ? session.issueKey : undefined;
+      if (!(await this.loadLab(bus, session, unreadable))) return;
       if (session.issueKey && session.notebook) {
         await this.publishStatus(
           bus,
@@ -1226,7 +1239,7 @@ export class AsFoundAgent implements AgentExecutor {
       "Declared fictional screening spec: assigned load 100000 mg; indication expanded U 0.1 mg, k 2, including display resolution; combine independent reference U/k at reading time; total expanded U must not exceed 0.5 mg (the error-limit halfwidth); error limits -0.5 to +0.5 mg; point 100000 mg.",
       "Reply virtual for a deterministic fictional simulation (the default instrument), or paste the signed bench-bridge envelope from a stable recorded line. Reply no to stop.",
       `Challenge: ${session.bench.challenge}.`,
-      "The reading produces an unsaved preview and a proposal only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
+      "A recorded reading produces an unsaved preview and a proposal only; a virtual reading is a preview only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
     ].join("\n");
   }
 
@@ -1931,13 +1944,20 @@ export class AsFoundAgent implements AgentExecutor {
         session.apiBaseUrl &&
         session.systemToken
       ) {
-        if (await this.wasCanceled(session)) return;
         if (
           !(this.options.taskStore instanceof DurableTaskStore) ||
           !session.namespace ||
           !notebook.issueId
         )
           throw new Error("Durable verified evidence handoff is unavailable.");
+        // The permission check is a network call, so cancellation and the
+        // revision pin are checked after it, directly before the write.
+        await this.requirePermission(
+          session,
+          ["EDIT_ISSUES", "ADD_COMMENTS"],
+          { issueId: notebook.issueId },
+        );
+        if (await this.wasCanceled(session)) return;
         if (
           this.options.taskStore.getNotebookRevision(
             session.namespace,
@@ -1947,11 +1967,6 @@ export class AsFoundAgent implements AgentExecutor {
           throw new Error(
             "The site configuration changed before write-back. Retry the task.",
           );
-        await this.requirePermission(
-          session,
-          ["EDIT_ISSUES", "ADD_COMMENTS"],
-          { issueKey: session.issueKey },
-        );
         const handoff = parseLargeHandoff({
           version: 1,
           issueId: notebook.issueId,

@@ -168,10 +168,14 @@ export function openStateDatabase(file: string): DatabaseSync {
     if (!columns(table).has(name))
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
   };
+  const hadRetain = columns("lookback_hashes").has("retain");
   addColumn("tasks", "actor_hash", "TEXT NOT NULL DEFAULT ''");
   addColumn("continuations", "actor_hash", "TEXT NOT NULL DEFAULT ''");
   addColumn("lookback_hashes", "created_at", "TEXT NOT NULL DEFAULT ''");
   addColumn("lookback_hashes", "retain", "INTEGER NOT NULL DEFAULT 0");
+  // A row from before retention may be a notebook pin or anchor, which cannot be told
+  // from a receipt by its hash. Keep it rather than expire an upgraded install's pin.
+  if (!hadRetain) db.exec("UPDATE lookback_hashes SET retain = 1");
   // Rows written before tasks were bound to a person cannot be attributed.
   db.exec(
     "DELETE FROM continuations WHERE actor_hash = ''; DELETE FROM tasks WHERE actor_hash = '';",
@@ -380,7 +384,7 @@ export class DurableTaskStore implements TaskStore {
       contextHash: continuation.contextHash,
       invocationType: continuation.invocationType,
     };
-    this.db
+    const written = this.db
       .prepare(
         "INSERT INTO continuations (namespace_hash, task_id, context_id, descriptor, updated_at, actor_hash) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(namespace_hash, task_id) DO UPDATE SET context_id = excluded.context_id, descriptor = excluded.descriptor, updated_at = excluded.updated_at WHERE continuations.actor_hash = excluded.actor_hash",
       )
@@ -392,6 +396,7 @@ export class DurableTaskStore implements TaskStore {
         new Date().toISOString(),
         actor,
       );
+    if (!written.changes) throw new Error("Task not found");
   }
 
   loadContinuation(
@@ -516,8 +521,17 @@ export class DurableTaskStore implements TaskStore {
     try {
       // A null revision is the reset signal: a task paused on the old notebook cannot resume.
       // Receipts and claims stay, because Forge still verifies handoffs already written.
-      if (revision === null)
+      // Its tasks are cancelled too, so a late "yes" after a re-pin is refused, not restarted.
+      if (revision === null) {
         this.purgeScope(scope, { tasks: false, hashes: false });
+        this.db
+          .prepare(
+            "UPDATE tasks SET state = 5, updated_at = ? WHERE namespace_hash = ? AND state IS NOT NULL AND state NOT IN (3, 4, 5, 7)",
+          )
+          .run(now, scope);
+        for (const key of this.live.keys())
+          if (key.startsWith(`${scope}:`)) this.live.delete(key);
+      }
       this.db
         .prepare(
           "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
@@ -599,7 +613,7 @@ export class DurableTaskStore implements TaskStore {
       }[];
       const continuations = this.db
         .prepare(
-          "DELETE FROM continuations WHERE updated_at < ? OR task_id IN (SELECT id FROM tasks WHERE updated_at < ?)",
+          "DELETE FROM continuations WHERE updated_at < ? OR EXISTS (SELECT 1 FROM tasks WHERE tasks.namespace_hash = continuations.namespace_hash AND tasks.id = continuations.task_id AND tasks.updated_at < ?)",
         )
         .run(taskCutoff, taskCutoff).changes;
       const tasks = this.db

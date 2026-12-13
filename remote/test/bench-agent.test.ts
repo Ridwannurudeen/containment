@@ -272,6 +272,19 @@ test("notebook drift invalidates a waiting reading before any proposal write", a
   }
 });
 
+test("a person without EDIT_ISSUES on the instrument gets no proposal write", async () => {
+  const source = benchFixture();
+  const { harness, response } = await open(source);
+  try {
+    source.fixture.lacking.add("22222:EDIT_ISSUES");
+    const result = await call(harness, recorded(response));
+    assert.notEqual(result.result?.task.status.state, "TASK_STATE_COMPLETED", text(result));
+    assert.equal(source.writes.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("proposal write denial is reported without completing or accepting the check", async () => {
   const source = benchFixture();
   const { harness, response } = await open(source);
