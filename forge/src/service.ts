@@ -403,8 +403,6 @@ type Notebook = Pick<
   | "listEvidenceConfirmers"
   | "deleteEvidence"
   | "putResults"
-  | "getContainment"
-  | "putContainment"
   | "leaseSecondsRemaining"
   | "acquireLease"
   | "releaseLease"
@@ -413,7 +411,12 @@ type Notebook = Pick<
   | "completeNotebookSync"
   | "reset"
 > &
-  Partial<Pick<Database, "getSampleEvents" | "putSampleEvents">>;
+  Partial<
+    Pick<
+      Database,
+      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment"
+    >
+  >;
 
 function targets(record: LabRecord): string[] {
   if (record.kind === "calibration")
@@ -464,6 +467,13 @@ export class LabService {
       get: (issueId: string) => get(site, issueId),
       put: (issueId: string, setup: unknown) => put(site, issueId, setup),
     };
+  }
+
+  /** The containment store, when this notebook provides one (the Forge database does). */
+  private containmentStore() {
+    const get = this.db.getContainment?.bind(this.db);
+    const put = this.db.putContainment?.bind(this.db);
+    return get && put ? { getContainment: get, putContainment: put } : undefined;
   }
 
   private async attemptNotebookSync(
@@ -935,13 +945,14 @@ export class LabService {
           entry.record.kind === "lot" &&
           entry.record.data.id === FIXTURE_HOLD_LOT,
       );
-      if (failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
-        const saved = await this.db.getContainment(site, fixtureLot.issueId);
-        const deps = { db: this.db, jira: this.jira };
+      const store = this.containmentStore();
+      if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
+        const saved = await store.getContainment(site, fixtureLot.issueId);
+        const deps = { db: store, jira: this.jira };
         if (!saved?.hold) {
           if (
             await startFixtureHold(
-              this.db,
+              store,
               site,
               this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
               failure.issueId,
