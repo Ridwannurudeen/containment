@@ -1,6 +1,6 @@
 import type { AgentTool, createAgentActions } from "./actions.ts";
 import type { JiraTransport } from "./jira.ts";
-import { trustedSite, type InstallationContext } from "./read-auth.ts";
+import { evidenceError, trustedSite, type InstallationContext } from "./read-auth.ts";
 
 export function readOnlyJira(request: JiraTransport): JiraTransport {
   return (path, options) => {
@@ -51,11 +51,12 @@ export function createAgentHandler(
         );
       return { ok: true, value };
     } catch (error: unknown) {
+      const publicError = evidenceError(error);
       return {
         ok: false,
         error:
-          error instanceof Error
-            ? error.message
+          publicError instanceof Error
+            ? publicError.message
             : "The tool could not verify current evidence.",
       };
     }

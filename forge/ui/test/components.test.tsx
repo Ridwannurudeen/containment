@@ -898,7 +898,7 @@ test("each shortened text loads once, independently, with code-point counts and 
   assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
 });
 
-test("the panel app loads a complete stored input through the storedEvidence resolver", async () => {
+test("the panel app merges verified evidence pages before exposing expanded records", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
   const receipt = "c".repeat(64);
@@ -907,6 +907,16 @@ test("the panel app loads a complete stored input through the storedEvidence res
     name: string,
     payload?: Record<string, unknown>,
   ): Promise<T> => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      app.calls.push({ name, payload });
+      return {
+        evidence: [{
+          hash,
+          inputs: [{ headline: "Later handoff", evidence: "Verified on the next page" }],
+          confirmers: ["confirmed-reader"],
+        }],
+      } as T;
+    }
     if (name === "storedEvidence") {
       app.calls.push({ name, payload });
       return (
@@ -920,6 +930,7 @@ test("the panel app loads a complete stored input through the storedEvidence res
       name === "panelSnapshot"
         ? {
             ...value,
+            evidenceCursor: `8.${"d".repeat(64)}`,
             evidence: [
               {
                 hash,
@@ -943,6 +954,10 @@ test("the panel app loads a complete stored input through the storedEvidence res
   const [computed, input] = await view.findAllByRole("button", {
     name: "Show complete evidence",
   });
+  assert(view.getByText("Verified on the next page"));
+  assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
+    { name: "panelSnapshot", payload: { evidenceCursor: `8.${"d".repeat(64)}` } },
+  ]);
   fireEvent.click(computed);
   assert(await view.findByText("Complete computed evidence"));
   assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [

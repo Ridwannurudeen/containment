@@ -31,6 +31,7 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { notebookAnchor, notebookExport } from "../src/notebook.ts";
+import { authorizeLabRead } from "../src/read-auth.ts";
 import type {
   MappedRecord,
   ReleaseGuard,
@@ -5556,6 +5557,42 @@ test("R9 Reset waits for a lost create to appear in Jira search before deleting 
   assert.equal(fake.issues.size, 7);
   fake.hiddenSearch = false;
   await untilDone(() => service.resetSample(SITE));
+  assertResetClean(db, fake);
+});
+
+test("confirmed reset can recover a pending create when a previous mapping was deleted", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = await interruptedV2(fake, db);
+  const service = new LabService(db, jira, undefined, undefined, SAMPLES["mass-v2"]);
+  const generation = (await db.getSampleOperation(SITE, true))!;
+  const records = await db.listRecords(SITE);
+  const deleted = records.find((entry) => entry.issueId)!.issueId!;
+  assert(fake.issues.delete(deleted));
+  const user = {
+    issue: (id: string) => jira.issue(id),
+    async requirePermission(project: string, permission: string) {
+      assert.equal(project, SETTINGS.projectId);
+      assert.equal(permission, "BROWSE_PROJECTS");
+    },
+  };
+  const verify = async (settings: SiteSettings, current: MappedRecord[]) => {
+    const access = await authorizeLabRead(
+      { listRecords: async () => current }, user, SITE, settings,
+      undefined, false, async (id) => id === deleted,
+    );
+    return access.records.length !== current.length;
+  };
+  const reset = () => service.resetSample(SITE, { generation }, verify);
+  fake.hiddenSearch = true;
+  await assert.rejects(reset(), /unknown outcome.*retry Reset/i);
+  assert.deepEqual(await db.listRecords(SITE), records);
+  assert.equal(await db.isResetting(SITE), false);
+
+  fake.hiddenSearch = false;
+  const started = await reset();
+  assert(!started.done);
+  await untilDone(() => service.resetSample(SITE, { operation: started.operation }, verify));
   assertResetClean(db, fake);
 });
 

@@ -9,7 +9,7 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { LEGACY_RELEASE_STATUS, parseRecord } from "./records.ts";
-import type { LabService, PanelSnapshot } from "./service.ts";
+import type { LabService, LabSnapshot, PanelSnapshot } from "./service.ts";
 
 export const HELD_LABEL = "asfound-held";
 export const UNAPPROVED_LABEL = "asfound-release-unapproved";
@@ -165,6 +165,25 @@ type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
 ) => Promise<void>;
+type EvidenceAccess = {
+  verifySnapshot(snapshot: LabSnapshot): Promise<void>;
+  readIssue(id: string): Promise<JiraIssue>;
+};
+
+async function verifyDecisionSources(
+  access: EvidenceAccess | undefined,
+  state: ContainmentRecord | undefined,
+  currentSource: string,
+) {
+  if (!access || !state) return;
+  const sources = new Set([
+    state.hold?.calibrationIssueId,
+    state.notice?.calibrationIssueId,
+    state.notice?.supersedes?.calibrationIssueId,
+  ]);
+  for (const id of sources)
+    if (id && id !== currentSource) await access.readIssue(id);
+}
 
 export function draftNoticeText(
   report: LookBackReport,
@@ -308,8 +327,11 @@ export class ContainmentService {
     expectedHash?: string,
     allowUnaffectedLot = false,
     expectedRevision?: string,
+    access?: EvidenceAccess,
   ) {
     const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+    // The caller's Jira access comes first; evidence identity is checked after.
+    await access?.verifySnapshot(snapshot);
     if (!snapshot.report) throw new NoCurrentFailure(snapshot);
     if (expectedHash !== undefined && expectedRevision !== undefined) {
       const displayed = {
@@ -358,9 +380,11 @@ export class ContainmentService {
     calibrationIssueId: string,
     actor?: string,
     displayedRevision?: string,
+    access?: EvidenceAccess,
   ): Promise<ContainmentView> {
     return this.locked(site, async () => {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      await access?.verifySnapshot(snapshot);
       if (
         displayedRevision !== undefined &&
         displayedRevision !== snapshot.revision
@@ -373,6 +397,7 @@ export class ContainmentService {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
             : undefined;
+          await verifyDecisionSources(access, state, calibrationIssueId);
           const historical = historicalNotice(
             snapshot,
             calibrationIssueId,
@@ -381,6 +406,8 @@ export class ContainmentService {
           );
           const historicalLot =
             historical && !historical.ready ? lot.id : undefined;
+          if (historical && !historical.ready && historical.issueId)
+            await access?.readIssue(historical.issueId);
           if (!snapshot.report) return { historicalLot };
           const value = await view(
             state,
@@ -432,6 +459,7 @@ export class ContainmentService {
     actor: string,
     authorize?: Authorize,
     expectedRevision?: string,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const current = await this.current(
@@ -441,6 +469,7 @@ export class ContainmentService {
         expectedHash,
         false,
         expectedRevision,
+        access,
       );
       const { snapshot, issue, evidenceLink } = current;
       await authorize?.(issue!.id, "edit");
@@ -460,6 +489,7 @@ export class ContainmentService {
         lotId,
         lotIssueId: issue!.id,
       };
+      await verifyDecisionSources(access, state, calibrationIssueId);
       if (
         !state.hold ||
         state.hold.hash !== expectedHash ||
@@ -498,6 +528,9 @@ export class ContainmentService {
         calibrationIssueId,
         lotId,
         expectedHash,
+        false,
+        undefined,
+        access,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
         throw new Error(
@@ -525,6 +558,7 @@ export class ContainmentService {
     actor: string,
     authorize?: Authorize,
     expectedRevision?: string,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, issue, evidenceLink } = await this.current(
@@ -533,9 +567,12 @@ export class ContainmentService {
         lotId,
         undefined,
         true,
+        undefined,
+        access,
       );
       await authorize?.(issue!.id, "edit");
       const state = await this.db.getContainment(site, issue!.id);
+      await verifyDecisionSources(access, state, calibrationIssueId);
       const hold = state?.hold;
       if (!state || !hold)
         throw new Error(
@@ -591,6 +628,8 @@ export class ContainmentService {
         lotId,
         undefined,
         true,
+        undefined,
+        access,
       );
       if (!matchesEvidence(hold, calibrationIssueId, fresh.snapshot))
         throw new Error(
@@ -618,6 +657,7 @@ export class ContainmentService {
     actor: string,
     authorize?: Authorize,
     expectedRevision?: string,
+    access?: EvidenceAccess,
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, report, issue, evidenceLink } = await this.current(
@@ -627,6 +667,7 @@ export class ContainmentService {
         expectedHash,
         false,
         expectedRevision,
+        access,
       );
       await authorize?.(issue!.id, "edit");
       await authorize?.(issue!.id, "link");
@@ -635,6 +676,7 @@ export class ContainmentService {
         lotId,
         lotIssueId: issue!.id,
       };
+      await verifyDecisionSources(access, state, calibrationIssueId);
       const confirmCurrent = async () => {
         const fresh = await this.current(
           site,
@@ -642,6 +684,8 @@ export class ContainmentService {
           lotId,
           expectedHash,
           true,
+          undefined,
+          access,
         );
         if (fresh.snapshot.revision !== snapshot.revision)
           throw new Error(
@@ -706,9 +750,11 @@ export class ContainmentService {
     lotId: string,
     expectedRevision: string,
     authorize: Authorize,
+    access?: EvidenceAccess,
   ): Promise<{ lotId: string }> {
     return this.locked(site, async () => {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      await access?.verifySnapshot(snapshot);
       if (snapshot.revision !== expectedRevision)
         throw new Error("The Lab revision changed. Refresh the Look-back panel.");
       if (
@@ -725,6 +771,7 @@ export class ContainmentService {
       await authorize(issue.id, "edit");
       await authorize(issue.id, "link");
       const state = await this.db.getContainment(site, issue.id);
+      await verifyDecisionSources(access, state, calibrationIssueId);
       const notice = historicalNotice(
         snapshot,
         calibrationIssueId,
@@ -736,7 +783,13 @@ export class ContainmentService {
           "There is no interrupted historical notice for this lot. Refresh the Look-back panel.",
         );
       if (!notice.ready) {
+        if (notice.issueId) await access?.readIssue(notice.issueId);
         await this.writeNotice(site, state, notice, snapshot, authorize);
+        // Post-write verification: the evidence must still be readable and unchanged.
+        const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
+        await access?.verifySnapshot(fresh);
+        if (fresh.revision !== expectedRevision)
+          throw new Error("The Lab revision changed. Refresh the Look-back panel.");
         notice.ready = true;
         notice.pending = false;
         await this.db.putContainment(site, state);

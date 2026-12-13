@@ -19,6 +19,8 @@ import type { Database } from "./database.ts";
 import type { Jira, JiraIssue } from "./jira.ts";
 import {
   authorizeLabRead,
+  evidenceError,
+  EvidenceUnavailable,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
@@ -514,18 +516,23 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
   return async ({ context, payload }: Request<unknown>) => {
     try {
       const site = trustedSite(context, dependencies.appContext());
+      if (typeof context.accountId !== "string" || !context.accountId.trim())
+        throw new EvidenceUnavailable();
       const settings = await dependencies.readDb.getSettings(site);
-      if (!settings)
-        throw new Error(
-          "Choose a software space and save the lab settings first.",
-        );
+      if (!settings) throw new EvidenceUnavailable();
       const extension = (context as { extension?: unknown }).extension;
       const project =
         extension && typeof extension === "object" && "project" in extension
           ? (extension.project as { id?: unknown } | undefined)?.id
           : undefined;
       if (project !== settings.projectId)
-        throw new Error("Open the lab in its configured software space.");
+        throw new EvidenceUnavailable();
+      const { issues, verifySnapshot } = await authorizeLabRead(
+        dependencies.readDb,
+        dependencies.user,
+        site,
+        settings,
+      );
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
         throw new Error("Invalid request.");
       const input = payload as { revision?: unknown; rows?: unknown };
@@ -544,34 +551,38 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         throw new Error(
           "Import at least one measurement and at most 1000 rows per batch.",
         );
-      const { issues, verifySnapshot } = await authorizeLabRead(
-        dependencies.readDb,
-        dependencies.user,
-        site,
-        settings,
-      );
-      const snapshot = await dependencies.readService.readSnapshot(site);
+      const snapshot = await dependencies.readService.readSnapshot(site, issues);
       await verifySnapshot(snapshot);
       if (snapshot.revision !== input.revision)
         throw new Error(
           "The lab changed. Reload before previewing the amendment.",
         );
       const holds = new Map<string, ContainmentRecord>();
+      const calibrations = new Set(snapshot.records.flatMap(({ record, issueId }) =>
+        record.kind === "calibration" && issueId ? [issueId] : [],
+      ));
       for (const { record, issueId } of snapshot.records) {
         if (record.kind !== "lot" || !issueId) continue;
         const state = await dependencies.readDb.getContainment(site, issueId);
-        if (state) holds.set(issueId, state);
+        if (
+          state?.hold &&
+          state.lotIssueId === issueId &&
+          state.lotId === record.data.id &&
+          calibrations.has(state.hold.calibrationIssueId)
+        )
+          holds.set(issueId, state);
       }
       return {
         ok: true,
         value: compareAmendment(snapshot, input.rows, holds, issues),
       };
     } catch (error: unknown) {
+      const publicError = evidenceError(error);
       return {
         ok: false,
         error:
-          error instanceof Error
-            ? error.message
+          publicError instanceof Error
+            ? publicError.message
             : "The comparison could not be computed. Retry the preview.",
       };
     }
