@@ -37,6 +37,7 @@ import {
   FIXTURE_HOLD_LOT,
   FIXTURE_HOLDER,
   finishFixtureHold,
+  placeFixtureOnsetProposal,
   startFixtureHold,
 } from "./containment.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
@@ -59,7 +60,10 @@ import {
   parseWhatIf,
   type AcceptedCheck,
   type CheckProposal,
+  onsetKey,
   type LabRecord,
+  type OnsetCalibration,
+  type SavedOnset,
   type SiteSettings,
 } from "./records.ts";
 
@@ -992,6 +996,39 @@ export class LabService {
             operation: operationId,
           };
       }
+      // The sample ticket that dates the onset is proposed by the same
+      // fictional technician; the judge approves it as the second person.
+      const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
+      if (store && failure?.issueId && onsetEvent) {
+        const saved = await store.getContainment(
+          site,
+          onsetKey(sample.failureId),
+        );
+        if (!saved?.onset) {
+          const source = (
+            await this.onsetScan(site, failure.issueId, (id) =>
+              this.jira.issue(id),
+            )
+          ).onsetCandidates.find(
+            (entry) =>
+              entry.source === "jira-link" && entry.date === onsetEvent.at,
+          );
+          if (
+            source &&
+            (await placeFixtureOnsetProposal(
+              store,
+              site,
+              sample.failureId,
+              source,
+            ))
+          )
+            return {
+              done: false,
+              message: `Proposed the dated sample ticket ${source.issueKey} as the onset, as the fictional sample technician, so you can approve it.`,
+              operation: operationId,
+            };
+        }
+      }
       await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);
       return {
@@ -1368,21 +1405,57 @@ export class LabService {
     lab.calibrations.sort(byTime);
     lab.measurements.sort(byTime);
     lab.checks?.sort(byTime);
+    const failures = items.flatMap(({ record, issue }) =>
+      record.kind === "calibration" &&
+      issue &&
+      (record.data.result === "fail" ||
+        issue.fields.status.name.toLowerCase() === "failed")
+        ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
+        : [],
+    );
+    await this.attachSavedOnsets(site, lab, failures);
     return {
       lab,
       records: mappings.map((entry, index) => ({
         ...entry,
         record: items[index].record,
       })),
-      failures: items.flatMap(({ record, issue }) =>
-        record.kind === "calibration" &&
-        issue &&
-        (record.data.result === "fail" ||
-          issue.fields.status.name.toLowerCase() === "failed")
-          ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
-          : [],
-      ),
+      failures,
     };
+  }
+
+  /**
+   * Attach each failed calibration's approved onset to a copy of the
+   * calibration. The stored record is never touched, so the onset is part of
+   * the evidence (hash and revision) without being written back as lab data.
+   */
+  private async attachSavedOnsets(
+    site: string,
+    lab: Lab,
+    failures: { id: string }[],
+  ): Promise<void> {
+    const store = this.containmentStore();
+    if (!store) return;
+    for (const failure of failures) {
+      const applied = (await store.getContainment(site, onsetKey(failure.id)))
+        ?.onset?.applied;
+      if (!applied) continue;
+      const index = lab.calibrations.findIndex(
+        (entry) => entry.id === failure.id,
+      );
+      if (index < 0) continue;
+      const saved: SavedOnset = {
+        date: applied.date,
+        issueId: applied.issueId,
+        issueKey: applied.issueKey,
+        proposedBy: applied.proposedBy,
+        approvedBy: applied.approvedBy,
+      };
+      lab.calibrations[index] = {
+        ...lab.calibrations[index],
+        savedOnset: saved,
+      } as OnsetCalibration;
+    }
   }
 
   async readSnapshot(
@@ -1401,6 +1474,13 @@ export class LabService {
       readIssue,
     );
     validateCalibrations(notebook.lab);
+    // A caller who cannot read the ticket behind a saved onset is refused
+    // the lab, so the ticket is not disclosed through it.
+    if (readIssue)
+      for (const entry of notebook.lab.calibrations) {
+        const saved = (entry as OnsetCalibration).savedOnset;
+        if (saved) await readIssue(saved.issueId);
+      }
     notebook.records.sort((a, b) =>
       identity(a.record).localeCompare(identity(b.record)),
     );
@@ -1446,20 +1526,38 @@ export class LabService {
     };
   }
 
-  async investigationContext(
+  /**
+   * The Jira-linked and graph-found tickets that could date the onset, read
+   * as the caller. A ticket the caller cannot read is skipped without a trace.
+   */
+  private async onsetScan(
     site: string,
     issueId: string,
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     graphIssueIds: string[] = [],
   ): Promise<{
-    onsetCandidates: OnsetCandidate[];
-    checkProposals: CheckProposalView[];
-    graphSkipped?: number;
+    snapshot: LabSnapshot;
+    onsetCandidates: (OnsetCandidate & { issueId: string })[];
+    graphSkipped: number;
   }> {
     const snapshot = await this.readSnapshot(site);
     await verifySnapshot?.(snapshot);
-    const report = this.panelSnapshot(snapshot, issueId).report;
+    // Candidates are dated against the unpinned look-back, so the ticket a
+    // saved onset came from stays a candidate after it is saved.
+    const report = this.panelSnapshot(
+      {
+        ...snapshot,
+        lab: {
+          ...snapshot.lab,
+          calibrations: snapshot.lab.calibrations.map((entry) => {
+            const { savedOnset: _saved, ...rest } = entry as OnsetCalibration;
+            return rest;
+          }),
+        },
+      },
+      issueId,
+    ).report;
     if (!report)
       throw new Error("Open a failed Calibration to investigate it.");
     const standard = snapshot.records.find(
@@ -1467,7 +1565,7 @@ export class LabService {
         entry.record.kind === "instrument" &&
         entry.record.data.id === report.failure.instrumentId,
     );
-    const onsetCandidates: OnsetCandidate[] = [];
+    const onsetCandidates: (OnsetCandidate & { issueId: string })[] = [];
     let graphSkipped = 0;
     if (standard?.issueId) {
       const root = await readIssue(standard.issueId);
@@ -1566,6 +1664,7 @@ export class LabService {
         )
           continue;
         onsetCandidates.push({
+          issueId: item.id,
           issueKey: item.key,
           date,
           dateSource: explicit
@@ -1578,6 +1677,51 @@ export class LabService {
         });
       }
     }
+
+    return { snapshot, onsetCandidates, graphSkipped };
+  }
+
+  /**
+   * One Jira-linked candidate by key, as the caller sees it, with the id of
+   * its work item. Undefined for a ticket that is hidden, unlinked, undated or
+   * absent: the four cases are not told apart.
+   */
+  async onsetSource(
+    site: string,
+    issueId: string,
+    issueKey: string,
+    readIssue: (id: string) => Promise<JiraIssue>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+  ): Promise<(OnsetCandidate & { issueId: string }) | undefined> {
+    const { onsetCandidates } = await this.onsetScan(
+      site,
+      issueId,
+      readIssue,
+      verifySnapshot,
+    );
+    return onsetCandidates.find(
+      (entry) => entry.issueKey === issueKey && entry.source === "jira-link",
+    );
+  }
+
+  async investigationContext(
+    site: string,
+    issueId: string,
+    readIssue: (id: string) => Promise<JiraIssue>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    graphIssueIds: string[] = [],
+  ): Promise<{
+    onsetCandidates: OnsetCandidate[];
+    checkProposals: CheckProposalView[];
+    graphSkipped?: number;
+  }> {
+    const { snapshot, onsetCandidates, graphSkipped } = await this.onsetScan(
+      site,
+      issueId,
+      readIssue,
+      verifySnapshot,
+      graphIssueIds,
+    );
     const checkProposals: CheckProposalView[] = [];
     for (const mapped of snapshot.records.filter(
       (entry) => entry.record.kind === "instrument" && entry.issueId,
@@ -1610,10 +1754,13 @@ export class LabService {
       });
     }
     return {
-      onsetCandidates: onsetCandidates.sort(
-        (a, b) =>
-          a.date.localeCompare(b.date) || a.issueKey.localeCompare(b.issueKey),
-      ),
+      onsetCandidates: onsetCandidates
+        .sort(
+          (a, b) =>
+            a.date.localeCompare(b.date) ||
+            a.issueKey.localeCompare(b.issueKey),
+        )
+        .map(({ issueId: _issueId, ...entry }) => entry),
       checkProposals,
       ...(graphIssueIds.length ? { graphSkipped } : {}),
     };

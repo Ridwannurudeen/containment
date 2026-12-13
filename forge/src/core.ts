@@ -5,7 +5,7 @@ import {
   type LookBackOptions,
   type Model,
 } from "../../shared/engine.ts";
-import type { AcceptedCheck } from "./records.ts";
+import type { AcceptedCheck, OnsetCalibration } from "./records.ts";
 
 export function reportForCalibration(
   lab: Lab,
@@ -20,6 +20,9 @@ export function reportForCalibration(
       assessment.checkStability === "since-calibration"
     );
   });
+  // A saved onset (approved by a second person) pins the look-back; an
+  // explicit option, such as a preview, still wins.
+  const savedOnset = (calibration as OnsetCalibration).savedOnset?.date;
   return lookBack(
     {
       ...lab,
@@ -40,6 +43,7 @@ export function reportForCalibration(
       ...(storedStability
         ? { checkStability: "since-calibration" as const }
         : {}),
+      ...(savedOnset ? { pinnedOnset: savedOnset } : {}),
       ...options,
     },
   );

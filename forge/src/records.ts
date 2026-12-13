@@ -46,6 +46,44 @@ export interface CheckProposal extends Omit<
   source: string;
 }
 
+/**
+ * A saved onset of one failed calibration: the date and the Jira ticket it
+ * was adopted from, with the two different people who proposed and approved
+ * it. Attached to a copy of the calibration while it is current, so it is
+ * part of the look-back hash and the Lab revision.
+ */
+export interface SavedOnset {
+  date: string;
+  issueId: string;
+  issueKey: string;
+  proposedBy: string;
+  approvedBy: string;
+}
+
+/** An onset waiting for a second person. It changes no evidence. */
+export interface OnsetProposal {
+  generation: string;
+  date: string;
+  issueId: string;
+  issueKey: string;
+  summary: string;
+  by: string;
+}
+
+export interface OnsetState {
+  proposal?: OnsetProposal;
+  applied?: SavedOnset;
+}
+
+export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset };
+
+/**
+ * Onset state lives in the containment table under this key, so it needs no
+ * schema change and a sample reset removes it with every other decision.
+ */
+export const onsetKey = (calibrationId: string) =>
+  `asfound-onset:${calibrationId}`;
+
 export interface WhatIfInput extends LookBackOptions {
   error?: number;
   check?: InterimCheck;

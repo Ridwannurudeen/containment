@@ -431,7 +431,8 @@ interface LabDependencies {
   containment: Pick<
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
-  >;
+  > &
+    Partial<Pick<ContainmentService, "proposeOnset" | "approveOnset">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
 }
 
@@ -457,6 +458,8 @@ export function createLabResolver(dependencies: LabDependencies) {
     "draftNotice",
     "recoverNotice",
     "signRelease",
+    "proposeOnset",
+    "approveOnset",
     "whatIf",
     "onsetCandidates",
     "acceptCheckProposal",
@@ -478,12 +481,14 @@ export function createLabResolver(dependencies: LabDependencies) {
           "recoverNotice",
           "signRelease",
         ].includes(name);
+        const isOnset = name === "proposeOnset" || name === "approveOnset";
         const issueScoped =
           name === "panelSnapshot" ||
           name === "storedEvidence" ||
           readOnly ||
           name === "acceptCheckProposal" ||
-          isContainment;
+          isContainment ||
+          isOnset;
         const investigation = readOnly || name === "acceptCheckProposal";
         const investigationInput = investigation
           ? payloadObject(payload)
@@ -523,7 +528,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           site,
           settings,
           panelIssueId,
-          investigation || isContainment || name === "storedEvidence",
+          investigation || isContainment || isOnset || name === "storedEvidence",
         );
         const { records, readIssue, verifySnapshot } = access;
         const evidence = { ...access, jira: dependencies.user };
@@ -644,6 +649,58 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.checkStability,
             authorize,
             verifySnapshot,
+          );
+          return await withAgentSync(value, site, dependencies.service, settings.projectId);
+        }
+        if (isOnset) {
+          const input = payloadObject(payload);
+          const revision = input.revision;
+          if (
+            Object.keys(input).some(
+              (key) =>
+                !["issueId", "revision", "issueKey", "generation"].includes(key),
+            ) ||
+            (revision !== undefined &&
+              (typeof revision !== "string" ||
+                !/^[a-f0-9]{64}$/.test(revision)))
+          )
+            throw new Error("Reload the Look-back panel before changing the onset.");
+          // Both people need to be able to edit and comment on the calibration.
+          await authorizeTarget(panelIssueId!, "edit");
+          const { proposeOnset, approveOnset } = dependencies.containment;
+          if (!proposeOnset || !approveOnset)
+            throw new Error("Saved onsets are unavailable.");
+          if (name === "proposeOnset") {
+            if (
+              typeof input.issueKey !== "string" ||
+              !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey)
+            )
+              throw new Error("Choose a linked onset ticket from the panel.");
+            const value = await proposeOnset.call(
+              dependencies.containment,
+              site,
+              panelIssueId!,
+              input.issueKey,
+              actor,
+              revision as string | undefined,
+              access,
+            );
+            return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          }
+          if (
+            typeof input.generation !== "string" ||
+            !/^[0-9a-f-]{36}$/.test(input.generation)
+          )
+            throw new Error("Reload the Look-back panel before approving the onset.");
+          const value = await approveOnset.call(
+            dependencies.containment,
+            site,
+            panelIssueId!,
+            input.generation,
+            actor,
+            authorizeTarget,
+            revision as string | undefined,
+            access,
           );
           return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
