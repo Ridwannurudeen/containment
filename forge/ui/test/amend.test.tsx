@@ -334,7 +334,7 @@ test("a failed comparison shows its error and offers no import", async () => {
   await waitFor(() =>
     assert.match(view.getByRole("alert").textContent!, /lab changed/),
   );
-  assert.equal(view.queryByRole("button", { name: /^Import \d/ }), null);
+  assert.ok(view.queryByRole("button", { name: /^Import \d/ }) === null);
 });
 
 test("an uncomputable proposal cannot be imported", async () => {
@@ -352,7 +352,7 @@ test("an uncomputable proposal cannot be imported", async () => {
     (await view.findByRole("alert")).textContent!,
     /non-finite evidence/i,
   );
-  assert.equal(view.queryByRole("button", { name: /^Import 1 / }), null);
+  assert.ok(view.queryByRole("button", { name: /^Import 1 / }) === null);
   assert.equal(app.saved.length, 0);
 });
 
@@ -390,7 +390,7 @@ test("an in-place correction outside the failed look-back still shows the record
   assert(
     within(detail).getByText(/Calibration path and arithmetic do not apply/),
   );
-  assert.equal(within(detail).queryByRole("table"), null);
+  assert.ok(within(detail).queryByRole("table") === null);
 });
 
 test("the comparison identifies row-level consequences when the totals stay fixed", async () => {
