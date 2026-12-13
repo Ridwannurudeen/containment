@@ -12,17 +12,19 @@ serialises the entire app.
   - `assert.equal(document.activeElement, tab)` is now `assert.ok(document.activeElement === tab)`.
 - Files: `forge/ui/test/{amend,components,r10-components,r12-impact}.test.tsx` and
   `forge/test/admin-ui.test.ts`. No test was added or removed, so the count is unchanged.
-- Gate: `forge/scripts/check-dom-asserts.mjs` scans `forge/test` and `forge/ui/test` and fails on any
-  `assert.equal/strictEqual/deepEqual/deepStrictEqual/notEqual/...` whose first or second argument ends in a
-  node expression (`querySelector(All)`, `queryBy*/getBy*/findBy*`, `getElementById`, `closest`,
-  `activeElement`, `parentElement`, `firstChild`, `children`, `childNodes`, `container`, `document.body`, ...).
-  `forge/scripts/check-manifest.mjs` (`npm run check:manifest`, run by every gate) calls it.
-  It also runs on its own: `node scripts/check-dom-asserts.mjs` from `forge/`.
+- Gate: `forge/scripts/check-dom-asserts.mjs` builds a TypeScript program from `forge/tsconfig.json` and
+  fails on any `assert.equal/strictEqual/deepEqual/deepStrictEqual/notEqual/...` (including
+  `partialDeepStrictEqual` and bare imports) whose first or second argument has a DOM type: Node/Element,
+  Window, NodeList, HTMLCollection, alone or inside a union, array, tuple or object literal. Variables,
+  `querySelector<T>()`, casts, `await`, indexing and wrappers are all covered, and comments, strings and
+  non-DOM `.children`/`.container` properties are not flagged. It scans every `.ts/.tsx` file under
+  `forge/test` and `forge/ui/test` (recursively) and fails if either directory contributes no file.
+  `forge/scripts/check-manifest.mjs` (`npm run check:manifest`, run by every gate) calls it, and also runs a
+  self-check of 23 bad/good samples, so a gate that stops detecting fails the build.
+  Standalone: `node scripts/check-dom-asserts.mjs` from `forge/`.
 
 ## Limit
-The gate reads expressions, not types. A node held in a variable (`assert.equal(button, other)`) is not
-caught. Write `assert.ok(button === other)` in that case.
-
+Values typed `any` or `unknown` are not detected. Write `assert.ok(a === b)` for nodes in that case.
 ## Proof
 Scratch test (deleted) rendered 2000 list rows with React and compared two `<li>` nodes:
 - `assert.equal(nodeA, nodeB)`: failed after 9.5 s, peak 1797 MB (total node processes), and grows with DOM size.
