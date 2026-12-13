@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import {
@@ -10,6 +10,7 @@ import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
 import { Amendment } from "./Amendment.tsx";
 import type { Client } from "./client.ts";
+import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack, number } from "./Panel.tsx";
 
@@ -112,6 +113,13 @@ export function Lab({
   const [formVersion, setFormVersion] = useState(0);
   const [readingFile, setReadingFile] = useState(false);
   const fileRequest = useRef(0);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const corrected = correctedExport(data.lab);
+  const [focusPreview, setFocusPreview] = useState(0);
+  useEffect(() => {
+    // After Load corrected export, continue at Preview import. Only that button starts it.
+    if (focusPreview > 0) previewButton.current?.focus();
+  }, [focusPreview]);
   const compareRequest = useRef(0);
   useLayoutEffect(() => {
     fileRequest.current++;
@@ -718,7 +726,27 @@ export function Lab({
             />
           </label>
           <div className="actions">
-            <button type="button" onClick={previewCsv} disabled={!csv}>
+            {corrected && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCsv(corrected);
+                  setCsvDirty(true);
+                  clearPreview();
+                  setError("");
+                  onDirty(true);
+                  setFocusPreview((count) => count + 1);
+                }}
+              >
+                Load corrected export
+              </button>
+            )}
+            <button
+              type="button"
+              ref={previewButton}
+              onClick={previewCsv}
+              disabled={!csv}
+            >
               Preview import
             </button>
             {csvDirty && (

@@ -291,6 +291,12 @@ export function WhatIf({
           aria-expanded={open}
           aria-controls={`${id}-drawer`}
           onClick={() => (open ? close() : setOpen(true))}
+          onKeyDown={(event) => {
+            if (open && event.key === "Escape") {
+              event.stopPropagation();
+              close();
+            }
+          }}
         >
           What-if
         </button>
@@ -309,7 +315,9 @@ export function WhatIf({
         </div>
       )}
       {!state.context && !state.contextError && (
-        <p className="muted">Loading linked context and proposed checks…</p>
+        <p className="muted" aria-live="polite">
+          Loading linked context and proposed checks…
+        </p>
       )}
       <p className="muted">
         Screening guidance. An independent check reference is assumed stable and

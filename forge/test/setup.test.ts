@@ -19,6 +19,7 @@ import {
 import type { SiteSettings } from "../src/records.ts";
 import { LabService, sampleRecords } from "../src/service.ts";
 import { SAMPLES, SELECTABLE_SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import { referenceAgreement, type ReferenceAgreement } from "../src/reference-check.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const configured: SiteSettings = {
@@ -105,6 +106,7 @@ function fixture(
   let gateInstalled = false;
   let creating = false;
   let optionalWait: Promise<void> | undefined;
+  let agreement: () => ReferenceAgreement = referenceAgreement;
   function fail(action: string) {
     const error = failures.get(action);
     if (error) throw error;
@@ -192,8 +194,12 @@ function fixture(
           : "Add the release gate in the workflow editor.",
       };
     },
+    () => agreement(),
   );
   return {
+    agree(next: () => ReferenceAgreement) {
+      agreement = next;
+    },
     records,
     issues,
     calls,
@@ -237,7 +243,7 @@ const find = (
   assert.equal(result.checks.length, 5);
   assert.equal(
     result.ok,
-    result.checks.every((check) => check.ok),
+    result.reference.ok && result.checks.every((check) => check.ok),
   );
   const check = result.checks.find((entry) => entry.name === name);
   assert.ok(check);
@@ -387,6 +393,28 @@ describe("admin setup diagnostics", () => {
         [{ action: "property", target: app.failure.issueId }],
       );
     });
+  test("Self-test recomputes the reference workbook and reports the matching rows", async () => {
+    const app = fixture();
+    const result = await app.run();
+    const { matched, total } = referenceAgreement();
+    assert.equal(result.reference.name, "Reference arithmetic");
+    assert.equal(result.reference.ok, true);
+    assert.match(result.reference.message, new RegExp(`^${total} of ${total} reference rows match`));
+    assert.equal(matched, total);
+    assert.equal(result.ok, true);
+    app.agree(() => ({ matched: 70, total: 71, mismatches: ["GP-BAL01-14"] }));
+    const failed = await app.run();
+    assert.equal(failed.reference.ok, false);
+    assert.match(failed.reference.message, /^70 of 71 reference rows match/);
+    assert.match(failed.reference.message, /GP-BAL01-14/);
+    assert.equal(failed.ok, false);
+    app.agree(() => {
+      throw new Error("private engine text");
+    });
+    const crashed = await app.run();
+    assert.equal(crashed.reference.ok, false);
+    assert.doesNotMatch(JSON.stringify(crashed), /private engine text/);
+  });
   test("unconfigured installations get all five checks and settings remediation", async () => {
     const app = fixture();
     app.noSettings();

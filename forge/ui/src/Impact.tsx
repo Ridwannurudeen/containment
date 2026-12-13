@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
@@ -22,14 +22,26 @@ type Hashed =
       hash: string;
       /** The panel inputs the record was made from. */
       source: string;
+      containmentGeneration: number;
     }
-  | { status: "failed" };
+  | { status: "failed"; source: string };
 
-function approval(hold?: { held: boolean; approved: boolean }) {
-  if (!hold?.held) return "No hold placed";
-  return hold.approved
-    ? "Held · second-person approval recorded"
-    : "Held · awaiting second-person approval";
+/**
+ * The containment state of a lot in the record, in the release gate's terms:
+ * a flagged lot without a hold is refused at release; an unflagged one needs none.
+ */
+function approval(
+  hold: { held: boolean; approved: boolean; gate?: string } | undefined,
+  flaggedLot: boolean,
+) {
+  if (!hold?.held)
+    return flaggedLot
+      ? "No hold placed · release refused while this lot is flagged"
+      : "No hold needed · not flagged in this look-back";
+  if (hold.approved) return "Held · second-person approval recorded";
+  if (hold.gate === "stale") return "Held · older evidence, a new hold is needed";
+  if (hold.gate === "repair") return "Held · hold needs repair";
+  return "Held · awaiting second-person approval";
 }
 
 function shipment(lot?: LotShipment) {
@@ -61,6 +73,11 @@ export function ImpactRecord({
   evidence,
   loadEvidence,
   attach,
+  blocked = false,
+  busy = false,
+  containmentGeneration = 0,
+  snapshotEpoch,
+  refresh,
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -69,16 +86,24 @@ export function ImpactRecord({
   loadEvidence?: EvidenceLoader;
   /** Attaches the record file to this work item; absent where that is not possible. */
   attach?(file: File): Promise<void>;
+  blocked?: boolean;
+  busy?: boolean;
+  containmentGeneration?: number;
+  snapshotEpoch?: number;
+  refresh?(button: HTMLButtonElement): void;
 }) {
-  const id = useId();
   const article = useRef<HTMLElement>(null);
+  const summary = useRef<HTMLElement>(null);
   const loader = useRef(loadEvidence);
   loader.current = loadEvidence;
   const [hashed, setHashed] = useState<Hashed>({ status: "idle" });
   const [open, setOpen] = useState(false);
   // Complete evidence loads on request only: once the record is opened or an action is pressed.
   const [requested, setRequested] = useState(false);
-  const [pending, setPending] = useState<"print" | "download" | "attach">();
+  const [pending, setPending] = useState<{
+    action: "print" | "download" | "attach";
+    containmentGeneration: number;
+  }>();
   const [attached, setAttached] = useState<
     | { status: "busy" }
     | { status: "done"; hash: string }
@@ -92,8 +117,18 @@ export function ImpactRecord({
     holds,
     evidence,
   });
+  const failed = !blocked && hashed.status === "failed" && hashed.source === source;
+  const ready =
+    !blocked &&
+    hashed.status === "ready" &&
+    hashed.source === source &&
+    hashed.containmentGeneration === containmentGeneration
+      ? hashed
+      : undefined;
   useEffect(() => {
-    if (!requested) return;
+    // A successful snapshot refresh (a new epoch) retries a failed request even for
+    // identical inputs; a record that is already ready is never rebuilt.
+    if (!requested || blocked || ready) return;
     let current = true;
     setHashed({ status: "loading" });
     void (async () => {
@@ -107,42 +142,45 @@ export function ImpactRecord({
           await completeEvidence(evidence, loader.current),
         );
         const hash = await recordHash(record);
-        if (current) setHashed({ status: "ready", record, hash, source });
+        if (current)
+          setHashed({ status: "ready", record, hash, source, containmentGeneration });
       } catch {
-        if (current) setHashed({ status: "failed" });
+        if (current) {
+          setPending(undefined);
+          setHashed({ status: "failed", source });
+        }
       }
     })();
     return () => {
       current = false;
     };
     // `source` is the canonical text of every input, so identity changes alone do not recompute.
-  }, [source, requested]);
+  }, [source, requested, snapshotEpoch, blocked, containmentGeneration]);
   // The record is rendered only while open, and actions wait for the hash to settle.
   useEffect(() => {
-    if (
-      !pending ||
-      !article.current ||
-      hashed.status === "idle" ||
-      hashed.status === "loading" ||
-      (hashed.status === "ready" && hashed.source !== source)
-    )
+    if (!pending) return;
+    if (blocked || failed || pending.containmentGeneration !== containmentGeneration) {
+      setPending(undefined);
       return;
+    }
+    if (!ready || !article.current) return;
     setPending(undefined);
-    if (pending === "print") window.print();
-    else if (pending === "download") download();
+    if (pending.action === "print") window.print();
+    else if (pending.action === "download") download();
     else void attachFile();
   });
 
-  function show() {
+  function queue(action: "print" | "download" | "attach") {
     setOpen(true);
     setRequested(true);
+    setPending({ action, containmentGeneration });
   }
 
   function recordFile() {
-    if (hashed.status !== "ready" || !article.current) return;
+    if (!ready || !article.current) return;
     return new File(
-      [recordDocument(article.current.outerHTML, hashed.record)],
-      `impact-record-${hashed.record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hashed.hash}.html`,
+      [recordDocument(article.current.outerHTML, ready.record)],
+      `impact-record-${ready.record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${ready.hash}.html`,
       { type: "text/html;charset=utf-8" },
     );
   }
@@ -160,8 +198,8 @@ export function ImpactRecord({
 
   async function attachFile() {
     const file = recordFile();
-    if (!file || !attach || hashed.status !== "ready") return;
-    const { hash } = hashed;
+    if (!file || !attach || !ready) return;
+    const { hash } = ready;
     setAttached({ status: "busy" });
     try {
       await attach(file);
@@ -180,11 +218,23 @@ export function ImpactRecord({
   // Only this record counts as attached; a changed record may be attached too.
   const attachedNow =
     attached?.status === "done" &&
-    hashed.status === "ready" &&
-    attached.hash === hashed.hash;
+    attached.hash === ready?.hash;
   return (
-    <section className="impact-record" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>Impact assessment record</h2>
+    <section
+      className="impact-record"
+      aria-labelledby="impact-record"
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+          setPending(undefined);
+          summary.current?.focus();
+        }
+      }}
+    >
+      <h2 id="impact-record" tabIndex={-1}>
+        Impact assessment record
+      </h2>
       <p className="muted">
         A printable record of this look-back under the saved policy, with an
         evidence hash over the complete stored evidence. It is built in the
@@ -193,20 +243,15 @@ export function ImpactRecord({
       <div className="actions">
         <button
           type="button"
-          onClick={() => {
-            show();
-            setPending("print");
-          }}
+          disabled={blocked || failed}
+          onClick={() => queue("print")}
         >
           Print
         </button>
         <button
           type="button"
-          disabled={hashed.status === "failed"}
-          onClick={() => {
-            show();
-            setPending("download");
-          }}
+          disabled={blocked || failed}
+          onClick={() => queue("download")}
         >
           Download
         </button>
@@ -214,19 +259,20 @@ export function ImpactRecord({
           <button
             type="button"
             disabled={
-              hashed.status === "failed" ||
+              blocked ||
+              failed ||
               attached?.status === "busy" ||
               attachedNow
             }
-            onClick={() => {
-              show();
-              setPending("attach");
-            }}
+            onClick={() => queue("attach")}
           >
             Attach to this work item
           </button>
         )}
       </div>
+      <p className="muted status" aria-live="polite">
+        {attached?.status === "busy" && "Attaching impact record…"}
+      </p>
       {attachedNow && (
         <p role="status">
           Attached to this work item as an HTML file holding the record and its
@@ -234,29 +280,45 @@ export function ImpactRecord({
         </p>
       )}
       {attached?.status === "failed" && <p role="alert">{attached.message}</p>}
+      {blocked && (
+        <p className="muted" aria-live="polite">
+          The impact record is waiting for refreshed containment.
+        </p>
+      )}
+      {(blocked || failed) && refresh && (
+        <button
+          type="button"
+          aria-disabled={busy}
+          onClick={(event) => refresh(event.currentTarget)}
+        >
+          Refresh Look-back
+        </button>
+      )}
       <details
         open={open}
         onToggle={(event) => {
           setOpen(event.currentTarget.open);
           if (event.currentTarget.open) setRequested(true);
+          else setPending(undefined);
         }}
       >
-        <summary>Show the record</summary>
-        {open && (
+        <summary ref={summary}>Show the record</summary>
+        {open && !blocked && (
           <article ref={article} className="impact-document">
-            {hashed.status === "ready" ? (
-              <RecordBody record={hashed.record} hash={hashed.hash} />
+            {ready ? (
+              <RecordBody record={ready.record} hash={ready.hash} />
             ) : (
               <>
                 <h2>Impact assessment record</h2>
                 {hashed.status === "loading" && (
-                  <p className="muted">Computing the record evidence hash…</p>
+                  <p className="muted" aria-live="polite">
+                    Computing the record evidence hash…
+                  </p>
                 )}
-                {hashed.status === "failed" && (
+                {failed && (
                   <p role="alert">
-                    The complete stored evidence could not be loaded, so no
-                    record was made: there is no record evidence hash, and
-                    nothing can be downloaded or attached. Refresh and retry.
+                    The complete stored evidence could not be loaded. Refresh
+                    to build the impact record, then choose an export.
                   </p>
                 )}
               </>
@@ -278,6 +340,11 @@ function RecordBody({
 }) {
   const model = `${ONSETS[report.policy]} (${report.policy})`;
   const shipments = lotShipments(report);
+  // Lots with a flagged measurement, shipped or not.
+  const flaggedLots = new Set([
+    ...report.customers.flatMap((group) => group.lots),
+    ...report.held,
+  ]);
   return (
     <>
       <h2>Impact assessment record: {report.failure.instrumentId}</h2>
@@ -328,11 +395,11 @@ function RecordBody({
         <tbody>
           {report.exposures.map((exposure) => (
             <tr key={exposure.path.join("/")}>
-              <td>{exposure.path.join(" → ")}</td>
-              <td>{exposure.from ?? "Not bounded"}</td>
-              <td>{exposure.to ?? "Not bounded"}</td>
-              <td>{exposure.measurements}</td>
-              <td>{exposure.note}</td>
+              <td data-label="Path">{exposure.path.join(" → ")}</td>
+              <td data-label="From">{exposure.from ?? "Not bounded"}</td>
+              <td data-label="To">{exposure.to ?? "Not bounded"}</td>
+              <td data-label="Measurements">{exposure.measurements}</td>
+              <td data-label="Note">{exposure.note}</td>
             </tr>
           ))}
         </tbody>
@@ -354,10 +421,12 @@ function RecordBody({
           {report.lots.map((lot) => (
             <tr key={lot.lot}>
               <th scope="row">{lot.lot}</th>
-              <td>{shipments.get(lot.lot)?.customers.join(", ") || "None"}</td>
-              <td>{shipment(shipments.get(lot.lot))}</td>
-              <td>{lot.measurements}</td>
-              <td>
+              <td data-label="Customer (shipped)">
+                {shipments.get(lot.lot)?.customers.join(", ") || "None"}
+              </td>
+              <td data-label="Shipment">{shipment(shipments.get(lot.lot))}</td>
+              <td data-label="Measurements">{lot.measurements}</td>
+              <td data-label={`Verdict (${model})`}>
                 {lot.verdict}
                 {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
                   ?.statement && (
@@ -372,8 +441,13 @@ function RecordBody({
                   </>
                 )}
               </td>
-              <td>{review(report, lot.lot)}</td>
-              <td>{approval(holds.find((hold) => hold.lotId === lot.lot))}</td>
+              <td data-label="Review">{review(report, lot.lot)}</td>
+              <td data-label="Containment">
+                {approval(
+                  holds.find((hold) => hold.lotId === lot.lot),
+                  flaggedLots.has(lot.lot),
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -385,7 +459,11 @@ function RecordBody({
         <ul>
           {report.held.map((lot) => (
             <li key={lot}>
-              {lot}: {approval(holds.find((hold) => hold.lotId === lot))}
+              {lot}:{" "}
+              {approval(
+                holds.find((hold) => hold.lotId === lot),
+                true,
+              )}
             </li>
           ))}
         </ul>
