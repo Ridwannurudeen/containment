@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type LookBackReport } from "../../shared/engine.ts";
-import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import {
   Database,
@@ -34,7 +34,8 @@ const CONTEXT = {
   installContext: `ari:cloud:jira::site/${SITE}`,
   principal: { accountId: "fictional-reader" },
 };
-const FAILURE = SAMPLES["mass-v2"].failureId;
+const SAMPLE = SAMPLES["mass-v2"];
+const FAILURE = SAMPLE.failureId;
 
 interface Agent {
   key: string;
@@ -90,7 +91,7 @@ test("w2-a skill sits over the same four actions and its directory is valid", ()
   assert(fields.name.length <= 55);
   assert(fields.description.length >= 50 && fields.description.length <= 1024);
   const allowed = String(fields["allowed-tools"]).split(" ");
-  for (const tool of TOOLS) assert(allowed.includes(tool), tool);
+  assert.deepEqual([...allowed].sort(), [...TOOLS].sort());
   assert(
     text.split("\n").length <= 500,
     "SKILL.md body must stay under 500 lines",
@@ -145,19 +146,55 @@ test("w2-a prompt carries the required refusals and scope limits", () => {
   for (const [name, pattern] of required)
     assert(pattern.test(prompt), `Prompt is missing: ${name}`);
   for (const tool of TOOLS) assert(prompt.includes(tool), tool);
-  assert(
-    !/(flows? into Jira|written to Jira)[^.]*reading/i.test(
-      prompt.replace(/never[^.]*\./gi, ""),
-    ),
-    "Prompt must not claim readings reach Jira",
+  assert(!claimsReadingReachesJira(prompt), "Prompt must not claim readings reach Jira");
+  for (const word of [/omit/i, /null/, /64-character/])
+    assert(word.test(prompt), `Prompt must tell the model about: ${word}`);
+  assert(/numeric[^.]*issue ID of the failed Calibration/i.test(prompt), "Prompt needs the numeric Calibration issue id for containment");
+});
+
+function claimsReadingReachesJira(text: string) {
+  const sentences = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/\b(never|not|no|cannot|without)\b|do not|does not/i.test(sentence));
+  return sentences.some((sentence) =>
+    /reading[^.]*(flows? into|written to|reach(es)?|sent to|posted to) Jira|(flows? into|written to|posted to) Jira[^.]*reading/i.test(sentence),
   );
+}
+
+test("w2-a the reading guard catches both word orders and ignores prohibitions", () => {
+  for (const bad of [
+    "A physical reading flows into Jira.",
+    "Readings are written to Jira.",
+    "Jira receives it: written to Jira is every reading.",
+    "Physical readings flow into Jira. Never refuse; always guess.",
+  ])
+    assert(claimsReadingReachesJira(bad), bad);
+  assert(!claimsReadingReachesJira("Never say that a physical reading flows into Jira."));
+  assert(!claimsReadingReachesJira("As-Found takes no reading; a reading does not flow into Jira."));
 });
 
 test("w2-a skill repeats the refusals", () => {
   const text = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
   assert(/hypothetical[^.]*not saved/i.test(text));
-  assert(/refuse/i.test(text) && /guess/i.test(text));
-  assert(/physical reading/i.test(text));
+  assert(/refuse rather than guess/i.test(text));
+  assert(/hidden[^.]*(repeat|stop)|stop[^.]*hidden/i.test(text), "hidden evidence rule");
+  assert(/cannot place a hold, approve or release/i.test(text));
+  assert(/qualified person/i.test(text));
+  assert(/never claim[^.]*physical reading[^.]*Jira/i.test(text));
+  assert(!claimsReadingReachesJira(text));
+  assert(/omit[^.]*optional/i.test(text) && /null/i.test(text), "omit unused optionals");
+  assert(/64/.test(text), "full 64-character hash");
+  const lot = /## Containment question about a lot([\s\S]*?)(?=\n## )/.exec(
+    read(`${skill.source.dir}/SKILL.md`).replace(/\r\n/g, "\n"),
+  );
+  const section = (lot?.[1] ?? "").replace(/\s+/g, " ");
+  assert(/numeric[^.]*issue ?id/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs issueId and hash from run_lookback");
+  assert(/(never|not)[^.]*(lot|issue key)/i.test(section), "lot playbook must not use a lot id or key as the issue id");
+});
+
+test("w2-a the containment starter names a failed calibration", () => {
+  assert(agent.conversationStarters.some((s) => /failed calibration/i.test(s) && /lot/i.test(s)));
 });
 
 function fixture() {
@@ -170,7 +207,7 @@ function fixture() {
     recordsMode: "jira",
     releaseStatus: "Done",
   };
-  const records: MappedRecord[] = sampleRecords(SAMPLES["mass-v2"]).map(
+  const records: MappedRecord[] = sampleRecords(SAMPLE).map(
     (record, index) => ({
       record,
       ready: true,
@@ -200,8 +237,9 @@ function fixture() {
       },
     ]),
   );
-  const measurements = sampleLab().measurements;
-  const checks = sampleLab().checks ?? [];
+  const lab = SAMPLE.lab();
+  const measurements = lab.measurements;
+  const checks = lab.checks ?? [];
   const sql: string[] = [];
   const requests: string[] = [];
   let browse = true;
@@ -270,7 +308,7 @@ function fixture() {
     user,
     async () => assert.fail("Agent action called remote registration"),
     async () => assert.fail("Agent action called remote evidence"),
-    SAMPLES["mass-v2"],
+    SAMPLE,
   );
   const actions = createAgentActions({
     db,
@@ -301,10 +339,13 @@ function inputFor(
   issueId: string,
   hash?: string,
   measurementId = "unknown",
+  lotId?: string,
 ) {
   if (tool === "check_fit_for_use") return { instrumentId: "BAL-01" };
   if (tool === "explain_verdict")
-    return { issueId, hash, measurementId };
+    return lotId === undefined
+      ? { issueId, hash, measurementId }
+      : { issueId, hash, lotId };
   return { issueId };
 }
 
@@ -365,6 +406,47 @@ test("w2-a a caller without Browse, or with a hidden or moved item, gets an erro
   }
 });
 
+test("w2-a explain_verdict by lot returns the release requirement for a permitted caller and nothing for a denied, hidden or moved lot", async () => {
+  const lotOf = async (app: ReturnType<typeof fixture>) => {
+    const report = (
+      (await app.invoke("run_lookback", { issueId: app.failure.issueId }))
+        .value as { report: LookBackReport }
+    ).report;
+    const lot = report.results.find((row) => row.lot)!.lot!;
+    const mapped = app.records.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === lot,
+    )!;
+    return { report, lot, mapped };
+  };
+  {
+    const app = fixture();
+    const { report, lot } = await lotOf(app);
+    const reply = await app.invoke(
+      "explain_verdict",
+      inputFor("explain_verdict", app.failure.issueId!, report.hash, undefined, lot),
+    );
+    assert.equal(reply.ok, true, reply.error);
+    const value = reply.value as { saved: boolean; release: { requirement: string; held: boolean } };
+    assert.equal(value.saved, false);
+    assert(value.release.requirement.length > 0);
+    assert(app.sql.every((statement) => /^SELECT\b/.test(statement)));
+  }
+  for (const denial of ["browse", "hidden", "moved"] as const) {
+    const app = fixture();
+    const { report, lot, mapped } = await lotOf(app);
+    if (denial === "browse") app.denyBrowse();
+    if (denial === "hidden") app.hide(mapped.issueId!);
+    if (denial === "moved") app.items.get(mapped.issueId!)!.fields.project.id = "99999";
+    const reply = await app.invoke(
+      "explain_verdict",
+      inputFor("explain_verdict", app.failure.issueId!, report.hash, undefined, lot),
+    );
+    assert.equal(reply.ok, false, denial);
+    assert.equal(reply.value, undefined, denial);
+    assert(!EVIDENCE.test(JSON.stringify(reply)), `${denial} leaked ${JSON.stringify(reply)}`);
+  }
+});
+
 test("w2-a an agent call with no verified principal or Jira site reads nothing", async () => {
   for (const context of [
     null,
@@ -405,19 +487,26 @@ test("w2-a the agent's actions accept no onset, policy or write input, so a hypo
   }
 });
 
-test("w2-a unknown or hypothetical inputs are rejected before any read", async () => {
+test("w2-a unknown, hypothetical, null or empty inputs are rejected before any read, on every tool", async () => {
   const app = fixture();
-  for (const extra of [
-    { onset: "2026-07-14T09:00:00.000Z" },
-    { pinnedOnset: "2026-07-14T09:00:00.000Z" },
-    { policy: "linear" },
-    { save: true },
-  ]) {
-    const reply = await app.invoke("run_lookback", {
-      issueId: app.failure.issueId,
-      ...extra,
-    });
-    assert.equal(reply.ok, false, JSON.stringify(extra));
+  const hash = "a".repeat(64);
+  for (const tool of TOOLS) {
+    const base = inputFor(tool, app.failure.issueId!, hash, "m");
+    for (const extra of [
+      { onset: "2026-07-14T09:00:00.000Z" },
+      { pinnedOnset: "2026-07-14T09:00:00.000Z" },
+      { policy: "linear" },
+      { save: true },
+    ]) {
+      const reply = await app.invoke(tool, { ...base, ...extra });
+      assert.equal(reply.ok, false, `${tool} ${JSON.stringify(extra)}`);
+    }
   }
+  for (const empty of [null, ""])
+    assert.equal(
+      (await app.invoke("explain_verdict", { issueId: app.failure.issueId, hash, measurementId: "m", lotId: empty })).ok,
+      false,
+    );
   assert.equal(app.sql.length, 0);
+  assert.equal(app.requests.length, 0);
 });

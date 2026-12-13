@@ -18,7 +18,7 @@ modules:
       prompt: resource:asfound-agent-files;prompt.md
       conversationStarters:
         - Which results now fail after this calibration failure?
-        - Is this lot held, and what does release need?
+        - For this failed calibration, is a lot held and what does release need?
         - Does this instrument have recorded refusal conditions?
       actions:
         - check_fit_for_use
