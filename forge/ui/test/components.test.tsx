@@ -237,7 +237,7 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const firstTab = await view.findByRole("tab", { name: "Look-back" });
   firstTab.focus();
   fireEvent.keyDown(firstTab, { key: "End" });
-  assert.equal(document.activeElement, view.getByRole("tab", { name: "CSV import" }));
+  assert.ok(document.activeElement === view.getByRole("tab", { name: "CSV import" }));
   fireEvent.change(view.getByLabelText("CSV contents"), {
     target: {
       value: [
@@ -262,8 +262,8 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
     ),
   );
   await act(async () => app.watchers.forEach((onChange) => onChange()));
-  assert.equal(view.getByRole("button", { name: "Return to failed calibration" }), returnButton);
-  assert.equal(document.activeElement, returnButton);
+  assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
+  assert.ok(document.activeElement === returnButton);
   fireEvent.click(returnButton);
   assert.deepEqual(app.calls.at(-1), {
     name: "openIssue",
@@ -279,7 +279,7 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.equal(destination?.textContent, "Lots and customers");
   assert.equal(destination.getAttribute("tabindex"), "-1");
   destination.focus();
-  assert.equal(document.activeElement, destination);
+  assert.ok(document.activeElement === destination);
   const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
   const revision = app.snapshot().revision;
   fireEvent.click(hold);
@@ -294,7 +294,7 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.equal(impactDestination?.textContent, "Impact assessment record");
   assert.equal(impactDestination.getAttribute("tabindex"), "-1");
   impactDestination.focus();
-  assert.equal(document.activeElement, impactDestination);
+  assert.ok(document.activeElement === impactDestination);
   const summary = view.getByText("Show the record");
   const details = summary.closest("details")!;
   details.open = true;
@@ -312,7 +312,7 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   summary.focus();
   fireEvent.keyDown(summary, { key: "Escape" });
   assert.equal(details.open, false);
-  assert.equal(document.activeElement, summary);
+  assert.ok(document.activeElement === summary);
 });
 
 test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
@@ -423,20 +423,20 @@ test("a failed work-item handoff retries the same navigation without refreshing 
   fireEvent.change(draft, { target: { value: "draft stays here" } });
   fireEvent.click(view.getByRole("button", { name: `Open ${key}` }));
   assert.match(view.getByRole("status").textContent!, /Opening .*…/);
-  assert.equal(view.getByRole("status").closest('[aria-busy="true"]'), null);
+  assert.ok(view.getByRole("status").closest('[aria-busy="true"]') === null);
   await act(async () => finish!(new Error("Jira navigation unavailable")));
   assert.match(view.getByRole("alert").textContent!, /Jira navigation unavailable/);
   const retry = view.getByRole("button", { name: "Retry opening work item" });
   retry.focus();
   fireEvent.click(retry);
-  assert.equal(document.activeElement, retry);
+  assert.ok(document.activeElement === retry);
   assert.equal(retry.getAttribute("aria-disabled"), "true");
   await act(async () => finish!(new Error("Jira navigation still unavailable")));
-  assert.equal(document.activeElement, retry);
+  assert.ok(document.activeElement === retry);
   assert.equal(retry.getAttribute("aria-disabled"), "false");
   fireEvent.click(retry);
   await act(async () => finish!());
-  assert.equal(view.queryByRole("alert"), null);
+  assert.ok(view.queryByRole("alert") === null);
   assert.equal(draft.value, "draft stays here");
   assert.equal(app.calls.filter((call) => call.name === "labSnapshot").length, 1);
 });
@@ -452,7 +452,7 @@ test("retrying a Lab read cannot silently discard a newly edited CSV", async () 
   fireEvent.change(view.getByLabelText("CSV contents"), {
     target: { value: "draft stays here" },
   });
-  assert.equal(within(error).queryByRole("button", { name: "Retry" }), null);
+  assert.ok(within(error).queryByRole("button", { name: "Retry" }) === null);
   assert(view.getByRole("button", { name: "Discard edits and refresh" }));
 });
 
@@ -473,10 +473,10 @@ test("containment stays busy and announces synchronization until publication fin
   assert(view.getByRole("button", { name: "Refresh" }).hasAttribute("disabled"));
   fireEvent.click(view.getByRole("button", { name: "Edit lab" }));
   assert.equal(app.calls.some((call) => call.name === "openLab"), false);
-  assert.equal(view.getByText("Syncing live updates…").closest('[aria-busy="true"]'), null);
+  assert.ok(view.getByText("Syncing live updates…").closest('[aria-busy="true"]') === null);
   await act(async () => finish!());
   assert.match(view.getByRole("status").textContent!, /Lot held/);
-  assert.equal(document.activeElement, hold);
+  assert.ok(document.activeElement === hold);
   assert.equal(hold.getAttribute("aria-disabled"), "false");
 });
 
@@ -528,7 +528,7 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
     assert.equal(button.disabled, true, button.textContent!);
     fireEvent.click(button);
   }
-  assert.equal(record.queryByText("Record evidence hash (SHA-256)"), null);
+  assert.ok(record.queryByText("Record evidence hash (SHA-256)") === null);
   assert.equal(printed.length, 0);
   assert.equal(download.mock.callCount(), 0);
   assert.equal(attachRecord.mock.callCount(), 0);
@@ -538,7 +538,7 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
   app.flags.failRead = false;
   await act(async () => fireEvent.click(refresh));
   await record.findByText("Record evidence hash (SHA-256)");
-  assert.equal(document.activeElement, record.getByRole("heading", { name: "Impact assessment record" }));
+  assert.ok(document.activeElement === record.getByRole("heading", { name: "Impact assessment record" }));
   assert.equal(disposition(), "Held · awaiting second-person approval");
   assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
   assert.equal(printed.length, 0);
@@ -676,7 +676,7 @@ test("Escape cancels a queued print from its keyboard trigger", async (t) => {
   fireEvent.click(trigger);
   fireEvent.keyDown(trigger, { key: "Escape" });
   assert.equal(summary.closest("details")!.open, false);
-  assert.equal(document.activeElement, summary);
+  assert.ok(document.activeElement === summary);
 
   const details = summary.closest("details")!;
   details.open = true;
@@ -930,10 +930,7 @@ test("the Lab page opens on its Look-back; Record edit and CSV import are keyboa
     report.results.length,
   );
   assert.ok(within(panel).queryByRole("button", { name: /^Hold lot / }) === null);
-  assert.equal(
-    within(panel).queryByRole("columnheader", { name: "Disposition" }),
-    null,
-  );
+  assert.ok(within(panel).queryByRole("columnheader", { name: "Disposition" }) === null);
   assert.match(panel.textContent!, /second-person approval/);
   assert.ok(view.queryByRole("region", { name: "Stored evidence" }) === null);
   assert.ok(view.queryByRole("button", { name: "Save changes" }) === null);
@@ -1509,17 +1506,17 @@ test("a rejected hold reports the failure beside the focused lot and Refresh nev
   assert.match(alert.textContent!, /Try Hold again if needed/);
   assert.ok(document.activeElement === alert.closest(".problem"), "Focus moves to the failure beside the lot");
   assert.equal(hold.getAttribute("aria-disabled"), "true");
-  assert.equal(view.queryByText(/Held ·/), null);
+  assert.ok(view.queryByText(/Held ·/) === null);
   const refresh = lot.getByRole("button", { name: "Refresh Look-back" });
   refresh.focus();
   app.flags.failContainment = false;
   await act(async () => fireEvent.click(refresh));
   assert.ok(document.activeElement === destination);
-  assert.equal(lot.queryByRole("alert"), null);
+  assert.ok(lot.queryByRole("alert") === null);
   assert.equal(hold.getAttribute("aria-disabled"), "false");
   assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 2);
   assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
-  assert.equal(view.queryByText(/Held ·/), null);
+  assert.ok(view.queryByText(/Held ·/) === null);
   fireEvent.click(hold);
   await lot.findByText("Held · awaiting second-person approval");
   assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 2);
@@ -1687,7 +1684,7 @@ test("loading state stays neutral until its resolver reply arrives", async () =>
   };
   const view = render(<App mode="panel" client={client} />);
   assert.match(view.getByRole("status").textContent!, /Loading Look-back/);
-  assert.equal(view.queryByText("No failed calibration on this item"), null);
+  assert.ok(view.queryByText("No failed calibration on this item") === null);
   await act(async () => finish!(app.snapshot()));
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
 });
