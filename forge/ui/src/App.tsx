@@ -23,6 +23,10 @@ export function App({
   const [loading, setLoading] = useState(true);
   const [pendingAction, setPendingAction] = useState("");
   const [error, setError] = useState("");
+  const [containment, setContainment] = useState<{
+    generation: number;
+    unresolved?: { lotId: string; action: ContainmentAction; error?: string };
+  }>({ generation: 0 });
   const [status, setStatus] = useState<{
     message: string;
     savedRevision?: string;
@@ -96,16 +100,21 @@ export function App({
     setDirty(value);
   }
 
-  async function load(preserveStatus = false) {
+  async function load(preserveStatus = false, onLoaded?: () => void) {
     const sequence = ++requestId.current;
     setLoading(true);
-    setError("");
+    if (!containment.unresolved) setError("");
     try {
       const next = await client.request<LabView | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
       if (!active.current || sequence !== requestId.current) return;
+      onLoaded?.();
       setData(next);
+      setError("");
+      setContainment((previous) =>
+        previous.unresolved ? { generation: previous.generation } : previous,
+      );
       markDirty(false);
       setEditorVersion((value) => value + 1);
       if (!preserveStatus)
@@ -124,6 +133,17 @@ export function App({
     } finally {
       if (active.current && sequence === requestId.current) setLoading(false);
     }
+  }
+
+  function refreshFrom(
+    button: HTMLButtonElement,
+    destination: "containment" | "impact-record",
+  ) {
+    if (busy || saving.current) return;
+    void load(true, () => {
+      if (document.activeElement === button)
+        document.getElementById(destination)?.focus();
+    });
   }
 
   function invalidate(preserveStatus = false) {
@@ -246,10 +266,17 @@ export function App({
   }
 
   async function contain(action: ContainmentAction, lotId: string) {
-    if (saving.current || navigating.current) return;
+    if (busy || saving.current || containment.unresolved) return;
     const report = panel?.report;
     if (!report) return;
     saving.current = true;
+    // Supersede any read that started before the containment request.
+    requestId.current++;
+    setLoading(false);
+    setContainment(({ generation }) => ({
+      generation: generation + 1,
+      unresolved: { lotId, action },
+    }));
     setPendingAction(
       action === "holdLot"
         ? `Placing hold on ${lotId}…`
@@ -272,11 +299,17 @@ export function App({
       await load(true);
       await publish();
     } catch (problem: unknown) {
-      setError(
-        problem instanceof Error
-          ? problem.message
-          : "The containment action failed. Refresh and retry.",
-      );
+      setContainment(({ generation }) => ({
+        generation,
+        unresolved: {
+          lotId,
+          action,
+          error:
+            problem instanceof Error
+              ? problem.message
+              : "The containment action could not be confirmed.",
+        },
+      }));
     } finally {
       saving.current = false;
       setPendingAction("");
@@ -332,6 +365,33 @@ export function App({
     disclosure.querySelector<HTMLElement>(":scope > summary")?.focus();
   }
 
+  const unresolved = containment.unresolved;
+  const containmentFeedback = unresolved && (unresolved.error || error)
+    ? {
+        lotId: unresolved.lotId,
+        content: (
+          <div className="problem">
+            <p role="alert">
+              {unresolved.error} {error}{" "}
+              {unresolved.error &&
+                (unresolved.action === "holdLot"
+                  ? "Refresh to check the lot. Try Hold again if needed."
+                  : "Refresh to check the lot before trying again.")}
+            </p>
+            <button
+              type="button"
+              aria-disabled={busy}
+              onClick={(event) =>
+                refreshFrom(event.currentTarget, "containment")
+              }
+            >
+              Refresh Look-back
+            </button>
+          </div>
+        ),
+      }
+    : undefined;
+
   return (
     <main className="notebook" style={theme}>
       <header className="journey">
@@ -353,7 +413,13 @@ export function App({
                 <a href="#impact-record">Impact record</a>
               </>
             )}
-            <button type="button" disabled={busy} onClick={() => void load()}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (!saving.current) void load(Boolean(unresolved));
+              }}
+            >
               {dirty ? "Discard edits and refresh" : "Refresh"}
             </button>
           </nav>
@@ -374,7 +440,7 @@ export function App({
         className="notebook-feedback"
         data-floating={Boolean(opening || pendingAction || (loading && data))}
       >
-        {error && (
+        {error && !containmentFeedback && (
           <div className="problem" role="alert">
             <p>{error}</p>
             {!dirty && (
@@ -458,6 +524,12 @@ export function App({
                 : undefined
             }
             onContainment={(action, lotId) => void contain(action, lotId)}
+            containmentFeedback={containmentFeedback}
+            impact={{
+              blocked: Boolean(unresolved),
+              containmentGeneration: containment.generation,
+              refresh: (button) => refreshFrom(button, "impact-record"),
+            }}
             attachRecord={client.attachRecord}
             loadEvidence={(hash, receipt) =>
               client.request<FullEvidence>(

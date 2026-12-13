@@ -66,6 +66,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
   };
   const calls: { name: string; payload?: Record<string, unknown> }[] = [];
   const watchers = new Set<() => void>();
+  const evidence: PanelData["evidence"] = [];
   let version = 1;
   const held = new Set<string>();
   const signed = new Set<string>();
@@ -135,7 +136,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
             : [],
         ),
       },
-      evidence: [],
+      evidence,
     });
   }
   const client: Client = {
@@ -207,6 +208,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
     client,
     calls,
     flags,
+    evidence,
     snapshot,
     watchers,
     externalChange: () => {
@@ -271,7 +273,9 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const containment = await view.findByRole("link", { name: "Review containment" });
   const destination = document.getElementById((containment as HTMLAnchorElement).hash.slice(1));
   assert.equal(destination?.textContent, "Lots and customers");
-  assert.equal(destination?.tabIndex, -1);
+  assert.equal(destination.getAttribute("tabindex"), "-1");
+  destination.focus();
+  assert.equal(document.activeElement, destination);
   const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
   fireEvent.click(hold);
   await view.findByText("Held · awaiting second-person approval");
@@ -280,7 +284,11 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
     hash: app.snapshot().report!.hash,
   });
   const impact = view.getByRole("link", { name: "Impact record" }) as HTMLAnchorElement;
-  assert.equal(document.getElementById(impact.hash.slice(1))?.textContent, "Impact assessment record");
+  const impactDestination = document.getElementById(impact.hash.slice(1));
+  assert.equal(impactDestination?.textContent, "Impact assessment record");
+  assert.equal(impactDestination.getAttribute("tabindex"), "-1");
+  impactDestination.focus();
+  assert.equal(document.activeElement, impactDestination);
   const summary = view.getByText("Show the record");
   const details = summary.closest("details")!;
   details.open = true;
@@ -372,6 +380,147 @@ test("containment stays busy and announces synchronization until publication fin
   assert.match(view.getByRole("status").textContent!, /Lot held/);
   assert.equal(document.activeElement, hold);
   assert.equal(hold.getAttribute("aria-disabled"), "false");
+});
+
+test("a confirmed hold blocks all stale impact exports until a read-only refresh succeeds", async (t) => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let finishHold!: () => void;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "holdLot")
+      await new Promise<void>((resolve) => (finishHold = resolve));
+    return request<T>(name, payload);
+  };
+  app.client.notify = async () => {};
+  const attachRecord = t.mock.fn(async (_file: File) => {});
+  app.client.attachRecord = attachRecord;
+  const printed: string[] = [];
+  t.mock.method(dom.window, "print", () => {
+    printed.push(document.querySelector(".impact-document")!.textContent!);
+  });
+  const download = t.mock.method(URL, "createObjectURL", () => "blob:fictional");
+  const view = render(<App mode="panel" client={app.client} />);
+  const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+  const summary = record.getByText("Show the record");
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  const disposition = () =>
+    within(record.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!)
+      .getByRole("cell", { name: /No hold placed|Held ·/ }).textContent;
+  await record.findByText("Record evidence hash (SHA-256)");
+  assert.equal(disposition(), "No hold placed");
+  const exports = ["Print", "Download", "Attach to this work item"].map(
+    (name) => record.getByRole("button", { name }) as HTMLButtonElement,
+  );
+  app.flags.failRead = true;
+  fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+  for (const button of exports) assert.equal(button.disabled, true, button.textContent!);
+  await act(async () => finishHold());
+  assert(app.snapshot().containment!.holds.some((entry) => entry.lotId === "GP-26Q4" && entry.held));
+  assert.match(view.getByRole("status").textContent!, /Lot held/);
+  for (const button of exports) {
+    assert.equal(button.disabled, true, button.textContent!);
+    fireEvent.click(button);
+  }
+  assert.equal(record.queryByText("Record evidence hash (SHA-256)"), null);
+  assert.equal(printed.length, 0);
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(attachRecord.mock.callCount(), 0);
+
+  const refresh = record.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  app.flags.failRead = false;
+  await act(async () => fireEvent.click(refresh));
+  await record.findByText("Record evidence hash (SHA-256)");
+  assert.equal(document.activeElement, record.getByRole("heading", { name: "Impact assessment record" }));
+  assert.equal(disposition(), "Held · awaiting second-person approval");
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+  assert.equal(printed.length, 0);
+  for (const button of exports) assert.equal(button.disabled, false);
+  fireEvent.click(exports[0]);
+  await waitFor(() => assert.match(printed[0], /GP-26Q4: Held · awaiting second-person approval/));
+});
+
+test("containment cancels a Print queued behind stored evidence", async (t) => {
+  const app = fixture("mass-v3");
+  app.evidence.push({
+    hash: "a".repeat(64),
+    computed: "Comp",
+    computedShortened: { characters: 17 },
+    inputs: [],
+    confirmers: [],
+  });
+  const request = app.client.request.bind(app.client);
+  const reads: ((value: FullEvidence) => void)[] = [];
+  let finishHold!: () => void;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "storedEvidence")
+      return await new Promise<FullEvidence>((resolve) => reads.push(resolve)) as T;
+    if (name === "holdLot")
+      await new Promise<void>((resolve) => (finishHold = resolve));
+    return request<T>(name, payload);
+  };
+  app.client.notify = async () => {};
+  const print = t.mock.method(dom.window, "print", () => {});
+  const view = render(<App mode="panel" client={app.client} />);
+  const trigger = await view.findByRole("button", { name: "Print" });
+  fireEvent.click(trigger);
+  assert.equal(reads.length, 1);
+  fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+  await act(async () => reads[0]({ computed: "Complete evidence" }));
+  assert.equal(print.mock.callCount(), 0);
+  await act(async () => finishHold());
+  assert.equal(reads.length, 2);
+  await act(async () => reads[1]({ computed: "Complete evidence" }));
+  await view.findByText("GP-26Q4: Held · awaiting second-person approval");
+  assert.equal(print.mock.callCount(), 0);
+  fireEvent.click(trigger);
+  assert.equal(print.mock.callCount(), 1);
+});
+
+test("Refresh retries failed record evidence on an unchanged snapshot without replaying Print", async (t) => {
+  const app = fixture("mass-v3");
+  const hash = "a".repeat(64);
+  app.evidence.push({
+    hash,
+    computed: "Comp",
+    computedShortened: { characters: 17 },
+    inputs: [],
+    confirmers: [],
+  });
+  const request = app.client.request.bind(app.client);
+  const reads: { resolve(value: FullEvidence): void; reject(error: Error): void }[] = [];
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name !== "storedEvidence") return request<T>(name, payload);
+    assert.deepEqual(payload, { hash });
+    return new Promise<FullEvidence>((resolve, reject) => reads.push({ resolve, reject })) as Promise<T>;
+  };
+  const print = t.mock.method(dom.window, "print", () => {});
+  const view = render(<App mode="panel" client={app.client} />);
+  const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
+  const trigger = record.getByRole("button", { name: "Print" });
+  fireEvent.click(trigger);
+  assert.equal(reads.length, 1);
+  await act(async () => reads[0].reject(new Error("Stored evidence unavailable")));
+  assert.match(record.getByRole("alert").textContent!, /could not be loaded/);
+  assert.equal(print.mock.callCount(), 0);
+  assert(trigger.hasAttribute("disabled"));
+  const snapshot = app.snapshot();
+  await act(async () => fireEvent.click(view.getByRole("button", { name: "Refresh" })));
+  assert.deepEqual(app.snapshot(), snapshot);
+  assert.equal(reads.length, 2);
+  await act(async () => reads[1].resolve({ computed: "Complete evidence" }));
+  await record.findByText("Complete evidence");
+  assert.equal(print.mock.callCount(), 0);
+  fireEvent.click(trigger);
+  assert.equal(print.mock.callCount(), 1);
 });
 
 test("a save that supersedes a pending snapshot clears its busy state", async () => {
@@ -1230,17 +1379,36 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   });
 });
 
-test("failed containment preserves the lot state and reports the rejection", async () => {
-  const app = fixture();
+test("a rejected hold reports the failure beside the focused lot and Refresh never repeats the write", async () => {
+  const app = fixture("mass-v3");
   app.flags.failContainment = true;
   const view = render(<App mode="panel" client={app.client} />);
-  await view.findByRole("heading", { name: "Look-back: REF-100G" });
-  fireEvent.click(view.getAllByRole("button", { name: /^Hold lot / })[0]);
-  assert.match(
-    (await view.findByRole("alert")).textContent!,
-    /evidence changed/,
-  );
+  const link = await view.findByRole("link", { name: "Review containment" });
+  const destination = document.getElementById((link as HTMLAnchorElement).hash.slice(1))!;
+  destination.focus();
+  const hold = view.getByRole("button", { name: "Hold lot GP-26Q4" });
+  const lot = within(hold.closest("tr")!);
+  hold.focus();
+  fireEvent.click(hold);
+  const alert = await lot.findByRole("alert");
+  assert.match(alert.textContent!, /evidence changed/);
+  assert.match(alert.textContent!, /Try Hold again if needed/);
+  assert.equal(document.activeElement, hold);
+  assert.equal(hold.getAttribute("aria-disabled"), "true");
   assert.equal(view.queryByText(/Held ·/), null);
+  const refresh = lot.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  app.flags.failContainment = false;
+  await act(async () => fireEvent.click(refresh));
+  assert.equal(document.activeElement, destination);
+  assert.equal(lot.queryByRole("alert"), null);
+  assert.equal(hold.getAttribute("aria-disabled"), "false");
+  assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 2);
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+  assert.equal(view.queryByText(/Held ·/), null);
+  fireEvent.click(hold);
+  await lot.findByText("Held · awaiting second-person approval");
+  assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 2);
 });
 
 test("Lab retains an explicit calibration expiry in the saved record", async () => {

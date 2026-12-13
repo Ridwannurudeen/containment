@@ -997,17 +997,25 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  containmentFeedback,
   loadEvidence,
   investigation,
   attachRecord,
+  impact,
 }: {
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
+  containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
   attachRecord?(file: File): Promise<void>;
+  impact?: {
+    blocked: boolean;
+    containmentGeneration: number;
+    refresh(button: HTMLButtonElement): void;
+  };
 }) {
   if (!data.report)
     return (
@@ -1035,6 +1043,7 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
+          const actionsBlocked = busy || Boolean(impact?.blocked);
           return (
             <>
               {state?.held && (
@@ -1049,9 +1058,9 @@ export function Panel({
                   type="button"
                   aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
                   disabled={!onContainment || !state}
-                  aria-disabled={busy || !onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
                   onClick={() => {
-                    if (!busy) onContainment?.("holdLot", lotId);
+                    if (!actionsBlocked) onContainment?.("holdLot", lotId);
                   }}
                 >
                   {state?.held ? "Repair hold" : "Hold"}
@@ -1060,9 +1069,9 @@ export function Panel({
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
                   disabled={!onContainment || !state}
-                  aria-disabled={busy || !onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
                   onClick={() => {
-                    if (!busy) onContainment?.("draftNotice", lotId);
+                    if (!actionsBlocked) onContainment?.("draftNotice", lotId);
                   }}
                 >
                   Draft notice
@@ -1074,9 +1083,9 @@ export function Panel({
                     disabled={
                       !onContainment || (!state.maySign && !state.approved)
                     }
-                    aria-disabled={busy || !onContainment || !state.maySign}
+                    aria-disabled={actionsBlocked || !onContainment || !state.maySign}
                     onClick={() => {
-                      if (!busy && state.maySign)
+                      if (!actionsBlocked && state.maySign)
                         onContainment?.("signRelease", lotId);
                     }}
                   >
@@ -1093,6 +1102,7 @@ export function Panel({
                   </button>
                 )}
               </div>
+              {containmentFeedback?.lotId === lotId && containmentFeedback.content}
             </>
           );
         }}
@@ -1116,6 +1126,9 @@ export function Panel({
         evidence={data.evidence}
         loadEvidence={loadEvidence}
         attach={attachRecord}
+        snapshotEpoch={investigation?.snapshotEpoch}
+        busy={busy}
+        {...impact}
       />
     </>
   );

@@ -7,9 +7,10 @@
   the failed calibration. Continue from that issue's Look-back with Edit lab,
   then Lab → CSV import → Preview import → Import measurements.
 - After the amendment is saved, reopen the failed calibration to review
-  containment against the current saved evidence. The issue's Look-back links
-  directly to Affected lots and the Impact assessment record. Keep the existing
-  Lab failure picker and Jira issue links for notebooks with several failures.
+  containment against the current saved evidence. From Look-back, use Review
+  containment to reach Lots and customers, or Impact record to reach the Impact
+  assessment record. Keep the Lab failure picker and Jira issue links for
+  notebooks with several failures.
 - Name pending startup, refresh, writes, navigation, evidence loading and
   synchronization. Announce progress outside the busy content. Retry failed
   navigation in place, keep its keyboard focus, and preserve any draft.
@@ -22,3 +23,6 @@
   Keep the impact tables' column labels visible when rows stack.
 - Use red-first combined UI regressions and offline browser captures. Verify
   the fictional amendment with the engine and the figures in numbers.md.
+- After a containment request, wait for a fresh Look-back before making an
+  impact record. Show a rejection beside its lot and make Refresh read-only.
+  Refresh retries failed evidence loading without repeating a queued export.
