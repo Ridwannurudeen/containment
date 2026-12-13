@@ -649,10 +649,6 @@ export function createLabResolver(dependencies: LabDependencies) {
         }
         if (isContainment) {
           const input = payloadObject(payload);
-          if (!actor)
-            throw new Error(
-              "The invoking Jira user could not be verified. Reload and retry.",
-            );
           if (typeof input.lotId !== "string")
             throw new Error(
               "Choose a lot from the current look-back and refresh its evidence.",
@@ -679,7 +675,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               authorizeTarget,
               access,
             );
-            return await withAgentSync(value, site, dependencies.service);
+            return await withAgentSync(value, site, dependencies.service, settings.projectId);
           }
           if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
             throw new Error(

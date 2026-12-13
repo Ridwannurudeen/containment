@@ -807,6 +807,102 @@ test("the panel resolver completes original notice history when the source has n
   assert.equal(notice.revision, reviewed.revision);
 });
 
+async function interruptedHistorical() {
+  const f = fixture();
+  f.faults.link = true;
+  await assert.rejects(
+    f.service.draftNotice(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER),
+    /interrupted/,
+  );
+  const original = [...f.issues.values()].find(
+    (issue) => issue.properties?.["asfound-notice"],
+  )!;
+  for (const row of f.panel.lab.measurements)
+    if (row.lot === f.lot.id) row.at = "2026-01-20T09:00:00.000Z";
+  const calibration = f.panel.lab.calibrations.find(
+    (entry) => entry.id === SAMPLE_FAILURE_ID,
+  )!;
+  f.panel.report = reportForCalibration(f.panel.lab, calibration, "step");
+  f.panel.revision = "b".repeat(64);
+  return { f, original };
+}
+
+test("an unfinished historical notice is not disclosed to a caller who cannot read its Jira item", async () => {
+  const { f, original } = await interruptedHistorical();
+  const open = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      return f.issues.get(id)!;
+    },
+  };
+  const hidden = {
+    ...open,
+    async readIssue(id: string) {
+      if (id === original.id) throw new EvidenceUnavailable();
+      return f.issues.get(id)!;
+    },
+  };
+  assert.deepEqual(
+    (await f.service.snapshot(SITE, f.failure.issueId, HOLDER, f.panel.revision, open)).historicalNoticeLots,
+    [f.lot.id],
+  );
+  await assert.rejects(
+    f.service.snapshot(SITE, f.failure.issueId, HOLDER, f.panel.revision, hidden),
+    EvidenceUnavailable,
+  );
+  await assert.rejects(
+    f.service.recoverNotice(SITE, f.failure.issueId, f.lot.id, f.panel.revision, async () => {}, hidden),
+    EvidenceUnavailable,
+  );
+});
+
+test("the calibration behind a superseded notice is verified as a decision source", async () => {
+  const f = fixture();
+  await f.service.draftNotice(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER);
+  const state = f.states.get(f.lot.issueId!)!;
+  state.notice!.supersedes = {
+    issueId: "88888",
+    calibrationIssueId: "99999",
+    hash: "c".repeat(64),
+    revision: "d".repeat(64),
+    label: "asfound-notice-old",
+  };
+  const access = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (id === "99999" || id === "88888") throw new EvidenceUnavailable();
+      return f.issues.get(id)!;
+    },
+  };
+  await assert.rejects(
+    f.service.snapshot(SITE, f.failure.issueId, HOLDER, undefined, access),
+    EvidenceUnavailable,
+  );
+});
+
+test("recoverNotice stays pending if verification fails after the Jira write and retries without duplicates", async () => {
+  const { f, original } = await interruptedHistorical();
+  let checks = 0;
+  const denied = new EvidenceUnavailable();
+  const access = {
+    async verifySnapshot() {
+      if (++checks === 2) throw denied;
+    },
+    async readIssue(id: string) {
+      return f.issues.get(id)!;
+    },
+  };
+  const run = () =>
+    f.service.recoverNotice(SITE, f.failure.issueId, f.lot.id, f.panel.revision, async () => {}, access);
+  await assert.rejects(run, denied);
+  assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, false);
+  const issues = structuredClone(f.issues);
+  assert.deepEqual(await run(), { lotId: f.lot.id });
+  assert.equal(f.states.get(f.lot.issueId!)!.notice!.ready, true);
+  assert.deepEqual(f.issues, issues);
+  assert.equal(original.fields.issuelinks.length, 1);
+  assert.equal(f.creates, 1);
+});
 test("mass-v3 zero-consequence swap expires approval and explains the identity rule", async () => {
   const f = massV3();
   const start = await f.panelNow();

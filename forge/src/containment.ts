@@ -179,6 +179,7 @@ async function verifyDecisionSources(
   const sources = new Set([
     state.hold?.calibrationIssueId,
     state.notice?.calibrationIssueId,
+    state.notice?.supersedes?.calibrationIssueId,
   ]);
   for (const id of sources)
     if (id && id !== currentSource) await access.readIssue(id);
@@ -405,6 +406,8 @@ export class ContainmentService {
           );
           const historicalLot =
             historical && !historical.ready ? lot.id : undefined;
+          if (historical && !historical.ready && historical.issueId)
+            await access?.readIssue(historical.issueId);
           if (!snapshot.report) return { historicalLot };
           const value = await view(
             state,
@@ -780,7 +783,13 @@ export class ContainmentService {
           "There is no interrupted historical notice for this lot. Refresh the Look-back panel.",
         );
       if (!notice.ready) {
+        if (notice.issueId) await access?.readIssue(notice.issueId);
         await this.writeNotice(site, state, notice, snapshot, authorize);
+        // Post-write verification: the evidence must still be readable and unchanged.
+        const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
+        await access?.verifySnapshot(fresh);
+        if (fresh.revision !== expectedRevision)
+          throw new Error("The Lab revision changed. Refresh the Look-back panel.");
         notice.ready = true;
         notice.pending = false;
         await this.db.putContainment(site, state);

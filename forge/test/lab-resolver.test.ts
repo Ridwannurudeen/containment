@@ -334,6 +334,8 @@ const STORED_EVIDENCE: StoredEvidence[] = [
 
 function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   const settings = { ...SETTINGS, recordsMode };
+  const syncProjects: (string | undefined)[] = [];
+  const accessSeen: string[] = [];
   const calls: {
     name: string;
     site?: string;
@@ -511,7 +513,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           revision: snapshot.revision,
         };
       },
-      async agentSync() {
+      async agentSync(_site: string, projectId?: string) {
+        syncProjects.push(projectId);
         return agentPending ? "pending" : "ready";
       },
       async snapshot(site) {
@@ -561,7 +564,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     },
     appContext: () => ({}),
     containment: {
-      async snapshot(site, issueId, actor, revision) {
+      async snapshot(site, issueId, actor, revision, access) {
+        if (access) accessSeen.push("snapshot");
         calls.push({ name: "containment-snapshot", site, issueId, value: { actor, revision } });
         return {
           holds: noticeId
@@ -577,7 +581,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
             : [],
         };
       },
-      async hold(site, source, lotId, hash, actor, authorize, revision) {
+      async hold(site, source, lotId, hash, actor, authorize, revision, access) {
+        if (access) accessSeen.push("hold");
         const lot = records.find(
           (entry) =>
             entry.record.kind === "lot" && entry.record.data.id === lotId,
@@ -590,7 +595,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         });
         return { lotId, held: true, approved: false, maySign: false };
       },
-      async sign(site, source, lotId, hash, actor, _authorize, revision) {
+      async sign(site, source, lotId, hash, actor, _authorize, revision, access) {
+        if (access) accessSeen.push("sign");
         calls.push({
           name: "sign",
           site,
@@ -598,7 +604,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         });
         return { lotId, held: true, approved: true, maySign: false };
       },
-      async draftNotice(site, source, lotId, hash, actor, authorize, revision) {
+      async draftNotice(site, source, lotId, hash, actor, authorize, revision, access) {
+        if (access) accessSeen.push("draftNotice");
         const lot = records.find(
           (entry) =>
             entry.record.kind === "lot" && entry.record.data.id === lotId,
@@ -619,7 +626,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           noticeIssueKey: "LAB-99",
         };
       },
-      async recoverNotice(site, source, lotId, revision, authorize) {
+      async recoverNotice(site, source, lotId, revision, authorize, access) {
+        if (access) accessSeen.push("recoverNotice");
         const lot = records.find(
           (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
         )!;
@@ -633,6 +641,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   });
   return {
     calls,
+    syncProjects,
+    accessSeen,
     setAgentPending(value: boolean) {
       agentPending = value;
     },
@@ -718,6 +728,7 @@ test("lab evidence matches for ordinary and assigning callers, and Browse denial
     ["holdLot", { lotId: "2292", hash, revision }],
     ["signRelease", { lotId: "2292", hash, revision }],
     ["draftNotice", { lotId: "2292", hash, revision }],
+    ["recoverNotice", { lotId: "2292", revision }],
     ["whatIf", { revision, error: 60 }],
     ["onsetCandidates", {}],
     [
@@ -754,6 +765,29 @@ test("lab evidence matches for ordinary and assigning callers, and Browse denial
   );
 });
 
+test("every containment resolver forwards the caller access check and the configured project to agent sync", async () => {
+  const app = fixture();
+  app.setAgentPending(true);
+  app.showFailedPanel();
+  const hash = "a".repeat(64);
+  const revision = app.snapshot.revision;
+  app.setActor("ordinary-reader");
+  for (const [name, payload] of [
+    ["panelSnapshot", {}],
+    ["holdLot", { lotId: "2292", hash, revision }],
+    ["signRelease", { lotId: "2292", hash, revision }],
+    ["draftNotice", { lotId: "2292", hash, revision }],
+    ["recoverNotice", { lotId: "2292", revision }],
+  ] as const)
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, true, name);
+  assert.deepEqual(
+    [...new Set(app.accessSeen)].sort(),
+    ["draftNotice", "hold", "recoverNotice", "sign", "snapshot"],
+  );
+  assert(app.syncProjects.length >= 5);
+  assert(app.syncProjects.every((id) => id === SETTINGS.projectId), JSON.stringify(app.syncProjects));
+});
+
 test("lab resolver uses runtime site/project/issue context and reads every mapped item as the user", async () => {
   const app = fixture();
   const response = (await app.invoke("panelSnapshot", {
@@ -782,7 +816,7 @@ test("every lab evidence resolver stops at project denial for human and assigned
   const refusal = { ok: false, error: "The requested evidence is unavailable." };
   for (const name of [
     "labSnapshot", "panelSnapshot", "storedEvidence", "saveRecord",
-    "saveMeasurements", "holdLot", "draftNotice", "signRelease", "whatIf",
+    "saveMeasurements", "holdLot", "draftNotice", "recoverNotice", "signRelease", "whatIf",
     "onsetCandidates", "acceptCheckProposal",
   ]) {
     const app = fixture();
