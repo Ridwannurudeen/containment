@@ -599,6 +599,40 @@ test("R12 impact downloaded record carries its canonical JSON and verifies from 
   assert.equal(parsed.unit, unit);
 });
 
+test("impact discloses the fictional technician in the visible and hashed downloaded record", async () => {
+  const data = panelData();
+  const hold = data.containment!.holds.find(({ approved }) => approved)!;
+  hold.fictionalHolder = true;
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const document = await downloaded(view);
+  const parsed = verifyDocument(document);
+  assert.deepEqual(parsed.holds.find(({ lotId }) => lotId === hold.lotId), {
+    lotId: hold.lotId,
+    held: true,
+    approved: true,
+    fictionalHolder: true,
+  });
+  const visible = view.getByRole("region", { name: "Impact assessment record" });
+  const containmentCell = 'td[data-label="Containment"]';
+  for (const scope of [visible, document]) {
+    const cell = [...scope.querySelectorAll(containmentCell)].find(
+      (entry) => entry.closest("tr")?.querySelector("th")?.textContent === hold.lotId,
+    );
+    assert.match(cell?.textContent ?? "", /fictional sample technician.*sample approval recorded/i);
+  }
+  const ordinary = { ...hold, fictionalHolder: false };
+  const { fictionalHolder, ...legacy } = ordinary;
+  const withoutFixture = impactRecord(data.report!, parsed.unit, [ordinary], []);
+  assert.equal(
+    canonical(withoutFixture),
+    canonical(impactRecord(data.report!, parsed.unit, [legacy], [])),
+  );
+  assert.notEqual(
+    await recordHash(withoutFixture),
+    await recordHash(impactRecord(data.report!, parsed.unit, [hold], [])),
+  );
+});
+
 test("R12 impact record shows the unit it hashed, not a later live value", async () => {
   const data = panelData();
   const view = render(<Panel data={data} openIssue={() => {}} />);

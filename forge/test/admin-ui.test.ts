@@ -233,6 +233,11 @@ test("Start here explains the non-contributor install/create/fail/watch journey 
   assert.match(text(6), /^Watch the gate refuse again\./);
   assert.match(text(6), /Repair hold/);
   assert.match(text(6), /different person/);
+  assert.match(text(6), /On the corrected sample, the fictional technician holds the lot again/);
+  assert.match(text(6), /Approve release[^.]*then try the release transition\. The As-Found gate now permits release\. Jira still applies its other workflow rules/);
+  assert.match(text(6), /a new hold on changed evidence belongs to the person placing it/);
+  assert.match(text(6), /Repairing a Jira marker on the same evidence keeps the original holder/);
+  assert.doesNotMatch(text(6), /refused release is the expected end/);
   assert.match(text(7), /^Keep the impact record\./);
   assert.match(text(7), /Print, Download or Attach to this work item/);
   assert.equal(

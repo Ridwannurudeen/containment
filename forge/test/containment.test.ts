@@ -6,6 +6,7 @@ import {
   draftNoticeText,
   FIXTURE_HOLDER,
   HELD_LABEL,
+  mirror,
   placeFixtureHold,
   UNAPPROVED_LABEL,
 } from "../src/containment.ts";
@@ -36,6 +37,9 @@ import {
 } from "../src/service.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
 import { EvidenceUnavailable } from "../src/read-auth.ts";
+import { correctedExport } from "../ui/src/corrected-export.ts";
+import { parseMeasurementCsv } from "../ui/src/csv.ts";
+import { impactRecord } from "../ui/src/impact-record.ts";
 
 const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
 
@@ -161,6 +165,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     refuse: false,
     unready: false,
     property: false,
+    comment: false,
     label: false,
     transition: false,
     create: false,
@@ -280,6 +285,10 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
         author: { accountType: "app", accountId: "self-app" },
       };
       comments.set(issue.id, [...entries, value]);
+      if (faults.comment) {
+        faults.comment = false;
+        throw new Error("Comment acknowledgement interrupted");
+      }
       return response(value, 201);
     }
     if (options.method === "PUT") {
@@ -2514,6 +2523,7 @@ test("an approval stops opening release after an amendment, and the gate and rea
   assert.equal(stale.gate, "stale");
   assert.equal(stale.maySign, false);
   assert.match(stale.reason!, /evidence changed/);
+  assert.match(stale.reason!, /Use Repair hold.*A different person must approve/);
 });
 
 test("the release status filter runs before the lease", async () => {
@@ -2526,44 +2536,253 @@ test("the release status filter runs before the lease", async () => {
   assert.equal(f.leaseRequests, leases + 1);
 });
 
-test("Repair hold on the fixture hold makes the repairing person the holder and mentions no fixture account", async () => {
+test("Repair hold on a sample fixture hold keeps the fictional technician as holder, resumes an interrupted write and mentions no account", async () => {
   const f = v3Fixture();
   await f.place();
+  const first = f.states.get(f.lot.issueId!)!.hold!.generation;
   const issue = f.issues.get(f.lot.issueId!)!;
   issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
-  f.faults.property = true;
+  f.faults.comment = true;
   await assert.rejects(
     f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision),
-    /acknowledgement interrupted/,
+    /Comment acknowledgement interrupted/,
   );
-  // The retry by the same person recovers; it is not deadlocked on the fixture.
+  const interrupted = f.states.get(f.lot.issueId!)!.hold!;
+  assert.notEqual(interrupted.generation, first);
+  assert.equal(interrupted.ready, false);
+  const repairComments = () => (f.comments.get(f.lot.issueId!) ?? [])
+    .map(({ body }) => JSON.stringify(body))
+    .filter((body) => body.includes(`Hold ${interrupted.generation}.`));
+  assert.equal(repairComments().length, 1, "Jira accepted the comment before the response was lost");
+  // Another person recovers it; the interrupted write is not tied to a person.
   const view = await f.service.hold(
-    SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision,
+    SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision,
   );
   const state = f.states.get(f.lot.issueId!)!.hold!;
-  assert.equal(state.by, JUDGE);
+  assert.equal(state.by, FIXTURE_HOLDER);
+  assert.equal(state.generation, interrupted.generation);
   assert.equal(state.signer, undefined);
   assert.equal(state.ready, true);
-  assert.equal(view.fictionalHolder, false);
-  assert.doesNotMatch(
-    JSON.stringify(f.comments.get(f.lot.issueId!)).replaceAll(/fictional sample technician[^"]*/g, ""),
-    new RegExp(FIXTURE_HOLDER),
-  );
-  assert.doesNotMatch(
-    JSON.stringify(f.calls.filter(({ path }) => path.endsWith("/comment"))),
-    /"mention"[^}]*asfound-fixture-technician/,
-  );
+  assert.equal(view.fictionalHolder, true);
+  assert.equal(view.maySign, true);
+  assert.equal(repairComments().length, 1);
+  assert.equal(f.comments.get(f.lot.issueId!)!.length, 2);
+  assert.doesNotMatch(repairComments()[0], /"mention"/);
+  assert.match(repairComments()[0], /fictional sample technician/);
 });
 
 test("an approved fixture hold needs a new approval after it is repaired", async () => {
   const f = v3Fixture();
   await f.place();
   await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(await f.release(), true);
   const issue = f.issues.get(f.lot.issueId!)!;
   issue.fields.labels = issue.fields.labels.filter((l) => l !== HELD_LABEL);
-  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision);
+  const repair = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(repair.gate, "repair");
+  assert.match(repair.reason!, /Use Repair hold.*You can then approve the fictional sample technician's hold/);
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, FIXTURE_HOLDER);
   assert.equal(f.states.get(f.lot.issueId!)!.hold!.signer, undefined);
   assert.equal(await f.release(), false);
+  await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(await f.release(), true);
+});
+
+test("a solo judge loads the corrected evidence, repairs the hold, approves it and releases", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const dep = { db: f.db, jira: f.jira };
+  assert.equal(
+    await placeFixtureHold(dep, SITE, structuredClone(start), f.failure.issueId, SAMPLES["mass-v3"].failureId),
+    true,
+  );
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, JUDGE, undefined, start.revision);
+  assert.equal((await f.release()).result, true);
+  // The corrected export changes the evidence: the old approval is stale.
+  const csv = correctedExport(start.lab);
+  assert.ok(csv);
+  await f.lab.saveMeasurements(
+    SITE,
+    start.revision,
+    parseMeasurementCsv(csv, start.records.map(({ record }) => record)),
+  );
+  assert.equal((await f.release()).result, false);
+  const now = await f.panelNow();
+  const stale = (await f.containment.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(stale.gate, "stale");
+  assert.match(stale.reason!, /Use Repair hold.*You can then approve the fictional sample technician's hold/);
+  // The judge repairs the hold. The fictional technician holds the new one.
+  const held = await f.containment.hold(SITE, f.failure.issueId, f.lot.id, now.report!.hash, JUDGE, undefined, now.revision);
+  assert.equal(held.fictionalHolder, true);
+  assert.equal(held.gate, "awaiting-approval");
+  assert.equal(held.maySign, true);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, FIXTURE_HOLDER);
+  assert.equal((await f.release()).result, false, "the old approval does not carry over");
+  const signed = await f.containment.sign(SITE, f.failure.issueId, f.lot.id, now.report!.hash, JUDGE, undefined, now.revision);
+  assert.equal(signed.gate, "approved");
+  assert.equal((await f.release()).result, true);
+  assert.deepEqual(impactRecord(now.report!, "mg", [signed], []).holds, [
+    { lotId: f.lot.id, held: true, approved: true, fictionalHolder: true },
+  ]);
+  const generation = f.states.get(f.lot.issueId!)!.hold!.generation;
+  const comments = f.comments.get(f.lot.issueId!)!
+    .map(({ body }) => JSON.stringify(body))
+    .filter((body) => body.includes(`Hold ${generation}.`));
+  assert.equal(comments.length, 2);
+  assert.match(comments[0], /held for review by the fictional sample technician/);
+  assert.doesNotMatch(comments[0], /"mention"/);
+  assert.match(comments[1], /fictional sample technician.*not a real quality decision/);
+});
+
+for (const change of ["an extra GP-26Q4 row", "a partial correction"] as const) {
+  test(`fixture repair on ${change} belongs to the human repairer`, async () => {
+    const f = massV3();
+    const start = await f.panelNow();
+    const dep = { db: f.db, jira: f.jira };
+    const place = (panel: PanelSnapshot) => placeFixtureHold(
+      dep, SITE, panel, f.failure.issueId, SAMPLES["mass-v3"].failureId,
+    );
+    assert.equal(await place(start), true);
+    const csv = correctedExport(start.lab);
+    assert.ok(csv);
+    const [header, q2, q4] = csv.split("\n");
+    const row = change === "a partial correction"
+      ? q2
+      : q4.replace("GP-BAL01-20,", "IMPORTED-Q4,");
+    await f.lab.saveMeasurements(
+      SITE,
+      start.revision,
+      parseMeasurementCsv(`${header}\n${row}`, start.records.map(({ record }) => record)),
+    );
+    const current = await f.panelNow();
+    assert.ok(f.issues.get(f.failure.issueId)!.fields.labels.includes(SAMPLE_LABEL));
+    assert.ok(f.issues.get(f.lot.issueId!)!.fields.labels.includes(SAMPLE_LABEL));
+    const stale = (await f.containment.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+      ({ lotId }) => lotId === f.lot.id,
+    )!;
+    assert.equal(stale.gate, "stale");
+    assert.match(stale.reason!, /Use Repair hold.*A different person must approve/);
+    const held = await f.containment.hold(
+      SITE, f.failure.issueId, f.lot.id, current.report!.hash, JUDGE, undefined, current.revision,
+    );
+    assert.equal(held.fictionalHolder, false);
+    assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, JUDGE);
+    await assert.rejects(
+      f.containment.sign(SITE, f.failure.issueId, f.lot.id, current.report!.hash, JUDGE, undefined, current.revision),
+      /different person/,
+    );
+    assert.equal((await f.release()).result, false);
+    f.states.delete(f.lot.issueId!);
+    assert.equal(await place(current), false, "Create also declines mixed evidence");
+  });
+}
+
+test("an unrelated sample-labelled failure cannot inherit the fictional hold", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const second = structuredClone(f.failure);
+  assert.equal(second.record.kind, "calibration");
+  second.issueId = "29999";
+  second.issueKey = "LAB-X";
+  second.record.data.id = "CAL-SECOND";
+  const issue = structuredClone(f.issues.get(f.failure.issueId)!);
+  f.issues.set(second.issueId, { ...issue, id: second.issueId, key: second.issueKey, properties: { asfound: second.record } });
+  f.panel.records.push(second);
+  f.panel.lab.calibrations.push(second.record.data);
+  f.panel.failures.push({ id: second.record.data.id, issueId: second.issueId });
+  f.panel.report = reportForCalibration(f.panel.lab, second.record.data, "step");
+  const held = await f.service.hold(SITE, second.issueId, f.lot.id, f.panel.report.hash, JUDGE);
+  assert.equal(held.fictionalHolder, false);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, JUDGE);
+  await assert.rejects(
+    f.service.sign(SITE, second.issueId, f.lot.id, f.panel.report.hash, JUDGE),
+    /different person/,
+  );
+});
+
+test("an existing fictional hold on edited source evidence needs human repair before approval or release", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const calibration = f.failure.record;
+  assert.equal(calibration.kind, "calibration");
+  calibration.data.asFound += 1;
+  f.panel.report = reportForCalibration(f.panel.lab, calibration.data, "step");
+  f.panel.revision = "b".repeat(64);
+  const state = f.states.get(f.lot.issueId!)!;
+  const hold = state.hold!;
+  hold.hash = f.panel.report.hash;
+  hold.revision = f.panel.revision;
+  const issue = f.issues.get(f.lot.issueId!)!;
+  const evidenceLink = `/browse/${f.failure.issueKey}`;
+  issue.properties!["asfound-containment"] = mirror(state, evidenceLink);
+
+  const view = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(view.gate, "repair");
+  assert.equal(view.maySign, false);
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, f.lot.id, hold.hash, JUDGE, undefined, hold.revision),
+    /requires a human hold/,
+  );
+  hold.signer = JUDGE;
+  issue.properties!["asfound-containment"] = mirror(state, evidenceLink);
+  assert.equal(await f.release(), false);
+
+  const repaired = await f.service.hold(
+    SITE, f.failure.issueId, f.lot.id, hold.hash, JUDGE, undefined, hold.revision,
+  );
+  assert.equal(repaired.fictionalHolder, false);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, JUDGE);
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, f.lot.id, hold.hash, JUDGE, undefined, hold.revision),
+    /different person/,
+  );
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, hold.hash, SIGNER, undefined, hold.revision);
+  assert.equal(await f.release(), true);
+});
+
+test("the person who repaired a sample fixture hold still cannot approve a hold they placed themselves", async () => {
+  const f = v3Fixture();
+  // A person holds another sample lot: they stay the holder and cannot approve it.
+  await f.service.hold(SITE, f.failure.issueId, "GP-26Q3", f.report.hash, JUDGE);
+  assert.equal(f.states.get(f.issues.get(f.panel.lots.find(({ id }) => id === "GP-26Q3")!.issueId!)!.id)!.hold!.by, JUDGE);
+  await assert.rejects(
+    f.service.sign(SITE, f.failure.issueId, "GP-26Q3", f.report.hash, JUDGE, undefined, f.panel.revision),
+    /different person/,
+  );
+});
+
+test("a repair keeps the real user as holder for non-sample data and for a person's hold", async () => {
+  // A person's hold on the sample lot, repaired by a person: stays a person.
+  const person = v3Fixture();
+  await person.service.hold(SITE, person.failure.issueId, "GP-26Q4", person.report.hash, HOLDER);
+  const personIssue = person.issues.get(person.lot.issueId!)!;
+  personIssue.fields.labels = personIssue.fields.labels.filter((label) => label !== HELD_LABEL);
+  const repair = (await person.service.snapshot(SITE, person.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === person.lot.id,
+  )!;
+  assert.equal(repair.gate, "repair");
+  assert.match(repair.reason!, /Use Repair hold.*A different person from the holder must approve/);
+  await person.service.hold(SITE, person.failure.issueId, "GP-26Q4", person.report.hash, JUDGE);
+  assert.equal(person.states.get(person.lot.issueId!)!.hold!.by, HOLDER);
+
+  // A fixture-held lot whose failed calibration is not sample data.
+  const cal = v3Fixture();
+  await cal.place();
+  const calIssue = cal.issues.get(cal.failure.issueId)!;
+  calIssue.fields.labels = calIssue.fields.labels.filter((l) => l !== SAMPLE_LABEL);
+  await cal.service.hold(SITE, cal.failure.issueId, "GP-26Q4", cal.report.hash, JUDGE, undefined, cal.panel.revision);
+  assert.equal(cal.states.get(cal.lot.issueId!)!.hold!.by, JUDGE);
+  assert.doesNotMatch(
+    JSON.stringify(cal.comments.get(cal.lot.issueId!)).replaceAll(/fictional sample technician[^"]*/g, ""),
+    /Hold [0-9a-f-]+\.[^"]*fictional/,
+  );
 });
 
 test("an interrupted approval stays on the approval path for the person who started it", async () => {
@@ -2629,7 +2848,7 @@ test("a lot flagged by two failed calibrations needs one lab read and the approv
   assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
   assert.equal(reads, 1, "one lab read for an unheld lot");
   // Approve the first calibration's hold; the second still flags the lot.
-  await f.place();
+  await service.hold(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, HOLDER, undefined, f.panel.revision);
   await service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
   reads = 0;
   assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
