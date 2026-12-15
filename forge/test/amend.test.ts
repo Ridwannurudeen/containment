@@ -605,8 +605,7 @@ test("a proposal must keep each measurement's lot, instrument and the lot's reco
   );
 });
 
-function resolverFixture() {
-  const snapshot = v3Snapshot();
+function resolverFixture(snapshot = v3Snapshot()) {
   const calls: string[] = [];
   const holds = approvedQ4(snapshot);
   let browse = true;
@@ -753,6 +752,165 @@ test("previewAmendment reads only, checks the revision and returns the compariso
     await app.invoke({ revision: app.snapshot.revision, rows }),
     { ok: false, error: "The requested evidence is unavailable." },
   );
+});
+
+test("exchange previews derive both readings from the saved evidence and compare the flagged sets", async () => {
+  const app = resolverFixture();
+  const saved = structuredClone(app.snapshot);
+  const first = "GP-BAL01-03";
+  for (const [other, expected, mass, customers] of [
+    [
+      "GP-BAL01-18",
+      "now fails",
+      100109.0232,
+      "Fictional Customer B, Fictional Customer C",
+    ],
+    [
+      "GP-BAL01-14",
+      "indeterminate",
+      100100.016,
+      "Fictional Customer B, Fictional Customer C",
+    ],
+    ["GP-BAL01-20", "still conforms", 100095.012, "Fictional Customer C"],
+  ] as const) {
+    const reply = await app.invoke({
+      revision: saved.revision,
+      exchange: [first, other],
+    });
+    assert(reply.ok, JSON.stringify(reply));
+    const [failure] = failuresOf(reply.value);
+    for (const [label, count] of [
+      ["Still conforms", "49"],
+      ["Now fails", "8"],
+      ["Indeterminate", "8"],
+      ["Measurements needing review", "16"],
+    ]) {
+      assert.equal(row(failure, label).saved, count);
+      assert.equal(row(failure, label).proposed, count);
+    }
+    assert.equal(
+      row(failure, "Shipped customers needing review").proposed,
+      customers,
+    );
+    assert.equal(row(failure, "Existing GP-26Q4 approval").saved, "Current");
+    assert.equal(
+      row(failure, "Existing GP-26Q4 approval").proposed,
+      "Requires renewed review",
+    );
+    assert.deepEqual(
+      reply.value.changed.map(({ id }) => id),
+      [first, other],
+    );
+    const [reading, partner] = reply.value.changed;
+    assert.deepEqual(reading.original, {
+      value: 100034,
+      at: reading.corrected.at,
+    });
+    assert.equal(reading.corrected.value, partner.original?.value);
+    assert.equal(partner.corrected.value, reading.original?.value);
+    const proposed = reading.results[0].proposed?.result;
+    assert.equal(proposed?.overall, expected);
+    assert.ok(
+      proposed && Math.abs(proposed.models.step.corrected[0] - mass) < 1e-8,
+    );
+    assert(partner.results[0].proposed);
+    if (other === "GP-BAL01-20") {
+      assert.equal(row(failure, "GP-26Q2 flagged (shipped)").proposed, "0");
+      assert.equal(row(failure, "GP-26Q4 flagged (unshipped)").proposed, "8");
+      const { review } = failure;
+      assert(review);
+      assert.equal(review.saved.length, 16);
+      assert.equal(review.proposed.length, 16);
+      assert.deepEqual(
+        review.saved.filter((id) => !review.proposed.includes(id)),
+        [first],
+      );
+      assert.deepEqual(
+        review.proposed.filter((id) => !review.saved.includes(id)),
+        [other],
+      );
+    }
+  }
+  assert.deepEqual(app.snapshot, saved);
+  assert(!app.calls.includes("EDIT_ISSUES"));
+  const current = await app.invoke({
+    revision: saved.revision,
+    rows: [saved.lab.measurements[0]],
+  });
+  assert(current.ok);
+  assert.equal(
+    row(failuresOf(current.value)[0], "Existing GP-26Q4 approval").saved,
+    "Current",
+  );
+});
+
+test("an equal-value exchange retains both reading verdicts and the current approval", async () => {
+  const snapshot = v3Snapshot();
+  const exchange = ["GP-BAL01-03", "GP-BAL01-20"];
+  const first = snapshot.lab.measurements.find(({ id }) => id === exchange[0])!;
+  snapshot.lab.measurements.find(({ id }) => id === exchange[1])!.value =
+    first.value;
+  snapshot.revision = snapshotRevision(snapshot);
+  const app = resolverFixture(snapshot);
+  const reply = await app.invoke({ revision: snapshot.revision, exchange });
+  assert(reply.ok, JSON.stringify(reply));
+  assert.deepEqual(reply.value.changed, []);
+  const { exchanged } = reply.value;
+  assert(exchanged);
+  assert.deepEqual(
+    exchanged.map(({ id }) => id),
+    exchange,
+  );
+  for (const {
+    results: [reading],
+  } of exchanged) {
+    assert(reading.saved);
+    assert.deepEqual(reading.saved, reading.proposed);
+  }
+  const [failure] = failuresOf(reply.value);
+  assert.equal(failure.savedHash, failure.proposedHash);
+  assert.equal(failure.renewal, false);
+  assert.equal(row(failure, "Existing GP-26Q4 approval").proposed, "Current");
+});
+
+test("the exchange resolver refuses invalid, stale and unauthorized pairs", async () => {
+  const app = resolverFixture();
+  const revision = app.snapshot.revision;
+  const first = "GP-BAL01-03";
+  for (const exchange of [
+    [first],
+    [first, first],
+    [first, 20],
+    [first, "missing"],
+    [first, "GP-BAL01-01"],
+    [first, "GP-BAL01-PRE-01"],
+    [first, "GP-BAL03-01"],
+    [first, "GP-BAL01-20", "GP-BAL01-14"],
+  ]) {
+    const reply = await app.invoke({ revision, exchange });
+    assert(!reply.ok);
+    assert.match(reply.error, /exchange|different lots/i);
+  }
+  const exchange = [first, "GP-BAL01-20"];
+  assert.equal(
+    (
+      await app.invoke({
+        revision,
+        exchange,
+        rows: swapped(app.snapshot, first, exchange[1]),
+      })
+    ).ok,
+    false,
+  );
+  assert.deepEqual(await app.invoke({ revision: "b".repeat(64), exchange }), {
+    ok: false,
+    error: "The lab changed. Reload before previewing the amendment.",
+  });
+  app.deny();
+  assert.deepEqual(await app.invoke({ revision, exchange }), {
+    ok: false,
+    error: "The requested evidence is unavailable.",
+  });
 });
 
 test("amendment callers receive the same visible evidence without an orphaned hold's source or status", async () => {

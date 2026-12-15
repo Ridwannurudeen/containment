@@ -146,3 +146,20 @@ export function balanceSwaps() {
     };
   }));
 }
+
+export function exchangeCensus() {
+  const baseline = assessLab(measurements);
+  return balanceSwaps().filter(({ bothInScope, crossLot }) => bothInScope && crossLot).map((pair) => {
+    const report = assessLab(swapValues(measurements, pair.left, pair.right));
+    const verdictsChanged = report.rows.some((row, index) => row.verdict !== baseline.rows[index].verdict);
+    const category = pair.customersChanged ? "Different shipped customers"
+      : pair.reviewChanged ? "Different flagged IDs, same customers"
+        : verdictsChanged ? "Same flagged IDs, different verdicts" : "Same individual verdicts";
+    return {
+      ...pair, verdictsChanged, category,
+      removedFlagged: baseline.flagged.filter((id) => !report.flagged.includes(id)),
+      addedFlagged: report.flagged.filter((id) => !baseline.flagged.includes(id)),
+      report,
+    };
+  });
+}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
+import { SAMPLES } from "../../../shared/sample-lab.ts";
 import {
   parseMeasurement,
   parseRecord,
@@ -8,7 +9,7 @@ import {
 } from "../../src/records.ts";
 import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
-import { Amendment } from "./Amendment.tsx";
+import { Amendment, ExchangeChallenge } from "./Amendment.tsx";
 import { CaseImport } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
@@ -154,6 +155,9 @@ function SampleLab({
   const fileRequest = useRef(0);
   const previewButton = useRef<HTMLButtonElement>(null);
   const corrected = correctedExport(data.lab);
+  const exchangeLookBack = data.lookBacks.find(
+    ({ failureId }) => failureId === SAMPLES["mass-v3"].failureId,
+  );
   const [focusPreview, setFocusPreview] = useState(0);
   useEffect(() => {
     // After Load corrected export, continue at Preview import. Only that button starts it.
@@ -702,6 +706,20 @@ function SampleLab({
         aria-labelledby={`${ids}-csv-tab`}
         hidden={tab !== "csv"}
       >
+        {client &&
+          !recordDirty &&
+          !csvDirty &&
+          !readingFile &&
+          exchangeLookBack &&
+          "report" in exchangeLookBack && (
+            <ExchangeChallenge
+              key={`${data.revision}:${epoch}`}
+              client={client}
+              revision={data.revision}
+              results={exchangeLookBack.report.results}
+              busy={busy}
+            />
+          )}
         <h2>Import measurements</h2>
         <p>
           CSV columns: <code>{CSV_HEADER}</code>. New rows inherit the lot’s

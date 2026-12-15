@@ -8,6 +8,7 @@ import {
   type Model,
   type Overall,
 } from "../../shared/engine.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
   HELD_LABEL,
   matchesLotIssue,
@@ -89,12 +90,15 @@ export type FailureComparison =
       comparatorProposed?: MeasurementResult;
       savedHash: string;
       proposedHash: string;
+      review?: { saved: string[]; proposed: string[] };
     };
 
 export interface AmendmentComparison {
   revision: string;
   policy: Model;
   changed: ChangedMeasurement[];
+  /** Both selected readings, including equal-valued exchanges. */
+  exchanged?: ChangedMeasurement[];
   /** Proposed rows identical to the saved rows: they change nothing. */
   identical: number;
   failures: FailureComparison[];
@@ -156,6 +160,52 @@ function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
   return rows;
 }
 
+function exchangeRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
+  const unavailable = () =>
+    new Error(
+      "Choose two in-scope BAL-01 readings from different lots for the exchange.",
+    );
+  if (
+    !Array.isArray(input) ||
+    input.length !== 2 ||
+    typeof input[0] !== "string" ||
+    typeof input[1] !== "string"
+  )
+    throw unavailable();
+  const [first, second] = input;
+  const left = snapshot.lab.measurements.find((row) => row.id === first);
+  const right = snapshot.lab.measurements.find((row) => row.id === second);
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const calibration = snapshot.lab.calibrations.find(
+    (row) => row.id === failureId,
+  );
+  if (
+    !left ||
+    !right ||
+    left.instrumentId !== "BAL-01" ||
+    right.instrumentId !== "BAL-01" ||
+    left.lot === right.lot ||
+    !calibration ||
+    !snapshot.failures.some((failure) => failure.id === failureId)
+  )
+    throw unavailable();
+  const report = reportForCalibration(
+    snapshot.lab,
+    calibration,
+    snapshot.settings.policy,
+  );
+  if (
+    ![first, second].every((id) =>
+      report.results.some((row) => row.measurementId === id),
+    )
+  )
+    throw unavailable();
+  return [
+    { ...left, value: right.value },
+    { ...right, value: left.value },
+  ];
+}
+
 function approval(
   hold: NonNullable<ContainmentRecord["hold"]>,
   hash: string,
@@ -209,12 +259,16 @@ export function compareAmendment(
   holds: ReadonlyMap<string, ContainmentRecord>,
   /** The Jira items authorized by the resolver, when checking their approval mirrors. */
   issues?: ReadonlyMap<string, JiraIssue>,
+  mode: "import" | "exchange" = "import",
 ): AmendmentComparison {
   if (snapshot.records.some((entry) => !entry.ready))
     throw new Error(
       "Finish saving the pending record before previewing an amendment.",
     );
-  const rows = proposedRows(snapshot, input);
+  const rows = proposedRows(
+    snapshot,
+    mode === "exchange" ? exchangeRows(snapshot, input) : input,
+  );
   const saved = new Map(snapshot.lab.measurements.map((row) => [row.id, row]));
   const edited = rows.filter((row) => {
     const previous = saved.get(row.id);
@@ -240,7 +294,8 @@ export function compareAmendment(
         : [],
     ),
   );
-  const changed: ChangedMeasurement[] = edited.map((row) => {
+  const comparedRows = mode === "exchange" ? rows : edited;
+  const entries: ChangedMeasurement[] = comparedRows.map((row) => {
     const previous = saved.get(row.id);
     return {
       id: row.id,
@@ -263,6 +318,7 @@ export function compareAmendment(
       results: [],
     };
   });
+  const comparedIds = new Set(entries.map((entry) => entry.id));
 
   const remainingHolds = new Map(holds);
   const failures = snapshot.failures.flatMap<FailureComparison>((failure) => {
@@ -296,7 +352,7 @@ export function compareAmendment(
     const proposedResults = byId(after);
     const side = (result?: MeasurementResult) =>
       result ? { result, flagged: flagged(result) } : undefined;
-    for (const entry of changed) {
+    for (const entry of entries) {
       const savedResult = savedResults.get(entry.id);
       const proposedResult = proposedResults.get(entry.id);
       if (savedResult || proposedResult)
@@ -420,7 +476,7 @@ export function compareAmendment(
     );
 
     const untouched = after.results.filter(
-      (row) => !editedIds.has(row.measurementId),
+      (row) => !comparedIds.has(row.measurementId),
     );
     const alsoChanged = untouched
       .filter(
@@ -432,9 +488,9 @@ export function compareAmendment(
       (row) => !alsoChanged.includes(row.measurementId),
     );
     const anchor =
-      edited.find(
+      comparedRows.find(
         (row) => proposedResults.has(row.id) || savedResults.has(row.id),
-      ) ?? edited[0];
+      ) ?? comparedRows[0];
     const comparator = anchor
       ? [...stable].sort(
           (a, b) =>
@@ -474,6 +530,14 @@ export function compareAmendment(
           : {}),
         savedHash: before.hash,
         proposedHash: after.hash,
+        ...(mode === "exchange"
+          ? {
+              review: {
+                saved: savedReview.map((row) => row.measurementId).sort(),
+                proposed: proposedReview.map((row) => row.measurementId).sort(),
+              },
+            }
+          : {}),
       },
     ];
   });
@@ -497,7 +561,8 @@ export function compareAmendment(
   return {
     revision: snapshot.revision,
     policy: snapshot.settings.policy,
-    changed,
+    changed: entries.filter((entry) => editedIds.has(entry.id)),
+    ...(mode === "exchange" ? { exchanged: entries } : {}),
     identical: rows.length - edited.length,
     failures,
     unmatchedApprovals,
@@ -535,7 +600,11 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
       );
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
         throw new Error("Invalid request.");
-      const input = payload as { revision?: unknown; rows?: unknown };
+      const input = payload as {
+        revision?: unknown;
+        rows?: unknown;
+        exchange?: unknown;
+      };
       if (
         typeof input.revision !== "string" ||
         !/^[a-f0-9]{64}$/.test(input.revision)
@@ -543,10 +612,14 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         throw new Error(
           "The lab changed or its revision is missing. Refresh before previewing.",
         );
+      const exchange = input.exchange !== undefined;
+      if (exchange && input.rows !== undefined)
+        throw new Error("Invalid request.");
       if (
-        !Array.isArray(input.rows) ||
-        input.rows.length === 0 ||
-        input.rows.length > 1000
+        !exchange &&
+        (!Array.isArray(input.rows) ||
+          input.rows.length === 0 ||
+          input.rows.length > 1000)
       )
         throw new Error(
           "Import at least one measurement and at most 1000 rows per batch.",
@@ -574,7 +647,13 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
       }
       return {
         ok: true,
-        value: compareAmendment(snapshot, input.rows, holds, issues),
+        value: compareAmendment(
+          snapshot,
+          exchange ? input.exchange : input.rows,
+          holds,
+          issues,
+          exchange ? "exchange" : "import",
+        ),
       };
     } catch (error: unknown) {
       const publicError = evidenceError(error);

@@ -1,11 +1,13 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { MeasurementResult, Model } from "../../../shared/engine.ts";
+import { SAMPLES } from "../../../shared/sample-lab.ts";
 import type {
   AmendmentComparison,
   ChangedMeasurement,
   ComparisonRow,
   SideResult,
 } from "../../src/amend.ts";
+import type { Client } from "./client.ts";
 import { number, ONSETS } from "./Panel.tsx";
 
 /** Mirrors MATERIALITY in forge/src/amend.ts; a test keeps the two identical. */
@@ -214,10 +216,15 @@ function Consequences({
 export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
   const id = useId();
   const [selected, setSelected] = useState<string>();
-  const { policy, changed } = comparison;
+  const { policy, changed, exchanged } = comparison;
+  const readings = exchanged ?? changed;
+  const challengeFailure = SAMPLES["mass-v3"].failureId;
   const incomplete = comparison.failures.some((failure) => "error" in failure);
   const comparators = comparison.failures.flatMap((failure) =>
-    "rows" in failure && failure.comparator && failure.comparatorProposed
+    "rows" in failure &&
+    failure.comparator &&
+    failure.comparatorProposed &&
+    (!exchanged || failure.failureId === challengeFailure)
       ? [
           {
             key: `comparator:${failure.failureId}`,
@@ -251,18 +258,84 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
       : [],
   );
   const chosen =
-    changed.find((entry) => `changed:${entry.id}` === selected) ??
+    readings.find((entry) => `changed:${entry.id}` === selected) ??
     comparators.find((entry) => entry.key === selected)?.entry;
+  const readingDetails = (readings.length > 0 || comparators.length > 0) && (
+    <>
+      <h4>{exchanged ? "Exchanged readings" : "Changed measurements"}</h4>
+      <ul className="amend-list">
+        {readings.map((entry) => {
+          const first = exchanged
+            ? entry.results.find(({ failureId }) => failureId === challengeFailure)
+            : entry.results[0];
+          return (
+            <li key={entry.id}>
+              <button
+                type="button"
+                aria-controls={`${id}-detail`}
+                aria-pressed={selected === `changed:${entry.id}`}
+                onClick={() => setSelected(`changed:${entry.id}`)}
+              >
+                <strong>{entry.id}</strong> · Lot {entry.lot} ·{" "}
+                {entry.original ? reading(entry.original.value) : "new"} →{" "}
+                {reading(entry.corrected.value)}
+                {first &&
+                  ` · ${outcome(first.saved)} → ${outcome(first.proposed)}`}
+                {exchanged &&
+                  first?.proposed &&
+                  ` · Corrected result ${range(first.proposed.result.models[policy].corrected)} ${entry.recorded.unit}`}
+                {first?.saved &&
+                  first.proposed &&
+                  first.saved.result.overall ===
+                    first.proposed.result.overall &&
+                  first.saved.flagged !== first.proposed.flagged &&
+                  (first.proposed.flagged
+                    ? " · Now needs review"
+                    : " · Review flag cleared")}
+              </button>
+            </li>
+          );
+        })}
+        {comparators.map(({ key, entry, unchanged }) => (
+          <li key={key} className="amend-comparator">
+            <button
+              type="button"
+              aria-controls={`${id}-detail`}
+              aria-pressed={selected === key}
+              onClick={() => setSelected(key)}
+            >
+              Unchanged comparator: <strong>{entry.id}</strong> · Lot{" "}
+              {entry.lot} · {reading(entry.corrected.value)} ·{" "}
+              {entry.results[0].proposed!.result.overall}
+            </button>
+            <span className="muted">
+              {" "}
+              Same result in both; {unchanged - 1} other in-scope measurements
+              are unchanged too.
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div id={`${id}-detail`} aria-live="polite">
+        {chosen && (
+          <Detail entry={chosen} policy={policy} incomplete={incomplete} />
+        )}
+      </div>
+    </>
+  );
   return (
     <section className="amendment" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>Saved evidence vs Proposed evidence</h3>
       <p className="muted">
-        Preview only: nothing is saved until you import. Saved policy,{" "}
-        {ONSETS[policy]}. {changed.length} changed measurements
+        {exchanged
+          ? "Read-only exchange preview."
+          : "Preview only: nothing is saved until you import."}{" "}
+        Saved policy, {ONSETS[policy]}. {changed.length} changed measurements
         {comparison.identical > 0 &&
           `; ${comparison.identical} rows match the saved evidence and change nothing`}
         .
       </p>
+      {exchanged && readingDetails}
       {comparison.failures.map((failure) => (
         <div className="amend-failure" key={failure.failureId}>
           {"error" in failure ? (
@@ -278,7 +351,9 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               />
               <p className="amend-verdict">
                 {changed.length === 0
-                  ? "The proposal matches the saved evidence; importing it changes nothing."
+                  ? exchanged
+                    ? "Both readings have the same recorded value."
+                    : "The proposal matches the saved evidence; importing it changes nothing."
                   : failure.consequence
                     ? failure.rows.some(
                         (row) => row.kind === "outcome" && row.changed,
@@ -289,13 +364,31 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
               </p>
               {failure.renewal && (
                 <p className="amend-verdict">
-                  An approval bound to the saved evidence requires renewed
-                  review after import: {MATERIALITY}.
+                  {exchanged
+                    ? "If these values were imported, an approval bound to the saved evidence would require renewed review"
+                    : "An approval bound to the saved evidence requires renewed review after import"}
+                  : {MATERIALITY}.
                 </p>
+              )}
+              {failure.review && (
+                <details>
+                  <summary>Flagged measurement IDs</summary>
+                  <dl className="measurement-facts">
+                    <div>
+                      <dt>Saved evidence</dt>
+                      <dd>{failure.review.saved.join(", ") || "None"}</dd>
+                    </div>
+                    <div>
+                      <dt>Proposed evidence</dt>
+                      <dd>{failure.review.proposed.join(", ") || "None"}</dd>
+                    </div>
+                  </dl>
+                </details>
               )}
               {failure.alsoChanged.length > 0 && (
                 <p className="problem">
-                  Results also moved for measurements not in the import:{" "}
+                  Results also moved for measurements not in the{" "}
+                  {exchanged ? "exchange" : "import"}:{" "}
                   {failure.alsoChanged.join(", ")}.
                 </p>
               )}
@@ -309,63 +402,158 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
           rows={comparison.unmatchedApprovals}
         />
       )}
-      {(changed.length > 0 || comparators.length > 0) && (
-        <>
-          <h4>Changed measurements</h4>
-          <ul className="amend-list">
-            {changed.map((entry) => {
-              const first = entry.results[0];
-              return (
-                <li key={entry.id}>
-                  <button
-                    type="button"
-                    aria-controls={`${id}-detail`}
-                    aria-pressed={selected === `changed:${entry.id}`}
-                    onClick={() => setSelected(`changed:${entry.id}`)}
-                  >
-                    <strong>{entry.id}</strong> · Lot {entry.lot} ·{" "}
-                    {entry.original ? reading(entry.original.value) : "new"} →{" "}
-                    {reading(entry.corrected.value)}
-                    {first &&
-                      ` · ${outcome(first.saved)} → ${outcome(first.proposed)}`}
-                    {first?.saved &&
-                      first.proposed &&
-                      first.saved.result.overall ===
-                        first.proposed.result.overall &&
-                      first.saved.flagged !== first.proposed.flagged &&
-                      (first.proposed.flagged
-                        ? " · Now needs review"
-                        : " · Review flag cleared")}
-                  </button>
-                </li>
+      {!exchanged && readingDetails}
+    </section>
+  );
+}
+
+const CHALLENGE_READING = "GP-BAL01-03";
+const PRESETS = ["18", "14", "20"];
+
+type ExchangeState =
+  | { kind: "pending" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; comparison: AmendmentComparison };
+
+export function ExchangeChallenge({
+  results,
+  client,
+  revision,
+  busy,
+}: {
+  results: MeasurementResult[];
+  client: Client;
+  revision: string;
+  busy: boolean;
+}) {
+  const id = useId();
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const [state, setState] = useState<ExchangeState>();
+  const sequence = useRef(0);
+  const readings = results.filter((row) => row.instrumentId === "BAL-01");
+  const lots = new Map(readings.map((row) => [row.measurementId, row.lot]));
+  const partners = readings.filter((row) => row.lot !== lots.get(first));
+  if (new Set(lots.values()).size < 2) return null;
+
+  function choose(left: string, right: string) {
+    ++sequence.current;
+    setFirst(left);
+    setSecond(right);
+    setState(undefined);
+  }
+
+  async function preview(left: string, right: string) {
+    setFirst(left);
+    setSecond(right);
+    const request = ++sequence.current;
+    setState({ kind: "pending" });
+    try {
+      const comparison = await client.request<AmendmentComparison>(
+        "previewAmendment",
+        {
+          revision,
+          exchange: [left, right],
+        },
+      );
+      if (request !== sequence.current) return;
+      if (comparison.revision !== revision)
+        throw new Error(
+          "The lab changed. Reload before previewing the exchange.",
+        );
+      setState({ kind: "ready", comparison });
+    } catch (problem: unknown) {
+      if (request === sequence.current)
+        setState({
+          kind: "error",
+          message:
+            problem instanceof Error
+              ? problem.message
+              : "The exchange could not be previewed. Try again.",
+        });
+    }
+  }
+
+  const options = (rows: MeasurementResult[]) =>
+    rows.map(({ measurementId, lot }) => (
+      <option key={measurementId} value={measurementId}>
+        {measurementId} · {lot}
+      </option>
+    ));
+  return (
+    <section className="amendment" aria-labelledby={id}>
+      <h2 id={id}>Preview a reading exchange</h2>
+      <p className="muted">
+        Explore two BAL-01 readings from different lots in a read-only preview.
+      </p>
+      <fieldset disabled={busy}>
+        <legend className="sr-only">BAL-01 readings</legend>
+        <div className="actions">
+          {PRESETS.map((suffix) => {
+            const partner = `GP-BAL01-${suffix}`;
+            return lots.has(CHALLENGE_READING) &&
+              lots.has(partner) &&
+              lots.get(CHALLENGE_READING) !== lots.get(partner) ? (
+              <button
+                type="button"
+                key={partner}
+                onClick={() => void preview(CHALLENGE_READING, partner)}
+              >
+                Preview 03 ↔ {suffix}
+              </button>
+            ) : null;
+          })}
+        </div>
+        <label>
+          First reading
+          <select
+            value={first}
+            onChange={(event) => {
+              const left = event.target.value;
+              choose(
+                left,
+                left && lots.get(left) !== lots.get(second) ? second : "",
               );
-            })}
-            {comparators.map(({ key, entry, unchanged }) => (
-              <li key={key} className="amend-comparator">
-                <button
-                  type="button"
-                  aria-controls={`${id}-detail`}
-                  aria-pressed={selected === key}
-                  onClick={() => setSelected(key)}
-                >
-                  Unchanged comparator: <strong>{entry.id}</strong> · Lot{" "}
-                  {entry.lot} · {reading(entry.corrected.value)} ·{" "}
-                  {entry.results[0].proposed!.result.overall}
-                </button>
-                <span className="muted">
-                  {" "}
-                  Same result in both; {unchanged - 1} other in-scope
-                  measurements are unchanged too.
-                </span>
-              </li>
-            ))}
-          </ul>
-          <div id={`${id}-detail`} aria-live="polite">
-            {chosen && (
-              <Detail entry={chosen} policy={policy} incomplete={incomplete} />
-            )}
-          </div>
-        </>
+            }}
+          >
+            <option value="">Choose a reading</option>
+            {options(readings)}
+          </select>
+        </label>
+        <label>
+          Second reading
+          <select
+            disabled={!first}
+            value={second}
+            onChange={(event) => choose(first, event.target.value)}
+          >
+            <option value="">Choose a reading from another lot</option>
+            {options(partners)}
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={!first || !second}
+          onClick={() => void preview(first, second)}
+        >
+          Preview exchange
+        </button>
+      </fieldset>
+      <div role="status">
+        {state?.kind === "pending" && (
+          <p className="muted">Comparing with the saved evidence…</p>
+        )}
+        {state?.kind === "ready" && (
+          <p className="sr-only">Exchange preview ready.</p>
+        )}
+      </div>
+      {state?.kind === "error" && (
+        <p className="problem" role="alert">
+          {state.message}
+        </p>
+      )}
+      {state?.kind === "ready" && (
+        <Amendment key={sequence.current} comparison={state.comparison} />
       )}
     </section>
   );

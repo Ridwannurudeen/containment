@@ -42,7 +42,7 @@ Object.defineProperties(globalThis, {
   FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { cleanup, fireEvent, render, waitFor, within } =
+const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
@@ -123,6 +123,14 @@ function fixture(comparisonReady = Promise.resolve()) {
           "The lab changed. Reload before previewing the amendment.",
         );
       await comparisonReady;
+      if (payload?.exchange !== undefined)
+        return compareAmendment(
+          snapshot,
+          payload.exchange,
+          holds,
+          undefined,
+          "exchange",
+        ) as T;
       return compareAmendment(snapshot, payload!.rows, holds) as T;
     },
   } as Client;
@@ -229,6 +237,192 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
   assert.deepEqual(
     app.calls.map((call) => call.name),
     ["previewAmendment"],
+  );
+});
+
+test("the three one-click exchanges reveal both verdicts and consequences only after preview", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  const challenge = within(
+    view.getByRole("region", { name: "Preview a reading exchange" }),
+  );
+  assert.ok(
+    challenge.queryByText(/now fails|indeterminate|still conforms/i) === null,
+  );
+  const options = [
+    ["18", "now fails", "Fictional Customer B, Fictional Customer C"],
+    ["14", "indeterminate", "Fictional Customer B, Fictional Customer C"],
+    ["20", "still conforms", "Fictional Customer C"],
+  ];
+  for (const [other, verdict, customers] of options) {
+    fireEvent.click(
+      challenge.getByRole("button", { name: `Preview 03 ↔ ${other}` }),
+    );
+    const reading = await challenge.findByRole("button", {
+      name: /^GP-BAL01-03 /,
+    });
+    assert(
+      reading.compareDocumentPosition(
+        challenge.getByRole("table", { name: /Consequences for/ }),
+      ) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    assert.match(reading.textContent!, new RegExp(`now fails → ${verdict}`));
+    assert.match(
+      challenge.getByRole("button", { name: new RegExp(`^GP-BAL01-${other} `) })
+        .textContent!,
+      /→.*→/,
+    );
+    assert.deepEqual(cells(view, "Still conforms"), ["49", "49"]);
+    assert.deepEqual(cells(view, "Now fails"), ["8", "8"]);
+    assert.deepEqual(cells(view, "Indeterminate"), ["8", "8"]);
+    assert.equal(cells(view, "Shipped customers needing review")[1], customers);
+    assert.equal(
+      cells(view, "Existing GP-26Q4 approval")[1],
+      "Requires renewed review",
+    );
+    assert.match(
+      challenge.getByText("Flagged measurement IDs").parentElement!
+        .textContent!,
+      /GP-BAL01-/,
+    );
+    assert.ok(
+      challenge.queryByRole("button", { name: /import|apply|save/i }) === null,
+    );
+  }
+  assert.equal(
+    (view.getByLabelText("CSV contents") as HTMLTextAreaElement).value,
+    "",
+  );
+  assert.equal(app.saved.length, 0);
+  assert.deepEqual(
+    app.calls.map(({ name, payload }) => [name, payload]),
+    options.map(([other]) => [
+      "previewAmendment",
+      {
+        revision: app.data.revision,
+        exchange: ["GP-BAL01-03", `GP-BAL01-${other}`],
+      },
+    ]),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  const save = await view.findByRole("button", {
+    name: "Import 2 measurements",
+  });
+  await waitFor(() =>
+    assert.equal((save as HTMLButtonElement).disabled, false),
+  );
+  fireEvent.click(save);
+  assert.deepEqual(
+    app.saved[0].map(({ id, value }) => [id, value]),
+    [
+      ["GP-BAL01-03", 100015],
+      ["GP-BAL01-20", 100034],
+    ],
+  );
+});
+
+test("an arbitrary cross-lot pair can be previewed and a revision change discards the result", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  const challenge = within(
+    view.getByRole("region", { name: "Preview a reading exchange" }),
+  );
+  const first = challenge.getByLabelText("First reading");
+  const second = challenge.getByLabelText("Second reading");
+  assert.equal(within(first).getAllByRole("option").length, 24);
+  assert.ok(challenge.queryByRole("option", { name: /GP-BAL01-PRE/ }) === null);
+  fireEvent.change(first, { target: { value: "GP-BAL01-01" } });
+  assert.equal(within(second).getAllByRole("option").length, 21);
+  assert.ok(
+    within(second).queryByRole("option", { name: /GP-BAL01-03/ }) === null,
+  );
+  fireEvent.change(second, { target: { value: "GP-BAL01-17" } });
+  fireEvent.click(challenge.getByRole("button", { name: "Preview exchange" }));
+  assert(await challenge.findByRole("button", { name: /^GP-BAL01-01 / }));
+  assert(challenge.getByRole("button", { name: /^GP-BAL01-17 / }));
+  assert.deepEqual(cells(view, "Shipped customers needing review"), [
+    "Fictional Customer B, Fictional Customer C",
+    "Fictional Customer B, Fictional Customer C",
+  ]);
+  view.rerender(
+    <Lab {...app.props({ ...app.data, revision: "b".repeat(64) })} />,
+  );
+  assert.ok(
+    view.queryByRole("heading", {
+      name: "Saved evidence vs Proposed evidence",
+    }) === null,
+  );
+  assert.equal(app.saved.length, 0);
+});
+
+test("only the latest request or selection can reveal an exchange result", async () => {
+  const app = fixture();
+  const props = app.props();
+  const pending: (() => void)[] = [];
+  const request = props.client.request;
+  props.client = {
+    ...props.client,
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      await new Promise<void>((complete) => pending.push(complete));
+      return request<T>(name, payload);
+    },
+  };
+  const view = render(<Lab {...props} />);
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  const challenge = within(
+    view.getByRole("region", { name: "Preview a reading exchange" }),
+  );
+  fireEvent.click(challenge.getByRole("button", { name: "Preview 03 ↔ 18" }));
+  fireEvent.click(challenge.getByRole("button", { name: "Preview 03 ↔ 14" }));
+  await act(async () => pending[1]());
+  assert.match(
+    challenge.getByRole("button", { name: /^GP-BAL01-03 / }).textContent!,
+    /now fails → indeterminate/,
+  );
+  await act(async () => pending[0]());
+  assert.match(
+    challenge.getByRole("button", { name: /^GP-BAL01-03 / }).textContent!,
+    /now fails → indeterminate/,
+  );
+  fireEvent.click(challenge.getByRole("button", { name: "Preview 03 ↔ 20" }));
+  fireEvent.change(challenge.getByLabelText("First reading"), {
+    target: { value: "GP-BAL01-01" },
+  });
+  await act(async () => pending[2]());
+  assert.ok(
+    challenge.queryByRole("heading", {
+      name: "Saved evidence vs Proposed evidence",
+    }) === null,
+  );
+});
+
+test("the exchange summary uses the challenge's failed calibration when another result comes first", () => {
+  const { snapshot, holds } = fixture();
+  const comparison = compareAmendment(
+    snapshot,
+    ["GP-BAL01-03", "GP-BAL01-20"],
+    holds,
+    undefined,
+    "exchange",
+  );
+  const [reading] = comparison.exchanged!;
+  const [challenge] = reading.results;
+  const proposed = challenge.proposed!;
+  reading.results.unshift({
+    ...challenge,
+    failureId: "CAL-ANOTHER-FAILURE",
+    proposed: {
+      ...proposed,
+      result: { ...proposed.result, overall: "indeterminate" },
+    },
+  });
+  const view = render(<Amendment comparison={comparison} />);
+  assert.match(
+    view.getByRole("button", { name: /^GP-BAL01-03 / }).textContent!,
+    /still conforms · Corrected result 100,095\.012 mg/,
   );
 });
 
