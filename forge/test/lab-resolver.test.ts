@@ -641,10 +641,10 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "recover", site, value: { source, lotId, revision } });
         return { lotId };
       },
-      async proposeOnset(site, source, issueKey, actor, revision, access) {
+      async proposeOnset(site, source, issueKey, actor, revision, access, rationale, restore) {
         assert(access);
         accessSeen.push("proposeOnset");
-        calls.push({ name: "propose-onset", site, value: { source, issueKey, actor, revision } });
+        calls.push({ name: "propose-onset", site, value: { source, issueKey, actor, revision, rationale, restore } });
         return {};
       },
       async approveOnset(site, source, generation, actor, authorize, revision, access) {
@@ -1530,11 +1530,14 @@ test("onset resolvers check the caller's access and edit permission, forward the
   const revision = app.snapshot.revision;
   const generation = "11111111-1111-4111-8111-111111111111";
   app.setActor("ordinary-reader");
-  assert.equal(((await app.invoke("proposeOnset", { issueKey: "LAB-77", revision })) as { ok: boolean }).ok, true);
+  assert.equal(((await app.invoke("proposeOnset", {
+    issueKey: "LAB-77", revision, rationale: "  An independent check supersedes the event.  ", restore: true,
+  })) as { ok: boolean }).ok, true);
   assert.equal(((await app.invoke("approveOnset", { generation, revision })) as { ok: boolean }).ok, true);
   assert.deepEqual(app.accessSeen.filter((name) => name.endsWith("Onset")), ["proposeOnset", "approveOnset"]);
   assert.deepEqual(app.calls.find(({ name }) => name === "propose-onset")?.value, {
     source: app.failure.issueId, issueKey: "LAB-77", actor: "ordinary-reader", revision,
+    rationale: "An independent check supersedes the event.", restore: true,
   });
   assert.deepEqual(app.calls.find(({ name }) => name === "approve-onset")?.value, {
     source: app.failure.issueId, generation, actor: "ordinary-reader", revision,
@@ -1543,6 +1546,9 @@ test("onset resolvers check the caller's access and edit permission, forward the
     { issueKey: "not a key", revision },
     { issueKey: "LAB-77", revision: "short" },
     { issueKey: "LAB-77", date: "2026-07-14T09:00:00.000Z" },
+    { issueKey: "LAB-77", revision },
+    { issueKey: "LAB-77", revision, rationale: "   " },
+    { issueKey: "LAB-77", revision, rationale: "An independent check.", restore: false },
   ]) {
     const reply = (await app.invoke("proposeOnset", payload)) as { ok: boolean };
     assert.equal(reply.ok, false, JSON.stringify(payload));
@@ -1552,7 +1558,7 @@ test("onset resolvers check the caller's access and edit permission, forward the
   const denied = fixture();
   denied.showFailedPanel();
   const requests = [
-    ["proposeOnset", { issueKey: "LAB-77", revision: denied.snapshot.revision }],
+    ["proposeOnset", { issueKey: "LAB-77", revision: denied.snapshot.revision, rationale: "Review the dated event." }],
     ["approveOnset", { generation, revision: denied.snapshot.revision }],
   ] as const;
   denied.itemEdit(false);

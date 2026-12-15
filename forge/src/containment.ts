@@ -389,6 +389,8 @@ export interface OnsetView {
     date: string;
     issueKey: string;
     summary: string;
+    rationale?: string;
+    restore?: true;
     /** The sample's fictional technician proposed it (a fixture, not a person). */
     fictionalProposer: boolean;
     /** The caller proposed it, so a different person must approve it. */
@@ -453,7 +455,7 @@ function failureOf(snapshot: PanelSnapshot, calibrationIssueId: string) {
 function onsetEffect(
   snapshot: PanelSnapshot,
   calibrationIssueId: string,
-  date: string,
+  date: string | undefined,
 ): OnsetEffect {
   const report = snapshot.report!;
   const { calibration } = failureOf(snapshot, calibrationIssueId)!;
@@ -2018,8 +2020,13 @@ export class ContainmentService {
     // A proposal whose ticket the caller cannot read is not shown to them.
     if (!proposal) return undefined;
     const resuming = onset?.approval && onset.approval.phase !== "complete";
+    if (!resuming && !proposal.rationale) return undefined;
     if (resuming) {
       if (!(await visibleTo(access, proposal.issueId))) return undefined;
+    } else if (proposal.restore) {
+      if (onset?.applied?.issueId !== proposal.issueId ||
+          onset.applied.date !== proposal.date ||
+          !(await visibleTo(access, proposal.issueId))) return undefined;
     } else {
       if (proposal.by === FIXTURE_HOLDER &&
           !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
@@ -2038,7 +2045,7 @@ export class ContainmentService {
     }
     let effect: OnsetEffect;
     try {
-      effect = onsetEffect(snapshot, calibrationIssueId, proposal.date);
+      effect = onsetEffect(snapshot, calibrationIssueId, proposal.restore ? undefined : proposal.date);
     } catch (error) {
       if (error instanceof PinnedOnsetError) return undefined;
       throw error;
@@ -2052,6 +2059,8 @@ export class ContainmentService {
         date: proposal.date,
         issueKey: proposal.issueKey,
         summary: proposal.summary,
+        ...(proposal.rationale ? { rationale: proposal.rationale } : {}),
+        ...(proposal.restore ? { restore: true as const } : {}),
         fictionalProposer: proposal.by === FIXTURE_HOLDER,
         proposedByYou: !!actor && proposal.by === actor,
         maySign,
@@ -2070,9 +2079,8 @@ export class ContainmentService {
   }
 
   /**
-   * Propose adopting the date of a Jira-linked ticket as the onset. The date
-   * is read from the ticket as the caller, never taken from the client. The
-   * proposal changes no evidence until a different person approves it.
+   * Propose an explicit linked event time or restoration of the unpinned
+   * assessment. The proposal changes no evidence before a second signature.
    */
   async proposeOnset(
     site: string,
@@ -2081,7 +2089,12 @@ export class ContainmentService {
     actor: string,
     expectedRevision: string | undefined,
     access: EvidenceAccess,
+    reason?: string,
+    restore?: true,
   ): Promise<OnsetView> {
+    const rationale = typeof reason === "string" ? reason.trim() : "";
+    if (!rationale || rationale.length > 500)
+      throw new Error("Enter a written reason of 1 to 500 characters.");
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
     if (!onsetSource) throw new Error("Saved onsets are unavailable.");
     return this.locked(site, async () => {
@@ -2097,24 +2110,26 @@ export class ContainmentService {
         throw new Error(
           "The Lab revision changed. Refresh the Look-back panel before proposing an onset.",
         );
-      const source = await onsetSource(
-        site,
-        calibrationIssueId,
-        issueKey,
-        (id) => access.readIssue(id),
-        (value) => access.verifySnapshot(value),
-        snapshot,
-      );
-      if (!source) throw new Error(ONSET_UNAVAILABLE);
       const saved = (found.calibration as OnsetCalibration).savedOnset;
-      if (saved?.issueId === source.issueId && saved.date === source.date)
+      const source = restore
+        ? saved?.issueKey === issueKey && { ...saved, summary: "Restore the unpinned assessment." }
+        : await onsetSource(
+            site,
+            calibrationIssueId,
+            issueKey,
+            (id) => access.readIssue(id),
+            (value) => access.verifySnapshot(value),
+            snapshot,
+          );
+      if (!source) throw new Error(ONSET_UNAVAILABLE);
+      if (!restore && saved?.issueId === source.issueId && saved.date === source.date)
         throw new Error("This ticket and date are already the saved onset.");
-      // The engine must accept the date before anyone is asked to approve it.
+      // Check the proposed calculation before anyone is asked to approve it.
       reportForCalibration(
         snapshot.lab,
         found.calibration,
         snapshot.settings.policy,
-        { pinnedOnset: source.date },
+        { pinnedOnset: restore ? undefined : source.date },
       );
       const state = await this.onsetState(site, found.failure.id);
       if (state.onset?.approval && state.onset.approval.phase !== "complete")
@@ -2125,8 +2140,10 @@ export class ContainmentService {
         proposal.issueKey === source.issueKey &&
         proposal.date === source.date &&
         proposal.summary === source.summary &&
-        (proposal.by !== FIXTURE_HOLDER ||
-          await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access))
+        proposal.restore === restore &&
+        ((proposal.by === actor && proposal.rationale === rationale) ||
+          (proposal.by === FIXTURE_HOLDER && !!proposal.rationale &&
+            await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
       )
         return (await this.onsetView(site, snapshot, calibrationIssueId, actor, access)) ?? {};
       state.onset = {
@@ -2138,6 +2155,8 @@ export class ContainmentService {
           issueKey: source.issueKey,
           summary: source.summary,
           by: actor,
+          rationale,
+          ...(restore ? { restore } : {}),
         },
       };
       await this.db.putContainment(site, state);
@@ -2178,7 +2197,8 @@ export class ContainmentService {
       const approval = state.onset?.approval;
       const proposal = state.onset?.proposal;
       if (approval && (approval.phase !== "complete" || approval.generation === generation)) {
-        if (approval.generation !== generation || state.onset?.applied?.approvedBy !== actor)
+        if (approval.generation !== generation ||
+            (state.onset?.applied?.approvedBy ?? state.onset?.reversal?.approvedBy) !== actor)
           throw new Error("The person who approved this onset must finish applying it.");
         if (expectedRevision !== undefined && expectedRevision !== approval.baseRevision && expectedRevision !== snapshot.revision)
           throw new Error("The Lab revision changed. Refresh the Look-back panel before approving the onset.");
@@ -2208,6 +2228,21 @@ export class ContainmentService {
         throw new Error(
           "You proposed this onset, so a different person must approve it.",
         );
+      if (!proposal.rationale)
+        throw new Error("Propose the onset again with a written reason.");
+      if (proposal.restore) {
+        const applied = state.onset?.applied;
+        if (!applied || applied.issueId !== proposal.issueId || applied.date !== proposal.date)
+          throw new Error("The saved onset changed. Propose restoration again.");
+        reportForCalibration(snapshot.lab, found.calibration, snapshot.settings.policy, { pinnedOnset: undefined });
+        state.onset = {
+          revision: generation,
+          reversal: { rationale: proposal.rationale, proposedBy: proposal.by, approvedBy: actor },
+          approval: { generation, baseRevision: snapshot.revision, phase: "complete" },
+        };
+        await this.db.putContainment(site, state);
+        return {};
+      }
       // The approver must read the same ticket, and it must still say the same.
       const source = await onsetSource(
         site,
@@ -2244,6 +2279,7 @@ export class ContainmentService {
         issueKey: proposal.issueKey,
         proposedBy: proposal.by,
         approvedBy: actor,
+        rationale: proposal.rationale,
       };
       const phase = fixture ? "hold" : "complete";
       const fixtureRevision = fixture ? snapshotRevision({
@@ -2251,13 +2287,15 @@ export class ContainmentService {
         lab: {
           ...snapshot.lab,
           calibrations: snapshot.lab.calibrations.map((entry) =>
-            entry.id === found.failure.id ? { ...entry, savedOnset: applied } : entry,
+            entry.id === found.failure.id ? { ...entry, savedOnset: applied, onsetRevision: generation } : entry,
           ),
         },
       }) : undefined;
       state.onset = {
         ...(phase === "complete" ? {} : { proposal }),
         applied,
+        revision: generation,
+        ...(state.onset?.reversal ? { reversal: state.onset.reversal } : {}),
         approval: { generation, baseRevision: snapshot.revision, fixtureRevision, phase },
       };
       // This row commits the authorized onset and the work still to do.
@@ -2563,6 +2601,7 @@ export async function placeFixtureOnsetProposal(
       issueKey: source.issueKey,
       summary: source.summary,
       by: FIXTURE_HOLDER,
+      rationale: "The dated asset audit records a label added to the standard. Its timing supports screening this hypothesis.",
     },
   };
   await db.putContainment(site, state);

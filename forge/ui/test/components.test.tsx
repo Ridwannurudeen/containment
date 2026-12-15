@@ -2946,6 +2946,60 @@ test("the identical pending onset is hidden from Propose while changed evidence 
     cleanup();
   }
 });
+const ONSET_RATIONALE = "The dated audit records a label added to the standard.";
+
+function sendOnsetProposal(view: ReturnType<typeof render>) {
+  fireEvent.change(view.getByLabelText("Reason for the onset change"), { target: { value: ONSET_RATIONALE } });
+  fireEvent.click(view.getByRole("button", { name: "Send onset proposal" }));
+}
+
+test("the saved onset can be restored only after the panel confirms the approved revision", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let proposal: (typeof PROPOSAL & { restore: true; rationale: string }) | undefined;
+  let restored = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "proposeOnset") {
+      app.calls.push({ name, payload });
+      proposal = { ...PROPOSAL, restore: true, rationale: ONSET_RATIONALE, fictionalProposer: false };
+      return { proposal } as T;
+    }
+    if (name === "approveOnset") {
+      app.calls.push({ name, payload });
+      restored = true;
+      return {} as T;
+    }
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot") {
+      const data = value as PanelData;
+      const failure = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+      if (restored) {
+        failure.onsetRevision = PROPOSAL.generation;
+      } else {
+        failure.savedOnset = {
+          date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
+          proposedBy: "fictional-proposer", approvedBy: "fictional-approver",
+        };
+        data.report = reportForCalibration(data.lab, failure, data.settings.policy);
+      }
+      data.revision = (restored ? "2" : "1").repeat(64);
+      data.containment!.onset = proposal && !restored ? { proposal } : undefined;
+    }
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Propose restoring the unpinned assessment" }));
+  sendOnsetProposal(view);
+  const approve = await view.findByRole("button", { name: "Approve restoration" });
+  assert.deepEqual(app.calls.find(({ name }) => name === "proposeOnset")?.payload, {
+    issueKey: PROPOSAL.issueKey, rationale: ONSET_RATIONALE, restore: true, revision: "1".repeat(64),
+  });
+  assert(view.getByText(`Reason: ${ONSET_RATIONALE}`));
+  fireEvent.click(approve);
+  assert(await view.findByText(/Unpinned assessment restored/));
+  assert(!view.container.querySelector(".saved-onset"));
+});
+
 test("proposing an onset sends the displayed revision and reloads as the human proposer", async () => {
   const app = fixture();
   const request = app.client.request.bind(app.client);
@@ -2981,10 +3035,12 @@ test("proposing an onset sends the displayed revision and reloads as the human p
   fireEvent.click(
     await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }),
   );
+  sendOnsetProposal(view);
   const proposed = () => view.container.querySelector("section.onset-proposal");
   await waitFor(() => assert.ok(proposed() !== null, "the proposal is shown"));
   assert.deepEqual(app.calls.find((call) => call.name === "proposeOnset")!.payload, {
     issueKey: "LAB-EVT1",
+    rationale: ONSET_RATIONALE,
     revision,
   });
   await waitFor(() =>
@@ -3030,7 +3086,8 @@ for (const [mismatch, response, reloaded, pending] of [
     };
     const view = render(<App mode="panel" client={app.client} />);
     const propose = await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" });
-    await act(async () => fireEvent.click(propose));
+    fireEvent.click(propose);
+    await act(async () => sendOnsetProposal(view));
     assert.doesNotMatch(view.container.textContent!, /Onset proposed\. It applies only/);
     assert.match(view.getByRole("alert").textContent!, /The onset proposal could not be confirmed/);
     assert.equal(app.calls.filter(({ name }) => name === "panelSnapshot").length, 2);
@@ -3131,6 +3188,7 @@ test("a failed reload after an onset change shows the error and no success messa
   const view = render(<App mode="panel" client={app.client} />);
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   fireEvent.click(await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }));
+  sendOnsetProposal(view);
   await waitFor(() => assert.match(view.container.textContent!, /Reload failed\./));
   assert.doesNotMatch(view.container.textContent!, /Onset proposed\./);
 });

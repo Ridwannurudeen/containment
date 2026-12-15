@@ -653,7 +653,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             Object.keys(input).some(
               (key) =>
                 !(name === "proposeOnset"
-                  ? ["issueId", "revision", "issueKey"]
+                  ? ["issueId", "revision", "issueKey", "rationale", "restore"]
                   : ["issueId", "revision", "generation"]
                 ).includes(key),
             ) ||
@@ -661,7 +661,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             !/^[a-f0-9]{64}$/.test(revision)
           )
             throw new Error("Reload the Look-back panel before changing the onset.");
-          // Both people need to be able to edit and comment on the calibration.
+          // Both people need the calibration's edit and comment permissions.
           await authorizeTarget(panelIssueId!, "edit");
           const { proposeOnset, approveOnset } = dependencies.containment;
           if (!proposeOnset || !approveOnset)
@@ -672,6 +672,10 @@ export function createLabResolver(dependencies: LabDependencies) {
               !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey)
             )
               throw new Error("Choose a linked onset ticket from the panel.");
+            if (input.restore !== undefined && input.restore !== true)
+              throw new Error("Choose whether to restore the unpinned assessment from the panel.");
+            if (typeof input.rationale !== "string" || !input.rationale.trim() || input.rationale.trim().length > 500)
+              throw new Error("Enter a written reason of 1 to 500 characters.");
             const value = await proposeOnset.call(
               dependencies.containment,
               site,
@@ -680,6 +684,8 @@ export function createLabResolver(dependencies: LabDependencies) {
               actor,
               revision,
               access,
+              input.rationale.trim(),
+              input.restore,
             );
             return { ok: true, value };
           }

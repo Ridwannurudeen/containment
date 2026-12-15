@@ -17,7 +17,7 @@ import type {
 } from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
-import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
+import { Panel, type ContainmentAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
 
 export function App({
@@ -51,6 +51,9 @@ export function App({
     issueKey: string;
     date: string;
     generation: string;
+    restore?: true;
+    revisionBound: boolean;
+    previousOnsetRevision?: string;
     previous?: OnsetCalibration["savedOnset"];
     interrupted?: boolean;
   }>();
@@ -190,13 +193,16 @@ export function App({
         );
       const expectedOnset = onsetToConfirm.current;
       if (expectedOnset) {
-        const saved = (next.lab.calibrations.find((row) =>
+        const calibration = next.lab.calibrations.find((row) =>
           row.instrumentId === expectedOnset.instrumentId && row.at === expectedOnset.at,
-        ) as OnsetCalibration | undefined)?.savedOnset;
+        ) as OnsetCalibration | undefined;
+        const saved = calibration?.savedOnset;
         const { containment, report } = next as PanelData;
         const onset = containment?.onset;
-        const matchesExpected = saved?.date === expectedOnset.date &&
-          saved.issueKey === expectedOnset.issueKey;
+        const matchesExpected = expectedOnset.restore
+          ? !saved && calibration?.onsetRevision === expectedOnset.generation
+          : saved?.date === expectedOnset.date && saved.issueKey === expectedOnset.issueKey &&
+            (!expectedOnset.revisionBound || calibration?.onsetRevision === expectedOnset.generation);
         const confirmed = matchesExpected &&
           onset?.proposal?.generation !== expectedOnset.generation;
         const previous = expectedOnset.previous;
@@ -204,9 +210,11 @@ export function App({
           saved?.issueKey === previous?.issueKey &&
           saved?.date === previous?.date &&
           saved?.proposedBy === previous?.proposedBy &&
-          saved?.approvedBy === previous?.approvedBy;
+          saved?.approvedBy === previous?.approvedBy &&
+          calibration?.onsetRevision === expectedOnset.previousOnsetRevision;
         // After an acknowledged write, the newer approval can have reused the prior source.
-        const superseded = saved && !matchesExpected && (!expectedOnset.interrupted || !unchanged);
+        const superseded = (saved || calibration?.onsetRevision) && !matchesExpected &&
+          (!expectedOnset.interrupted || !unchanged);
         const ready = containment && !onset?.pending &&
           report?.failure.instrumentId === expectedOnset.instrumentId &&
           report.failure.at === expectedOnset.at && report.pinnedOnset === saved?.date;
@@ -491,13 +499,16 @@ export function App({
   /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
   async function changeOnset(
     action: "proposeOnset" | "approveOnset",
-    input: { issueKey?: string; generation?: string },
+    input: OnsetActionInput,
   ) {
     if (!data || busy || saving.current || dirtyRef.current || containment.unresolved)
       return;
     saving.current = true;
     const proposal = panel?.containment?.onset?.proposal;
     const failure = panel?.report?.failure;
+    const calibration = (failure && panel?.lab.calibrations.find((row) =>
+      row.instrumentId === failure.instrumentId && row.at === failure.at,
+    )) as OnsetCalibration | undefined;
     const expected = action === "approveOnset" && proposal && panel && failure
       ? {
           instrumentId: failure.instrumentId,
@@ -505,9 +516,10 @@ export function App({
           issueKey: proposal.issueKey,
           date: proposal.date,
           generation: proposal.generation,
-          previous: (panel.lab.calibrations.find((row) =>
-            row.instrumentId === failure.instrumentId && row.at === failure.at,
-          ) as OnsetCalibration | undefined)?.savedOnset,
+          restore: proposal.restore,
+          revisionBound: Boolean(proposal.rationale),
+          previousOnsetRevision: calibration?.onsetRevision,
+          previous: calibration?.savedOnset,
         }
       : undefined;
     if (action === "approveOnset") {
@@ -544,7 +556,8 @@ export function App({
         const refreshed = current?.proposal;
         if (!returned || !refreshed || current?.pending ||
           returned.generation !== refreshed.generation ||
-          returned.issueKey !== refreshed.issueKey || returned.date !== refreshed.date) {
+          returned.issueKey !== refreshed.issueKey || returned.date !== refreshed.date ||
+          returned.restore !== refreshed.restore || returned.rationale !== refreshed.rationale) {
           setError("The onset proposal could not be confirmed. Review the current onset before continuing.");
           return;
         }
@@ -553,7 +566,9 @@ export function App({
         message:
           action === "proposeOnset"
             ? "Onset proposed. It applies only after a different person approves it."
-            : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
+            : expected?.restore
+              ? "Unpinned assessment restored. Holds and approvals made on the earlier evidence need renewing."
+              : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
       });
     } catch (problem: unknown) {
       if (expected) onsetToConfirm.current = { ...expected, interrupted: true };

@@ -73,7 +73,6 @@ import {
   type CheckProposal,
   type LabRecord,
   type OnsetCalibration,
-  type SavedOnset,
   type SiteSettings,
 } from "./records.ts";
 
@@ -1334,23 +1333,16 @@ export class LabService {
     const store = this.containmentStore();
     if (!store) return;
     for (const failure of failures) {
-      const applied = (await store.getContainment(site, onsetKey(failure.id)))
-        ?.onset?.applied;
-      if (!applied) continue;
+      const onset = (await store.getContainment(site, onsetKey(failure.id)))?.onset;
+      if (!onset?.applied && !onset?.revision) continue;
       const index = lab.calibrations.findIndex(
         (entry) => entry.id === failure.id,
       );
       if (index < 0) continue;
-      const saved: SavedOnset = {
-        date: applied.date,
-        issueId: applied.issueId,
-        issueKey: applied.issueKey,
-        proposedBy: applied.proposedBy,
-        approvedBy: applied.approvedBy,
-      };
       lab.calibrations[index] = {
         ...lab.calibrations[index],
-        savedOnset: saved,
+        ...(onset.applied ? { savedOnset: { ...onset.applied } } : {}),
+        ...(onset.revision ? { onsetRevision: onset.revision } : {}),
       } as OnsetCalibration;
     }
   }
@@ -1812,7 +1804,8 @@ export class LabService {
       linkedIssueId,
     );
     return onsetCandidates.find(
-      (entry) => entry.issueKey === issueKey && entry.source === "jira-link",
+      (entry) => entry.issueKey === issueKey &&
+        entry.source === "jira-link" && entry.dateSource === "asfound-event",
     );
   }
 

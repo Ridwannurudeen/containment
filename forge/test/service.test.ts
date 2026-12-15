@@ -6526,7 +6526,7 @@ test("a calibration date edit expires an out-of-window onset proposal without cl
   assert.equal(view.onset?.proposal, undefined);
   await assert.rejects(containment.approveOnset(SITE, issueId, proposed.generation, "reviewer", undefined, edited.revision, access), { message: ONSET_UNAVAILABLE });
   const candidate = [...fake.issues.values()].find((issue) => issue.fields.summary === SAMPLE_V3_EVENTS[0].summary)!;
-  const replacement = await containment.proposeOnset(SITE, issueId, candidate.key, "proposer", edited.revision, access);
+  const replacement = await containment.proposeOnset(SITE, issueId, candidate.key, "proposer", edited.revision, access, "Review the dated event on the amended evidence.");
   assert.notEqual(replacement.proposal?.generation, proposed.generation);
   assert.equal(replacement.proposal?.date, SAMPLE_V3_EVENTS[0].at);
 });

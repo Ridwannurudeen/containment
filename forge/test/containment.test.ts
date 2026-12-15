@@ -3390,7 +3390,9 @@ function onsetFixture() {
     },
   };
   const propose = (key = "LAB-EVT1", who = HOLDER, revision?: string) =>
-    f.containment.proposeOnset(SITE, f.failure.issueId, key, who, revision, access);
+    f.containment.proposeOnset(
+      SITE, f.failure.issueId, key, who, revision, access, "The dated audit records a label added to the standard.",
+    );
   const approve = async (generation: string, who = SIGNER, revision?: string) => {
     for (let step = 0; step < 30; step++) {
       const result = await f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
@@ -3404,6 +3406,52 @@ function onsetFixture() {
   const review = (report: LookBackReport) => report.results.filter(flagged).length;
   return Object.assign(f, { tickets, hidden, access, propose, approve, proposalOf, review });
 }
+
+test("onset: due and creation dates are preview-only, including fallback after proposal", async () => {
+  const f = onsetFixture();
+  const proposal = (await f.propose()).proposal!;
+  const ticket = f.issues.get("40001")!;
+  delete ticket.properties!["asfound-event"];
+  ticket.fields.created = TAG_AT;
+  f.issues.get("40002")!.properties = {};
+  f.issues.get("40002")!.fields.duedate = "2026-08-03";
+  const context = await f.lab.investigationContext(SITE, f.failure.issueId, f.access.readIssue);
+  assert.deepEqual(context.onsetCandidates.map((candidate) => candidate.dateSource), ["created", "due date"]);
+  await assert.rejects(f.approve(proposal.generation), { message: ONSET_UNAVAILABLE });
+  for (const ticket of f.tickets)
+    await assert.rejects(f.propose(ticket.key), { message: ONSET_UNAVAILABLE });
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+});
+
+test("onset: a reason is required and a second-person reversal never revives older approval", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  await assert.rejects(
+    f.containment.proposeOnset(SITE, f.failure.issueId, "LAB-EVT1", HOLDER, before.revision, f.access),
+    /written reason/i,
+  );
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, before.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, before.report!.hash, SIGNER, undefined, before.revision);
+  assert.equal((await f.release()).result, true);
+  const proposed = (await f.propose()).proposal!;
+  assert.match(proposed.rationale ?? "", /dated audit/);
+  await f.approve(proposed.generation);
+  const pinned = await f.panelNow();
+  const reversal = await f.containment.proposeOnset(
+    SITE, f.failure.issueId, "LAB-EVT1", HOLDER, pinned.revision, f.access,
+    "An independent check superseded the ticket.", true,
+  );
+  assert.equal(reversal.proposal!.effect.reviewAfter, 16);
+  assert.equal((await f.panelNow()).revision, pinned.revision);
+  await assert.rejects(f.approve(reversal.proposal!.generation, HOLDER, pinned.revision), /different person/);
+  await f.approve(reversal.proposal!.generation, SIGNER, pinned.revision);
+  await f.approve(reversal.proposal!.generation, SIGNER, pinned.revision);
+  const restored = await f.panelNow();
+  assert.equal(restored.report!.pinnedOnset, undefined);
+  assert.equal(restored.report!.hash, before.report!.hash);
+  assert.notEqual(restored.revision, before.revision);
+  assert.equal((await f.release()).result, false);
+});
 
 test("onset: a proposal changes nothing, and the second person's approval saves the ticket and date", async () => {
   const f = onsetFixture();
@@ -3447,6 +3495,7 @@ test("onset: a proposal changes nothing, and the second person's approval saves 
     issueKey: "LAB-EVT1",
     proposedBy: HOLDER,
     approvedBy: SIGNER,
+    rationale: "The dated audit records a label added to the standard.",
   });
   assert.equal(await f.proposalOf(), undefined, "the proposal is consumed");
   // The stored lab record itself is untouched.
