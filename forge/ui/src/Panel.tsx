@@ -1368,7 +1368,7 @@ export function Panel({
       ? "Review the current sources below."
       : "Ask a qualified person to review the recorded hold before release.";
     const approval = {
-      none: "No hold or second-person approval is recorded.",
+      none: "No second-person approval is visible in this view.",
       awaiting: "The hold needs approval from a different person.",
       current:
         "Second-person approval is current for the held source calibration.",
@@ -1394,7 +1394,7 @@ export function Panel({
                 ? "Jira hold marker needs repair."
               : lot.releaseBlocked
                 ? "Review required."
-                : "No hold recorded."}
+                : "No hold is visible in this view."}
           </p>
           {lot.fictionalHolder && (
             <p>Held by the fictional sample technician.</p>
@@ -1419,7 +1419,7 @@ export function Panel({
         </header>
         {lot.sources.length === 0 && !lot.releaseBlocked && (
           <p>
-            No readings require review under the saved policy,{" "}
+            No readings requiring review are visible under the saved policy,{" "}
             {ONSETS[data.settings.policy]}.
           </p>
         )}
@@ -1644,9 +1644,11 @@ export function Panel({
           <p className="muted">
             Holds and notices use the saved policy, {ONSETS[data.report.policy]}.
             A flagged lot needs a hold and a different person's approval of
-            the current evidence before release. The
-            approval records who checked the evidence in Jira; the app does not
-            make the quality decision. Notices are drafts for a human to send.
+            the current evidence before release. The app records the primary hold's
+            approval in Jira and keeps only the current approval for each additional
+            hold in private app storage. Renewing an additional hold clears its
+            previous approval. A qualified person makes the quality decision.
+            Notices are drafts for a human to send.
           </p>
         }
       />

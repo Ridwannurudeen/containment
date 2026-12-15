@@ -811,7 +811,7 @@ describe("W1 cold database preparation", () => {
     const unheld = await transition("100", "200");
     const held = await transition("101", "200");
     assert.deepEqual([unrelated.result, unheld.result, held.result], [true, true, false]);
-    assert.match(held.errorMessage!, /This held lot needs second-person approval/);
+    assert.match(held.errorMessage!, /Open the lot panel/);
 
     const readOnly = database.readOnly();
     assert.deepEqual(await readOnly.getSettings(site), configured);

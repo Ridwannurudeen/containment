@@ -536,7 +536,8 @@ export function createLabResolver(dependencies: LabDependencies) {
               if (error instanceof JiraError && error.status === 429) throw error;
               throw new EvidenceUnavailable(error);
             });
-          const protection = await dependencies.containment.workflowProtection?.(site, settings, records);
+          const visibleRecords = records.filter(({ issueId }) => issueId && access.issues.has(issueId));
+          const protection = await dependencies.containment.workflowProtection?.(site, settings, visibleRecords);
           return { ok: true, value: { ...value, ...(protection ? { protection } : {}) } };
         }
         const evidence = { ...access, actor, jira: dependencies.user };
@@ -1122,13 +1123,13 @@ export function createReleaseValidator(dependencies: {
       const targetId = contextId(payloadObject(input.transition).to);
       if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
       const target = await dependencies.jira.status(targetId);
-      let staleReason: string | undefined;
+      let setupRefusal: string | undefined;
       const result = await dependencies.containment.validateRelease(
         site,
         issueId,
         target.name,
-        (reason) => {
-          staleReason = reason;
+        (reason, context) => {
+          if (context === "setup-check") setupRefusal = reason;
         },
         targetId,
       );
@@ -1136,7 +1137,7 @@ export function createReleaseValidator(dependencies: {
         ? { result: true }
         : {
             result: false,
-            errorMessage: staleReason ?? RELEASE_APPROVAL_REQUIRED,
+            errorMessage: setupRefusal ?? RELEASE_APPROVAL_REQUIRED,
           };
     } catch {
       return {

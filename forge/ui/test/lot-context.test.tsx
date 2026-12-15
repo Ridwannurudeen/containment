@@ -160,6 +160,22 @@ test("the lot shows a current approval beside an outstanding independent source"
   assert.match(view.container.textContent!, /refuses release pending manual review/);
 });
 
+test("the lot describes only visible evidence for an empty projection, regardless of workflow status", () => {
+  for (const status of ["Held", "To Do"]) {
+    const snapshot = data();
+    Object.assign(snapshot.lotContext!, {
+      status, held: false, approval: "none", holdRenewalAvailable: false,
+      sources: [], changes: [], releaseBlocked: false,
+    });
+    const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+    const content = view.container.textContent!;
+    assert.match(content, /The current evidence satisfies the release requirements/);
+    assert.doesNotMatch(content, /No hold recorded|No hold or second-person approval is recorded|No readings require review/);
+    assert.doesNotMatch(content, /hidden|restricted/i);
+    view.unmount();
+  }
+});
+
 test("a lot with a historical hold directs the viewer to its current review source", () => {
   const snapshot = data();
   const lot = snapshot.lotContext!;
@@ -260,6 +276,13 @@ test("an unverified calibration panel describes release requirements without pro
   assert.match(view.container.textContent!, /Workflow protection is unverified/);
   assert.doesNotMatch(view.container.textContent!, /is refused at release|Jira (?:blocks|refuses) release/i);
   assert.match(view.container.textContent!, /a hold and a different person's approval/);
+});
+
+test("the calibration panel explains where each approval is recorded and what renewal replaces", () => {
+  const view = render(<Panel data={calibrationData()} openIssue={() => {}} />);
+  assert.match(view.container.textContent!, /primary hold's approval in Jira/);
+  assert.match(view.container.textContent!, /keeps only the current approval for each additional hold in private app storage/);
+  assert.match(view.container.textContent!, /Renewing an additional hold clears its previous approval/);
 });
 
 function calibrationData(): PanelData {

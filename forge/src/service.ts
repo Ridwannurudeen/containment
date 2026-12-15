@@ -898,14 +898,14 @@ export class LabService {
         const saved = await store.getContainment(site, fixtureLot.issueId);
         const deps = { db: store, jira: this.jira };
         const hold = saved?.hold;
-        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready && !hold.signer;
         const upgradeReason = unfinishedFixture
           ? calculationUpgradeReason(hold)
           : "";
         if (!hold || upgradeReason) {
           if (
             await startFixtureHold(
-              store,
+              deps,
               site,
               this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
               failure.issueId,
