@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { SAMPLES, type Sample, type SampleId } from "../../shared/sample-lab.ts";
 import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
+import { EvidenceUnavailable } from "./read-auth.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
 import {
   referenceAgreement,
@@ -8,6 +10,7 @@ import {
 } from "./reference-check.ts";
 import { sampleOf, sampleRecords } from "./service.ts";
 import type { WorkflowSetupResult } from "./workflow.ts";
+import type { WorkflowProtection } from "./containment.ts";
 
 export interface SetupCheck {
   name: string;
@@ -18,6 +21,7 @@ export interface SetupCheck {
 
 export interface SetupResult {
   ok: boolean;
+  sampleReady: boolean;
   checks: SetupCheck[];
   /** This build's engine against the frozen mass-v3 reference workbook. */
   reference: SetupCheck;
@@ -38,6 +42,9 @@ type Notebook = Pick<
   | "getSettings"
   | "isResetting"
   | "listRecords"
+  | "listMeasurements"
+  | "listChecks"
+  | "getSampleChoice"
   | "pendingNotebookSync"
   | "isSampleCreating"
 >;
@@ -48,6 +55,32 @@ type App = Pick<
 class SetupError extends Error {}
 
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
+
+export function configuredSample(
+  choice: string | undefined,
+  records: MappedRecord[],
+): Sample {
+  return choice && Object.hasOwn(SAMPLES, choice)
+    ? SAMPLES[choice as SampleId]
+    : sampleOf(records);
+}
+
+export function sampleInputsReady(
+  sample: Sample,
+  records: MappedRecord[],
+  measurements: { id: string }[],
+  checks: { id: string }[],
+): boolean {
+  const expected = sample.lab();
+  return (
+    sampleRecords(sample).every((record) =>
+      records.some((entry) => entry.ready && identity(entry.record) === identity(record)),
+    ) &&
+    expected.measurements.every((row) => measurements.some((stored) => stored.id === row.id)) &&
+    (expected.checks ?? []).every((row) => checks.some((stored) => stored.id === row.id))
+  );
+}
+
 const checkNames = [
   "App permissions",
   "Software space",
@@ -57,6 +90,24 @@ const checkNames = [
 ] as const;
 type CheckName = (typeof checkNames)[number];
 
+async function probe<T>(
+  timeoutMs: number,
+  fallback: T,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation().catch(() => fallback),
+      new Promise<T>((resolve) => {
+        timeout = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export class SetupSelfTest {
   constructor(
     private readonly db: Notebook,
@@ -65,6 +116,9 @@ export class SetupSelfTest {
       settings: SiteSettings,
     ) => Promise<WorkflowSetupResult>,
     private readonly agreement: () => ReferenceAgreement = referenceAgreement,
+    private readonly readProtection?: (
+      site: string, settings: SiteSettings, records: MappedRecord[],
+    ) => Promise<WorkflowProtection | undefined>,
   ) {}
 
   /** Recomputes the fictional reference workbook; needs no site access. */
@@ -90,8 +144,12 @@ export class SetupSelfTest {
     }
   }
 
-  async run(site: string): Promise<SetupResult> {
+  async run(
+    site: string,
+    verifyMappings?: (settings: SiteSettings, records: MappedRecord[]) => Promise<void>,
+  ): Promise<SetupResult> {
     const reference = this.reference();
+    let sampleReady = false;
     const checks: SetupCheck[] = checkNames.map((name) => ({
       name,
       ok: false,
@@ -106,10 +164,11 @@ export class SetupSelfTest {
           "Save settings and finish sample creation to check the stored agent registration. Native Forge investigation remains available.",
       },
       {
-        name: "Release validator",
+        name: "Workflow protection",
         ok: false,
+        checked: false,
         message:
-          "Save settings, then check the release gate on the configured workflow. Native investigation remains available before workflow protection is installed.",
+          "Workflow protection could not be checked. Run Self-test after addressing the core setup checks to inspect release transitions and any recorded Jira refusal.",
       },
       {
         name: "Teamwork Graph",
@@ -130,6 +189,7 @@ export class SetupSelfTest {
       agentSync: SetupResult["agentSync"] = "unverified",
     ): SetupResult => ({
       ok: reference.ok && checks.every((check) => check.ok),
+      sampleReady,
       checks,
       reference,
       optional,
@@ -171,6 +231,7 @@ export class SetupSelfTest {
     const owner = randomUUID();
     let locked = false;
     let settings: SiteSettings | undefined;
+    let gateCheck: Promise<SetupCheck> | undefined;
     try {
       locked = await this.db.acquireLease(site, "sample", owner, 300);
       if (!locked) {
@@ -211,6 +272,39 @@ export class SetupSelfTest {
       }
       if (!settings) return result();
       const configured = settings;
+      let storedMappings: Promise<MappedRecord[]> | undefined;
+      const readStoredMappings = () =>
+        (storedMappings ??= this.db.listRecords(site));
+      if (verifyMappings)
+        await verifyMappings(configured, await readStoredMappings());
+      const inspectGate = this.inspectGate;
+      if (inspectGate) {
+        // Inspection and receipt reads overlap the core diagnostics so Jira and
+        // SQL latency do not spend the tail of the Forge invocation on coverage.
+        const timeoutMs = 2500;
+        const deadline = Date.now() + timeoutMs;
+        const unchecked = optional[1];
+        gateCheck = probe<SetupCheck>(timeoutMs, unchecked, async () => {
+          const [inspected, records] = await Promise.all([
+            inspectGate(configured),
+            readStoredMappings(),
+          ]);
+          if (Date.now() >= deadline) return unchecked;
+          const receipt = inspected.installed && inspected.coverage && this.readProtection
+            ? await this.readProtection(site, configured, records)
+            : undefined;
+          const verified = receipt && inspected.coverage?.id === receipt.coverageId &&
+            inspected.coverage.transitions.some(({ id }) => id === receipt.transitionId);
+          return {
+            name: "Workflow protection",
+            ok: Boolean(verified),
+            checked: true,
+            message: receipt && verified
+              ? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" and the fictional lot stayed "${receipt.status}". Coverage checked on all ${inspected.transitionCount} configured release transitions.`
+              : `Workflow protection is unverified. ${inspected.message}`,
+          };
+        });
+      }
       await check(
         "App permissions",
         "The app could not check its software-space capabilities. Restore Jira API access and run the self-test again.",
@@ -266,10 +360,13 @@ export class SetupSelfTest {
           return "The configured space is software and its existing work-item type is available.";
         },
       );
-      let mappings: Promise<MappedRecord[]> | undefined;
+      let mappings: Promise<{ records: MappedRecord[]; sample: Sample }> | undefined;
       const readMappings = () =>
-        (mappings ??= this.db.listRecords(site).then((records) => {
-          const expected = sampleRecords(sampleOf(records));
+        (mappings ??= Promise.all([
+          readStoredMappings(), this.db.getSampleChoice(site),
+        ]).then(([records, choice]) => {
+          const sample = configuredSample(choice, records);
+          const expected = sampleRecords(sample);
           if (
             records.some(
               (entry) =>
@@ -288,7 +385,7 @@ export class SetupSelfTest {
             throw new SetupError(
               "Finish Create sample lab before testing links or property writes. Repair any unexpected sample mapping before retrying.",
             );
-          return records;
+          return { records, sample };
         }));
       const issues = new Map<string, Promise<JiraIssue>>();
       const readIssue = (
@@ -337,7 +434,7 @@ export class SetupSelfTest {
             throw new SetupError(
               "Choose an existing work-item link type and save settings, then recreate or repair the sample links.",
             );
-          const records = await readMappings();
+          const { records } = await readMappings();
           const mirrored = records.filter((entry) => entry.issueId);
           // Settle all reads in each batch before checking links or releasing the lease.
           for (let offset = 0; offset < mirrored.length; offset += 4)
@@ -402,22 +499,41 @@ export class SetupSelfTest {
             throw new SetupError(
               "Fix the Software space check before testing property writes. No diagnostic property was written.",
             );
-          const records = await readMappings();
-          const sample = records.find(
+          const { records, sample } = await readMappings();
+          const failure = records.find(
             (entry) =>
               entry.record.kind === "calibration" &&
-              entry.record.data.id === sampleOf(records).failureId,
+              entry.record.data.id === sample.failureId,
           )!;
           if (!(await this.db.acquireLease(site, "sample", owner, 300)))
             throw new SetupError(
               "The lab operation lock expired. Wait for the current operation to finish, then run the self-test again.",
             );
-          const issue = await readIssue(sample, true);
+          const issue = await readIssue(failure, true);
           await this.jira.probeProperty(issue.id, owner);
           return "A separate diagnostic property was written, read back and cleared to a data-free receipt on the verified sample failure item. The authoritative record was not changed.";
         },
       );
-    } catch {
+      if (checks.every((entry) => entry.ok)) {
+        try {
+          const [{ records, sample }, creating, measurements, acceptedChecks] = await Promise.all([
+            readMappings(),
+            this.db.isSampleCreating(site),
+            this.db.listMeasurements(site),
+            this.db.listChecks(site),
+          ]);
+          sampleReady = !creating && sampleInputsReady(sample, records, measurements, acceptedChecks);
+        } catch {
+          set(
+            "SQL storage",
+            false,
+            "Forge SQL could not read the sample's creation state, measurements or checks. Restore SQL access, then run the self-test again.",
+          );
+        }
+      }
+    } catch (error: unknown) {
+      if (error instanceof EvidenceUnavailable || (error instanceof JiraError && error.status === 429))
+        throw error;
       set(
         "SQL storage",
         false,
@@ -430,6 +546,7 @@ export class SetupSelfTest {
           "This check needs the lab operation lock. Resolve the SQL storage failure, then run the self-test again.",
         );
     } finally {
+      if (gateCheck) optional[1] = await gateCheck;
       if (locked) {
         try {
           await this.db.releaseLease(site, "sample", owner);
@@ -444,81 +561,45 @@ export class SetupSelfTest {
     }
     if (!settings) return result();
     const configured = settings;
-    const probe = async <T>(
-      fallback: T,
-      operation: () => Promise<T>,
-    ): Promise<T> => {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          operation().catch(() => fallback),
-          new Promise<T>((resolve) => {
-            timeout = setTimeout(() => resolve(fallback), 1000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timeout);
-      }
-    };
-    const inspectGate = this.inspectGate;
-    const [remote, gate] = await Promise.all([
-      probe<AgentCheck>(
-        {
-          check: {
-            name: "Remote agent",
-            ok: false,
-            message:
-              "Agent registration was not confirmed. Retry this check after restoring SQL access. Native Forge investigation remains available.",
-          },
-          status: "unverified",
-        },
-        async () => {
-          const [creating, registrations, pending] = await Promise.all([
-            this.db.isSampleCreating(site),
-            this.db.pendingNotebookSync(site, true),
-            this.db.pendingNotebookSync(site),
-          ]);
-          const registration = registrations.find(
-            (entry) => entry.projectId === configured.projectId,
-          );
-          const syncing = creating || pending.length > 0;
-          const ok = Boolean(registration?.revision && !syncing);
-          return {
-            check: {
-              name: "Remote agent",
-              ok,
-              message: creating
-                ? "Sample creation is in progress. Resume it before synchronizing the agent. Native Forge investigation remains available."
-                : ok
-                  ? "The current project's notebook registration was acknowledged. Live agent availability and Rovo assignment access are not checked here."
-                  : syncing
-                    ? "Agent synchronization is pending. Native Forge investigation remains available while the stored revision is reconciled."
-                    : "The current project's completed notebook is not registered. Finish sample creation and retry synchronization. Native Forge investigation remains available.",
-            },
-            status: syncing ? "pending" : "ready",
-          };
-        },
-      ),
-      probe(
-        {
-          name: "Release validator",
+    const remote = await probe<AgentCheck>(
+      1000,
+      {
+        check: {
+          name: "Remote agent",
           ok: false,
           message:
-            "The release validator was not confirmed. Retry this check or inspect every release transition in the workflow editor before relying on release protection.",
+            "Agent registration was not confirmed. Retry this check after restoring SQL access. Native Forge investigation remains available.",
         },
-        async () => {
-          if (!inspectGate) return optional[1];
-          const inspected = await inspectGate(configured);
-          return {
-            name: "Release validator",
-            ok: inspected.installed,
-            message: inspected.message,
-          };
-        },
-      ),
-    ]);
+        status: "unverified",
+      },
+      async () => {
+        const [creating, registrations, pending] = await Promise.all([
+          this.db.isSampleCreating(site),
+          this.db.pendingNotebookSync(site, true),
+          this.db.pendingNotebookSync(site),
+        ]);
+        const registration = registrations.find(
+          (entry) => entry.projectId === configured.projectId,
+        );
+        const syncing = creating || pending.length > 0;
+        const ok = Boolean(registration?.revision && !syncing);
+        return {
+          check: {
+            name: "Remote agent",
+            ok,
+            message: creating
+              ? "Sample creation is in progress. Resume it before synchronizing the agent. Native Forge investigation remains available."
+              : ok
+                ? "The current project's notebook registration was acknowledged. Live agent availability and Rovo assignment access are not checked here."
+                : syncing
+                  ? "Agent synchronization is pending. Native Forge investigation remains available while the stored revision is reconciled."
+                  : "The current project's completed notebook is not registered. Finish sample creation and retry synchronization. Native Forge investigation remains available.",
+          },
+          status: syncing ? "pending" : "ready",
+        };
+      },
+    );
     optional[0] = remote.check;
-    optional[1] = gate;
     return result(remote.status);
   }
 }

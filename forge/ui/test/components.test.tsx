@@ -515,7 +515,8 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
     within(record.getByRole("rowheader", { name: "GP-26Q1" }).closest("tr")!)
       .getByRole("cell", { name: /No hold/ }).textContent;
   await record.findByText("Record evidence hash (SHA-256)");
-  assert.equal(disposition(), "No hold placed · release refused while this lot is flagged");
+  assert(record.getByText(/Workflow protection is unverified/i));
+  assert.equal(disposition(), "No hold placed · hold and approval required");
   assert.equal(unflagged(), "No hold needed · not flagged in this look-back");
   const exports = ["Print", "Download", "Attach to this work item"].map(
     (name) => record.getByRole("button", { name }) as HTMLButtonElement,
@@ -2206,8 +2207,9 @@ function gatePanel(
 }
 
 test("the panel names the gate status of a flagged lot with no hold", () => {
-  const { row } = gatePanel({ gate: "no-hold" });
-  assert.match(row.textContent!, /release refused/i);
+  const { row, view } = gatePanel({ gate: "no-hold" });
+  assert(view.getByText(/Workflow protection is unverified/i));
+  assert.match(row.textContent!, /hold and a different person's approval/i);
   assert.match(row.textContent!, /no hold/i);
   assert.ok(within(row).queryByRole("button", { name: /^Approve release for lot / }) === null);
 });
@@ -2232,7 +2234,7 @@ test("a disabled Approve names its reason and points to it", () => {
   const describedBy = approve.getAttribute("aria-describedby");
   assert(describedBy);
   assert.equal(document.getElementById(describedBy!)?.textContent, reason);
-  assert.match(row.textContent!, /release refused until a different person approves/i);
+  assert.match(row.textContent!, /a different person must approve the hold/i);
 });
 
 test("an enabled Approve shows no reason", () => {
@@ -2255,7 +2257,7 @@ test("a stale hold shows the evidence-changed reason and the repair state", () =
   assert(within(stale.row).getByText(/evidence changed after this hold/));
   cleanup();
   const repair = gatePanel({ held: true, gate: "repair", reason: "Repair the hold." });
-  assert.match(repair.row.textContent!, /repaired/i);
+  assert.match(repair.row.textContent!, /repair the hold before release/i);
 });
 
 test("the fictional technician is named as fictional and the approval is not called a quality decision", () => {
@@ -2277,7 +2279,7 @@ test("the fictional technician is named as fictional and the approval is not cal
 
 test("an approved lot says the approval covers this evidence only", () => {
   const { row } = gatePanel({ held: true, approved: true, gate: "approved" });
-  assert.match(row.textContent!, /approved for this evidence/i);
+  assert.match(row.textContent!, /approval applies to this evidence only/i);
   assert.match(row.textContent!, /second-person approval recorded/);
 });
 

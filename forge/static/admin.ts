@@ -29,6 +29,7 @@ interface Progress {
 }
 interface SelfTest {
   ok: boolean;
+  sampleReady: boolean;
   checks: { name: string; ok: boolean; message: string }[];
   /** This build's engine against the frozen reference workbook. */
   reference?: { name: string; ok: boolean; message: string };
@@ -60,6 +61,20 @@ const policy = element<HTMLSelectElement>("policy");
 const writeBack = element<HTMLSelectElement>("write-back");
 const releaseStatus = element<HTMLInputElement>("release-status");
 const installGate = element<HTMLButtonElement>("install-gate");
+const verifyGate = document.createElement("button");
+verifyGate.id = "verify-gate";
+verifyGate.type = "button";
+verifyGate.textContent = "Verify on held sample lot";
+verifyGate.setAttribute("aria-describedby", "gate-verification-help");
+const gateVerificationHelp = document.createElement("p");
+gateVerificationHelp.id = "gate-verification-help";
+gateVerificationHelp.textContent =
+  "This check attempts release on the fictional held sample lot. Run it before approving that lot. Jira must refuse release and leave its status unchanged to verify workflow protection.";
+const gateProtection = document.createElement("p");
+gateProtection.id = "gate-protection";
+gateProtection.setAttribute("role", "status");
+gateProtection.setAttribute("aria-live", "polite");
+installGate.after(gateVerificationHelp, verifyGate, gateProtection);
 const sampleChoice = element<HTMLSelectElement>("sample-choice");
 const create = element<HTMLButtonElement>("create");
 const run = element<HTMLButtonElement>("run");
@@ -134,6 +149,15 @@ function controls(): void {
   openFailure.disabled = busy || !state || !!state.sample.resetting;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
+  verifyGate.disabled =
+    busy ||
+    !state?.settings ||
+    dirty ||
+    !state.sample.ready ||
+    !state.sample.generation ||
+    state.sample.id !== "mass-v3" ||
+    !!state.sample.resetting ||
+    !!state.sample.resetRequired;
   selfTest.disabled = busy || dirty;
   root.setAttribute("aria-busy", String(busy));
 }
@@ -201,13 +225,17 @@ function sampleState(): void {
                 : "Save settings, then create the fictional sample lab."
               : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
   element("sample-state").textContent =
-    state.sample.id === "thermal" ? `${THERMAL_SAMPLE_NAME}. ${progress}` : progress;
+    state.sample.id === "thermal"
+      ? `${THERMAL_SAMPLE_NAME}. ${progress}`
+      : progress;
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
 }
 
 function clearSelfTest(): void {
+  gateProtection.textContent =
+    "Run Self-test to check workflow protection and any recorded Jira refusal.";
   selfTestResults.hidden = true;
   selfTestResults.replaceChildren();
   optionalChecks.hidden = true;
@@ -270,7 +298,7 @@ async function load(preserve = false): Promise<void> {
       releaseStatus.value =
         next.settings.releaseStatus ?? LEGACY_RELEASE_STATUS;
     } else {
-      project.value = next.projects[0]?.id ?? "";
+      project.value = "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
     }
     await projectDetails(next.settings?.issueTypeId);
@@ -485,6 +513,31 @@ installGate.addEventListener("click", () => {
     status.textContent = result.message;
   }, "Installing release gate…");
 });
+verifyGate.addEventListener("click", () => {
+  const settings = state?.settings;
+  const generation = state?.sample.generation;
+  if (verifyGate.disabled || !settings || !generation) return;
+  let attempted = false;
+  void action(async () => {
+    if (attempted) {
+      await load(true);
+      return;
+    }
+    attempted = true;
+    clearSelfTest();
+    const result = await request<{ verified: boolean; message: string }>(
+      "verifyReleaseGate",
+      {
+        generation,
+        projectId: settings.projectId,
+        issueTypeId: settings.issueTypeId,
+        releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+      },
+    );
+    gateProtection.textContent = result.message;
+    status.textContent = "";
+  }, "Checking the held sample lot's release transition…");
+});
 selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
@@ -502,6 +555,8 @@ selfTest.addEventListener("click", () => {
       selfTestResults.append(item);
     }
     for (const check of result.optional ?? []) {
+      if (check.name === "Workflow protection")
+        gateProtection.textContent = check.message;
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.ok ? "ready" : "needs attention"}`;
@@ -514,9 +569,11 @@ selfTest.addEventListener("click", () => {
     optionalResults.hidden = optionalChecks.hidden;
     selfTestResults.hidden = false;
     selfTestResults.focus();
-    status.textContent = result.ok
-      ? "Core setup self-test passed."
-      : "Setup needs attention. Follow the fixes below, then run Self-test again.";
+    status.textContent = !result.ok
+      ? "Setup needs attention. Follow the fixes below, then run Self-test again."
+      : result.sampleReady
+        ? "Investigation ready. Core setup self-test passed."
+        : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
   }, "Checking lab setup…");
 });
 

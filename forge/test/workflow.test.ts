@@ -293,8 +293,11 @@ test("release-gate inspection reads every target transition without installing a
   assert.equal((await app.setup.inspect(input)).installed, false);
   assert.deepEqual(app.workflow(), before);
   assert.deepEqual(
-    app.calls.map((call) => [call.path, call.method]),
-    [["/rest/api/3/workflows", "POST"]],
+    app.calls.map((call) => [call.path.split("?")[0], call.method]),
+    [
+      ["/rest/api/3/workflows", "POST"],
+      ["/rest/api/3/workflow/workflow-a/projectUsages", "GET"],
+    ],
   );
   await app.setup.install(input);
   app.calls.length = 0;
@@ -340,7 +343,8 @@ for (const state of [
     if (state === "broad") app.broad();
     app.calls.length = 0;
     assert.equal((await app.setup.inspect(input)).installed, false);
-    assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
+    assert.equal(app.calls[0].path, "/rest/api/3/workflows");
+    assert.equal(app.calls.slice(1).every((call) => call.method === "GET"), true);
   });
 
 test("release-gate inspection validates its input and rejects malformed workflow data", async () => {
@@ -393,7 +397,8 @@ for (const disabled of [true, false, 0, "unknown", null])
     app.edit({ transitions });
     app.calls.length = 0;
     assert.equal((await app.setup.inspect(input)).installed, false);
-    assert.deepEqual(app.calls.map((call) => call.path), ["/rest/api/3/workflows"]);
+    assert.equal(app.calls[0].path, "/rest/api/3/workflows");
+    assert.equal(app.calls.slice(1).every((call) => call.method === "GET"), true);
   });
 
 test("workflow setup supports project-scoped workflows and does not create missing statuses", async () => {
@@ -606,3 +611,36 @@ test("workflow setup rechecks exclusivity immediately before the single update",
     false,
   );
 });
+
+test("inspection directs shared workflows with incomplete coverage to manual setup", async () => {
+  const app = fixture();
+  app.usages({
+    "": {
+      workflowId: "workflow-a",
+      projects: { values: [{ id: input.projectId }, { id: "999" }] },
+    },
+  });
+  const result = await app.setup.inspect(input);
+  assert.equal(result.installed, false);
+  assert.equal(result.transitionCount, 2);
+  assert.match(result.message, /shared.*manually/i);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+});
+
+for (const mode of ["shared", "usage unavailable"] as const)
+  for (const action of ["inspect", "install"] as const)
+    test(`${action} gives editable-copy guidance for a read-only workflow (${mode})`, async () => {
+      const app = fixture();
+      app.edit({ isEditable: false });
+      app.usages(mode === "shared" ? {
+        "": { workflowId: "workflow-a", projects: { values: [{ id: input.projectId }, { id: "999" }] } },
+      } : {});
+      const result = await app.setup[action](input);
+      assert.equal(result.installed, false);
+      assert.match(result.message, /read-only/i);
+      assert.match(result.message, /shared|exclusive use could not be established/i);
+      assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
+      assert.match(result.message, /every release transition/i);
+      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
+      assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+    });

@@ -36,8 +36,10 @@
           <li>
             <strong>Create the sample lab.</strong> Choose a software space and
             existing work-item and link types below. Save settings, then choose
-            Create sample lab. Run Self-test when setup finishes, then choose
-            Install release gate so Jira can refuse a flagged lot at release.
+            Create sample lab. Self-test establishes investigation readiness.
+            Choose Install release gate, then Verify on held sample lot to
+            record Jira refusal and unchanged status. Workflow protection
+            remains unverified until that check passes.
           </li>
           <li>
             <strong>Fail a calibration.</strong> The sample already includes a
@@ -57,7 +59,8 @@
             <strong>Approve the held lot.</strong> In the Look-back panel, use
             Review containment. On the sample, lot GP-26Q4 is already held by
             the fictional sample technician. First try the release transition
-            on that lot in Jira: a flagged lot is refused until a different
+            on that lot in Jira. With verified workflow protection, a flagged
+            lot is refused until a different
             person approves the current evidence. You are that second person,
             so then choose Approve release. Leave the lot unreleased, so step 7
             can show the gate refuse again.
@@ -72,7 +75,8 @@
           <li>
             <strong>Watch the gate refuse again.</strong> The verdict totals
             stay the same. The corrected readings change which lots and
-            customers need review. The gate refuses release because the
+            customers need review. With verified workflow protection, the gate
+            refuses release because the
             earlier approval covers older evidence. Use Repair hold. On the
             corrected sample, the fictional technician holds the lot again.
             Choose Approve release on the current evidence, then try the

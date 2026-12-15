@@ -16,9 +16,9 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { ContainmentView, GateStatus } from "../../src/containment.ts";
+import type { ContainmentView, GateStatus, WorkflowProtection } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
-import { ImpactRecord } from "./Impact.tsx";
+import { ImpactRecord, protectionText } from "./Impact.tsx";
 import {
   WhatIf,
   useInvestigation,
@@ -37,20 +37,21 @@ export type EvidenceLoader = (
 ) => Promise<FullEvidence>;
 export type PanelData = PanelView & {
   containment?: ContainmentView;
+  protection?: WorkflowProtection;
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
-/** What the release gate does with a lot, per the gate status of its view. */
+/** What the saved evidence requires for the lot's disposition. */
 const GATE_TEXT: Record<GateStatus, string> = {
-  clear: "Gate: not flagged in this look-back, no hold needed.",
-  "no-hold": "Gate: release refused. This lot is flagged and has no hold.",
+  clear: "No hold needed for this look-back. The lot is not flagged.",
+  "no-hold": "This flagged lot has no hold. Release requires a hold and a different person's approval.",
   "awaiting-approval":
-    "Gate: release refused until a different person approves the hold.",
-  approved: "Gate: approved for this evidence only.",
+    "A different person must approve the hold before release.",
+  approved: "Approval applies to this evidence only.",
   stale:
-    "Gate: release refused. The hold or approval is for older evidence.",
-  repair: "Gate: release refused until the hold is repaired.",
+    "The hold or approval is for older evidence. Renew the hold before release.",
+  repair: "Repair the hold before release.",
 };
 
 export const ONSETS: Record<Model, string> = {
@@ -878,6 +879,7 @@ export function LookBack({
   openIssue,
   disposition,
   lotsNote,
+  protection,
   investigation,
   imported = false,
 }: {
@@ -889,6 +891,7 @@ export function LookBack({
   /** Disposition cell content per lot; the column is omitted without it. */
   disposition?(lotId: string): ReactNode;
   lotsNote: ReactNode;
+  protection?: WorkflowProtection;
   investigation?: InvestigationProps;
   imported?: boolean;
 }) {
@@ -1030,6 +1033,7 @@ export function LookBack({
         <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
           Lots and customers
         </h2>
+        {disposition && <p className="muted">{protectionText(protection)}</p>}
         <table className="lots-table">
           <thead>
             <tr>
@@ -1152,6 +1156,120 @@ export function Panel({
       </div>
     </section>
   );
+  if (data.lotContext) {
+    const lot = data.lotContext;
+    const source = lot.sources.find((entry) => entry.heldSource);
+    const review = lot.sources.some(({ readings }) => readings.length > 0)
+      ? "Review the current sources below."
+      : "Ask a qualified person to review the recorded hold before release.";
+    const approval = {
+      none: "No hold or second-person approval is recorded.",
+      awaiting: "The hold needs approval from a different person.",
+      current:
+        "Second-person approval is current for the held source calibration.",
+      stale: lot.holdRenewalAvailable
+        ? "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
+        : `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`,
+      repair:
+        "The Jira hold needs repair. Open the source calibration and use Repair hold.",
+      "resume-approval":
+        "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
+      "approval-interrupted":
+        "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
+    }[lot.approval];
+    return (
+      <>
+        <header className="failure-heading">
+          <h1>Lot {lot.lotId}</h1>
+          <p className="consequence">
+            Jira status {lot.status}.{" "}
+            {lot.held
+              ? "Hold recorded."
+              : lot.approval === "repair"
+                ? "Jira hold marker needs repair."
+                : "No hold recorded."}
+          </p>
+          {lot.fictionalHolder && (
+            <p>Held by the fictional sample technician.</p>
+          )}
+          <p>{approval}</p>
+          {lot.changes.length > 0 && (
+            <ul>
+              {lot.changes.map((change) => (
+                <li key={change}>{change}</li>
+              ))}
+            </ul>
+          )}
+          <p className="muted">{protectionText(data.protection)}</p>
+          {source && <p>Hold source {source.calibrationId}.</p>}
+        </header>
+        {lot.sources.length === 0 && (
+          <p>
+            No readings require review under the saved policy,{" "}
+            {ONSETS[data.settings.policy]}.
+          </p>
+        )}
+        {lot.sources.map((entry) => (
+          <section
+            key={entry.issueId}
+            aria-label={`Source calibration ${entry.calibrationId}`}
+          >
+            <h2>{entry.calibrationId}</h2>
+            <p>
+              {entry.readings.length} readings require review under the saved
+              policy, {ONSETS[data.settings.policy]}.
+            </p>
+            <p>
+              {entry.approvedSource && lot.approval === "current"
+                ? "Current approval covers this source."
+                : entry.readings.length
+                  ? "This source requires current hold and approval review before release."
+                  : "No readings require review from this source. Review the recorded hold before release."}
+            </p>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => openIssue(entry.issueKey)}
+            >
+              Open source calibration {entry.issueKey}
+            </button>
+            {entry.readings.length > 0 && (
+              <table className="lots-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reading</th>
+                    <th scope="col">Timestamp</th>
+                    <th scope="col">Instrument</th>
+                    <th scope="col">Recorded value</th>
+                    <th scope="col">Saved verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entry.readings.map((row) => (
+                    <tr key={row.measurementId}>
+                      <th scope="row">{row.measurementId}</th>
+                      <td data-label="Timestamp">{date(row.at)}</td>
+                      <td data-label="Instrument">{row.instrumentId}</td>
+                      <td data-label="Recorded value">
+                        {number(row.value)} {row.unit}
+                      </td>
+                      <td
+                        data-label="Saved verdict"
+                        className={classes[row.overall]}
+                      >
+                        {row.overall}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        ))}
+      </>
+    );
+  }
   if (!data.report)
     return (
       <>
@@ -1175,6 +1293,7 @@ export function Panel({
         records={data.records}
         heading="h1"
         openIssue={openIssue}
+        protection={data.protection}
         investigation={investigation}
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
@@ -1280,9 +1399,9 @@ export function Panel({
         }}
         lotsNote={
           <p className="muted">
-            Holds and notices use the saved policy, {ONSETS[data.report.policy]}
-            . A lot flagged in this look-back is refused at release until it
-            is held and a different person approves the current evidence. The
+            Holds and notices use the saved policy, {ONSETS[data.report.policy]}.
+            A flagged lot needs a hold and a different person's approval of
+            the current evidence before release. The
             approval records who checked the evidence in Jira; the app does not
             make the quality decision. Notices are drafts for a human to send.
           </p>
@@ -1299,6 +1418,7 @@ export function Panel({
         report={data.report}
         lab={data.lab}
         holds={data.containment?.holds ?? []}
+        protection={data.protection}
         evidence={data.evidence}
         loadEvidence={loadEvidence}
         attach={attachRecord}
