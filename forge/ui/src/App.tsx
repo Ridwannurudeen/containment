@@ -49,6 +49,7 @@ export function App({
   >();
   const [dirty, setDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
+  const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const dirtyRef = useRef(false);
   const saving = useRef(false);
   const navigating = useRef(false);
@@ -520,7 +521,9 @@ export function App({
               type="button"
               disabled={busy}
               onClick={() => {
-                if (!saving.current) void load();
+                if (saving.current) return;
+                if (mode === "lab") setCaseRefreshVersion((value) => value + 1);
+                void load();
               }}
             >
               {dirty ? "Discard edits and refresh" : "Refresh"}
@@ -606,7 +609,7 @@ export function App({
         className="notebook-content"
         role="region"
         aria-label={mode === "panel" ? "Look-back content" : "Lab content"}
-        aria-busy={busy}
+        aria-busy={busy && (mode === "panel" || Boolean(data))}
         onKeyDown={dismissDisclosure}
       >
         {panel ? (
@@ -642,11 +645,13 @@ export function App({
             }
             openIssue={(key) => void open(key)}
           />
-        ) : data ? (
+        ) : mode === "lab" ? (
           <Lab
             epoch={editorVersion}
-            data={data as LabView}
+            data={data as LabView | undefined}
             busy={busy}
+            loading={loading}
+            caseRefreshVersion={caseRefreshVersion}
             client={client}
             canAccept={!dirty}
             acceptCheck={acceptCheck}

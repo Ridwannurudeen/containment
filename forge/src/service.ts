@@ -1243,8 +1243,18 @@ export class LabService {
     allowPendingMirrors = false,
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue: (id: string) => Promise<JiraIssue> = (id) => this.jira.issue(id),
+    allowEmpty = false,
   ) {
     const mappings = await this.db.listRecords(site);
+    if (allowEmpty && !mappings.length && !(await this.db.isSampleCreating(site))) {
+      const lab: Lab = {
+        instruments: [],
+        calibrations: [],
+        measurements: [],
+        checks: [],
+      };
+      return { lab, records: [], failures: [] };
+    }
     if (
       !mappings.length ||
       mappings.some(
@@ -1389,6 +1399,7 @@ export class LabService {
     site: string,
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue?: (id: string) => Promise<JiraIssue>,
+    allowEmpty = false,
   ): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
       throw new Error("Finish the sample reset before opening the lab.");
@@ -1399,6 +1410,7 @@ export class LabService {
       true,
       issues,
       readIssue,
+      allowEmpty,
     );
     validateCalibrations(notebook.lab);
     notebook.records.sort((a, b) =>
@@ -1415,6 +1427,7 @@ export class LabService {
   async snapshot(
     site: string,
     access?: Pick<EvidenceVisibility, "issues" | "readIssue">,
+    allowEmpty = false,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -1423,7 +1436,7 @@ export class LabService {
       );
     try {
       await this.retryNotebookSync(site);
-      return await this.readSnapshot(site, access?.issues, access?.readIssue);
+      return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }

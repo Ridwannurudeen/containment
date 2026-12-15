@@ -1,7 +1,8 @@
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { createHash, randomUUID } from "node:crypto";
-import type { LookBackReport, Measurement } from "../../shared/engine.ts";
+import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
+import type { CaseCursor, CaseDocument, CasePage } from "./case-import.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import type { JiraTransport } from "./jira.ts";
 import {
@@ -92,7 +93,7 @@ export interface EvidenceConfirmer {
   accountId: string;
 }
 
-const MIGRATIONS: readonly SqlMigration[] = [
+const CORE_MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_001_settings",
     statement: `CREATE TABLE IF NOT EXISTS asfound_settings (
@@ -273,8 +274,31 @@ const MIGRATIONS: readonly SqlMigration[] = [
   },
 ];
 
-// Version 4 could already be present before the posting-state backfill ran.
-const SCHEMA_VERSION = 5;
+const MIGRATIONS: readonly SqlMigration[] = [
+  ...CORE_MIGRATIONS,
+  {
+    name: "asfound_022_imported_cases",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_imported_cases (
+      site_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      case_key CHAR(64) NOT NULL,
+      case_id VARCHAR(128) NOT NULL,
+      title VARCHAR(200) NOT NULL,
+      policy VARCHAR(16) NOT NULL,
+      source_digest CHAR(64) NOT NULL,
+      revision CHAR(36) NOT NULL,
+      case_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, project_id, case_key)
+    )`,
+  },
+];
+
+// Version 5 records completion of the core migrations and backfills.
+const CORE_SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
+type SchemaFeature = "core" | "cases";
+
+const CASE_PAGE_SIZE = 50;
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
 const SCHEMA_STEP_STATEMENTS = 8;
@@ -288,10 +312,13 @@ const DDL_ATTEMPT = "asfound-ddl-attempt";
 /** The schema is still being prepared; retrying continues where it stopped. */
 export class StoragePendingError extends Error {}
 
-function storagePending(remaining: number): StoragePendingError {
+function storagePending(
+  remaining: number,
+  total = MIGRATIONS.length,
+): StoragePendingError {
   return new StoragePendingError(
     remaining > 0
-      ? `Preparing lab storage for first use: ${MIGRATIONS.length - remaining} of ${MIGRATIONS.length} steps are ready. Retry continues setup.`
+      ? `Preparing lab storage for first use: ${total - remaining} of ${total} steps are ready. Retry continues setup.`
       : "Finishing lab storage setup. Retry continues setup.",
   );
 }
@@ -520,7 +547,9 @@ interface RecordRow {
 }
 
 export class Database {
-  private schema?: { invocationId?: string; ready: Promise<void> };
+  private readonly schemas: Partial<
+    Record<SchemaFeature, { invocationId?: string; ready: Promise<void> }>
+  > = {};
   private readOnlyView = false;
   private releaseIntakeView = false;
 
@@ -568,27 +597,34 @@ export class Database {
     return view;
   }
 
-  async ensureSchema(): Promise<void> {
+  async ensureSchema(
+    feature: SchemaFeature =
+      this.options.deferSchema || this.readOnlyView ? "core" : "cases",
+  ): Promise<void> {
     if (this.releaseIntakeView) return;
     const invocationId = this.options.invocationId?.();
-    if (!this.schema || this.schema.invocationId !== invocationId)
-      this.schema = {
+    let schema = this.schemas[feature];
+    if (!schema || schema.invocationId !== invocationId) {
+      schema = {
         invocationId,
         ready:
-          this.options.deferSchema && !this.readOnlyView
-            ? this.requirePreparedSchema()
-            : this.initializeSchema(),
+          this.readOnlyView && feature === "core"
+            ? this.requireReadOnlyCoreSchema()
+            : this.options.deferSchema || this.readOnlyView
+              ? this.requirePreparedSchema(feature)
+              : this.initializeSchema(feature),
       };
-    const schema = this.schema;
+      this.schemas[feature] = schema;
+    }
     try {
       await schema.ready;
     } catch (error: unknown) {
-      if (this.schema === schema) this.schema = undefined;
+      if (this.schemas[feature] === schema) delete this.schemas[feature];
       throw error;
     }
   }
 
-  private async requirePreparedSchema(): Promise<void> {
+  private async requirePreparedSchema(feature: SchemaFeature): Promise<void> {
     let remaining = MIGRATIONS.length;
     try {
       const { rows } = await this.adapter.execute(
@@ -601,17 +637,24 @@ export class Database {
         (rows as { name: string }[]).map((row) => row.name),
       );
       remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
-      if (remaining === 0 && (await this.schemaVersionReady())) return;
+      const required = feature === "core" ? CORE_MIGRATIONS : MIGRATIONS;
+      if (
+        required.every(({ name }) => applied.has(name)) &&
+        (await this.schemaVersionReady(feature))
+      )
+        return;
     } catch (error: unknown) {
       if (!missingTable(error)) throw error;
     }
     throw storagePending(remaining);
   }
 
-  private async schemaVersionReady(): Promise<boolean> {
+  private async schemaVersionReady(feature: SchemaFeature): Promise<boolean> {
     const { rows } = await this.adapter.execute(
-      "SELECT version FROM asfound_schema WHERE version = ?",
-      [SCHEMA_VERSION],
+      feature === "core"
+        ? "SELECT version FROM asfound_schema WHERE version IN (?, ?)"
+        : "SELECT version FROM asfound_schema WHERE version = ?",
+      feature === "core" ? [CORE_SCHEMA_VERSION, SCHEMA_VERSION] : [SCHEMA_VERSION],
     );
     if (!Array.isArray(rows))
       throw new Error("SQL schema probe did not return rows");
@@ -620,35 +663,37 @@ export class Database {
         row !== null &&
         typeof row === "object" &&
         "version" in row &&
-        row.version === SCHEMA_VERSION,
+        (row.version === SCHEMA_VERSION ||
+          (feature === "core" && row.version === CORE_SCHEMA_VERSION)),
     );
   }
 
-  private async initializeSchema(): Promise<void> {
+  private async requireReadOnlyCoreSchema(): Promise<void> {
+    if (!(await this.schemaVersionReady("core")))
+      throw new Error(
+        `SQL schema version ${CORE_SCHEMA_VERSION} or ${SCHEMA_VERSION} is unavailable for read-only access`,
+      );
+  }
+
+  private async initializeSchema(feature: SchemaFeature): Promise<void> {
     const started = this.now();
     try {
-      const ready = await this.schemaVersionReady();
-      if (this.readOnlyView) {
-        if (!ready)
-          throw new Error(
-            `SQL schema version ${SCHEMA_VERSION} is unavailable for read-only access`,
-          );
-        return;
-      }
+      await this.schemaVersionReady(feature);
     } catch (error) {
-      if (this.readOnlyView || !missingTable(error)) throw error;
+      if (!missingTable(error)) throw error;
     }
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
     let statements = 0;
     const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
+    const migrations = feature === "core" ? CORE_MIGRATIONS : MIGRATIONS;
     const remaining = await this.adapter.migrate(
-      MIGRATIONS,
+      migrations,
       () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(),
       withinDeadline,
     );
     if (remaining > 0 || !withinDeadline())
-      throw storagePending(remaining);
+      throw storagePending(remaining, migrations.length);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -662,15 +707,16 @@ export class Database {
     );
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [SCHEMA_VERSION],
+      [feature === "core" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION],
     );
   }
 
   private async rows<T>(
     statement: string,
     parameters: SqlValue[],
+    feature?: SchemaFeature,
   ): Promise<T[]> {
-    await this.ensureSchema();
+    await this.ensureSchema(feature);
     const result = await this.adapter.execute(statement, parameters);
     if (!Array.isArray(result.rows))
       throw new Error("SQL query did not return rows");
@@ -679,18 +725,25 @@ export class Database {
 
   async getSettings(site: string): Promise<SiteSettings | undefined> {
     try {
-      const [row] = await this.rows<{ settings_json: string }>(
-        "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
-        [site],
-      );
-      return row === undefined
-        ? undefined
-        : parseSettings(JSON.parse(row.settings_json));
+      return (await this.getSettingsSnapshot(site))?.settings;
     } catch (error: unknown) {
       // An installation without the settings table cannot own a release.
       if (this.releaseIntakeView && missingTable(error)) return undefined;
       throw error;
     }
+  }
+
+  async getSettingsSnapshot(site: string) {
+    const [row] = await this.rows<{ settings_json: string }>(
+      "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row === undefined
+      ? undefined
+      : {
+          json: row.settings_json,
+          settings: parseSettings(JSON.parse(row.settings_json)),
+        };
   }
 
   async getSampleEvents(
@@ -715,6 +768,135 @@ export class Database {
        ON DUPLICATE KEY UPDATE setup_json = VALUES(setup_json)`,
       [site, standardIssueId, JSON.stringify(setup)],
     );
+  }
+
+  async listImportedCases(
+    site: string,
+    projectId: string,
+    cursor?: CaseCursor,
+  ): Promise<CasePage> {
+    const after = cursor
+      ? " AND (case_id > ? OR (case_id = ? AND case_key > ?))"
+      : "";
+    const rows = await this.rows<{
+      case_id: string;
+      case_key: string;
+      title: string;
+    }>(
+      `SELECT case_id, case_key, title FROM asfound_imported_cases
+       WHERE site_id = ? AND project_id = ?${after}
+       ORDER BY case_id, case_key LIMIT ?`,
+      [
+        site,
+        projectId,
+        ...(cursor ? [cursor.caseId, cursor.caseId, cursor.caseKey] : []),
+        CASE_PAGE_SIZE + 1,
+      ],
+      "cases",
+    );
+    const page = rows.slice(0, CASE_PAGE_SIZE);
+    const last = page[CASE_PAGE_SIZE - 1];
+    return {
+      cases: page.map(({ case_id, title }) => ({
+        caseId: case_id,
+        title,
+        source: "imported",
+      })),
+      ...(rows.length > CASE_PAGE_SIZE
+        ? { nextCursor: { caseId: last.case_id, caseKey: last.case_key } }
+        : {}),
+    };
+  }
+
+  async getImportedCase(site: string, projectId: string, caseId: string) {
+    const [row] = await this.rows<{
+      case_json: string;
+      policy: Model;
+      source_digest: string;
+      revision: string;
+    }>(
+      "SELECT case_json, policy, source_digest, revision FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? AND case_key = ?",
+      [site, projectId, createHash("sha256").update(caseId).digest("hex")],
+      "cases",
+    );
+    return row === undefined
+      ? undefined
+      : {
+          json: row.case_json,
+          policy: row.policy,
+          sourceDigest: row.source_digest,
+          revision: row.revision,
+        };
+  }
+
+  async insertImportedCase(
+    site: string,
+    projectId: string,
+    document: CaseDocument,
+    policy: Model,
+    sourceDigest: string,
+    revision: string,
+    settingsJson: string,
+  ): Promise<void> {
+    await this.ensureSchema("cases");
+    await this.adapter.execute(
+      `INSERT INTO asfound_imported_cases (site_id, project_id, case_key, case_id, title, policy, source_digest, revision, case_json)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )
+       ON DUPLICATE KEY UPDATE revision = revision`,
+      [
+        site,
+        projectId,
+        createHash("sha256").update(document.caseId).digest("hex"),
+        document.caseId,
+        document.title,
+        policy,
+        sourceDigest,
+        revision,
+        JSON.stringify(document),
+        site,
+        settingsJson,
+      ],
+    );
+  }
+
+  async updateImportedCase(
+    site: string,
+    projectId: string,
+    document: CaseDocument,
+    expected: string,
+    revision: string,
+    settingsJson: string,
+  ): Promise<boolean> {
+    await this.ensureSchema("cases");
+    const { rows } = await this.adapter.execute(
+      `UPDATE asfound_imported_cases SET case_json = ?, revision = ?
+       WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ?
+       AND EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )`,
+      [
+        JSON.stringify(document),
+        revision,
+        site,
+        projectId,
+        createHash("sha256").update(document.caseId).digest("hex"),
+        expected,
+        site,
+        settingsJson,
+      ],
+    );
+    if (
+      !rows ||
+      typeof rows !== "object" ||
+      !("affectedRows" in rows) ||
+      typeof rows.affectedRows !== "number"
+    )
+      throw new Error(
+        "SQL did not confirm the case amendment. Open the saved case to verify the result.",
+      );
+    return rows.affectedRows === 1;
   }
 
   async getContainment(

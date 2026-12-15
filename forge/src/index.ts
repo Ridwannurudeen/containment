@@ -7,6 +7,7 @@ import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
 import { createAmendmentPreview } from "./amend.ts";
+import { createCaseHandlers } from "./case-import.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
 import {
   DEFAULT_SAMPLE_ID,
@@ -175,7 +176,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   }
 
   define("bootstrap", async (site) => {
-    await dependencies.db.ensureSchema();
+    await dependencies.db.ensureSchema("cases");
     const settings = await dependencies.db.getSettings(site);
     const samples = dependencies.selectable.map((id) => ({
       id,
@@ -433,6 +434,7 @@ interface LabDependencies {
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
   >;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
+  caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
 
 function contextId(value: unknown): string | undefined {
@@ -748,7 +750,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           }
           const value =
             name === "labSnapshot"
-              ? await dependencies.service.snapshot(site, access)
+              ? await dependencies.service.snapshot(site, access, true)
               : await dependencies.service.panel(site, panelIssueId!, evidence);
           await verifySnapshot(value);
           if (
@@ -882,6 +884,7 @@ export function createLabResolver(dependencies: LabDependencies) {
   }
   if (dependencies.previewAmendment)
     handlers.previewAmendment = dependencies.previewAmendment;
+  Object.assign(handlers, dependencies.caseHandlers);
   return makeResolver(handlers);
 }
 
@@ -1001,6 +1004,12 @@ export const labHandler = createLabResolver({
   service,
   appContext: getAppContext,
   containment,
+  caseHandlers: createCaseHandlers({
+    readDb: db.readOnly(),
+    db,
+    user,
+    appContext: getAppContext,
+  }),
   previewAmendment: createAmendmentPreview({
     readDb: db.readOnly(),
     readService: new LabService(db.readOnly(), user),
@@ -1221,7 +1230,7 @@ function labPath(projectKey: string): string {
 export const issueUpdated = createIssueUpdated({
   appContext: getAppContext,
   releaseIntake,
-  prepareStorage: () => storagePreparation.ensureSchema(),
+  prepareStorage: () => storagePreparation.ensureSchema("core"),
   service,
   containment,
   labPath,
@@ -1238,7 +1247,7 @@ export async function reconcile(
   } catch (error: unknown) {
     if (!(error instanceof StoragePendingError)) throw error;
     try {
-      await storagePreparation.ensureSchema();
+      await storagePreparation.ensureSchema("core");
     } catch (preparationError: unknown) {
       if (preparationError instanceof StoragePendingError)
         return { statusCode: 204 };
@@ -1249,6 +1258,16 @@ export async function reconcile(
     await containment.reconcileReleases(site, labPath);
   } finally {
     await service.reconcile(site);
+  }
+  try {
+    await db.ensureSchema("cases");
+  } catch (error: unknown) {
+    if (!(error instanceof StoragePendingError)) throw error;
+    try {
+      await storagePreparation.ensureSchema("cases");
+    } catch (preparationError: unknown) {
+      if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+    }
   }
   return { statusCode: 204 };
 }

@@ -9,6 +9,7 @@ import {
 import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
 import { Amendment } from "./Amendment.tsx";
+import { CaseImport } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
@@ -88,6 +89,44 @@ function NumericField({
 }
 
 export function Lab({
+  data,
+  loading,
+  caseRefreshVersion,
+  ...props
+}: Omit<Props, "data"> & {
+  data?: LabView;
+  loading?: boolean;
+  caseRefreshVersion?: number;
+}) {
+  return (
+    <>
+      <header>
+        <h1>Lab</h1>
+        {data && (
+          <p className="muted">
+            {data.lab.instruments.length} instruments ·{" "}
+            {data.lab.calibrations.length} calibrations ·{" "}
+            {data.lab.measurements.length} measurements
+          </p>
+        )}
+      </header>
+      {props.client && (
+        <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
+      )}
+      {data ? (
+        <SampleLab {...props} data={data} />
+      ) : loading ? (
+        <div className="loading-layout" aria-hidden="true">
+          <div />
+          <div />
+          <div />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function SampleLab({
   data,
   busy,
   epoch,
@@ -293,14 +332,6 @@ export function Lab({
 
   return (
     <>
-      <header>
-        <h1>Lab</h1>
-        <p className="muted">
-          {data.lab.instruments.length} instruments ·{" "}
-          {data.lab.calibrations.length} calibrations ·{" "}
-          {data.lab.measurements.length} measurements
-        </p>
-      </header>
       <div className="actions failure-links">
         {data.failures.map((failure) => (
           <button
@@ -367,7 +398,15 @@ export function Lab({
         aria-labelledby={`${ids}-lookback-tab`}
         hidden={tab !== "lookback"}
       >
-        {data.failures.length === 0 ? (
+        {data.lab.instruments.length === 0 ? (
+          <div className="empty">
+            <h2>No sample lab is set up</h2>
+            <p>
+              Use Import case for your laboratory records, or create a fictional
+              sample lab in configuration.
+            </p>
+          </div>
+        ) : data.failures.length === 0 ? (
           <div className="empty">
             <h2>No failed calibration in this lab</h2>
             <p>

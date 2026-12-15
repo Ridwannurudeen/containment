@@ -71,6 +71,7 @@ export interface SiteSettings {
  * settings name one; the admin form starts at "Done".
  */
 export const LEGACY_RELEASE_STATUS = "Released";
+export const CASE_MAX_BYTES = 256 * 1024;
 
 const OVERALL: Overall[] = [
   "still conforms",
@@ -152,7 +153,7 @@ function at(input: unknown): string {
     Number(month) > 12 ||
     Number(day) < 1 ||
     Number(day) >
-      new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate() ||
+      new Date(Date.UTC(Number(year) + 400, Number(month), 0)).getUTCDate() ||
     Number(hour) > 23 ||
     Number(minute) > 59 ||
     Number(second) > 59
@@ -637,3 +638,16 @@ export function parseSettings(input: unknown): SiteSettings {
         }),
   };
 }
+
+export {
+  at as parseTimestamp,
+  boolean as parseBoolean,
+  calibration as parseCalibration,
+  id as parseRecordId,
+  instrument as parseInstrument,
+  limits as parseLimits,
+  number as parseNumber,
+  object as parseObject,
+  rule as parseDecisionRule,
+  text as parseText,
+};

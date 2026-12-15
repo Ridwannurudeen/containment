@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, test, type TestContext } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
@@ -12,7 +14,8 @@ import {
 import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { ContainmentService } from "../src/containment.ts";
-import { createLabResolver } from "../src/index.ts";
+import { createCaseHandlers, type CasePage, type CasePreview, type CaseView } from "../src/case-import.ts";
+import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
   Database,
   claimMigrationLedger,
@@ -36,6 +39,7 @@ import {
 import {
   LabService,
   sampleRecords as seedRecords,
+  type LabView,
 } from "../src/service.ts";
 
 // These fixtures model a site created with mass-v2, the previous default sample.
@@ -168,7 +172,10 @@ class MemorySql implements SqlAdapter {
       .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
       .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
       .replace(/VALUES\((\w+)\)/g, "excluded.$1");
-    const rows = this.db.prepare(translated).all(...parameters);
+    const statementHandle = this.db.prepare(translated);
+    const rows = translated.startsWith("UPDATE asfound_imported_cases")
+      ? { affectedRows: Number(statementHandle.run(...parameters).changes) }
+      : statementHandle.all(...parameters);
     if (this.failAfterQuery && statement.includes(this.failAfterQuery)) {
       this.failAfterQuery = undefined;
       throw new Error("SQL acknowledgement interrupted");
@@ -306,8 +313,8 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     .run("", "schema-migration", "dead-worker", adapter.now + 120);
   const upgraded = new Database(adapter);
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 21);
-  assert.deepEqual(adapter.executedMigrations.slice(-7), [
+  assert.equal(adapter.migrations.size, 22);
+  assert.deepEqual(adapter.executedMigrations.slice(-8), [
     "asfound_015_run_posting_state",
     "asfound_016_evidence_confirmers",
     "asfound_017_release_guards",
@@ -315,6 +322,7 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     "asfound_019_sample_choice",
     "asfound_020_sample_creating",
     "asfound_021_sample_operation",
+    "asfound_022_imported_cases",
   ]);
   assert.ok(
     !adapter.executedMigrations.includes("asfound_013_legacy_evidence_claims"),
@@ -509,7 +517,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 20);
+    assert.equal(adapter.executedMigrations.length, 21);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -527,7 +535,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 20);
+    assert.equal(adapter.migrations.size, 21);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -547,7 +555,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 20);
+    assert.equal(adapter.migrations.size, 21);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -718,25 +726,115 @@ describe("W1 cold database preparation", () => {
     });
     const preparation = new Database(adapter, () => adapter.clock);
 
-    await assert.rejects(opening.getSettings("site-a"), /0 of 20/);
+    await assert.rejects(opening.getSettings("site-a"), /0 of 21/);
     assert.equal(adapter.migrationCalls, 0);
-    await assert.rejects(preparation.ensureSchema(), /7 of 20/);
-    await assert.rejects(opening.getSettings("site-a"), /7 of 20/);
+    await assert.rejects(preparation.ensureSchema(), /7 of 21/);
+    await assert.rejects(opening.getSettings("site-a"), /7 of 21/);
     assert.equal(adapter.migrationCalls, 1);
-    await assert.rejects(preparation.ensureSchema(), /14 of 20/);
+    await assert.rejects(preparation.ensureSchema(), /14 of 21/);
+    await assert.rejects(preparation.ensureSchema(), /Finishing lab storage setup/);
     await preparation.ensureSchema();
     assert.equal(await opening.getSettings("site-a"), undefined);
-    assert.equal(adapter.migrationCalls, 3);
+    assert.equal(adapter.migrationCalls, 4);
   });
 
   test("a previous schema version remains pending until sample setup columns are prepared", async () => {
     const adapter = await earlierSchema(17);
     const opening = new Database(adapter, Date.now, { deferSchema: true });
-    await assert.rejects(opening.getSettings("site-a"), /17 of 20/);
+    await assert.rejects(opening.getSettings("site-a"), /17 of 21/);
     assert.equal(adapter.migrationCalls, 1);
     await new Database(adapter).ensureSchema();
     assert.equal(await opening.getSampleChoice("site-a"), undefined);
     assert.equal(await opening.isSampleCreating("site-a"), false);
+  });
+
+  test("release validation distinguishes held and unheld lots while case migration 022 is pending", async () => {
+    const adapter = await earlierSchema(20);
+    adapter.db.exec("UPDATE asfound_schema SET version = 5");
+    const site = "site-a";
+    const configured = { ...settings, releaseStatus: "Quality released" };
+    adapter.db.prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
+      .run(site, JSON.stringify(configured));
+    const lot = sampleRecords().find((entry) => entry.kind === "lot")!;
+    adapter.db.prepare("INSERT INTO asfound_records (site_id, record_kind, record_id, record_json, issue_id, ready) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(site, lot.kind, lot.data.id, JSON.stringify(lot), "100", 1);
+    adapter.db.prepare("INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)")
+      .run(site, "101", JSON.stringify({
+        version: 1,
+        lotId: "held-lot",
+        lotIssueId: "101",
+        hold: {
+          calibrationIssueId: "300",
+          hash: report.hash,
+          revision: "saved-revision",
+          generation: "saved-generation",
+          by: "first-reviewer",
+          ready: true,
+        },
+      }));
+    const database = new Database(adapter, Date.now, { deferSchema: true });
+    const jira = new Jira(async (path) => {
+      assert.match(path, /^\/rest\/api\/3\/issue\/100\?/);
+      return Response.json({ fields: { labels: [] } });
+    });
+    const containment = new ContainmentService(database, jira, {
+      async panelUnderLease() {
+        return {
+          settings: configured,
+          lab,
+          revision: "saved-revision",
+          records: [],
+          failures: [],
+          lots: [],
+          report: null,
+          reports: null,
+        };
+      },
+    });
+    const validate = createReleaseValidator({
+      appContext: () => ({}),
+      jira: { status: async (id) => ({ name: id === "200" ? "Quality released" : "In review" }) },
+      containment,
+    });
+    const transition = (issueId: string, targetId: string) => validate({
+      context: { cloudId: site },
+      issue: { id: issueId },
+      transition: { to: { id: targetId } },
+    });
+    const unrelated = await transition("101", "201");
+    const unheld = await transition("100", "200");
+    const held = await transition("101", "200");
+    assert.deepEqual([unrelated.result, unheld.result, held.result], [true, true, false]);
+    assert.match(held.errorMessage!, /This lot is held/);
+
+    const readOnly = database.readOnly();
+    assert.deepEqual(await readOnly.getSettings(site), configured);
+    await assert.rejects(readOnly.getImportedCase(site, settings.projectId, "case-a"), StoragePendingError);
+    await assert.rejects(database.listImportedCases(site, settings.projectId), StoragePendingError);
+    assert.equal(adapter.migrationCalls, 1);
+    assert.equal(adapter.calls.some(({ statement }) => statement.includes("FROM asfound_imported_cases")), false);
+
+    await new Database(adapter).ensureSchema();
+    assert.equal(await readOnly.getImportedCase(site, settings.projectId, "case-a"), undefined);
+    assert.deepEqual(await transition("100", "200"), { result: true });
+
+    adapter.db.exec("DROP TABLE asfound_containment");
+    const missingCoreTable = await transition("100", "200");
+    assert.equal(missingCoreTable.result, false);
+    assert.match(missingCoreTable.errorMessage!, /could not verify current evidence/);
+  });
+
+  test("core preparation can finish while optional case DDL fails", async () => {
+    const adapter = await earlierSchema(20);
+    adapter.failMigration = "asfound_022_imported_cases";
+    const database = new Database(adapter, Date.now, { deferSchema: true });
+    const preparation = new Database(adapter);
+    await assert.rejects(database.getSettings("site-a"), StoragePendingError);
+    await preparation.ensureSchema("core");
+    assert.equal(await database.getSettings("site-a"), undefined);
+    await assert.rejects(preparation.ensureSchema(), /Migration acknowledgement interrupted/);
+    await assert.rejects(database.readOnly().listImportedCases("site-a", settings.projectId), StoragePendingError);
+    assert.equal(await database.readOnly().getSettings("site-a"), undefined);
   });
 
   for (const interruption of ["backfill error", "last DDL budget cutoff"]) {
@@ -835,12 +933,13 @@ describe("W1 cold database preparation", () => {
         );
     }
     assert.deepEqual(messages, [
-      "Preparing lab storage for first use: 7 of 20 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 14 of 20 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 7 of 21 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 14 of 21 steps are ready. Retry continues setup.",
+      "Finishing lab storage setup. Retry continues setup.",
     ]);
-    assert.equal(adapter.migrations.size, 20);
-    assert.equal(new Set(adapter.executedMigrations).size, 20);
-    assert.equal(adapter.executedMigrations.length, 20);
+    assert.equal(adapter.migrations.size, 21);
+    assert.equal(new Set(adapter.executedMigrations).size, 21);
+    assert.equal(adapter.executedMigrations.length, 21);
     for (const [index, at] of adapter.ddl.entries())
       assert.ok(
         adapter.ddl.filter((other, j) => j >= index && other - at < 60_000)
@@ -1065,12 +1164,12 @@ describe("W1 cold database preparation", () => {
       } catch (error: unknown) {
         assert.ok(error instanceof StoragePendingError);
       }
-      assert.ok(storage.applied().length > before || before === 20, `No progress on invocation ${invocation + 1}`);
+      assert.ok(storage.applied().length > before || before === 21, `No progress on invocation ${invocation + 1}`);
       assert.ok(storage.ddlTimes.slice(ddlBefore).every((at) => at - started < 10_000));
     }
     assert.equal(ready, true);
-    assert.equal(storage.applied().length, 20);
-    assert.equal(storage.ddl.length, 21);
+    assert.equal(storage.applied().length, 21);
+    assert.equal(storage.ddl.length, 22);
     for (const at of storage.ddlTimes)
       assert.ok(storage.ddlTimes.filter((later) => later >= at && later - at < 60_000).length <= 25);
   });
@@ -1079,12 +1178,12 @@ describe("W1 cold database preparation", () => {
     const { adapter } = fixture();
     adapter.ddlMs = 0;
     const database = new Database(adapter, () => adapter.clock);
-    await assert.rejects(database.ensureSchema(), /8 of 20/);
+    await assert.rejects(database.ensureSchema(), /8 of 21/);
     assert.equal(adapter.ddl.length, 8);
-    await assert.rejects(database.ensureSchema(), /16 of 20/);
+    await assert.rejects(database.ensureSchema(), /16 of 21/);
     assert.equal(adapter.ddl.length, 16);
     await database.ensureSchema();
-    assert.equal(adapter.ddl.length, 20);
+    assert.equal(adapter.ddl.length, 21);
     assert.equal(adapter.clock, 0);
   });
 
@@ -1413,7 +1512,7 @@ describe("durable notebook registration outbox", () => {
     ]);
     assert.equal(
       adapter.db
-        .prepare("SELECT version FROM asfound_schema WHERE version = 5")
+        .prepare("SELECT version FROM asfound_schema WHERE version = 6")
         .all().length,
       1,
     );
@@ -1484,7 +1583,7 @@ describe("durable observations and results", () => {
     );
     assert.equal(
       adapter.db
-        .prepare("SELECT version FROM asfound_schema WHERE version = 5")
+        .prepare("SELECT version FROM asfound_schema WHERE version = 6")
         .all().length,
       1,
     );
@@ -2002,15 +2101,15 @@ test("R8-D review: the version four upgrade preserves the legacy marker and back
     true,
   );
   assert.equal(adapter.migrationCalls, 2);
-  assert.equal(adapter.migrations.size, 20);
+  assert.equal(adapter.migrations.size, 21);
   await new Database(adapter).ensureSchema();
-  assert.equal(adapter.executedMigrations.length, 20);
+  assert.equal(adapter.executedMigrations.length, 21);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
       .all()
       .map((row) => row.version),
-    [4, 5],
+    [4, 6],
   );
 });
 
@@ -2023,7 +2122,7 @@ test("R8-D review: the version four upgrade retries an interrupted legacy backfi
     upgraded.ensureSchema(),
     /SQL acknowledgement interrupted/,
   );
-  assert.equal(adapter.migrations.size, 20);
+  assert.equal(adapter.migrations.size, 21);
   assert.equal(
     adapter.db
       .prepare(
@@ -2055,7 +2154,7 @@ test("R8-D review: the version four upgrade retries an interrupted legacy backfi
   assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
     { hash: report.hash, owner: "legacy" },
   ]);
-  assert.equal(adapter.migrations.size, 20);
+  assert.equal(adapter.migrations.size, 21);
   assert.equal(
     adapter.calls.filter(({ statement }) =>
       statement.startsWith("UPDATE asfound_runs SET posting_state"),
@@ -2097,8 +2196,8 @@ for (const [version, migrationCount] of [
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 20);
-    assert.equal(adapter.executedMigrations.length, 20);
+    assert.equal(adapter.migrations.size, 21);
+    assert.equal(adapter.executedMigrations.length, 21);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -2175,7 +2274,7 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 20);
+  assert.equal(adapter.migrations.size, 21);
   assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -2372,7 +2471,7 @@ test("R8-D round ten: the confirmer migration retries safely after its acknowled
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 20);
+  assert.equal(adapter.migrations.size, 21);
   assert.deepEqual(await upgraded.listEvidenceConfirmers("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -2646,8 +2745,8 @@ test("read-only database views never initialize missing or old schema and can re
   assert.equal(adapter.migrationCalls, migrations);
   assert.deepEqual(adapter.calls, [
     {
-      statement: "SELECT version FROM asfound_schema WHERE version = ?",
-      parameters: [5],
+      statement: "SELECT version FROM asfound_schema WHERE version IN (?, ?)",
+      parameters: [5, 6],
     },
   ]);
 });
@@ -3032,19 +3131,440 @@ test("sample event ledger migration retries after lost acknowledgement before ma
     /Migration acknowledgement interrupted/,
   );
   assert.equal(await database.getSampleEvents("site-a", "100"), undefined);
-  assert.equal(adapter.migrations.size, 20);
-  assert.deepEqual(adapter.executedMigrations.slice(-5), [
+  assert.equal(adapter.migrations.size, 21);
+  assert.deepEqual(adapter.executedMigrations.slice(-6), [
     "asfound_018_sample_events",
     "asfound_018_sample_events",
     "asfound_019_sample_choice",
     "asfound_020_sample_creating",
     "asfound_021_sample_operation",
+    "asfound_022_imported_cases",
   ]);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
       .all()
       .map((row) => row.version),
-    [4, 5],
+    [4, 6],
   );
+});
+
+async function caseFixture() {
+  const { adapter, database } = fixture();
+  const site = "case-site";
+  await database.saveSettings(site, settings);
+  const json = readFileSync("test/fixtures/cases/pressure.json", "utf8");
+  let allowed = true;
+  let editable = true;
+  let onPermission: (() => Promise<void>) | undefined;
+  const jira = new Jira(async () => {
+    throw new Error("Unexpected Jira work-item request");
+  });
+  const service = new LabService(database, jira, async () => {
+    throw new Error("Unexpected remote registration");
+  });
+  const readDb = database.readOnly();
+  const user = {
+    issue: jira.issue.bind(jira),
+    evidenceHandoff: jira.evidenceHandoff.bind(jira),
+    evidenceComment: jira.evidenceComment.bind(jira),
+    evidenceReceipts: jira.evidenceReceipts.bind(jira),
+    async requirePermission(_project: string, permission: string) {
+      if (!allowed || (permission === "EDIT_ISSUES" && !editable))
+        throw new Error("Permission denied");
+      await onPermission?.();
+    },
+  };
+  const appContext = () => ({});
+  const resolver = createLabResolver({
+    db: database,
+    readDb,
+    user,
+    service,
+    readService: new LabService(readDb, jira),
+    appContext,
+    containment: new ContainmentService(database, jira, service),
+    caseHandlers: createCaseHandlers({ readDb, db: database, user, appContext }),
+  });
+  async function invoke<T>(
+    functionKey: string,
+    payload?: Record<string, unknown>,
+    project = settings.projectId,
+    cloudId = site,
+    authenticated = true,
+  ) {
+    const reply = (await resolver(
+      {
+        call: { functionKey, payload },
+        context: {
+          cloudId,
+          accountId: "untrusted-reviewer",
+          extension: { project: { id: project } },
+        },
+      },
+      authenticated ? { principal: { accountId: "reviewer" } } : {},
+    )) as { ok: true; value: T } | { ok: false; error: string };
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.value;
+  }
+  return {
+    adapter,
+    database,
+    site,
+    json,
+    invoke,
+    onPermission: (callback: () => Promise<void>) => {
+      onPermission = callback;
+    },
+    denyBrowse: () => {
+      allowed = false;
+    },
+    denyEdit: () => {
+      editable = false;
+    },
+  };
+}
+
+test("the configured lab resolver opens before sample creation and verifies the case principal", async () => {
+  const { invoke, json, site } = await caseFixture();
+  const lab = await invoke<LabView>("labSnapshot");
+  assert.deepEqual(lab.lab.instruments, []);
+  assert.deepEqual(lab.lookBacks, []);
+  await assert.rejects(
+    invoke("previewCase", { json }, settings.projectId, site, false),
+    /configured software space/,
+  );
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
+});
+
+test("case summaries stay within the response budget and page across collated IDs", async () => {
+  const { adapter, site, invoke } = await caseFixture();
+  const table = adapter.migrationStatements.find(
+    ({ name }) => name === "asfound_022_imported_cases",
+  )!;
+  adapter.db.exec(
+    "DROP TABLE asfound_imported_cases; " +
+    table.statement.replace("case_id VARCHAR(128)", "case_id VARCHAR(128) COLLATE NOCASE"),
+  );
+  const ids = Array.from({ length: 8000 }, (_, index) =>
+    `case-${String(index).padStart(5, "0")}-${"x".repeat(117)}`,
+  );
+  ids.splice(50, 0, ids[49].toUpperCase());
+  const title = "検".repeat(200);
+  const insert = adapter.db.prepare(
+    "INSERT INTO asfound_imported_cases VALUES (?, ?, ?, ?, ?, 'step', 'digest', 'revision', '{}')",
+  );
+  for (const id of ids)
+    insert.run(site, settings.projectId, createHash("sha256").update(id).digest("hex"), id, title);
+  insert.run("other-site", settings.projectId, "other-site-key", "other-site-case", title);
+  insert.run(site, "other-space", "other-space-key", "other-space-case", title);
+  const expected = adapter.db.prepare(
+    "SELECT case_id FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? ORDER BY case_id, case_key",
+  ).all(site, settings.projectId).map(({ case_id }) => String(case_id));
+  assert.equal(expected[49].toLowerCase(), expected[50].toLowerCase());
+  assert.ok(Buffer.byteLength(JSON.stringify(expected.map((caseId) => ({
+    caseId, title, source: "imported",
+  })))) > 4_500_000);
+
+  let page = await invoke<CasePage>("listCases");
+  assert.ok(!Array.isArray(page), "The case list returned an unbounded array.");
+  assert.ok(page.nextCursor);
+  await assert.rejects(
+    invoke("listCases", { cursor: { ...page.nextCursor, caseKey: "0".repeat(64) } }),
+    /cursor: Invalid caseKey/,
+  );
+  const seen: string[] = [];
+  for (let index = 0; ; index++) {
+    assert.ok(index < Math.ceil(expected.length / 50));
+    assert.ok(page.cases.length > 0 && page.cases.length <= 50);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4_500_000);
+    assert.ok(page.cases.every((entry) => entry.title === title && entry.source === "imported"));
+    seen.push(...page.cases.map(({ caseId }) => caseId));
+    if (!page.nextCursor) break;
+    assert.equal(page.nextCursor.caseId, seen.at(-1));
+    page = await invoke<CasePage>("listCases", { cursor: page.nextCursor });
+  }
+  assert.equal(seen.length, expected.length);
+  assert.ok(seen.every((id, index) => id === expected[index]));
+});
+
+test("case preview and import reject conflicting shipment, identity and limit members", async () => {
+  const { adapter, json, invoke } = await caseFixture();
+  for (const [original, duplicate, field] of [
+    ['"shipped": true', '"shipped": true, "shipped": false', /lots\[1\]\.shipped/],
+    ['"id": "PRS-READ-001"', '"id": "PRS-CERT-JAN", "id": "PRS-READ-001"', /measurements\[1\]\.id/],
+    ['"upper": 101', '"upper": 103, "upper": 101', /lots\[1\]\.specifications\[1\]\.upper/],
+  ] as const) {
+    const corrupted = json.replace(original, duplicate);
+    assert.notEqual(corrupted, json);
+    const normalized = JSON.stringify(JSON.parse(corrupted));
+    const { digest } = await invoke<CasePreview>("previewCase", { json: normalized });
+    const calls = await Promise.allSettled([
+      invoke("previewCase", { json: corrupted }),
+      invoke("importCase", { json: corrupted, digest }),
+    ]);
+    assert.deepEqual(calls.map(({ status }) => status), ["rejected", "rejected"]);
+    for (const result of calls) {
+      assert.equal(result.status, "rejected");
+      assert.match(String(result.reason), new RegExp(`${field.source}: duplicate JSON member`));
+    }
+  }
+  assert.equal(adapter.calls.some(({ statement }) => statement.includes("INTO asfound_imported_cases")), false);
+});
+
+test("case preview is read-only and import is one durable write across errors, retry and sample reset", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  adapter.calls.length = 0;
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  assert.equal(preview.source, "imported");
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
+  assert.ok(
+    adapter.calls.every(({ statement }) => /^SELECT\b/.test(statement)),
+  );
+  await assert.rejects(
+    invoke("importCase", {
+      json: json.replace('"version": 1', '"version": 2'),
+      digest: preview.digest,
+    }),
+    /version/,
+  );
+  await assert.rejects(
+    invoke("importCase", { json, digest: "0".repeat(64) }),
+    /preview/i,
+  );
+  adapter.failBeforeQuery = "INTO asfound_imported_cases";
+  await assert.rejects(
+    invoke("importCase", { json, digest: preview.digest }),
+    /interrupted/,
+  );
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
+  adapter.failAfterQuery = "INTO asfound_imported_cases";
+  await assert.rejects(
+    invoke("importCase", { json, digest: preview.digest }),
+    /interrupted/,
+  );
+  const first = await invoke<CaseView>("importCase", {
+    json,
+    digest: preview.digest,
+  });
+  assert.equal(first.existingCase, "same-source");
+  assert.equal(first.caseId, preview.caseId);
+  assert.equal(first.report?.failure.dateSource, "Imported case calibration");
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 1);
+  const changedJson = JSON.stringify({
+    ...JSON.parse(json),
+    title: "Changed import",
+  });
+  const changed = await invoke<CasePreview>("previewCase", {
+    json: changedJson,
+  });
+  assert.equal(changed.existingCase, "different-source");
+  await assert.rejects(
+    invoke("importCase", { json: changedJson, digest: changed.digest }),
+    /already exists/i,
+  );
+  await database.putRecord(site, record, undefined, undefined, true);
+  const service = new LabService(
+    database,
+    new Jira(async () => {
+      throw new Error("Unexpected Jira request");
+    }),
+  );
+  assert.equal((await service.resetSample(site)).done, false);
+  assert.equal((await service.resetSample(site)).done, true);
+  assert.deepEqual(await database.listRecords(site), []);
+  assert.deepEqual(
+    (await service.snapshot(site, undefined, true)).lab.instruments,
+    [],
+  );
+  await assert.rejects(
+    service.snapshot(site),
+    /Finish creating the sample lab/,
+  );
+  assert.deepEqual(
+    { ...await invoke<CaseView>("openCase", { caseId: preview.caseId }), existingCase: "same-source" },
+    first,
+  );
+  const torqueJson = readFileSync("test/fixtures/cases/torque.json", "utf8");
+  const torquePreview = await invoke<CasePreview>("previewCase", {
+    json: torqueJson,
+  });
+  const torque = await invoke<CaseView>("importCase", {
+    json: torqueJson,
+    digest: torquePreview.digest,
+  });
+  assert.deepEqual(torque.report?.customers, [
+    { customer: "Northline Drives", lots: ["BOLT-2608-C"] },
+  ]);
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 2);
+});
+
+test("case amendments rederive release evidence and reject stale or unauthorized writes", async () => {
+  const { adapter, database, site, json, invoke, denyEdit, denyBrowse } =
+    await caseFixture();
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", {
+    json,
+    digest: preview.digest,
+  });
+  const entry = saved.lab.measurements[0];
+  const { id, instrumentId, at, value, lot } = entry;
+  const row = { id, instrumentId, at, value: value + 1, lot };
+  const payload = {
+    caseId: saved.caseId,
+    revision: saved.revision,
+    rows: [row],
+  };
+  adapter.calls.length = 0;
+  const proposed = await invoke<CaseView>("previewCaseAmendment", payload);
+  assert.equal(
+    proposed.lab.measurements.find((measurement) => measurement.id === id)
+      ?.value,
+    row.value,
+  );
+  assert.ok(
+    adapter.calls.every(({ statement }) => /^SELECT\b/.test(statement)),
+  );
+  await assert.rejects(
+    invoke("amendCaseMeasurements", {
+      ...payload,
+      rows: [{ ...row, lower: 0 }],
+    }),
+    /rows\[1\].*lower/,
+  );
+  await assert.rejects(
+    invoke("previewCaseAmendment", {
+      ...payload,
+      rows: [{ ...row, id: saved.evidence[0].id }],
+    }),
+    /rows\[1\]\.id/,
+  );
+  const updates = await Promise.allSettled([
+    invoke<CaseView>("amendCaseMeasurements", payload),
+    invoke<CaseView>("amendCaseMeasurements", {
+      ...payload,
+      rows: [{ ...row, value: value + 2 }],
+    }),
+  ]);
+  assert.equal(
+    updates.filter((outcome) => outcome.status === "fulfilled").length,
+    1,
+  );
+  await assert.rejects(invoke("amendCaseMeasurements", payload), /changed/i);
+  const current = await invoke<CaseView>("openCase", { caseId: saved.caseId });
+  assert.notEqual(current.revision, saved.revision);
+  const amended = current.lab.measurements.find(
+    (measurement) => measurement.id === id,
+  )!;
+  assert.ok([value + 1, value + 2].includes(amended.value));
+  assert.deepEqual({ ...amended, value }, entry);
+  assert.deepEqual(
+    await invoke("importCase", { json, digest: preview.digest }),
+    { ...current, existingCase: "same-source" },
+  );
+  await database.saveSettings(site, { ...settings, policy: "linear" });
+  const alreadySaved = await invoke<CasePreview>("previewCase", { json });
+  assert.equal(alreadySaved.existingCase, "same-source");
+  assert.equal(alreadySaved.digest, current.digest);
+  assert.equal(alreadySaved.policy, "step");
+  for (const digest of [preview.digest, alreadySaved.digest]) {
+    assert.deepEqual(
+      await invoke("importCase", { json, digest }),
+      { ...current, existingCase: "same-source" },
+    );
+  }
+  await database.saveSettings("other-site", settings);
+  await assert.rejects(
+    invoke(
+      "openCase",
+      { caseId: saved.caseId },
+      settings.projectId,
+      "other-site",
+    ),
+    /not found/i,
+  );
+  await database.saveSettings(site, { ...settings, projectId: "999" });
+  await assert.rejects(
+    invoke("openCase", { caseId: saved.caseId }),
+    /configured/,
+  );
+  assert.deepEqual(await invoke("listCases", {}, "999"), { cases: [] });
+  await database.saveSettings(site, settings);
+  denyEdit();
+  await assert.rejects(
+    invoke("amendCaseMeasurements", payload),
+    /Permission denied/,
+  );
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 1);
+  denyBrowse();
+  await assert.rejects(invoke("previewCase", { json }), /Permission denied/);
+  await assert.rejects(
+    invoke("openCase", { caseId: saved.caseId }),
+    /Permission denied/,
+  );
+});
+
+test("case reads refuse a change of configured space during permission verification", async () => {
+  const { database, site, invoke, onPermission } = await caseFixture();
+  onPermission(() => database.saveSettings(site, { ...settings, projectId: "999" }));
+  await assert.rejects(invoke("listCases"), /configured software space changed/i);
+});
+
+test("case import and amendment can complete during a sample or release operation", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  assert.equal(await database.acquireLease(site, "sample", "release", 300), true);
+  adapter.calls.length = 0;
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", {
+    json,
+    digest: preview.digest,
+  });
+  const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  const amended = await invoke<CaseView>("amendCaseMeasurements", {
+    caseId: saved.caseId,
+    revision: saved.revision,
+    rows: [{ id, instrumentId, at, value: value + 1, lot }],
+  });
+  assert.notEqual(amended.revision, saved.revision);
+  assert.deepEqual(
+    adapter.calls
+      .filter(({ statement }) => !/^SELECT\b/.test(statement))
+      .map(({ statement }) => statement.match(/^(?:INSERT INTO|UPDATE) \w+/)?.[0]),
+    ["INSERT INTO asfound_imported_cases", "UPDATE asfound_imported_cases"],
+  );
+});
+
+test("case writes atomically refuse settings changes after their final read", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  const execute = adapter.execute.bind(adapter);
+  let race: { statement: string; change: Partial<SiteSettings> } | undefined =
+    { statement: "INSERT INTO", change: { policy: "linear" } };
+  adapter.execute = async (statement, parameters) => {
+    if (race && statement.startsWith(`${race.statement} asfound_imported_cases`)) {
+      const { change } = race;
+      race = undefined;
+      await database.saveSettings(site, { ...settings, ...change });
+    }
+    return execute(statement, parameters);
+  };
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  await assert.rejects(
+    invoke("importCase", { json, digest: preview.digest }),
+    /policy changed/i,
+  );
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
+  await database.saveSettings(site, settings);
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  race = { statement: "UPDATE", change: { projectId: "999" } };
+  await assert.rejects(
+    invoke("amendCaseMeasurements", {
+      caseId: saved.caseId,
+      revision: saved.revision,
+      rows: [{ id, instrumentId, at, value: value + 1, lot }],
+    }),
+    /configured space changed/i,
+  );
+  await database.saveSettings(site, settings);
+  assert.deepEqual(await invoke("openCase", { caseId: saved.caseId }), saved);
 });
