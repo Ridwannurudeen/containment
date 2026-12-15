@@ -1368,7 +1368,7 @@ export function Panel({
       ? "Review the current sources below."
       : "Ask a qualified person to review the recorded hold before release.";
     const approval = {
-      none: "No hold or second-person approval is recorded.",
+      none: "No second-person approval is visible in this view.",
       awaiting: "The hold needs approval from a different person.",
       current:
         "Second-person approval is current for the held source calibration.",
@@ -1392,12 +1392,21 @@ export function Panel({
               ? "Hold recorded."
               : lot.approval === "repair"
                 ? "Jira hold marker needs repair."
-                : "No hold recorded."}
+              : lot.releaseBlocked
+                ? "Review required."
+                : "No hold is visible in this view."}
           </p>
           {lot.fictionalHolder && (
             <p>Held by the fictional sample technician.</p>
           )}
-          <p>{approval}</p>
+          {(lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
+          {lot.releaseBlocked !== undefined && (
+            <p className="gate">
+              {lot.releaseBlocked
+                ? "Release requirements are outstanding."
+                : "The current evidence satisfies the release requirements."}
+            </p>
+          )}
           {lot.changes.length > 0 && (
             <ul>
               {lot.changes.map((change) => (
@@ -1406,11 +1415,11 @@ export function Panel({
             </ul>
           )}
           <p className="muted">{protectionText(data.protection)}</p>
-          {source && <p>Hold source {source.calibrationId}.</p>}
+          {source && lot.sources.length === 1 && <p>Hold source {source.calibrationId}.</p>}
         </header>
-        {lot.sources.length === 0 && (
+        {lot.sources.length === 0 && !lot.releaseBlocked && (
           <p>
-            No readings require review under the saved policy,{" "}
+            No readings requiring review are visible under the saved policy,{" "}
             {ONSETS[data.settings.policy]}.
           </p>
         )}
@@ -1420,12 +1429,19 @@ export function Panel({
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             <h2>{entry.calibrationId}</h2>
+            <p>{entry.readingsUnavailable
+              ? "Saved readings are unavailable in this view."
+              : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
-              {entry.readings.length} readings require review under the saved
-              policy, {ONSETS[data.settings.policy]}.
-            </p>
-            <p>
-              {entry.approvedSource && lot.approval === "current"
+              {entry.approval ? {
+                none: "Place a hold and ask a different person to approve this source.",
+                awaiting: "A different person needs to approve this source.",
+                current: "Current approval covers this source.",
+                stale: "Review this source again. Its hold or approval is for older evidence.",
+                repair: "Repair this source's hold before approval.",
+                "resume-approval": "Open this source and use Approve release to finish.",
+                "approval-interrupted": "The person who started approving this source must finish.",
+              }[entry.approval] : entry.approvedSource && lot.approval === "current"
                 ? "Current approval covers this source."
                 : entry.readings.length
                   ? "This source requires current hold and approval review before release."
@@ -1472,6 +1488,12 @@ export function Panel({
             )}
           </section>
         ))}
+        {lot.releaseBlocked !== undefined && (
+          <p className="muted">
+            Every outstanding cause needs current second-person approval. If the gate cannot
+            verify a hold against current evidence, it refuses release pending manual review.
+          </p>
+        )}
       </>
     );
   }
@@ -1622,9 +1644,11 @@ export function Panel({
           <p className="muted">
             Holds and notices use the saved policy, {ONSETS[data.report.policy]}.
             A flagged lot needs a hold and a different person's approval of
-            the current evidence before release. The
-            approval records who checked the evidence in Jira; the app does not
-            make the quality decision. Notices are drafts for a human to send.
+            the current evidence before release. The app records the primary hold's
+            approval in Jira and keeps only the current approval for each additional
+            hold in private app storage. Renewing an additional hold clears its
+            previous approval. A qualified person makes the quality decision.
+            Notices are drafts for a human to send.
           </p>
         }
       />

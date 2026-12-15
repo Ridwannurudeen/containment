@@ -81,13 +81,15 @@ function legacyReleaseGuardKey(issueId: string, changeId: string): string {
   );
 }
 
-function containmentAccounts({ hold, onset }: ContainmentRecord): (string | undefined)[] {
-  return [hold?.by, hold?.signer, onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy];
+function containmentAccounts({ hold, additionalHolds, onset }: ContainmentRecord): (string | undefined)[] {
+  return [hold?.by, hold?.signer, ...(additionalHolds ?? []).flatMap((cause) => [cause.by, cause.signer]),
+    onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy];
 }
 
 function eraseContainmentActor(state: ContainmentRecord, accountId: string): void {
-  const { hold, onset } = state;
-  if (hold && (hold.by === accountId || hold.signer === accountId)) {
+  const { onset } = state;
+  for (const hold of [state.hold, ...(state.additionalHolds ?? [])]) {
+    if (!hold || (hold.by !== accountId && hold.signer !== accountId)) continue;
     hold.by = "asfound-erased-holder";
     hold.ready = false;
     delete hold.signer;
@@ -1020,7 +1022,7 @@ export class Database {
       typeof value.lotId !== "string"
     )
       throw new Error("Stored containment identity or version is invalid.");
-    if (value.hold || value.onset)
+    if (value.hold || value.additionalHolds?.length || value.onset)
       for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
         eraseContainmentActor(value, accountId);
     return value;
@@ -1029,7 +1031,7 @@ export class Database {
   async putContainment(site: string, state: ContainmentRecord): Promise<void> {
     await this.ensureSchema();
     const accounts = containmentAccounts(state);
-    if ((state.hold || state.onset) && (await this.pendingPrivacyActors(site, accounts)).length)
+    if ((state.hold || state.additionalHolds?.length || state.onset) && (await this.pendingPrivacyActors(site, accounts)).length)
       throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
     await this.trackPrivacyAccounts(site, accounts);
     await this.adapter.execute(

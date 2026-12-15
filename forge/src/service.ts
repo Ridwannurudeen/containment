@@ -45,10 +45,12 @@ import {
   startFixtureHold,
   HELD_LABEL,
   approvedLotEvidence,
-  evidenceLinkOf,
-  mirror,
+  matchesFixtureCalibration,
   matchesFixtureEvidence,
   matchesLotIssue,
+  holdForSource,
+  holdMarkerMatches,
+  lotCauseReports,
 } from "./containment.ts";
 import {
   evidenceCommentHasLinks,
@@ -300,6 +302,7 @@ export interface LotContext {
   holdRenewalAvailable: boolean;
   fictionalHolder: boolean;
   changes: string[];
+  releaseBlocked?: boolean;
   sources: {
     issueId: string;
     issueKey: string;
@@ -307,6 +310,8 @@ export interface LotContext {
     readings: LookBackReport["results"];
     heldSource: boolean;
     approvedSource: boolean;
+    approval?: LotContext["approval"];
+    readingsUnavailable?: boolean;
   }[];
 }
 
@@ -321,6 +326,8 @@ export interface EvidenceVisibility {
   verifySnapshot(value: LabSnapshot): Promise<void>;
   jira: Pick<Jira, "evidenceHandoff" | "evidenceComment" | "evidenceReceipts">;
 }
+
+export type LotVisibility = Pick<EvidenceVisibility, "actor" | "readIssue">;
 
 export interface OnsetCandidate {
   issueKey: string;
@@ -891,14 +898,14 @@ export class LabService {
         const saved = await store.getContainment(site, fixtureLot.issueId);
         const deps = { db: store, jira: this.jira };
         const hold = saved?.hold;
-        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready && !hold.signer;
         const upgradeReason = unfinishedFixture
           ? calculationUpgradeReason(hold)
           : "";
         if (!hold || upgradeReason) {
           if (
             await startFixtureHold(
-              store,
+              deps,
               site,
               this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
               failure.issueId,
@@ -1437,6 +1444,7 @@ export class LabService {
     issueId: string,
     access?: EvidenceVisibility,
     cursor?: string,
+    lotAccess?: LotVisibility,
   ): Promise<PanelView> {
     const snapshot = cursor
       ? await this.readSnapshot(site, access?.issues, access?.readIssue)
@@ -1451,66 +1459,121 @@ export class LabService {
       const state = await this.db.getContainment?.(site, issueId);
       if (state && (state.lotId !== lotId || state.lotIssueId !== issueId))
         throw new EvidenceUnavailable();
-      const issue = access
-        ? await access.readIssue(issueId)
+      const visibility = lotAccess ?? access;
+      const issue = visibility
+        ? await visibility.readIssue(issueId)
         : await this.jira.issue(issueId);
       if (
         issue.id !== issueId ||
         issue.fields.project.id !== snapshot.settings.projectId
       )
         throw new EvidenceUnavailable();
-      const hold = state?.hold;
       const sources: LotContext["sources"] = [];
-      const sourceReports = new Map<string, LookBackReport>();
+      const sourceReports = lotCauseReports(view);
       const sourceIssues = new Map<string, JiraIssue>();
+      const hidden = new Set<string>();
+      if (lotAccess) {
+        const ids = [...new Set(snapshot.records.flatMap(({ issueId }) => issueId ? [issueId] : []))];
+        const onsetIds = (snapshot.lab.calibrations as OnsetCalibration[]).flatMap(
+          ({ savedOnset }) => savedOnset ? [savedOnset.issueId] : [],
+        );
+        const evidenceIds = [...new Set([...ids, ...onsetIds])].filter((id) => id !== issueId);
+        for (let offset = 0; offset < evidenceIds.length; offset += 5) {
+          await Promise.all(evidenceIds.slice(offset, offset + 5).map(async (id) => {
+            try {
+              const authorized = await lotAccess.readIssue(id);
+              sourceIssues.set(id, authorized);
+            } catch (error: unknown) {
+              if (!(error instanceof EvidenceUnavailable)) throw error;
+              hidden.add(id);
+            }
+          }));
+        }
+      }
+      const openSource = async (id: string) => {
+        if (hidden.has(id)) return undefined;
+        try {
+          const source = sourceIssues.get(id) ?? (visibility
+            ? await visibility.readIssue(id)
+            : await this.jira.issue(id));
+          if (source.id !== id || source.fields.project.id !== snapshot.settings.projectId)
+            throw new EvidenceUnavailable();
+          sourceIssues.set(id, source);
+          return source;
+        } catch (error: unknown) {
+          if (lotAccess && error instanceof EvidenceUnavailable) return undefined;
+          throw error;
+        }
+      };
+      const holds = [state?.hold, ...(state?.additionalHolds ?? [])].filter((hold) => !!hold);
+      const heldLabel = issue.fields.labels.includes(HELD_LABEL);
+      const hasMarker = heldLabel || Object.hasOwn(issue.properties ?? {}, "asfound-containment");
+      let validLot = false;
+      try {
+        validLot = matchesLotIssue(issue, snapshot.settings.projectId, lotId);
+      } catch {
+        // A malformed Jira lot marker cannot support approval.
+      }
+      const marker = !!state && holdMarkerMatches(state, issue, snapshot);
+      const fixtureId = state?.hold?.by === FIXTURE_HOLDER ? state.hold.calibrationIssueId : undefined;
+      const fixtureIssue = fixtureId
+        ? await this.jira.issue(fixtureId).catch((error: unknown) => {
+          if (error instanceof JiraError && error.status === 404) return undefined;
+          throw error;
+        })
+        : undefined;
+      const approvalFor = (
+        hold: (typeof holds)[number],
+        report: LookBackReport | undefined,
+      ): LotContext["approval"] => {
+        if (
+          hold.calculationSemanticsVersion !== CALCULATION_SEMANTICS_VERSION ||
+          !report?.lots.some((lot) => lot.lot === lotId) ||
+          hold.revision !== snapshot.revision || report.hash !== hold.hash
+        ) return "stale";
+        const fixture = hold.by !== FIXTURE_HOLDER ||
+          (hold === state?.hold && lotId === FIXTURE_HOLD_LOT &&
+            matchesFixtureEvidence(snapshot, hold.calibrationIssueId) &&
+            !!fixtureIssue &&
+            matchesFixtureCalibration(fixtureIssue, snapshot.settings.projectId, hold.calibrationIssueId));
+        if (!validLot || !heldLabel || !fixture || state?.releaseCheck) return "repair";
+        const secondPerson = hold.signer && hold.signer !== hold.by;
+        if (!hold.ready && secondPerson)
+          return hold.signer === visibility?.actor ? "resume-approval" : "approval-interrupted";
+        if (!hold.ready || !marker) return "repair";
+        return secondPerson ? "current" : "awaiting";
+      };
+      let releaseBlocked = !validLot || (hasMarker && !state?.hold) || (!!holds.length && !marker);
       for (const failure of snapshot.failures) {
         const calibration = snapshot.lab.calibrations.find(
           ({ id }) => id === failure.id,
-        );
-        if (!calibration) continue;
-        const report = reportForCalibration(
-          snapshot.lab,
-          calibration,
-          snapshot.settings.policy,
-        );
-        sourceReports.set(failure.issueId, report);
+        ) as OnsetCalibration;
+        const report = sourceReports.get(failure.issueId)!;
         const readings = report.results.filter(
           (row) => row.lot === lotId && flagged(row),
         );
-        if (!readings.length && hold?.calibrationIssueId !== failure.issueId)
-          continue;
-        const source = access
-          ? await access.readIssue(failure.issueId)
-          : await this.jira.issue(failure.issueId);
-        if (
-          source.id !== failure.issueId ||
-          source.fields.project.id !== snapshot.settings.projectId
-        )
-          throw new EvidenceUnavailable();
-        sourceIssues.set(source.id, source);
+        const hold = holdForSource(state, failure.issueId);
+        if (!readings.length && !hold) continue;
+        const approval = hold ? approvalFor(hold, report) : "none";
+        if (approval !== "current") releaseBlocked = true;
+        const source = await openSource(failure.issueId);
+        if (!source || (calibration.savedOnset && hidden.has(calibration.savedOnset.issueId))) continue;
         sources.push({
           issueId: source.id,
           issueKey: source.key,
           calibrationId: calibration.id,
-          readings,
-          heldSource: hold?.calibrationIssueId === source.id,
-          approvedSource: !!(
-            hold?.calibrationIssueId === source.id &&
-            hold.ready &&
-            hold.signer &&
-            hold.by !== hold.signer &&
-            hold.hash === report.hash &&
-            hold.revision === snapshot.revision
-          ),
+          readings: hidden.size ? [] : readings,
+          ...(hidden.size ? { readingsUnavailable: true } : {}),
+          heldSource: !!hold,
+          approvedSource: approval === "current",
+          approval,
         });
       }
-      if (
-        hold &&
-        !sources.some((source) => source.issueId === hold.calibrationIssueId)
-      ) {
-        const source = access
-          ? await access.readIssue(hold.calibrationIssueId)
-          : await this.jira.issue(hold.calibrationIssueId);
+      for (const hold of holds) {
+        if (sourceReports.has(hold.calibrationIssueId)) continue;
+        releaseBlocked = true;
+        const source = await openSource(hold.calibrationIssueId);
+        if (!source) continue;
         const record = parseRecord(source.properties?.asfound);
         if (
           source.id !== hold.calibrationIssueId ||
@@ -1525,59 +1588,17 @@ export class LabService {
           readings: [],
           heldSource: true,
           approvedSource: false,
+          approval: "stale",
         });
       }
+      const hold = state?.hold && sources.some(({ issueId }) => issueId === state.hold?.calibrationIssueId)
+        ? state.hold : undefined;
       const heldReport = hold && sourceReports.get(hold.calibrationIssueId);
       const holdRenewalAvailable = !!heldReport?.lots.some((lot) => lot.lot === lotId);
-      const current =
-        !!hold &&
-        hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
-        holdRenewalAvailable &&
-        hold.revision === snapshot.revision &&
-        heldReport?.hash === hold.hash;
-      const heldLabel = issue.fields.labels.includes(HELD_LABEL);
-      const hasMarker =
-        heldLabel ||
-        Object.hasOwn(issue.properties ?? {}, "asfound-containment");
-      const heldKey = hold && snapshot.records.find(
-        (entry) => entry.issueId === hold.calibrationIssueId && entry.record.kind === "calibration",
-      )?.issueKey;
-      let validLot = false;
-      if (hold && issue.properties?.asfound !== undefined) {
-        try {
-          validLot = matchesLotIssue(issue, snapshot.settings.projectId, lotId);
-        } catch {
-          // A malformed Jira lot marker cannot support approval.
-          validLot = false;
-        }
-      }
-      const marker =
-        !!hold &&
-        !!heldKey &&
-        canonical(issue.properties?.["asfound-containment"]) ===
-          canonical(mirror(state!, evidenceLinkOf(heldKey)));
-      const fixture =
-        !hold ||
-        hold.by !== FIXTURE_HOLDER ||
-        (lotId === FIXTURE_HOLD_LOT &&
-          sourceIssues
-            .get(hold.calibrationIssueId)
-            ?.fields.labels.includes(SAMPLE_LABEL) === true &&
-          matchesFixtureEvidence(snapshot, hold.calibrationIssueId));
-      let approval: LotContext["approval"] = hasMarker ? "repair" : "none";
-      if (hold) {
-        const secondPerson = hold.signer && hold.signer !== hold.by;
-        if (!current) approval = "stale";
-        else if (!validLot || !heldLabel || !heldKey || !fixture) approval = "repair";
-        else if (!hold.ready && secondPerson)
-          approval = hold.signer === access?.actor ? "resume-approval" : "approval-interrupted";
-        else if (!hold.ready || !marker) approval = "repair";
-        else approval = secondPerson ? "current" : "awaiting";
-      }
-      if (approval !== "current")
-        for (const source of sources) source.approvedSource = false;
+      const approval = sources.find(({ issueId }) => issueId === hold?.calibrationIssueId)?.approval ??
+        (hasMarker && !state?.hold ? "repair" : "none");
       const changes: string[] = [];
-      if (hold?.signer) {
+      if (hold?.signer && !hidden.size) {
         const upgrade = calculationUpgradeReason(hold);
         if (upgrade) changes.push(upgrade.trimEnd());
         if (!heldReport)
@@ -1608,19 +1629,30 @@ export class LabService {
       }
       return {
         ...view,
+        ...(lotAccess ? {
+          revision: "",
+          lab: { instruments: [], calibrations: [], measurements: [] },
+          records: [],
+          failures: [],
+          lots: [],
+          report: null,
+          reports: null,
+        } : {}),
         evidence: [],
         lotContext: {
           lotId,
           status: issue.fields.status.name,
-          held: !!hold,
+          held: sources.some(({ heldSource }) => heldSource),
           approval,
           holdRenewalAvailable,
           fictionalHolder: hold?.by === FIXTURE_HOLDER,
           changes,
+          releaseBlocked,
           sources,
         },
       };
     }
+    if (lotAccess) throw new EvidenceUnavailable();
     return {
       ...view,
       ...(await this.storedEvidence(site, issueId, view, access, cursor)),

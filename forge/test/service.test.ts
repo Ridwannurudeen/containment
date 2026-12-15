@@ -6035,7 +6035,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   assert.equal(corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q4")?.gate, "stale");
   const refusal = await release();
   assert.equal(refusal.result, false);
-  assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
+  assert.match(refusal.errorMessage!, /Open the lot panel/);
   assert.equal(q4.fields.status.name, "To Do");
   const available = corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q2");
   assert.deepEqual(available && "obsoleteNotice" in available && available.obsoleteNotice, {

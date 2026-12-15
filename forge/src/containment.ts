@@ -54,7 +54,7 @@ const STALE_WITHDRAWAL = "A withdrawal started against previous evidence. Reconc
 export const FIXTURE_HOLDER = "asfound-fixture-technician";
 export const FIXTURE_HOLD_LOT = "GP-26Q4";
 export const RELEASE_APPROVAL_REQUIRED =
-  "Open the source calibration Look-back panel. This held lot needs second-person approval of the current evidence by a different person.";
+  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
 
 /** Exact sample content, independent of the order returned by storage. */
@@ -286,8 +286,10 @@ export interface ContainmentRecord {
     by: string;
     signer?: string;
     ready: boolean;
+    privateEvidence?: true;
     reviewedLot?: ReturnType<typeof approvedLotEvidence>;
   };
+  additionalHolds?: NonNullable<ContainmentRecord["hold"]>[];
   notice?: NoticeDraft;
   workflowProtection?: { scope: string; receipt: WorkflowProtection; correlated?: true };
   releaseCheck?: {
@@ -298,6 +300,30 @@ export interface ContainmentRecord {
   withdrawals?: StoredWithdrawal[];
   /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
   onset?: OnsetState;
+}
+
+export function holdForSource(state: ContainmentRecord | undefined, source: string) {
+  return state?.hold?.calibrationIssueId === source
+    ? state.hold
+    : state?.additionalHolds?.find((hold) => hold.calibrationIssueId === source);
+}
+
+const hasLotHoldMarker = (issue: JiraIssue) =>
+  issue.fields.labels.includes(HELD_LABEL) ||
+  Object.hasOwn(issue.properties ?? {}, "asfound-containment");
+
+const ORPHAN_HOLD = "This lot has an unresolved Jira hold. Reconcile its existing marker before placing another hold.";
+
+export function holdMarkerMatches(
+  state: ContainmentRecord,
+  issue: JiraIssue,
+  snapshot: LabSnapshot,
+) {
+  const key = snapshot.records.find(({ issueId, record }) =>
+    issueId === state.hold?.calibrationIssueId && record.kind === "calibration",
+  )?.issueKey;
+  return !!state.hold && !!key && issue.fields.labels.includes(HELD_LABEL) &&
+    canonical(issue.properties?.["asfound-containment"]) === canonical(mirror(state, evidenceLinkOf(key)));
 }
 
 function noticeProperty(state: ContainmentRecord, notice: NoticeIdentity) {
@@ -565,6 +591,8 @@ export function draftNoticeText(
 
 export function mirror(state: ContainmentRecord, evidenceLink: string) {
   const hold = state.hold!;
+  if (hold.privateEvidence)
+    return { version: 2, held: true, generation: hold.generation };
   return {
     version: 1,
     held: true,
@@ -611,7 +639,7 @@ async function view(
   access?: EvidenceAccess,
   originalRun?: OriginalNoticeRun,
 ): Promise<LotContainmentView> {
-  const hold = state?.hold;
+  const hold = holdForSource(state, calibrationIssueId);
   const current = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
   const value: LotContainmentView = {
     lotId,
@@ -849,8 +877,8 @@ export class ContainmentService {
             access,
             this.db.getRun?.bind(this.db, site),
           );
-          if (state?.hold && lot.issueId) {
-            const { hold } = state;
+          const hold = holdForSource(state, calibrationIssueId);
+          if (state && hold && lot.issueId) {
             const issue = await this.jira.issue(lot.issueId).catch((error: unknown) => {
               if (error instanceof JiraError && error.status === 404) return undefined;
               throw error;
@@ -871,19 +899,11 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
-            const calibration = snapshot.records.find(
-              (entry) => entry.issueId === hold.calibrationIssueId,
-            );
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
-            const heldKey = calibration?.issueKey;
             const labeled = issue.fields.labels.includes(HELD_LABEL);
-            if (
-              !heldKey || !labeled ||
-              canonical(issue.properties?.["asfound-containment"]) !==
-                canonical(mirror(state, evidenceLinkOf(heldKey)))
-            ) {
+            if (!holdMarkerMatches(state, issue, snapshot)) {
               value.approved = false;
-              if (!heldKey || !labeled || !matching || hold.ready || !hold.signer || hold.signer === hold.by) {
+              if (!labeled || hold !== state.hold || !matching || hold.ready || !hold.signer || hold.signer === hold.by) {
                 value.gate = "repair";
                 value.maySign = false;
                 value.reason = `${calculationUpgradeReason(hold)}The Jira held marker no longer matches the saved hold. Use Repair hold.`;
@@ -975,6 +995,12 @@ export class ContainmentService {
       );
       const { snapshot, report, issue, evidenceLink } = current;
       await authorize?.(issue!.id, "edit");
+      const state = (await this.db.getContainment(site, issue!.id)) ?? {
+        version: 1,
+        lotId,
+        lotIssueId: issue!.id,
+      };
+      if (!state.hold && hasLotHoldMarker(issue!)) throw new Error(ORPHAN_HOLD);
       const transitions = await this.jira.transitions(issue!.id);
       const target = transitions.find((entry) =>
         ["held", "hold"].includes(entry.to.name.trim().toLowerCase()),
@@ -986,30 +1012,31 @@ export class ContainmentService {
         )
       )
         await authorize?.(issue!.id, "transition");
-      const state = (await this.db.getContainment(site, issue!.id)) ?? {
-        version: 1,
-        lotId,
-        lotIssueId: issue!.id,
-      };
       await verifyDecisionSources(access, state, calibrationIssueId);
+      let hold = holdForSource(state, calibrationIssueId);
+      const additional = !!state.hold && state.hold.calibrationIssueId !== calibrationIssueId;
+      if (additional && !holdMarkerMatches(state, issue!, snapshot))
+        throw new Error("Repair the Jira lot hold before adding or renewing a source hold.");
       const fixtureHold = await this.keepsFixtureHolder(
-        state.hold, issue!, snapshot, lotId, calibrationIssueId,
+        hold, issue!, snapshot, lotId, calibrationIssueId,
       );
       const matching = matchesHoldEvidence(
-        state.hold,
+        hold,
         calibrationIssueId,
         snapshot,
       );
+      if (matching && hold?.signer && !hold.ready)
+        throw new Error("The reviewer must finish the interrupted approval before repairing the hold.");
       // The fixture is not a Jira account: only an interrupted write on the same
       // evidence is resumed. A finished hold gets a new generation and no approval.
       if (
-        !state.hold ||
-        state.hold.by === "asfound-erased-holder" ||
+        !hold ||
+        hold.by === "asfound-erased-holder" ||
         !matching ||
-        (state.hold.by === FIXTURE_HOLDER &&
-          (!fixtureHold || state.hold.ready || state.hold.signer))
-      )
-        state.hold = {
+        (hold.by === FIXTURE_HOLDER &&
+          (!fixtureHold || hold.ready || hold.signer))
+      ) {
+        const renewed: NonNullable<ContainmentRecord["hold"]> = {
           calibrationIssueId,
           hash: expectedHash,
           revision: snapshot.revision,
@@ -1017,18 +1044,28 @@ export class ContainmentService {
           generation: randomUUID(),
           by: fixtureHold ? FIXTURE_HOLDER : actor,
           ready: false,
+          privateEvidence: true,
         };
+        if (additional)
+          state.additionalHolds = [
+            ...(state.additionalHolds ?? []).filter((entry) => entry !== hold),
+            renewed,
+          ];
+        else state.hold = renewed;
+        hold = renewed;
+      }
       if (
-        state.hold.by !== actor &&
-        state.hold.by !== FIXTURE_HOLDER &&
-        !state.hold.ready
+        hold.by !== actor &&
+        hold.by !== FIXTURE_HOLDER &&
+        !hold.ready
       )
         throw new Error(
           "The person who started the hold must finish its interrupted write.",
         );
-      state.hold.ready = false;
+      hold.ready = false;
+      if (!additional) hold.privateEvidence = true;
       await this.db.putContainment(site, state);
-      await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
+      if (!additional) await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
       if (!issue!.fields.labels.includes(HELD_LABEL))
         await this.jira.addLabel(issue!.id, HELD_LABEL);
       if (
@@ -1038,22 +1075,18 @@ export class ContainmentService {
         )
       )
         await this.jira.transition(issue!.id, target.id);
-      const fictional = state.hold.by === FIXTURE_HOLDER;
-      const text = fictional
-        ? fixtureHoldComment(lotId, evidenceLink, expectedHash, state.hold.generation)
-        : `Lot ${lotId} held for review. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${state.hold.generation}.`;
-      if (
-        !(await this.jira.findComment(
-          issue!.id,
-          text,
-          fictional ? undefined : state.hold.by,
-        ))
-      )
-        await this.jira.comment(
-          issue!.id,
-          text,
-          fictional ? undefined : state.hold.by,
-        );
+      if (!additional) {
+        const fictional = hold.by === FIXTURE_HOLDER;
+        const holdComment = (evidence = "") => fictional
+          ? fixtureHoldComment(lotId, hold.generation, evidence)
+          : `Lot ${lotId} held for review. Computed evidence; disposition by a qualified person.${evidence} Hold ${hold.generation}.`;
+        const author = fictional ? undefined : hold.by;
+        const text = holdComment();
+        const historical = holdComment(` Evidence: ${evidenceLink}. Look-back ${expectedHash}.`);
+        if (!(await this.jira.findComment(issue!.id, text, author)) &&
+          !(await this.jira.findComment(issue!.id, historical, author)))
+          await this.jira.comment(issue!.id, text, author);
+      }
       const fresh = await this.current(
         site,
         calibrationIssueId,
@@ -1068,14 +1101,12 @@ export class ContainmentService {
           "The evidence changed during the hold. Place a new hold from the refreshed evidence.",
         );
       if (
-        !fresh.issue!.fields.labels.includes(HELD_LABEL) ||
-        canonical(fresh.issue!.properties?.["asfound-containment"]) !==
-          canonical(mirror(state, evidenceLink))
+        !holdMarkerMatches(state, fresh.issue!, fresh.snapshot)
       )
         throw new Error(
           "The held state changed during the hold. Repair the hold before approving.",
         );
-      state.hold.ready = true;
+      hold.ready = true;
       await this.db.putContainment(site, state);
       return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
     });
@@ -1105,11 +1136,12 @@ export class ContainmentService {
       const state = await this.db.getContainment(site, issue!.id);
       await verifyDecisionSources(access, state, calibrationIssueId);
       if (state?.releaseCheck) throw new Error(UNCONFIRMED_RELEASE_CHECK);
-      const hold = state?.hold;
+      const hold = holdForSource(state, calibrationIssueId);
       if (!state || !hold)
         throw new Error(
           "Place a hold before requesting second-person approval.",
         );
+      const additional = hold !== state.hold;
       if (hold.by === actor)
         throw new Error(
           "A different person must give the second-person approval.",
@@ -1150,9 +1182,7 @@ export class ContainmentService {
       if (
         hold.ready &&
         !hold.signer &&
-        (canonical(issue!.properties?.["asfound-containment"]) !==
-          canonical(mirror(state, evidenceLink)) ||
-          !issue!.fields.labels.includes(HELD_LABEL))
+        !holdMarkerMatches(state, issue!, snapshot)
       )
         throw new Error(
           "The held state changed. Repair the hold before approving.",
@@ -1160,11 +1190,21 @@ export class ContainmentService {
       hold.signer = actor;
       hold.reviewedLot = approvedLotEvidence(snapshot, lotId);
       hold.ready = false;
+      if (!additional) hold.privateEvidence = true;
       await this.db.putContainment(site, state);
-      await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
-      const text = `Second-person approval recorded for lot ${lotId}. Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${expectedHash}. Hold ${hold.generation}. This approval permits the configured release transition; it does not send a customer notice.${hold.by === FIXTURE_HOLDER ? " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision." : ""}`;
-      if (!(await this.jira.findComment(issue!.id, text, actor)))
-        await this.jira.comment(issue!.id, text, actor);
+      if (!additional) {
+        await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
+        const prefix = `Second-person approval recorded for lot ${lotId}. Computed evidence; disposition by a qualified person.`;
+        const reference = ` Hold ${hold.generation}.`;
+        const fixture = hold.by === FIXTURE_HOLDER ? " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision." : "";
+        const scope = ` This approval covers this source only. Release requires current approval of every outstanding cause.${fixture}`;
+        const text = `${prefix}${reference}${scope}`;
+        const historical = `${prefix} Evidence: ${evidenceLink}. Look-back ${expectedHash}.${reference}`;
+        if (!(await this.jira.findComment(issue!.id, text, actor)) &&
+          !(await this.jira.findComment(issue!.id, `${historical}${scope}`, actor)) &&
+          !(await this.jira.findComment(issue!.id, `${historical} This approval permits the configured release transition; it does not send a customer notice.${fixture}`, actor)))
+          await this.jira.comment(issue!.id, text, actor);
+      }
       const fresh = await this.current(
         site,
         calibrationIssueId,
@@ -1179,9 +1219,7 @@ export class ContainmentService {
           staleApproval(hold, calibrationIssueId, fresh.snapshot),
         );
       if (
-        !fresh.issue!.fields.labels.includes(HELD_LABEL) ||
-        canonical(fresh.issue!.properties?.["asfound-containment"]) !==
-          canonical(mirror(state, evidenceLink))
+        !holdMarkerMatches(state, fresh.issue!, fresh.snapshot)
       )
         throw new Error(
           "The held state changed during approval. Repair the hold before approving.",
@@ -1686,7 +1724,7 @@ export class ContainmentService {
     site: string,
     lotIssueId: string,
     targetStatus: string,
-    onStale?: (reason: string) => void,
+    onStale?: (reason: string, context?: "setup-check") => void,
     targetStatusId?: string,
   ): Promise<boolean> {
     if (targetStatusId) {
@@ -1694,11 +1732,11 @@ export class ContainmentService {
       const check = state?.releaseCheck;
       if (check?.statusId === targetStatusId) {
         const hold = state?.hold;
+        const correlated = hold?.ready && !hold.signer && hold.by === FIXTURE_HOLDER &&
+          hold.generation === check.holdGeneration;
         onStale?.(
-          hold?.ready && !hold.signer && hold.by === FIXTURE_HOLDER &&
-          hold.generation === check.holdGeneration
-            ? refusalWithReference(check.reference)
-            : UNCONFIRMED_RELEASE_CHECK,
+          correlated ? refusalWithReference(check.reference) : UNCONFIRMED_RELEASE_CHECK,
+          correlated ? "setup-check" : undefined,
         );
         return false;
       }
@@ -1843,11 +1881,16 @@ export class ContainmentService {
       ).catch(() => undefined);
     }
     if (verified) return;
-    const reason = `Release needs second-person approval of the current evidence. ${approvalReason ? `${approvalReason} ` : ""}Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
-    const flag = async (cause: string) => {
-      const text = `Lot ${issue.key} ${cause} Label ${UNAPPROVED_LABEL} added. ${reason}`;
-      if (!(await this.jira.findComment(lotIssueId, text)))
+    const requirement = "Release needs second-person approval of the current evidence.";
+    const details = `Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
+    const postGuardComment = async (outcome: string) => {
+      const text = `${outcome} ${requirement} ${details}`;
+      if (!(await this.jira.findComment(lotIssueId, text)) &&
+        (!approvalReason || !(await this.jira.findComment(lotIssueId, `${outcome} ${requirement} ${approvalReason} ${details}`))))
         await this.jira.comment(lotIssueId, text);
+    };
+    const flag = async (cause: string) => {
+      await postGuardComment(`Lot ${issue.key} ${cause} Label ${UNAPPROVED_LABEL} added.`);
       if (!issue.fields.labels.includes(UNAPPROVED_LABEL))
         await this.jira.addLabel(lotIssueId, UNAPPROVED_LABEL);
     };
@@ -1874,9 +1917,7 @@ export class ContainmentService {
         : "is in the release status without approval of its current evidence and could not be moved back: its transitions could not be read.";
     }
     if (!moved || !back) return flag(cause);
-    const text = `Lot ${issue.key} moved back to ${back.to.name} by As-Found. ${reason}`;
-    if (!(await this.jira.findComment(lotIssueId, text)))
-      await this.jira.comment(lotIssueId, text);
+    await postGuardComment(`Lot ${issue.key} moved back to ${back.to.name} by As-Found.`);
   }
 
   private async releaseAllowed(
@@ -1899,19 +1940,16 @@ export class ContainmentService {
       return true;
     const state = await this.db.getContainment(site, lotIssueId);
     if (!state?.hold) {
+      if (state?.additionalHolds?.length) return false;
       const issue = await this.jira.issue(lotIssueId);
-      if (
-        issue.fields.labels.includes(HELD_LABEL) ||
-        Object.hasOwn(issue.properties ?? {}, "asfound-containment")
-      )
-        return false;
+      if (hasLotHoldMarker(issue)) return false;
       // No hold, so no approval: a lot flagged in the saved report is refused.
-      const flaggedIn = await this.flaggedBy(site, lotIssueId);
-      if (flaggedIn.length) {
+      if (await this.flaggedWithoutHold(site, lotIssueId)) {
         onStale?.(unapprovedFlagged);
         return false;
       }
-      return !(await this.db.getContainment(site, lotIssueId))?.hold;
+      const confirmed = await this.db.getContainment(site, lotIssueId);
+      return !confirmed?.hold && !confirmed?.additionalHolds?.length;
     }
     const hold = state.hold;
     if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
@@ -1938,7 +1976,7 @@ export class ContainmentService {
       onStale(`${upgradeReason}${staleApprovalGuidance(error.snapshot)}`);
     });
     if (!current) return false;
-    const { snapshot, issue, evidenceLink } = current;
+    const { snapshot, issue } = current;
     if (!matchesHoldEvidence(hold, hold.calibrationIssueId, snapshot)) {
       onStale?.(`${upgradeReason}${staleApprovalGuidance(snapshot)}`);
       return false;
@@ -1950,9 +1988,7 @@ export class ContainmentService {
     if (
       !(
         issue?.id === lotIssueId &&
-        issue.fields.labels.includes(HELD_LABEL) &&
-        canonical(issue.properties?.["asfound-containment"]) ===
-          canonical(mirror(state, evidenceLink))
+        holdMarkerMatches(state, issue, snapshot)
       )
     )
       return false;
@@ -1963,16 +1999,29 @@ export class ContainmentService {
       onStale?.(HUMAN_HOLD_REQUIRED);
       return false;
     }
-    // The approval covers one calibration. Another flagging calibration has none.
-    const others = (await this.flaggedBy(site, lotIssueId, snapshot)).filter(
-      ({ calibrationIssueId }) => calibrationIssueId !== hold.calibrationIssueId,
-    );
-    if (others.length) {
-      onStale?.(unapprovedFlagged);
-      return false;
+    const reports = lotCauseReports(snapshot, hold.calibrationIssueId);
+    for (const [source, report] of reports) {
+      if (flaggedLots(report).has(state.lotId) && !holdForSource(state, source)) {
+        onStale?.(unapprovedFlagged);
+        return false;
+      }
+    }
+    for (const cause of state.additionalHolds ?? []) {
+      const report = reports.get(cause.calibrationIssueId);
+      if (
+        !report?.lots.some(({ lot }) => lot === state.lotId) ||
+        !matchesHoldEvidence(cause, cause.calibrationIssueId, { ...snapshot, report }) ||
+        !cause.ready || !cause.signer || cause.by === cause.signer ||
+        cause.by === FIXTURE_HOLDER ||
+        cause.calibrationIssueId === hold.calibrationIssueId
+      ) {
+        onStale?.(unapprovedFlagged);
+        return false;
+      }
     }
     const confirmed = await this.db.getContainment(site, lotIssueId);
-    return canonical(confirmed?.hold) === canonical(hold);
+    return canonical(confirmed?.hold) === canonical(hold) &&
+      canonical(confirmed?.additionalHolds ?? []) === canonical(state.additionalHolds ?? []);
   }
 
   /**
@@ -2322,6 +2371,7 @@ export class ContainmentService {
       generation: randomUUID(),
       by: FIXTURE_HOLDER,
       ready: false,
+      privateEvidence: true,
     };
     await this.db.putContainment(site, saved);
     await finishFixtureHold(
@@ -2332,47 +2382,41 @@ export class ContainmentService {
       fresh.settings.projectId,
     );
   }
-  private async flaggedBy(
+  private async flaggedWithoutHold(
     site: string,
     lotIssueId: string,
-    loaded?: PanelSnapshot,
-  ): Promise<{ calibrationIssueId: string; lotId: string }[]> {
+  ): Promise<boolean> {
     const mapped = (await this.db.listRecords(site)).find(
       (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
     );
-    if (!mapped) return [];
-    const lotId = mapped.record.data.id;
-    // One lab read: every failed calibration is evaluated in memory.
-    const base = loaded ?? (await this.lab.panelUnderLease(site, lotIssueId));
-    const found: { calibrationIssueId: string; lotId: string }[] = [];
-    for (const failure of base.failures) {
-      const calibration = base.lab.calibrations.find(
-        (entry) => entry.id === failure.id,
-      );
-      if (!calibration) continue;
-      const report = reportForCalibration(
-        base.lab,
-        calibration,
-        base.settings.policy,
-      );
-      if (flaggedLots(report).has(lotId))
-        found.push({ calibrationIssueId: failure.issueId, lotId });
-    }
-    return found;
+    if (!mapped) return false;
+    const base = await this.lab.panelUnderLease(site, lotIssueId);
+    return [...lotCauseReports(base).values()].some((report) =>
+      flaggedLots(report).has(mapped.record.data.id));
   }
 }
 
+export function lotCauseReports(snapshot: PanelSnapshot, loadedSource?: string) {
+  return new Map(snapshot.failures.map((failure) => {
+    const calibration = snapshot.lab.calibrations.find(({ id }) => id === failure.id);
+    if (!calibration) throw new EvidenceUnavailable();
+    const report = failure.issueId === loadedSource && snapshot.report
+      ? snapshot.report
+      : reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy);
+    return [failure.issueId, report] as const;
+  }));
+}
+
 const unapprovedFlagged =
-  "Open the source calibration Look-back panel. Hold the lot and ask a different person to approve the current evidence.";
+  "Review the lot and its available sources, then ask a different person to approve the current evidence for every outstanding cause.";
 
 /** The comment of a hold placed by the fictional sample technician. */
 function fixtureHoldComment(
   lotId: string,
-  evidenceLink: string,
-  hash: string,
   generation: string,
+  evidence = "",
 ): string {
-  return `Lot ${lotId} held for review by the fictional sample technician (a fixture on sample data, not a real person). Computed evidence; disposition by a qualified person. Evidence: ${evidenceLink}. Look-back ${hash}. Hold ${generation}.`;
+  return `Lot ${lotId} held for review by the fictional sample technician (a fixture on sample data, not a real person). Computed evidence; disposition by a qualified person.${evidence} Hold ${generation}.`;
 }
 
 /** The Jira link to the calibration that holds the evidence of a lot hold. */
@@ -2386,7 +2430,7 @@ export const evidenceLinkOf = (issueKey: string) =>
  * fixture hold for this sample may be rebound after a calculation upgrade.
  */
 export async function startFixtureHold(
-  db: Pick<Store, "getContainment" | "putContainment">,
+  { db, jira }: { db: Pick<Store, "getContainment" | "putContainment">; jira: Jira },
   site: string,
   snapshot: PanelSnapshot,
   calibrationIssueId: string,
@@ -2416,6 +2460,8 @@ export async function startFixtureHold(
     lotIssueId: mapped.issueId,
   };
   const hold = state.hold;
+  if (!hold && hasLotHoldMarker(await jira.issue(mapped.issueId)))
+    throw new Error(ORPHAN_HOLD);
   if (hold) {
     if (hold.by !== FIXTURE_HOLDER || hold.ready) return undefined;
     if (matchesHoldEvidence(hold, calibrationIssueId, snapshot)) return state;
@@ -2434,6 +2480,7 @@ export async function startFixtureHold(
     generation: randomUUID(),
     by: FIXTURE_HOLDER,
     ready: false,
+    privateEvidence: true,
   };
   await db.putContainment(site, state);
   return state;
@@ -2457,6 +2504,7 @@ export async function finishFixtureHold(
     !hold ||
     hold.by !== FIXTURE_HOLDER ||
     hold.ready ||
+    hold.signer ||
     hold.calculationSemanticsVersion !== CALCULATION_SEMANTICS_VERSION
   )
     return false;
@@ -2466,6 +2514,10 @@ export async function finishFixtureHold(
       "The sample lot work item no longer identifies this lab record. Reset the sample lab.",
     );
   const evidenceLink = evidenceLinkOf(calibrationIssueKey);
+  if (!hold.privateEvidence) {
+    hold.privateEvidence = true;
+    await db.putContainment(site, state);
+  }
   await jira.setContainment(issue.id, mirror(state, evidenceLink));
   if (!issue.fields.labels.includes(HELD_LABEL))
     await jira.addLabel(issue.id, HELD_LABEL);
@@ -2476,8 +2528,9 @@ export async function finishFixtureHold(
     );
     if (target) await jira.transition(issue.id, target.id);
   }
-  const text = fixtureHoldComment(state.lotId, evidenceLink, hold.hash, hold.generation);
-  if (!(await jira.findComment(issue.id, text)))
+  const text = fixtureHoldComment(state.lotId, hold.generation);
+  const historical = fixtureHoldComment(state.lotId, hold.generation, ` Evidence: ${evidenceLink}. Look-back ${hold.hash}.`);
+  if (!(await jira.findComment(issue.id, text)) && !(await jira.findComment(issue.id, historical)))
     await jira.comment(issue.id, text);
   const fresh = await jira.issue(issue.id);
   if (
@@ -2507,7 +2560,7 @@ export async function placeFixtureHold(
   sampleFailureId: string,
 ): Promise<boolean> {
   const state = await startFixtureHold(
-    deps.db,
+    deps,
     site,
     snapshot,
     calibrationIssueId,

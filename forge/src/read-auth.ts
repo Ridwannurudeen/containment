@@ -104,6 +104,7 @@ export async function authorizeLabRead(
   issueId?: string,
   calibration = false,
   resetItemRetired?: (id: string) => Promise<boolean>,
+  allowLotProjection = false,
 ) {
   const issues = new Map<string, JiraIssue>();
   const read = async (id: string) => {
@@ -123,8 +124,10 @@ export async function authorizeLabRead(
     )
   )
     throw new EvidenceUnavailable();
+  const lotOnly = allowLotProjection && !calibration && !!issueId &&
+    mappedRecords.some((entry) => entry.issueId === issueId && entry.record.kind === "lot");
   await Promise.all(
-    [
+    lotOnly ? [] : [
       ...new Set(
         mappedRecords.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
       ),
@@ -155,6 +158,7 @@ export async function authorizeLabRead(
     );
   };
   return {
+    lotOnly,
     records,
     mappedRecords,
     issues,
