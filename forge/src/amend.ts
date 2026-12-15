@@ -527,7 +527,7 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
           : undefined;
       if (project !== settings.projectId)
         throw new EvidenceUnavailable();
-      const { issues, verifySnapshot } = await authorizeLabRead(
+      const { issues, readIssue, verifySnapshot } = await authorizeLabRead(
         dependencies.readDb,
         dependencies.user,
         site,
@@ -551,7 +551,12 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         throw new Error(
           "Import at least one measurement and at most 1000 rows per batch.",
         );
-      const snapshot = await dependencies.readService.readSnapshot(site, issues);
+      // The caller's read covers the ticket behind a saved onset too.
+      const snapshot = await dependencies.readService.readSnapshot(
+        site,
+        issues,
+        readIssue,
+      );
       await verifySnapshot(snapshot);
       if (snapshot.revision !== input.revision)
         throw new Error(

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonical, type LookBackReport } from "../../shared/engine.ts";
+import { canonical, flagged, type LookBackReport } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
 import type { Database } from "./database.ts";
 import {
@@ -9,15 +9,21 @@ import {
   commentBody,
   type JiraIssue,
 } from "./jira.ts";
-import { reportForCalibration } from "./core.ts";
+import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
+import { onsetKey } from "./onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
   parseCheck,
   parseMeasurement,
   parseRecord,
+  type OnsetCalibration,
+  type OnsetProposal,
+  type OnsetState,
 } from "./records.ts";
+import { EvidenceUnavailable } from "./read-auth.ts";
 import {
   sampleRecords,
+  snapshotRevision,
   type LabService,
   type LabSnapshot,
   type PanelSnapshot,
@@ -151,6 +157,8 @@ export interface ContainmentRecord {
     ready: boolean;
   };
   notice?: NoticeDraft;
+  /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
+  onset?: OnsetState;
 }
 
 function noticeProperty(state: ContainmentRecord, notice: NoticeIdentity) {
@@ -213,9 +221,107 @@ export interface LotContainmentView {
   noticeIssueKey?: string;
 }
 
+export interface OnsetEffect {
+  reviewBefore: number;
+  reviewAfter: number;
+  customersBefore: string[];
+  customersAfter: string[];
+  heldBefore: string[];
+  heldAfter: string[];
+}
+
+/** The onset of one failed calibration as the panel shows it. */
+export interface OnsetView {
+  pending?: true;
+  proposal?: {
+    generation: string;
+    date: string;
+    issueKey: string;
+    summary: string;
+    /** The sample's fictional technician proposed it (a fixture, not a person). */
+    fictionalProposer: boolean;
+    /** The caller proposed it, so a different person must approve it. */
+    proposedByYou: boolean;
+    maySign: boolean;
+    /** Why Approve is unavailable, when it is. */
+    reason?: string;
+    effect: OnsetEffect;
+  };
+}
+
 export interface ContainmentView {
   holds: LotContainmentView[];
   historicalNoticeLots?: string[];
+  onset?: OnsetView;
+}
+
+/** Said for a hidden, unlinked, undated or absent ticket alike. */
+export const ONSET_UNAVAILABLE =
+  "That ticket is not available as an onset source for this calibration.";
+
+async function visibleTo(
+  access: EvidenceAccess | undefined,
+  issueId: string,
+): Promise<boolean> {
+  if (!access) return true;
+  try {
+    await access.readIssue(issueId);
+    return true;
+  } catch (error: unknown) {
+    if (
+      error instanceof EvidenceUnavailable ||
+      (error instanceof JiraError && [403, 404].includes(error.status))
+    )
+      return false;
+    throw error;
+  }
+}
+
+/** The ticket behind a saved onset must be readable by the caller. */
+async function verifyOnsetTicket(
+  access: EvidenceAccess | undefined,
+  snapshot: LabSnapshot,
+) {
+  if (!access) return;
+  for (const entry of snapshot.lab.calibrations) {
+    const saved = (entry as OnsetCalibration).savedOnset;
+    if (saved) await access.readIssue(saved.issueId);
+  }
+}
+
+function failureOf(snapshot: PanelSnapshot, calibrationIssueId: string) {
+  const failure = snapshot.failures.find(
+    (entry) => entry.issueId === calibrationIssueId,
+  );
+  const calibration = failure
+    ? snapshot.lab.calibrations.find((entry) => entry.id === failure.id)
+    : undefined;
+  return failure && calibration ? { failure, calibration } : undefined;
+}
+
+function onsetEffect(
+  snapshot: PanelSnapshot,
+  calibrationIssueId: string,
+  date: string,
+): OnsetEffect {
+  const report = snapshot.report!;
+  const { calibration } = failureOf(snapshot, calibrationIssueId)!;
+  const after = reportForCalibration(
+    snapshot.lab,
+    calibration,
+    snapshot.settings.policy,
+    { pinnedOnset: date },
+  );
+  const customers = (value: LookBackReport) =>
+    value.customers.map((entry) => entry.customer);
+  return {
+    reviewBefore: report.results.filter(flagged).length,
+    reviewAfter: after.results.filter(flagged).length,
+    customersBefore: customers(report),
+    customersAfter: customers(after),
+    heldBefore: [...report.held],
+    heldAfter: [...after.held],
+  };
 }
 
 function historicalNotice(
@@ -287,7 +393,7 @@ export function draftNoticeText(
       const model = row.models[report.policy];
       return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction [${-model.bias[1]}, ${-model.bias[0]}]; corrected [${model.corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
     }),
-    ...report.assumptions,
+    ...jiraEvidenceAssumptions(report),
     `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
     "Review the evidence and agree disposition before sending this draft to the customer.",
   ].join("\n");
@@ -408,16 +514,22 @@ export class ContainmentService {
   constructor(
     private readonly db: Store,
     private readonly jira: Jira,
-    private readonly lab: Pick<LabService, "panelUnderLease">,
+    private readonly lab: Pick<LabService, "panelUnderLease"> &
+      Partial<
+        Pick<
+          LabService,
+          "onsetSource" | "invalidateOnsetNotebookUnderLease" | "publishOnsetNotebookUnderLease"
+        >
+      >,
     private readonly releaseIntake: Pick<
       Store,
       "listRecords" | "getContainment" | "queueReleaseGuard"
     > = db,
   ) {}
 
-  private async locked<T>(site: string, action: () => Promise<T>): Promise<T> {
+  private async locked<T>(site: string, action: () => Promise<T>, ttlSeconds = 300): Promise<T> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, ttlSeconds)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -440,6 +552,7 @@ export class ContainmentService {
     const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
     // The caller's Jira access comes first; evidence identity is checked after.
     await access?.verifySnapshot(snapshot);
+    await verifyOnsetTicket(access, snapshot);
     if (!snapshot.report) throw new NoCurrentFailure(snapshot);
     if (expectedHash !== undefined && expectedRevision !== undefined) {
       const displayed = {
@@ -493,6 +606,7 @@ export class ContainmentService {
     return this.locked(site, async () => {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
       await access?.verifySnapshot(snapshot);
+      await verifyOnsetTicket(access, snapshot);
       if (
         displayedRevision !== undefined &&
         displayedRevision !== snapshot.revision
@@ -576,9 +690,17 @@ export class ContainmentService {
       const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
         historicalLot ? [historicalLot] : [],
       );
+      const onset = await this.onsetView(
+        site,
+        snapshot,
+        calibrationIssueId,
+        actor,
+        access,
+      );
       return {
         holds: lots.flatMap(({ value }) => (value ? [value] : [])),
         ...(historicalNoticeLots.length ? { historicalNoticeLots } : {}),
+        ...(onset ? { onset } : {}),
       };
     });
   }
@@ -1343,6 +1465,318 @@ export class ContainmentService {
    * Empty for an item that is not a mapped lot. Any unreadable lab throws, so
    * the gate fails closed.
    */
+  private async onsetState(site: string, calibrationId: string) {
+    const key = onsetKey(calibrationId);
+    return (
+      (await this.db.getContainment(site, key)) ?? {
+        version: 1 as const,
+        lotId: "onset",
+        lotIssueId: key,
+      }
+    );
+  }
+
+  private async onsetView(
+    site: string,
+    snapshot: PanelSnapshot,
+    calibrationIssueId: string,
+    actor: string | undefined,
+    access: EvidenceAccess | undefined,
+  ): Promise<OnsetView | undefined> {
+    const found = failureOf(snapshot, calibrationIssueId);
+    if (!snapshot.report || !found) return undefined;
+    const onset = (await this.db.getContainment(
+      site,
+      onsetKey(found.failure.id),
+    ))?.onset;
+    const proposal = onset?.proposal;
+    // A proposal whose ticket the caller cannot read is not shown to them.
+    if (!proposal || !(await visibleTo(access, proposal.issueId)))
+      return undefined;
+    const resuming = onset?.approval && onset.approval.phase !== "complete";
+    const maySign = !!actor && proposal.by !== actor &&
+      (!resuming || onset.applied?.approvedBy === actor);
+    return {
+      ...(resuming ? { pending: true as const } : {}),
+      proposal: {
+        generation: proposal.generation,
+        date: proposal.date,
+        issueKey: proposal.issueKey,
+        summary: proposal.summary,
+        fictionalProposer: proposal.by === FIXTURE_HOLDER,
+        proposedByYou: !!actor && proposal.by === actor,
+        maySign,
+        ...(maySign
+          ? {}
+          : {
+              reason: !actor
+                ? "Approval needs a signed-in person."
+                : proposal.by === actor
+                  ? "You proposed this onset, so a different person must approve it."
+                  : "The person who approved this onset must finish applying it.",
+            }),
+        effect: onsetEffect(snapshot, calibrationIssueId, proposal.date),
+      },
+    };
+  }
+
+  /**
+   * Propose adopting the date of a Jira-linked ticket as the onset. The date
+   * is read from the ticket as the caller, never taken from the client. The
+   * proposal changes no evidence until a different person approves it.
+   */
+  async proposeOnset(
+    site: string,
+    calibrationIssueId: string,
+    issueKey: string,
+    actor: string,
+    expectedRevision: string | undefined,
+    access: EvidenceAccess,
+  ): Promise<OnsetView> {
+    const onsetSource = this.lab.onsetSource?.bind(this.lab);
+    if (!onsetSource) throw new Error("Saved onsets are unavailable.");
+    return this.locked(site, async () => {
+      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      await access.verifySnapshot(snapshot);
+      await verifyOnsetTicket(access, snapshot);
+      const found = failureOf(snapshot, calibrationIssueId);
+      if (!snapshot.report || !found) throw new NoCurrentFailure(snapshot);
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== snapshot.revision
+      )
+        throw new Error(
+          "The Lab revision changed. Refresh the Look-back panel before proposing an onset.",
+        );
+      const source = await onsetSource(
+        site,
+        calibrationIssueId,
+        issueKey,
+        (id) => access.readIssue(id),
+        (value) => access.verifySnapshot(value),
+        snapshot,
+      );
+      if (!source) throw new Error(ONSET_UNAVAILABLE);
+      const saved = (found.calibration as OnsetCalibration).savedOnset;
+      if (saved?.issueId === source.issueId && saved.date === source.date)
+        throw new Error("This ticket and date are already the saved onset.");
+      // The engine must accept the date before anyone is asked to approve it.
+      reportForCalibration(
+        snapshot.lab,
+        found.calibration,
+        snapshot.settings.policy,
+        { pinnedOnset: source.date },
+      );
+      const state = await this.onsetState(site, found.failure.id);
+      if (state.onset?.approval && state.onset.approval.phase !== "complete")
+        throw new Error("Finish applying the approved onset before proposing another.");
+      state.onset = {
+        ...state.onset,
+        proposal: {
+          generation: randomUUID(),
+          date: source.date,
+          issueId: source.issueId,
+          issueKey: source.issueKey,
+          summary: source.summary,
+          by: actor,
+        },
+      };
+      await this.db.putContainment(site, state);
+      const view = await this.onsetView(
+        site,
+        snapshot,
+        calibrationIssueId,
+        actor,
+        access,
+      );
+      return view ?? {};
+    });
+  }
+
+  /**
+   * A different person approves the exact proposal they reviewed. The onset
+   * then becomes part of the saved evidence: holds and approvals bound to the
+   * old identity stop matching.
+   */
+  async approveOnset(
+    site: string,
+    calibrationIssueId: string,
+    generation: string,
+    actor: string,
+    authorize: Authorize | undefined,
+    expectedRevision: string | undefined,
+    access: EvidenceAccess,
+  ): Promise<OnsetView> {
+    const onsetSource = this.lab.onsetSource?.bind(this.lab);
+    if (!onsetSource) throw new Error("Saved onsets are unavailable.");
+    return this.locked(site, async () => {
+      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      await access.verifySnapshot(snapshot);
+      await verifyOnsetTicket(access, snapshot);
+      const found = failureOf(snapshot, calibrationIssueId);
+      if (!snapshot.report || !found) throw new NoCurrentFailure(snapshot);
+      const state = await this.onsetState(site, found.failure.id);
+      const approval = state.onset?.approval;
+      const proposal = state.onset?.proposal;
+      if (approval && (approval.phase !== "complete" || approval.generation === generation)) {
+        if (approval.generation !== generation || state.onset?.applied?.approvedBy !== actor)
+          throw new Error("The person who approved this onset must finish applying it.");
+        if (expectedRevision !== undefined && expectedRevision !== approval.baseRevision && expectedRevision !== snapshot.revision)
+          throw new Error("The Lab revision changed. Refresh the Look-back panel before approving the onset.");
+        if (approval.phase === "complete") return {};
+        if (approval.phase === "publish") {
+          approval.publication = await this.lab.publishOnsetNotebookUnderLease?.(
+            site, snapshot, approval.publication ?? null,
+          );
+          if (!approval.publication)
+            approval.phase = approval.fixtureRevision ? "hold" : "complete";
+        } else {
+          if (snapshot.revision === approval.fixtureRevision) {
+            await this.authorizeFixtureRebind(site, snapshot, authorize, access);
+            await this.rebindFixtureHold(site, calibrationIssueId, snapshot);
+          }
+          approval.phase = "complete";
+        }
+        if (approval.phase === "complete") delete state.onset?.proposal;
+        await this.db.putContainment(site, state);
+        return approval.phase === "complete" ? {} : { pending: true };
+      }
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== snapshot.revision
+      )
+        throw new Error(
+          "The Lab revision changed. Refresh the Look-back panel before approving the onset.",
+        );
+      if (!proposal || proposal.generation !== generation)
+        throw new Error(
+          "This onset proposal is no longer current. Refresh the Look-back panel.",
+        );
+      if (proposal.by === actor)
+        throw new Error(
+          "You proposed this onset, so a different person must approve it.",
+        );
+      // The approver must read the same ticket, and it must still say the same.
+      const source = await onsetSource(
+        site,
+        calibrationIssueId,
+        proposal.issueKey,
+        (id) => access.readIssue(id),
+        (value) => access.verifySnapshot(value),
+        snapshot,
+        proposal.issueId,
+      );
+      if (!source || source.issueId !== proposal.issueId)
+        throw new Error(ONSET_UNAVAILABLE);
+      if (source.date !== proposal.date)
+        throw new Error(
+          "The ticket's date changed after this onset was proposed. Propose it again.",
+        );
+      // The engine must still accept the date for the evidence as it is now.
+      reportForCalibration(
+        snapshot.lab,
+        found.calibration,
+        snapshot.settings.policy,
+        { pinnedOnset: proposal.date },
+      );
+      // The sample hold moves with the onset, so the approver needs the
+      // permissions that move needs, and only when such a hold exists.
+      const fixture = proposal.by === FIXTURE_HOLDER &&
+        await this.authorizeFixtureRebind(site, snapshot, authorize, access);
+      await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
+      const phase = this.lab.publishOnsetNotebookUnderLease
+        ? "publish"
+        : fixture ? "hold" : "complete";
+      const applied = {
+        date: proposal.date,
+        issueId: proposal.issueId,
+        issueKey: proposal.issueKey,
+        proposedBy: proposal.by,
+        approvedBy: actor,
+      };
+      const fixtureRevision = fixture ? snapshotRevision({
+        ...snapshot,
+        lab: {
+          ...snapshot.lab,
+          calibrations: snapshot.lab.calibrations.map((entry) =>
+            entry.id === found.failure.id ? { ...entry, savedOnset: applied } : entry,
+          ),
+        },
+      }) : undefined;
+      state.onset = {
+        ...(phase === "complete" ? {} : { proposal }),
+        applied,
+        approval: { generation, baseRevision: snapshot.revision, fixtureRevision, phase },
+      };
+      // This row commits the authorized onset and the work still to do.
+      // Failures after this write resume without reverting saved evidence.
+      await this.db.putContainment(site, state);
+      return phase === "complete" ? {} : { pending: true };
+    }, 30);
+  }
+
+  /**
+   * After the sample's own fictional onset is approved, the sample's fictional
+   * hold moves to the new evidence so a lone judge can still approve it. A
+   * hold placed by a person is never replaced, and the fixture signs nothing.
+   */
+  private async authorizeFixtureRebind(
+    site: string, snapshot: PanelSnapshot, authorize: Authorize | undefined, access: EvidenceAccess,
+  ) {
+    const lot = snapshot.lots.find((entry) => entry.id === FIXTURE_HOLD_LOT);
+    const hold = lot?.issueId ? (await this.db.getContainment(site, lot.issueId))?.hold : undefined;
+    if (!lot?.issueId || hold?.by !== FIXTURE_HOLDER) return false;
+    await authorize?.(lot.issueId, "edit");
+    const status = (await access.readIssue(lot.issueId)).fields.status.name;
+    if (!["held", "hold"].includes(status.trim().toLowerCase()))
+      await authorize?.(lot.issueId, "transition");
+    return true;
+  }
+
+  private async rebindFixtureHold(site: string, calibrationIssueId: string, fresh: PanelSnapshot) {
+    const lot = fresh.records.find(
+      (entry) =>
+        entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+    );
+    const calibration = fresh.records.find(
+      (entry) => entry.issueId === calibrationIssueId,
+    );
+    if (!fresh.report || !lot?.issueId || !calibration?.issueKey) return;
+    const saved = await this.db.getContainment(site, lot.issueId);
+    if (
+      !saved?.hold ||
+      saved.hold.by !== FIXTURE_HOLDER ||
+      !flaggedLots(fresh.report).has(FIXTURE_HOLD_LOT)
+    )
+      return;
+    if (matchesEvidence(saved.hold, calibrationIssueId, fresh)) {
+      // Already moved by an interrupted approval: finish the write.
+      await finishFixtureHold(
+        { db: this.db, jira: this.jira },
+        site,
+        saved,
+        calibration.issueKey,
+        fresh.settings.projectId,
+      );
+      return;
+    }
+    saved.hold = {
+      calibrationIssueId,
+      hash: fresh.report.hash,
+      revision: fresh.revision,
+      generation: randomUUID(),
+      by: FIXTURE_HOLDER,
+      ready: false,
+    };
+    await this.db.putContainment(site, saved);
+    await finishFixtureHold(
+      { db: this.db, jira: this.jira },
+      site,
+      saved,
+      calibration.issueKey,
+      fresh.settings.projectId,
+    );
+  }
   private async flaggedBy(
     site: string,
     lotIssueId: string,
@@ -1533,4 +1967,38 @@ export async function placeFixtureHold(
     calibration!.issueKey!,
     snapshot.settings.projectId,
   );
+}
+
+/**
+ * Sample creation only: the fictional technician proposes the dated sample
+ * ticket as the onset, so a lone judge is the genuine second person. Nothing
+ * is written to Jira and no evidence changes until the judge approves. Returns
+ * whether it placed a proposal; an existing proposal or saved onset (by anyone)
+ * is left alone.
+ */
+export async function placeFixtureOnsetProposal(
+  db: Pick<Store, "getContainment" | "putContainment">,
+  site: string,
+  calibrationId: string,
+  source: Pick<OnsetProposal, "date" | "issueId" | "issueKey" | "summary">,
+): Promise<boolean> {
+  const key = onsetKey(calibrationId);
+  const state = (await db.getContainment(site, key)) ?? {
+    version: 1 as const,
+    lotId: "onset",
+    lotIssueId: key,
+  };
+  if (state.onset) return false;
+  state.onset = {
+    proposal: {
+      generation: randomUUID(),
+      date: source.date,
+      issueId: source.issueId,
+      issueKey: source.issueKey,
+      summary: source.summary,
+      by: FIXTURE_HOLDER,
+    },
+  };
+  await db.putContainment(site, state);
+  return true;
 }

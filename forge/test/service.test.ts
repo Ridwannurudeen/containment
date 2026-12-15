@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type {
   InterimCheck,
@@ -7,7 +8,7 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { canonical } from "../../shared/engine.ts";
+import { canonical, flagged } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
@@ -19,7 +20,7 @@ import {
   type Sample,
 } from "../../shared/sample-lab.ts";
 import { LabStore } from "../../remote/src/store.ts";
-import { readNotebook } from "../../remote/src/notebook.ts";
+import { NotebookAccessError, readNotebook } from "../../remote/src/notebook.ts";
 import { reportForCalibration } from "../src/core.ts";
 import {
   assertValidEvidenceBody,
@@ -32,8 +33,10 @@ import {
   HELD_LABEL,
   type ContainmentRecord,
 } from "../src/containment.ts";
-import { notebookAnchor, notebookExport } from "../src/notebook.ts";
+import { notebookAnchor, notebookExport, notebookSequence, type NotebookSavedOnsets } from "../src/notebook.ts";
 import { authorizeLabRead } from "../src/read-auth.ts";
+import { createLabResolver } from "../src/index.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import type {
   MappedRecord,
   ReleaseGuard,
@@ -76,13 +79,16 @@ const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
   seedRecords(sample);
 const DEFAULT_SAMPLE_BATCHES =
   sampleRecords(DEFAULT_SAMPLE).length + DEFAULT_SAMPLE.events.length;
-/** Create steps that place the fictional technician's hold on the sample lot. */
+/**
+ * Create steps that place the fictional technician's hold on the sample lot,
+ * and the one in which the same fixture proposes the dated ticket as the onset.
+ */
 const holdSteps = (sample: Sample) =>
-  sampleRecords(sample).some(
+  (sampleRecords(sample).some(
     (record) => record.kind === "lot" && record.data.id === "GP-26Q4",
   )
     ? 2
-    : 0;
+    : 0) + (sample.events.some((event) => event.kind === "asset tag") ? 1 : 0);
 /** Every Create step before the final publish. */
 const DEFAULT_SAMPLE_STEPS = DEFAULT_SAMPLE_BATCHES + holdSteps(DEFAULT_SAMPLE);
 
@@ -298,13 +304,15 @@ class MemoryNotebook {
     revision: string | null,
     anchorIssueId: string | null,
   ) {
+    const key = `${site}:${projectId}`;
+    const sequence = notebookSequence(this.notebookSync.get(key)?.generation ?? "") + 1;
     const row = {
       projectId,
       revision,
       anchorIssueId,
-      generation: randomUUID(),
+      generation: `notebook-${sequence}:${randomUUID()}`,
     };
-    this.notebookSync.set(`${site}:${projectId}`, { ...row, pending: true });
+    this.notebookSync.set(key, { ...row, pending: true });
     return structuredClone(row);
   }
   async pendingNotebookSync(site: string, includeAcknowledged = false) {
@@ -1137,6 +1145,8 @@ class FakeJira {
         }
         return response({ properties: found });
       }
+      if (match[2] === "" && url.searchParams.get("properties") === "asfound-notebook")
+        return response({ properties: { "asfound-notebook": this.notebookProperties.get(`${issue.id}:asfound-notebook`) } });
       if (match[2].startsWith("/properties/asfound-notebook")) {
         const key = `${issue.id}:${decodeURIComponent(match[2].slice(12))}`;
         if (
@@ -1588,21 +1598,25 @@ test("R8 reconciliation retains its lease until every retry settles after a SQL 
   assert.equal(db.leases.has(`${SITE}:sample`), false);
 });
 
-test("R8 reconciliation repairs a late timed-out revocation after the latest revision was acknowledged", async (context) => {
+test("a late timed-out revocation cannot replace an acknowledged newer revision", async (context) => {
   const { db, fake } = await fixture();
   context.mock.timers.enable({ apis: ["setTimeout"] });
   let first = true;
   let remoteRevision: string | null = null;
   let remoteAnchor: string | null = null;
+  let remoteSequence = 0;
   const service = new LabService(
     db,
     new Jira(fake.transport),
-    async (_site, _project, revision, anchor) => {
+    async (_site, _project, revision, anchor, _onsets, sequence = 0) => {
       if (first) {
         first = false;
         assert.equal(revision, null);
         await new Promise<void>((resolve) => setTimeout(resolve, 30000));
       }
+      assert.ok(sequence > 0);
+      if (sequence < remoteSequence) return;
+      remoteSequence = sequence;
       remoteRevision = revision;
       remoteAnchor = anchor;
     },
@@ -1620,7 +1634,7 @@ test("R8 reconciliation repairs a late timed-out revocation after the latest rev
   assert.deepEqual(await db.pendingNotebookSync(SITE), []);
   context.mock.timers.tick(30000);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(remoteRevision, null);
+  assert.equal(remoteRevision, revision);
   await service.reconcile(SITE);
   assert.equal(remoteRevision, revision);
   assert.equal(remoteAnchor, notebookIssueId(fake));
@@ -2607,7 +2621,7 @@ function exportedNotebook(fake: FakeJira) {
     revision: string;
     chunks: string[];
   };
-  assert.equal(index.version, 1);
+  assert.ok(index.version === 1 || index.version === 2);
   assert.equal(index.ready, true);
   const content = index.chunks
     .map((key, position) => {
@@ -7416,3 +7430,365 @@ test("a policy or release-status change between the two Create hold steps is ref
   assert.equal(state?.hold?.ready, true);
   await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
 });
+
+test("an acknowledged v1 pin upgrades from a saved July onset without resaving settings", async () => {
+  const { db, fake, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const old = exportedNotebook(fake).index;
+  const anchor = notebookIssueId(fake);
+  const previous = await db.queueNotebookSync(SITE, SETTINGS.projectId, old.revision, anchor);
+  await db.completeNotebookSync(SITE, SETTINGS.projectId, previous.generation);
+  db.notebookSync.get(`${SITE}:${SETTINGS.projectId}`)!.generation = randomUUID();
+  const failure = SAMPLES["mass-v3"].failureId;
+  const event = [...fake.issues.values()].find(
+    (item) => item.fields.summary === SAMPLE_V3_EVENTS[1].summary,
+  )!;
+  await db.putContainment(SITE, {
+    version: 1,
+    lotId: "onset",
+    lotIssueId: onsetKey(failure),
+    onset: { applied: { date: SAMPLE_V3_EVENTS[1].at, issueId: event.id, issueKey: event.key, proposedBy: "proposer", approvedBy: "approver" } },
+  });
+  const registrations: [string | null, number][] = [];
+  const service = new LabService(db, new Jira(fake.transport), async (_site, _project, revision, _anchor, onsets) => {
+    registrations.push([revision, onsets?.length ?? 0]);
+  });
+  assert.equal(await service.agentSync(SITE), "pending");
+  fake.failNotebookIndex = true;
+  await assert.rejects(service.reconcile(SITE), /503/);
+  assert.deepEqual(fake.notebookProperties.get(`${anchor}:asfound-notebook`), { version: 1, ready: false });
+  assert.deepEqual(registrations, []);
+  assert.equal(await service.agentSync(SITE), "pending");
+  fake.failNotebookIndex = false;
+  await service.reconcile(SITE);
+  const upgraded = exportedNotebook(fake).index;
+  assert.equal(upgraded.version, 2);
+  assert.notEqual(upgraded.revision, old.revision);
+  assert.deepEqual(registrations, [[upgraded.revision, 1]]);
+  assert.equal(await service.agentSync(SITE), "ready");
+  assert.equal((await service.panel(SITE, issueId)).report!.results.filter(flagged).length, 11);
+});
+
+test("saved onset text stays in authorized Forge evidence, outside Jira write-back", async () => {
+  const { db, fake, issueId, service } = await fixture("jira", SAMPLES["mass-v3"]);
+  const failure = SAMPLES["mass-v3"].failureId;
+  const event = [...fake.issues.values()].find((item) => item.fields.summary === SAMPLE_V3_EVENTS[1].summary)!;
+  const date = SAMPLE_V3_EVENTS[1].at;
+  await db.putContainment(SITE, {
+    version: 1,
+    lotId: "onset",
+    lotIssueId: onsetKey(failure),
+    onset: { applied: { date, issueId: event.id, issueKey: event.key, proposedBy: "proposer", approvedBy: "approver" } },
+  });
+  const report = (await service.run(SITE, issueId))!;
+  assert.equal(report.pinnedOnset, date);
+  assert.match(await service.storedComputed(SITE, issueId, report.hash), /2026-07-14/);
+  const property = fake.issues.get(issueId)?.properties?.["asfound-lookback"];
+  assert.equal(property?.hash, report.hash);
+  assert.doesNotMatch(JSON.stringify(property), /2026-07-14/);
+  assert.doesNotMatch(JSON.stringify(fake.comments.get(issueId)), /2026-07-14/);
+});
+
+test("reconciling a pre-upgrade remote handoff cannot republish its restricted onset", async () => {
+  const { db, fake, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const hash = "a".repeat(64);
+  const date = SAMPLE_V3_EVENTS[1].at;
+  const payload: EvidenceHandoff = {
+    version: 1,
+    issueId,
+    hash,
+    revision: "b".repeat(64),
+    body: renderEvidenceComment({
+      headline: "Earlier agent evidence",
+      evidence: `assumptions:\n- Onset pinned to ${date}: the old assumption.\nlook-back ${hash}`,
+    }),
+  };
+  const receipt = handoffReceipt(payload);
+  fake.evidenceProperties.set(`${issueId}:${handoffProperty(receipt)}`, payload);
+  const service = new LabService(db, new Jira(fake.transport), undefined, async () => [receipt]);
+  await service.run(SITE, issueId);
+  const comments = JSON.stringify(fake.comments.get(issueId));
+  assert.match(comments, new RegExp(hash));
+  assert.doesNotMatch(comments, /2026-07-14/);
+});
+
+test("the slow solo resolver resumes approval and keeps the saved onset after a fixture write failure", async (context) => {
+  const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const before = await initial.panel(SITE, issueId);
+  const judge = "fictional-solo-judge";
+  const fast = new Jira(fake.transport);
+  const proposal = (await new ContainmentService(db, fast, initial).snapshot(SITE, issueId, judge, before.revision, {
+    async verifySnapshot() {}, readIssue: (id) => fast.issue(id),
+  })).onset!.proposal!;
+  let failHold = false;
+  let outbound = 0;
+  const jira = new Jira(async (path, options) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      const permission = new URL(path, "https://fictional.invalid").searchParams.get("permissions")!;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ permissions: { [permission]: { havePermission: true } } }) };
+    }
+    if (failHold && options.method === "PUT" && path.endsWith("/properties/asfound-containment"))
+      return { ok: false, status: 503, text: async () => "" };
+    return fake.transport(path, options);
+  });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const advance = async (actor = judge) => {
+    const service = new LabService(db, jira, async () => {
+      outbound++;
+      await new Promise<void>(() => {});
+    });
+    const resolver = createLabResolver({
+      db, readDb: db, service, readService: service, user: jira,
+      appContext: () => ({}), containment: new ContainmentService(db, jira, service),
+    });
+    let done = false;
+    const start = Date.now();
+    const result = resolver({
+      call: { functionKey: "approveOnset", payload: { generation: proposal.generation, revision: before.revision } },
+      context: { cloudId: SITE, extension: { issue: { id: issueId } } },
+    }, { principal: { accountId: actor } }).finally(() => { done = true; });
+    for (let step = 0; step < 25 && !done; step++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!done) context.mock.timers.tick(1000);
+    }
+    assert.ok(done && Date.now() - start < 25_000, "approval exceeded the invocation budget");
+    return await result as { ok: boolean; value?: { pending?: boolean }; error?: string };
+  };
+  const first = await advance();
+  assert.equal(first.value?.pending, true, JSON.stringify(first));
+  assert.equal((await advance("another-person")).ok, false);
+  const published = await advance();
+  assert.equal(published.value?.pending, true, JSON.stringify(published));
+  assert.equal(exportedNotebook(fake).index.version, 2);
+  failHold = true;
+  const queue = db.queueNotebookSync.bind(db);
+  db.queueNotebookSync = async () => { throw new Error("Revocation queue unavailable"); };
+  const failed = await advance();
+  assert.equal(failed.ok, false, JSON.stringify(failed));
+  assert.equal(exportedNotebook(fake).index.version, 2);
+  assert.equal((await initial.panel(SITE, issueId)).report!.pinnedOnset, proposal.date);
+  db.queueNotebookSync = queue;
+  failHold = false;
+  const final = await advance();
+  assert.ok(final.ok && !final.value?.pending, JSON.stringify(final));
+  assert.equal(outbound, 0);
+  assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
+});
+
+// Lane o: Create proposes the dated sample ticket as the onset; a lone judge approves it.
+test("Create proposes the 14 July ticket as the onset as the fictional technician; a solo judge saves it and still releases", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  const messages: string[] = [];
+  await untilDone(async () => {
+    const result = await service.createSample(SITE);
+    messages.push(result.message);
+    return result;
+  });
+  assert.equal(messages.filter((message) => /Proposed the dated sample ticket/.test(message)).length, 1);
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const before = await service.panel(SITE, failure.issueId!);
+  // Proposed, not saved: the saved look-back is unchanged.
+  assert.equal(before.report!.pinnedOnset, undefined);
+  assert.equal(before.report!.results.filter(flagged).length, 16);
+  const containment = new ContainmentService(db, jira, service);
+  const judge = "fictional-solo-judge";
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => jira.issue(id),
+  };
+  const view = await containment.snapshot(SITE, failure.issueId!, judge, before.revision, access);
+  const proposal = view.onset!.proposal!;
+  assert.equal(proposal.fictionalProposer, true);
+  assert.equal(proposal.maySign, true);
+  assert.equal(proposal.date, "2026-07-14T09:00:00.000Z");
+  assert.equal(proposal.effect.reviewAfter, 11);
+  await untilDone(async () => ({ done: !(await containment.approveOnset(SITE, failure.issueId!, proposal.generation, judge, undefined, before.revision, access)).pending }));
+  const after = await service.panel(SITE, failure.issueId!);
+  assert.equal(after.report!.pinnedOnset, "2026-07-14T09:00:00.000Z");
+  assert.equal(after.report!.results.filter(flagged).length, 11);
+  assert.deepEqual(after.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  // The fixture hold follows the new evidence; the judge is still the second person.
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state?.hold?.hash, after.report!.hash);
+  assert.equal(state?.hold?.ready, true);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), false);
+  await containment.sign(SITE, failure.issueId!, "GP-26Q4", after.report!.hash, judge, undefined, after.revision);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
+  // Create after it finished proposes nothing new.
+  await untilDone(() => service.createSample(SITE));
+  const again = await containment.snapshot(SITE, failure.issueId!, judge, undefined, access);
+  assert.equal(again.onset, undefined);
+});
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`remote notebook follows the approved and amended saved onset in ${mode} mode`, async () => {
+    const { db, fake, service, issueId } = await fixture(mode, SAMPLES["mass-v3"]);
+    const jira = new Jira(fake.transport);
+    const containment = new ContainmentService(db, jira, service);
+    const before = await service.panel(SITE, issueId);
+    const beforeExport = exportedNotebook(fake).index;
+    assert.equal(beforeExport.version, 1);
+    const initial = beforeExport.revision;
+    const judge = "fictional-solo-judge";
+    const access = {
+      async verifySnapshot() {},
+      readIssue: (id: string) => jira.issue(id),
+    };
+    const proposal = (await containment.snapshot(SITE, issueId, judge, before.revision, access)).onset!.proposal!;
+    const source = [...fake.issues.values()].find((issue) => issue.key === proposal.issueKey)!;
+    const alternate = [...fake.issues.values()].find((issue) =>
+      issue.fields.summary === SAMPLE_V3_EVENTS[2].summary,
+    )!;
+    const numbers = readFileSync(new URL("../../../../docs/numbers.md", import.meta.url), "utf8");
+    const table = numbers.split("## Results")[1].split("## Lots")[0];
+    const expected = (label: string, column: number) =>
+      table.split("\n").find((line) => line.startsWith(`| ${label} |`))!.split("|")[column].replaceAll("*", "").trim();
+    let trusted: string | null = initial;
+    let registeredOnsets: NotebookSavedOnsets = [];
+    const publishing = new LabService(
+      db,
+      jira,
+      async (_site, _project, revision, _anchor, onsets) => {
+        trusted = revision;
+        registeredOnsets = onsets ?? [];
+      },
+      undefined,
+      SAMPLES["mass-v3"],
+    );
+    const approvals = new ContainmentService(db, jira, publishing);
+    const remote = (hide = "", moved = "") =>
+      readNotebook(
+        async (input, options) => {
+          const url = new URL(String(input));
+          const property = /^\/rest\/api\/3\/issue\/(\d+)\/properties\/(.+)$/.exec(url.pathname);
+          const hiddenIssue = `/rest/api/3/issue/${hide}`;
+          if (hide && (url.pathname === hiddenIssue || url.pathname.startsWith(`${hiddenIssue}/`)))
+            return new Response(null, { status: 404 });
+          if (property) {
+            const value = fake.notebookProperties.get(`${property[1]}:${decodeURIComponent(property[2])}`);
+            return value === undefined ? new Response(null, { status: 404 }) : Response.json({ value });
+          }
+          const response = await fake.transport(url.pathname + url.search, {
+            method: options?.method ?? "GET",
+            headers: {},
+          });
+          if (moved && url.pathname === `/rest/api/3/issue/${moved}`) {
+            const item = JSON.parse(await response.text()) as JiraIssue;
+            return Response.json({ ...item, fields: { ...item.fields, project: { id: "20000" } } });
+          }
+          return new Response(await response.text(), { status: response.status });
+        },
+        "https://fictional.invalid",
+        "fictional-user-token",
+        issueId,
+        (project, revision) => {
+          assert.equal(project, SETTINGS.projectId);
+          assert.equal(revision, trusted);
+        },
+        SETTINGS.projectId,
+        () => notebookIssueId(fake),
+        (_project, revision) => revision === trusted ? registeredOnsets : [],
+      );
+    const assertRemote = async (panel: Awaited<ReturnType<LabService["panel"]>>, column: number) => {
+      const notebook = await remote();
+      assert.ok(notebook?.calibration);
+      const result = reportForCalibration(notebook.lab, notebook.calibration.data, notebook.settings.policy);
+      assert.deepEqual(result, panel.report);
+      const flaggedRows = result.results.filter(flagged);
+      const figures = {
+        Measurements: notebook.lab.measurements.length,
+        "In scope": result.results.length,
+        "Still conform": result.counts["still conforms"],
+        "Now fail": result.counts["now fails"],
+        Indeterminate: result.counts.indeterminate,
+        "Other verdicts": result.counts["not made worse"] + result.counts["not accepted at release"],
+        "Require review": flaggedRows.length,
+        ...Object.fromEntries(["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"].map((lot) =>
+          [`${lot} requiring review`, flaggedRows.filter((row) => row.lot === lot).length],
+        )),
+        "Shipped customers requiring review": result.customers.map(({ customer }) => customer.replace("Fictional Customer ", "")).join(", "),
+        "Unshipped lots requiring review": result.held.join(", "),
+      };
+      for (const [label, value] of Object.entries(figures))
+        assert.equal(String(value), expected(label, column), label);
+    };
+
+    await assertRemote(before, 2);
+    const approve = () => approvals.approveOnset(SITE, issueId, proposal.generation, judge, undefined, before.revision, access);
+    if (mode === "jira") {
+      const { lot } = await fixtureHoldState(db);
+      await approvals.sign(SITE, issueId, "GP-26Q4", before.report!.hash, judge, undefined, before.revision);
+      assert.equal(await approvals.validateRelease(SITE, lot.issueId!, "Released"), true);
+      // An interrupted final index write can be retried using the current proposal.
+      fake.failNotebookIndex = true;
+      assert.equal((await approve()).pending, true);
+      await assert.rejects(approve(), /503/);
+      await assert.rejects(remote(), /export is unavailable/);
+      assert.notEqual((await publishing.panel(SITE, issueId)).revision, before.revision);
+      assert.equal(trusted, null);
+      assert.equal(await approvals.validateRelease(SITE, lot.issueId!, "Released"), false);
+      fake.failNotebookIndex = false;
+    } else {
+      fake.failNotebookChunk = true;
+      assert.equal((await approve()).pending, true);
+      await assert.rejects(approve(), /503/);
+      await assert.rejects(remote(), /export is unavailable/);
+      fake.failNotebookChunk = false;
+    }
+    await untilDone(async () => ({ done: !(await approve()).pending }));
+    const saved = await publishing.panel(SITE, issueId);
+    const savedExport = exportedNotebook(fake).index;
+    assert.notEqual(savedExport.revision, initial);
+    assert.equal(savedExport.version, 2, "an old reader must refuse editions with private onset metadata");
+    await assertRemote(saved, 5);
+    await assert.rejects(remote(source.id), NotebookAccessError);
+    await assert.rejects(remote("", source.id), NotebookAccessError);
+    const exported = canonical(exportedNotebook(fake).payload);
+    assert.doesNotMatch(exported, /fictional-solo-judge|asfound-fixture-technician|2026-07-14T09:00:00\.000Z/);
+    assert.equal(
+      [...fake.notebookProperties.keys()].some((key) => key.startsWith(`${source.id}:asfound-notebook-onset-`)),
+      false,
+      "onset attribution must travel through authenticated registration, never Jira properties",
+    );
+    const refs = (JSON.parse(exported) as { savedOnsets: Record<string, unknown>[] }).savedOnsets;
+    assert.equal(refs.length, 1);
+    assert.deepEqual(Object.keys(refs[0]), ["calibrationId", "digest"]);
+    const authenticated = registeredOnsets;
+    registeredOnsets = [];
+    await assert.rejects(remote(), /Invalid saved onset in the notebook export/);
+    registeredOnsets = authenticated.map(({ calibrationId, onset }) => ({
+      calibrationId,
+      onset: { ...onset, date: SAMPLE_V3_EVENTS[2].at },
+    }));
+    await assert.rejects(remote(), /Invalid saved onset in the notebook export/);
+    registeredOnsets = authenticated;
+
+    const original = ["GP-BAL03-03", "GP-BAL03-06"].map((id) =>
+      saved.lab.measurements.find((row) => row.id === id)!,
+    );
+    await publishing.saveMeasurements(SITE, saved.revision, original.map((row, index) => ({
+      ...row, value: original[1 - index].value,
+    })));
+    const amended = await publishing.panel(SITE, issueId);
+    await assertRemote(amended, 6);
+
+    const amendedExport = exportedNotebook(fake).index.revision;
+    const replacement = await approvals.proposeOnset(SITE, issueId, alternate.key, "fictional-proposer", amended.revision, access);
+    assert.ok(replacement.proposal);
+    assert.equal(exportedNotebook(fake).index.revision, amendedExport);
+    await untilDone(async () => ({ done: !(await approvals.approveOnset(SITE, issueId, replacement.proposal!.generation, judge, undefined, amended.revision, access)).pending }));
+    await publishing.snapshot(SITE);
+    assert.notEqual(exportedNotebook(fake).index.revision, amendedExport);
+    const notebook = await remote(source.id);
+    assert.ok(notebook?.calibration);
+    const report = reportForCalibration(notebook.lab, notebook.calibration.data, notebook.settings.policy);
+    assert.equal(report.pinnedOnset, SAMPLE_V3_EVENTS[2].at);
+    assert.deepEqual(report, (await publishing.panel(SITE, issueId)).report);
+    await assert.rejects(remote(alternate.id), NotebookAccessError);
+  });

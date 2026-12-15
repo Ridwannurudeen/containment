@@ -1571,6 +1571,14 @@ export class AsFoundAgent implements AgentExecutor {
                 project,
               )
           : undefined,
+        this.options.taskStore instanceof DurableTaskStore && session.namespace
+          ? (project, revision) =>
+              (this.options.taskStore as DurableTaskStore).getNotebookOnsets(
+                session.namespace!,
+                project,
+                revision,
+              )
+          : undefined,
       );
       if (!notebook) return true;
       if (session.canceled) return false;
@@ -1974,7 +1982,13 @@ export class AsFoundAgent implements AgentExecutor {
           revision: notebook.revision,
           body: renderEvidenceComment({
             headline,
-            evidence: proof,
+            evidence: report.pinnedOnset
+              ? [
+                  "computed evidence; disposition by a qualified person",
+                  "This assessment uses a saved onset. Read its full evidence in an authorized task with access to the onset source.",
+                  lookBackLine,
+                ].join("\n")
+              : proof,
             confirmedBy: session.confirmedBy,
           }),
         });

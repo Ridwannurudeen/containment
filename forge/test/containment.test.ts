@@ -7,7 +7,9 @@ import {
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
+  ONSET_UNAVAILABLE,
   placeFixtureHold,
+  placeFixtureOnsetProposal,
   UNAPPROVED_LABEL,
 } from "../src/containment.ts";
 import {
@@ -16,7 +18,11 @@ import {
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
-import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import {
+  SAMPLE_V3_ONSET_AMENDMENT,
+  SAMPLES,
+  type Sample,
+} from "../../shared/sample-lab.ts";
 import {
   flagged,
   type Measurement,
@@ -28,7 +34,11 @@ import type {
   NotebookRegistration,
 } from "../src/database.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
-import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
+import {
+  LEGACY_RELEASE_STATUS,
+  type OnsetCalibration,
+} from "../src/records.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import {
   LabService,
   sampleRecords,
@@ -2853,4 +2863,354 @@ test("a lot flagged by two failed calibrations needs one lab read and the approv
   reads = 0;
   assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
   assert.equal(reads, 1, "one lab read for an approved lot");
+});
+
+// Lane o: a saved onset adopted from a linked Jira ticket.
+
+const TAG_AT = "2026-07-14T09:00:00.000Z";
+
+function onsetFixture() {
+  const f = massV3();
+  const standard = f.panel.records.find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const tickets = [
+    { id: "40001", key: "LAB-EVT1", at: TAG_AT, summary: "Fixed-asset audit: an adhesive label was applied." },
+    { id: "40002", key: "LAB-EVT2", at: "2026-08-03T09:00:00.000Z", summary: "Air conditioning failed for two days." },
+  ];
+  for (const ticket of tickets) {
+    f.issues.set(ticket.id, {
+      id: ticket.id,
+      key: ticket.key,
+      fields: {
+        project: { id: "10000" },
+        status: { name: "Done" },
+        labels: [],
+        summary: ticket.summary,
+        issuelinks: [],
+      },
+      properties: { "asfound-event": { at: ticket.at } },
+    });
+    f.issues
+      .get(standard.issueId!)!
+      .fields.issuelinks.push({
+        type: { id: "10002" },
+        outwardIssue: { id: ticket.id },
+      });
+  }
+  const hidden = new Set<string>();
+  const access = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (hidden.has(id)) throw new EvidenceUnavailable();
+      return f.issues.get(id)!;
+    },
+  };
+  const propose = (key = "LAB-EVT1", who = HOLDER, revision?: string) =>
+    f.containment.proposeOnset(SITE, f.failure.issueId, key, who, revision, access);
+  const approve = async (generation: string, who = SIGNER, revision?: string) => {
+    for (let step = 0; step < 30; step++) {
+      const result = await f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
+      if (!result.pending) return result;
+    }
+    assert.fail("Onset approval did not finish");
+  };
+  const proposalOf = async (who = SIGNER) =>
+    (await f.containment.snapshot(SITE, f.failure.issueId, who, undefined, access))
+      .onset?.proposal;
+  const review = (report: LookBackReport) => report.results.filter(flagged).length;
+  return Object.assign(f, { tickets, hidden, access, propose, approve, proposalOf, review });
+}
+
+test("onset: a proposal changes nothing, and the second person's approval saves the ticket and date", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  assert.equal(f.review(before.report!), 16);
+  assert.deepEqual(before.report!.customers.map(({ customer }) => customer), [
+    "Fictional Customer B",
+    "Fictional Customer C",
+  ]);
+  await f.propose();
+  const proposed = await f.panelNow();
+  assert.equal(proposed.revision, before.revision);
+  assert.equal(proposed.report!.hash, before.report!.hash);
+  assert.equal(proposed.report!.pinnedOnset, undefined);
+  const mine = (await f.containment.snapshot(SITE, f.failure.issueId, HOLDER, undefined, f.access)).onset!.proposal!;
+  assert.equal(mine.maySign, false);
+  assert.match(mine.reason!, /different person/);
+  const theirs = await f.proposalOf();
+  assert.equal(theirs!.maySign, true);
+  assert.equal(theirs!.issueKey, "LAB-EVT1");
+  assert.equal(theirs!.date, TAG_AT);
+  assert.deepEqual(theirs!.effect, {
+    reviewBefore: 16,
+    reviewAfter: 11,
+    customersBefore: ["Fictional Customer B", "Fictional Customer C"],
+    customersAfter: ["Fictional Customer C"],
+    heldBefore: ["GP-26Q4"],
+    heldAfter: ["GP-26Q4"],
+  });
+  await f.approve(theirs!.generation);
+  const saved = await f.panelNow();
+  assert.notEqual(saved.revision, before.revision);
+  assert.notEqual(saved.report!.hash, before.report!.hash);
+  assert.equal(saved.report!.pinnedOnset, TAG_AT);
+  assert.equal(f.review(saved.report!), 11);
+  assert.deepEqual(saved.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  const calibration = saved.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId) as OnsetCalibration;
+  assert.deepEqual(calibration.savedOnset, {
+    date: TAG_AT,
+    issueId: "40001",
+    issueKey: "LAB-EVT1",
+    proposedBy: HOLDER,
+    approvedBy: SIGNER,
+  });
+  assert.equal(await f.proposalOf(), undefined, "the proposal is consumed");
+  // The stored lab record itself is untouched.
+  const stored = f.panel.records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId)!;
+  assert.equal("savedOnset" in stored.record.data, false);
+  // The same state is stored under one containment key.
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId))?.onset?.applied?.approvedBy, SIGNER);
+});
+
+test("onset: the same person cannot approve their own proposal", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  const view = await f.propose();
+  await assert.rejects(f.approve(view.proposal!.generation, HOLDER), /different person must approve/);
+  const stored = structuredClone(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId)));
+  assert.equal(stored?.onset?.applied, undefined);
+  assert.equal((await f.panelNow()).revision, before.revision);
+  // A stale or invented proposal id is refused too.
+  await assert.rejects(f.approve("00000000-0000-4000-8000-000000000000"), /no longer current/);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+});
+
+test("onset: a hidden, unlinked or missing ticket is refused with one message that names nothing", async () => {
+  const f = onsetFixture();
+  f.hidden.add("40001");
+  const messages: string[] = [];
+  for (const key of ["LAB-EVT1", "LAB-NOPE-1", "LAB-EVT2-X", "LAB-999"]) {
+    const error = await f.propose(key).then(
+      () => assert.fail(`${key} was accepted`),
+      (caught: Error) => caught,
+    );
+    messages.push(error.message);
+  }
+  assert.deepEqual([...new Set(messages)], [ONSET_UNAVAILABLE]);
+  assert.doesNotMatch(ONSET_UNAVAILABLE, /LAB-|40001|July/);
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId)), undefined, "nothing stored");
+  // A ticket the proposer sees is not available to an approver who cannot read it.
+  f.hidden.clear();
+  const view = await f.propose();
+  f.hidden.add("40001");
+  await assert.rejects(f.approve(view.proposal!.generation), (error: Error) => error.message === ONSET_UNAVAILABLE);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+  // The proposal is not shown to a caller who cannot read its ticket.
+  assert.equal(await f.proposalOf(), undefined);
+});
+
+test("onset: a caller who cannot read the saved ticket is refused the panel without learning it", async () => {
+  const f = onsetFixture();
+  const view = await f.propose();
+  await f.approve(view.proposal!.generation);
+  f.hidden.add("40001");
+  for (const attempt of [
+    () => f.containment.snapshot(SITE, f.failure.issueId, SIGNER, undefined, f.access),
+    () => f.lab.snapshot(SITE, { issues: new Map(), readIssue: f.access.readIssue }),
+    () => f.containment.hold(SITE, f.failure.issueId, f.lot.id, "a".repeat(64), HOLDER, undefined, "b".repeat(64), f.access),
+  ]) {
+    const error = await attempt().then(
+      () => assert.fail("served"),
+      (caught: unknown) => caught,
+    );
+    assert(error instanceof EvidenceUnavailable);
+    assert.doesNotMatch((error as Error).message, /LAB-EVT1|40001|2026-07-14/);
+  }
+});
+
+test("onset: a hold and an approval bound to the old identity go stale when the onset changes", async () => {
+  const f = onsetFixture();
+  const start = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER, undefined, start.revision);
+  assert.equal((await f.release()).result, true);
+  // Saving the onset is an evidence change: approval stops counting.
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  assert.equal((await f.release()).result, false);
+  await assert.rejects(
+    f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, "fictional-third-person", undefined, start.revision),
+    (error: Error) => {
+      for (const identity of [start.report!.hash, july.report!.hash, start.revision, july.revision])
+        assert(error.message.includes(identity), identity);
+      return true;
+    },
+  );
+  const stale = (await f.containment.snapshot(SITE, f.failure.issueId, SIGNER)).holds.find(({ lotId }) => lotId === f.lot.id)!;
+  assert.equal(stale.gate, "stale");
+  // A hold and approval on the new evidence open release again.
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER, undefined, july.revision);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  // Replacing the onset with another approved ticket changes the identity again.
+  const second = await f.propose("LAB-EVT2", SIGNER);
+  assert.equal(second.proposal!.date, "2026-08-03T09:00:00.000Z");
+  await f.approve(second.proposal!.generation, HOLDER);
+  const august = await f.panelNow();
+  assert.notEqual(august.report!.hash, july.report!.hash);
+  assert.notEqual(august.revision, july.revision);
+  assert.equal((await f.release()).result, false);
+});
+
+test("onset: the saved onset reaches the gate, so a lot it clears releases without approval", async () => {
+  const f = onsetFixture();
+  const q2 = f.panel.lots.find(({ id }) => id === "GP-26Q2")!;
+  // Before: GP-26Q2 is flagged in the saved look-back, so release is refused.
+  assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), false);
+  await f.approve((await f.propose()).proposal!.generation);
+  const after = await f.panelNow();
+  assert(!after.report!.customers.some(({ lots }) => lots.includes("GP-26Q2")));
+  assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), true);
+  // GP-26Q4 is still flagged and still needs a hold and a second person.
+  assert.equal((await f.release()).result, false);
+});
+
+test("onset: the sample's fictional technician proposes, a lone judge approves, and the fictional hold follows the new evidence", async () => {
+  const f = onsetFixture();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const start = await f.panelNow();
+  assert.equal(
+    await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId),
+    true,
+  );
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  assert.equal(source?.date, TAG_AT);
+  assert.equal(await placeFixtureOnsetProposal(f.db, SITE, failureId, source!), true);
+  assert.equal(await placeFixtureOnsetProposal(f.db, SITE, failureId, source!), false, "idempotent");
+  const view = await f.proposalOf(JUDGE);
+  assert.equal(view!.fictionalProposer, true);
+  assert.equal(view!.maySign, true);
+  await f.approve(view!.generation, JUDGE);
+  const july = await f.panelNow();
+  const state = f.states.get(f.lot.issueId!)!;
+  assert.equal(state.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state.hold?.hash, july.report!.hash);
+  assert.equal(state.hold?.revision, july.revision);
+  assert.equal(state.hold?.ready, true);
+  assert.equal(state.hold?.signer, undefined);
+  assert.equal((await f.release()).result, false);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, JUDGE, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  const proposer = (f.states.get(onsetKey(failureId))!.onset!.applied!).proposedBy;
+  assert.equal(proposer, FIXTURE_HOLDER);
+});
+
+test("onset: a person's hold is never replaced by the fixture when the onset changes", async () => {
+  const f = onsetFixture();
+  const start = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+  await f.approve((await f.proposalOf(JUDGE))!.generation, JUDGE);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold?.by, HOLDER);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold?.hash, start.report!.hash);
+});
+
+test("onset: the post-July amendment pair keeps the verdict totals under the saved onset and still moves the review set", async () => {
+  const f = onsetFixture();
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  const [first, second] = SAMPLE_V3_ONSET_AMENDMENT;
+  for (const id of [first, second])
+    assert(july.lab.measurements.find((row) => row.id === id)!.at > TAG_AT, id);
+  const sameBefore = outcomes(july.report!);
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  await f.lab.saveMeasurements(SITE, july.revision, swap(july, first, second));
+  const amended = await f.panelNow();
+  assert.equal(amended.report!.pinnedOnset, TAG_AT, "the saved onset survives the import");
+  const after = outcomes(amended.report!);
+  assert.deepEqual(after.counts, sameBefore.counts);
+  assert.deepEqual(after.customers, sameBefore.customers);
+  assert.deepEqual(
+    [sameBefore.lots["GP-26Q3"], sameBefore.lots["GP-26Q4"], after.lots["GP-26Q3"], after.lots["GP-26Q4"]],
+    [5, 6, 4, 7],
+  );
+  assert.equal((await f.release()).result, false, "the approval no longer counts");
+});
+
+test("onset: a proposal made on an older Lab revision is refused", async () => {
+  const f = onsetFixture();
+  await assert.rejects(f.propose("LAB-EVT1", HOLDER, "c".repeat(64)), /revision changed/);
+});
+test("onset: an interrupted fixture hold rebind keeps the proposal and a retry finishes it", async () => {
+  const f = onsetFixture();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const start = await f.panelNow();
+  await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+  const generation = (await f.proposalOf(JUDGE))!.generation;
+  const advance = () => f.containment.approveOnset(SITE, f.failure.issueId, generation, JUDGE, undefined, start.revision, f.access);
+  assert.equal((await advance()).pending, true);
+  assert.equal((await advance()).pending, true);
+  f.faults.property = true;
+  await assert.rejects(advance());
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.date, TAG_AT);
+  assert.equal((await f.proposalOf(JUDGE))?.generation, generation);
+  await f.approve(generation, JUDGE);
+  const july = await f.panelNow();
+  const hold = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(hold.by, FIXTURE_HOLDER);
+  assert.equal(hold.ready, true);
+  assert.equal(hold.hash, july.report!.hash);
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.approvedBy, JUDGE);
+});
+
+test("onset: approving the sample proposal asks for edit and transition only when a fixture hold needs rebinding", async () => {
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const asked = async (placeHold: boolean, held: boolean) => {
+    const f = onsetFixture();
+    if (placeHold) {
+      const start = await f.panelNow();
+      await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+      if (!held) f.issues.get(f.lot.issueId!)!.fields.status.name = "To Do";
+    }
+    const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+    await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+    const generation = (await f.proposalOf(JUDGE))!.generation;
+    const seen: string[] = [];
+    await f.containment.approveOnset(
+      SITE,
+      f.failure.issueId,
+      generation,
+      JUDGE,
+      async (id, action) => {
+        seen.push(`${id === f.lot.issueId ? "lot" : id}:${action}`);
+      },
+      undefined,
+      f.access,
+    );
+    return seen;
+  };
+  assert.deepEqual(await asked(false, true), [], "no fixture hold, no lot permission needed");
+  assert.deepEqual(await asked(true, true), ["lot:edit"]);
+  assert.deepEqual(await asked(true, false), ["lot:edit", "lot:transition"]);
+});
+
+test("onset: proposing and approving reuse the lab already read under the lease", async () => {
+  const f = onsetFixture();
+  let reads = 0;
+  const lab = f.lab as unknown as { readSnapshot: (...args: unknown[]) => unknown };
+  const original = lab.readSnapshot.bind(f.lab);
+  lab.readSnapshot = (...args) => {
+    reads++;
+    return original(...args);
+  };
+  const generation = (await f.propose()).proposal!.generation;
+  await f.approve(generation);
+  assert.equal(reads, 3, "one read under the lease per invocation, none for the ticket scan");
 });

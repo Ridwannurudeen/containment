@@ -17,6 +17,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
+import { NOTEBOOK_ONSETS_HEADER } from "./notebook.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
@@ -24,6 +25,7 @@ import {
   LEGACY_RELEASE_STATUS,
   parseMeasurement,
   parseRecord,
+  type OnsetCalibration,
   type SiteSettings,
 } from "./records.ts";
 import {
@@ -432,9 +434,19 @@ interface LabDependencies {
   containment: Pick<
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
-  >;
+  > &
+    Partial<Pick<ContainmentService, "proposeOnset" | "approveOnset">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
+}
+
+/** The ticket behind a saved onset must be readable by the caller. */
+async function verifyOnsetSources(
+  snapshot: { lab: { calibrations: OnsetCalibration[] } },
+  readIssue: (id: string) => Promise<unknown>,
+) {
+  for (const entry of snapshot.lab.calibrations)
+    if (entry.savedOnset) await readIssue(entry.savedOnset.issueId);
 }
 
 function contextId(value: unknown): string | undefined {
@@ -459,6 +471,8 @@ export function createLabResolver(dependencies: LabDependencies) {
     "draftNotice",
     "recoverNotice",
     "signRelease",
+    "proposeOnset",
+    "approveOnset",
     "whatIf",
     "onsetCandidates",
     "acceptCheckProposal",
@@ -480,12 +494,14 @@ export function createLabResolver(dependencies: LabDependencies) {
           "recoverNotice",
           "signRelease",
         ].includes(name);
+        const isOnset = name === "proposeOnset" || name === "approveOnset";
         const issueScoped =
           name === "panelSnapshot" ||
           name === "storedEvidence" ||
           readOnly ||
           name === "acceptCheckProposal" ||
-          isContainment;
+          isContainment ||
+          isOnset;
         const investigation = readOnly || name === "acceptCheckProposal";
         const investigationInput = investigation
           ? payloadObject(payload)
@@ -525,7 +541,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           site,
           settings,
           panelIssueId,
-          investigation || isContainment || name === "storedEvidence",
+          investigation || isContainment || isOnset || name === "storedEvidence",
         );
         const { records, readIssue, verifySnapshot } = access;
         const evidence = { ...access, jira: dependencies.user };
@@ -582,6 +598,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   previewInput,
                   async (snapshot) => {
                     await verifySnapshot(snapshot);
+                    await verifyOnsetSources(snapshot, readIssue);
                     if (snapshot.revision !== revision)
                       throw new Error(
                         "The lab changed or its revision is missing. Refresh before previewing.",
@@ -592,7 +609,10 @@ export function createLabResolver(dependencies: LabDependencies) {
                   site,
                   panelIssueId!,
                   (id) => dependencies.user.issue(id),
-                  verifySnapshot,
+                  async (snapshot) => {
+                    await verifySnapshot(snapshot);
+                    await verifyOnsetSources(snapshot, readIssue);
+                  },
                   graphIssueIds as string[] | undefined,
                 );
           return { ok: true, value };
@@ -646,6 +666,60 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.checkStability,
             authorize,
             verifySnapshot,
+          );
+          return await withAgentSync(value, site, dependencies.service, settings.projectId);
+        }
+        if (isOnset) {
+          const input = payloadObject(payload);
+          const revision = input.revision;
+          if (
+            Object.keys(input).some(
+              (key) =>
+                !(name === "proposeOnset"
+                  ? ["issueId", "revision", "issueKey"]
+                  : ["issueId", "revision", "generation"]
+                ).includes(key),
+            ) ||
+            typeof revision !== "string" ||
+            !/^[a-f0-9]{64}$/.test(revision)
+          )
+            throw new Error("Reload the Look-back panel before changing the onset.");
+          // Both people need to be able to edit and comment on the calibration.
+          await authorizeTarget(panelIssueId!, "edit");
+          const { proposeOnset, approveOnset } = dependencies.containment;
+          if (!proposeOnset || !approveOnset)
+            throw new Error("Saved onsets are unavailable.");
+          if (name === "proposeOnset") {
+            if (
+              typeof input.issueKey !== "string" ||
+              !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey)
+            )
+              throw new Error("Choose a linked onset ticket from the panel.");
+            const value = await proposeOnset.call(
+              dependencies.containment,
+              site,
+              panelIssueId!,
+              input.issueKey,
+              actor,
+              revision,
+              access,
+            );
+            return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          }
+          if (
+            typeof input.generation !== "string" ||
+            !/^[0-9a-f-]{36}$/.test(input.generation)
+          )
+            throw new Error("Reload the Look-back panel before approving the onset.");
+          const value = await approveOnset.call(
+            dependencies.containment,
+            site,
+            panelIssueId!,
+            input.generation,
+            actor,
+            authorizeTarget,
+            revision,
+            access,
           );
           return await withAgentSync(value, site, dependencies.service, settings.projectId);
         }
@@ -901,18 +975,22 @@ const user = new Jira((path, options) =>
 const service = new LabService(
   db,
   jira,
-  async (...[, projectId, revision, anchorIssueId]) => {
+  async (...[, projectId, revision, anchorIssueId, savedOnsets, sequence]) => {
     const message =
       "The notebook transport could not be verified. Retry the action.";
     const response = await invokeRemote("asfound-remote", {
       path: "/notebook-trust",
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, revision, anchorIssueId }),
+      body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets, sequence }),
     }).catch(() => {
       throw new Error(message);
     });
-    if (!response.ok) throw new Error(message);
+    if (
+      !response.ok ||
+      (savedOnsets?.length && response.headers.get(NOTEBOOK_ONSETS_HEADER) !== "2")
+    )
+      throw new Error(message);
   },
   async (_site, issueId) => {
     const response = await invokeRemote("asfound-remote", {

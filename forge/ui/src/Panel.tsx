@@ -16,7 +16,12 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { ContainmentView, GateStatus } from "../../src/containment.ts";
+import type {
+  ContainmentView,
+  GateStatus,
+  OnsetView,
+} from "../../src/containment.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord } from "./Impact.tsx";
 import {
@@ -38,6 +43,19 @@ export type EvidenceLoader = (
 export type PanelData = PanelView & {
   containment?: ContainmentView;
 };
+/** What the panel can ask for to save an onset from a linked ticket. */
+export type OnsetAction = {
+  proposal?: NonNullable<OnsetView["proposal"]>;
+  busy: boolean;
+  propose?(candidate: OnsetCandidate): void;
+  approve?(generation: string): void;
+};
+/** The sample's fictional technician: a fixture, not an account. */
+const FIXTURE_ACCOUNT = "asfound-fixture-technician";
+const who = (account: string) =>
+  account === FIXTURE_ACCOUNT
+    ? "the fictional sample technician (a fixture, not a real person)"
+    : `Atlassian account ${account}`;
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
@@ -139,6 +157,8 @@ function Timeline({
   graphSkipped,
   pinnedOnset,
   onPin,
+  saved,
+  onPropose,
   openIssue,
 }: {
   report: LookBackReport;
@@ -150,6 +170,9 @@ function Timeline({
   graphSkipped?: number;
   pinnedOnset?: string;
   onPin?(candidate: OnsetCandidate): void;
+  /** The ticket and date of the saved onset, if one is saved. */
+  saved?: { issueKey: string; date: string };
+  onPropose?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
 }) {
   const headingId = useId();
@@ -256,6 +279,21 @@ function Timeline({
                     {candidate.source === "teamwork-graph" &&
                       " · Teamwork Graph"}
                   </p>
+                  {saved?.issueKey === candidate.issueKey &&
+                  saved.date === candidate.date ? (
+                    <p className="muted">Saved onset.</p>
+                  ) : (
+                    onPropose &&
+                    candidate.source === "jira-link" && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => onPropose(candidate)}
+                      >
+                        Propose {candidate.issueKey} as the saved onset
+                      </button>
+                    )
+                  )}
                 </li>
               ))}
             </ol>
@@ -880,6 +918,7 @@ export function LookBack({
   lotsNote,
   investigation,
   imported = false,
+  onset,
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -891,8 +930,16 @@ export function LookBack({
   lotsNote: ReactNode;
   investigation?: InvestigationProps;
   imported?: boolean;
+  onset?: OnsetAction;
 }) {
   const group = useId();
+  const savedOnset = (
+    lab.calibrations.find(
+      (entry) =>
+        entry.instrumentId === report.failure.instrumentId &&
+        entry.at === report.failure.at,
+    ) as OnsetCalibration | undefined
+  )?.savedOnset;
   const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
   const [model, setModel] = useState<Model>(report.policy);
   const investigationState = useInvestigation(
@@ -954,6 +1001,59 @@ export function LookBack({
           )}
         </p>
       </header>
+      {savedOnset && (
+        <p className="saved-onset" role="status">
+          Onset saved: {date(savedOnset.date)}, from {savedOnset.issueKey}.
+          Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
+          {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
+          release gate below use it.
+        </p>
+      )}
+      {onset?.proposal && (
+        <section className="onset-proposal" aria-label="Proposed onset">
+          <p>
+            Proposed onset: {date(onset.proposal.date)}, from{" "}
+            {onset.proposal.issueKey}:{" "}
+            {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
+            {onset.proposal.fictionalProposer
+              ? who(FIXTURE_ACCOUNT)
+              : onset.proposal.proposedByYou
+                ? "you"
+                : "another person"}
+            . It is not saved: nothing below uses it until a different person
+            approves it.
+          </p>
+          <p>
+            If approved, results needing review go from{" "}
+            {onset.proposal.effect.reviewBefore} to{" "}
+            {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
+            {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
+            {onset.proposal.effect.customersAfter.join(", ") || "none"}. Holds
+            and approvals made on the current evidence then need renewing.
+          </p>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={
+                onset.busy || !onset.approve || !onset.proposal.maySign
+              }
+              aria-describedby={
+                onset.proposal.maySign || !onset.proposal.reason
+                  ? undefined
+                  : `${group}-onset-reason`
+              }
+              onClick={() => onset.approve?.(onset.proposal!.generation)}
+            >
+              Approve onset
+            </button>
+          </div>
+          {!onset.proposal.maySign && onset.proposal.reason && (
+            <p className="muted" id={`${group}-onset-reason`}>
+              {onset.proposal.reason}
+            </p>
+          )}
+        </section>
+      )}
       <fieldset className="onset">
         <legend>Explore onset</legend>
         {MODELS.map((entry) => (
@@ -985,7 +1085,9 @@ export function LookBack({
       <p className="muted">
         {imported
           ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
-          : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
+          : savedOnset
+          ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
+            : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
       </p>
       <div className="lookback-grid">
         <Chain report={report} />
@@ -998,6 +1100,16 @@ export function LookBack({
           graph={investigationState.graph}
           graphSkipped={investigationState.context?.graphSkipped}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
+          saved={savedOnset}
+          onPropose={
+            onset?.propose && !onset.busy
+              ? (candidate) =>
+                  candidate.issueKey === savedOnset?.issueKey &&
+                  candidate.date === savedOnset.date
+                    ? undefined
+                    : onset.propose!(candidate)
+              : undefined
+          }
           onPin={
             investigation && !investigation.busy
               ? (candidate) =>
@@ -1106,6 +1218,7 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  onOnset,
   containmentFeedback,
   loadEvidence,
   investigation,
@@ -1116,6 +1229,11 @@ export function Panel({
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
+  /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
+  onOnset?(
+    action: "proposeOnset" | "approveOnset",
+    input: { issueKey?: string; generation?: string },
+  ): void;
   containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
@@ -1176,6 +1294,18 @@ export function Panel({
         heading="h1"
         openIssue={openIssue}
         investigation={investigation}
+        onset={
+          data.containment && onOnset
+            ? {
+                proposal: data.containment.onset?.proposal,
+                busy,
+                propose: (candidate) =>
+                  onOnset("proposeOnset", { issueKey: candidate.issueKey }),
+                approve: (generation) =>
+                  onOnset("approveOnset", { generation }),
+              }
+            : undefined
+        }
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,

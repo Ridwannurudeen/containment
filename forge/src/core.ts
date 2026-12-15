@@ -3,9 +3,21 @@ import {
   type Calibration,
   type Lab,
   type LookBackOptions,
+  type LookBackReport,
   type Model,
 } from "../../shared/engine.ts";
-import type { AcceptedCheck } from "./records.ts";
+import type { AcceptedCheck, OnsetCalibration } from "./records.ts";
+
+export function jiraEvidenceText(text: string): string {
+  return text.replace(
+    /^(?:- )?Onset pinned to \S+: .*$/gm,
+    "This assessment uses an approved onset. Open the Look-back with access to its source ticket for details.",
+  );
+}
+
+export function jiraEvidenceAssumptions(report: LookBackReport): string[] {
+  return report.pinnedOnset ? report.assumptions.map(jiraEvidenceText) : report.assumptions;
+}
 
 export function reportForCalibration(
   lab: Lab,
@@ -20,6 +32,9 @@ export function reportForCalibration(
       assessment.checkStability === "since-calibration"
     );
   });
+  // A saved onset (approved by a second person) pins the look-back; an
+  // explicit option, such as a preview, still wins.
+  const savedOnset = (calibration as OnsetCalibration).savedOnset?.date;
   return lookBack(
     {
       ...lab,
@@ -40,6 +55,7 @@ export function reportForCalibration(
       ...(storedStability
         ? { checkStability: "since-calibration" as const }
         : {}),
+      ...(savedOnset ? { pinnedOnset: savedOnset } : {}),
       ...options,
     },
   );
