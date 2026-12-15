@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Request } from "@forge/resolver";
 import { guardBandFits } from "../../shared/decimal.ts";
 import {
+  CALCULATION_SEMANTICS_VERSION,
   calibrationComparisonLoad,
   canonical,
-  lookBack,
   validateCalibrations,
   type Calibration,
   type Instrument,
@@ -13,6 +13,7 @@ import {
   type Model,
 } from "../../shared/engine.ts";
 import { convert } from "../../shared/units.ts";
+import { reportForCalibration } from "./core.ts";
 import { StoragePendingError, type Database } from "./database.ts";
 import type { Jira } from "./jira.ts";
 import { trustedSite, type InstallationContext } from "./read-auth.ts";
@@ -572,8 +573,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       };
     }),
   };
-  const options = { decisionArithmetic: "decimal" } as const;
-  field("calibrations", () => validateCalibrations(lab, options));
+  field("calibrations", () => validateCalibrations(lab));
   const failures = calibrations.filter(
     (calibration) => calibration.result === "fail",
   );
@@ -593,26 +593,14 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       );
   };
   const lookBacks = failures.map((calibration) => {
-    const { id, instrumentId, at, asFound, asFoundU, k, point } = calibration;
+    const { id } = calibration;
     const result = field(
       `calibrations[${calibrations.indexOf(calibration) + 1}] (${id})`,
       () => {
-        const result = lookBack(
-          { ...lab, calibrations: calibrations.filter((row) => row.id !== id) },
-          {
-            instrumentId,
-            at,
-            asFound,
-            asFoundU,
-            k,
-            point,
-            dateSource: "Imported case calibration",
-          },
-          policy,
-          calibration,
-          options,
+        const result = reportForCalibration(lab, calibration, policy, {}, {
+          dateSource: "Imported case calibration",
           consume,
-        );
+        });
         assertFiniteEvidence(result);
         largestReportBytes = Math.max(
           largestReportBytes,
@@ -663,7 +651,13 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
 
 function previewDigest(document: CaseDocument, policy: Model): string {
   return createHash("sha256")
-    .update(canonical({ document, policy }))
+    .update(
+      canonical({
+        document,
+        policy,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      }),
+    )
     .digest("hex");
 }
 
@@ -778,7 +772,13 @@ export function createCaseHandlers({
     importCase: ["json", "digest"],
     openCase: ["caseId", "calibrationId"],
     previewCaseAmendment: ["caseId", "calibrationId", "revision", "rows"],
-    amendCaseMeasurements: ["caseId", "calibrationId", "revision", "rows"],
+    amendCaseMeasurements: [
+      "caseId",
+      "calibrationId",
+      "revision",
+      "rows",
+      "digest",
+    ],
   };
   return Object.fromEntries(
     names.map((name) => [
@@ -873,7 +873,7 @@ export function createCaseHandlers({
                 input.digest !== saved.preview.digest
               )
                 throw new Error(
-                  "The case file or saved policy changed. Preview the current file before importing.",
+                  "The case file, saved policy, or calculation semantics changed. Preview the current file before importing.",
                 );
               return {
                 ok: true as const,
@@ -886,7 +886,7 @@ export function createCaseHandlers({
             const evaluated = evaluate(document, policy);
             if (input.digest !== evaluated.preview.digest)
               throw new Error(
-                "The case file or saved policy changed. Preview the current file before importing.",
+                "The case file, saved policy, or calculation semantics changed. Preview the current file before importing.",
               );
             const revision = randomUUID();
             await db.insertImportedCase(
@@ -962,6 +962,10 @@ export function createCaseHandlers({
               ok: true as const,
               value: viewCase(evaluated, saved.revision),
             };
+          if (input.digest !== evaluated.preview.digest)
+            throw new Error(
+              "The amendment or calculation semantics changed. Preview the measurements again before saving.",
+            );
           const revision = randomUUID();
           if (
             !(await db.updateImportedCase(

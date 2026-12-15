@@ -24,6 +24,7 @@ export function reportForCalibration(
   calibration: Calibration,
   policy: Model,
   options: LookBackOptions = {},
+  context: { dateSource?: string; consume?: (work: number) => void } = {},
 ) {
   const storedStability = lab.checks?.some((check) => {
     const assessment = (check as AcceptedCheck).assessment;
@@ -47,7 +48,7 @@ export function reportForCalibration(
       asFoundU: calibration.asFoundU,
       k: calibration.k,
       point: calibration.point,
-      dateSource: "Jira calibration property",
+      dateSource: context.dateSource ?? "Jira calibration property",
     },
     policy,
     calibration,
@@ -58,5 +59,6 @@ export function reportForCalibration(
       ...(savedOnset ? { pinnedOnset: savedOnset } : {}),
       ...options,
     },
+    context.consume,
   );
 }

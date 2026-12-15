@@ -880,8 +880,17 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   assert.equal(attach.disabled, true, "no second post of the same record");
 });
 
-test("R12 impact attachment keeps withdrawal evidence without draft metadata", async () => {
+test("R12 impact attachment hashes the refusal receipt and withdrawal evidence without draft metadata", async () => {
   const data = panelData();
+  const protection = {
+    coverageId: HASH,
+    releaseStatus: "Done",
+    transitionId: "51",
+    transition: "Release lot",
+    status: "Held",
+    checkedAt: "2026-12-14T10:30:00.000Z",
+  };
+  data.protection = protection;
   const original = { calibrationIssueId: "10011", hash: HASH, revision: RECEIPT };
   const superseding = {
     calibrationIssueId: "10011", hash: data.report!.hash, revision: data.revision,
@@ -900,6 +909,7 @@ test("R12 impact attachment keeps withdrawal evidence without draft metadata", a
   for (const field of Object.values(draft)) assert(!file.includes(field), field);
   const document = new JSDOM(file).window.document;
   const parsed = verifyDocument(document);
+  assert.deepEqual(Reflect.get(parsed, "protection"), protection);
   assert.deepEqual(Reflect.get(parsed, "withdrawals"), [{ original, superseding }]);
   assert(files[0].name.endsWith(`-${sha256(document.querySelector("pre.canonical")!.textContent!)}.html`));
   const body = document.querySelector("article")!.textContent!;

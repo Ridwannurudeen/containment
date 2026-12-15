@@ -230,7 +230,7 @@ test("Start here explains the non-contributor install, solo decision reversal an
   assert.match(text(4), /^Load the corrected export\./);
   assert.match(text(4), /CSV import/);
   assert.match(text(4), /Load corrected export, then Preview import/);
-  assert.match(text(5), /^Watch Jira refuse release again\./);
+  assert.match(text(5), /^Check release and withdraw the draft\./);
   assert.match(text(5), /Withdraw draft/);
   assert.match(text(6), /Repair hold/);
   assert.match(text(6), /different person/);

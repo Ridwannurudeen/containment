@@ -8,7 +8,7 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { canonical, flagged } from "../../shared/engine.ts";
+import { CALCULATION_SEMANTICS_VERSION, canonical, flagged } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
@@ -67,6 +67,7 @@ import type {
 } from "../src/records.ts";
 import {
   eventIssueId,
+  labView,
   LabService,
   sampleOf,
   sampleRecords as seedRecords,
@@ -3165,6 +3166,71 @@ test("record edits publish live Jira and SQL snapshots and reject stale editors 
   assert.equal(registrations.length, 2);
 });
 
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`legacy guard-band recovery preserves source data and repairs matching measurements in ${mode}`, async () => {
+    const { db, fake, service, issueId } = await fixture(mode);
+    const original = await service.snapshot(SITE);
+    const mapped = original.records.find((entry) => entry.record.kind === "lot")!;
+    const record = structuredClone(mapped.record);
+    if (record.kind !== "lot") throw new Error("fixture lot missing");
+    const specification = record.data.specifications[0];
+    Object.assign(specification, {
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+    });
+    await db.putRecord(SITE, record, mapped.issueId, mapped.issueKey, true);
+    fake.issues.get(mapped.issueId!)!.properties = { asfound: record };
+    const secondMapped = original.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id !== record.data.id)!;
+    const secondRecord = structuredClone(secondMapped.record);
+    if (secondRecord.kind !== "lot") throw new Error("second fixture lot missing");
+    Object.assign(secondRecord.data.specifications[0], specification);
+    await db.putRecord(SITE, secondRecord, secondMapped.issueId, secondMapped.issueKey, true);
+    fake.issues.get(secondMapped.issueId!)!.properties = { asfound: secondRecord };
+    const rows = (await db.listMeasurements(SITE)).map((row) =>
+      [record.data.id, secondRecord.data.id].includes(row.lot) && row.instrumentId === specification.instrumentId
+        ? { ...row, lower: specification.lower, upper: specification.upper, decisionRule: specification.decisionRule }
+        : row,
+    );
+    await db.putMeasurements(SITE, rows.map((row) => ({ lotIssueId: mapped.issueId!, row })));
+    const snapshot = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(snapshot, "guardBandRepairs"), [record.data.id, secondRecord.data.id].sort().map((lotId) => ({ lotId, instrumentId: specification.instrumentId })));
+    assert.equal(snapshot.lab.measurements.find((row) => row.lot === record.data.id && row.instrumentId === specification.instrumentId)!.decisionRule.kind, "guarded");
+    assert.match(JSON.stringify(labView(snapshot).lookBacks), /guard band.*Record edit/i);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    await assert.rejects(service.run(SITE, issueId), /guard band/i);
+    const requests = fake.requests.length;
+    const invalidRepair = structuredClone(record);
+    invalidRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.2 };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, invalidRepair), /guard band|decision rule/i);
+    assert.equal(fake.requests.slice(requests).filter((request) => request.method !== "GET").length, 0);
+    const repaired = structuredClone(record);
+    repaired.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const putMeasurements = db.putMeasurements.bind(db);
+    db.putMeasurements = async () => { throw new Error("repair measurement write interrupted"); };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, repaired), /write interrupted/);
+    db.putMeasurements = putMeasurements;
+    const interrupted = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(interrupted, "guardBandRepairs"), Reflect.get(snapshot, "guardBandRepairs"));
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    const saved = await service.saveRecord(SITE, interrupted.revision, repaired);
+    assert.deepEqual(Reflect.get(saved, "guardBandRepairs"), [{ lotId: secondRecord.data.id, instrumentId: specification.instrumentId }]);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    assert.equal(fake.notebookProperties.get(`${notebookAnchor(saved.records)}:asfound-notebook`) && (fake.notebookProperties.get(`${notebookAnchor(saved.records)}:asfound-notebook`) as { ready: boolean }).ready, false);
+    assert.equal(saved.lab.measurements.length, rows.length);
+    for (const row of saved.lab.measurements) {
+      const previous = rows.find((entry) => entry.id === row.id)!;
+      assert.deepEqual(row, row.lot === record.data.id && row.instrumentId === specification.instrumentId
+        ? { ...previous, decisionRule: { kind: "guarded", guardBand: 0.15 } }
+        : previous);
+    }
+    const secondRepair = structuredClone(secondRecord);
+    secondRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const complete = await service.saveRecord(SITE, saved.revision, secondRepair);
+    assert.equal(Reflect.get(complete, "guardBandRepairs"), undefined);
+    assert.ok((await service.panel(SITE, issueId)).report);
+  });
+
 test("record edit validates shape, fixed identities and traceability before invalidating trust", async () => {
   const { db, fake } = await fixture();
   const registrations: (string | null)[] = [];
@@ -5382,6 +5448,31 @@ test("R8-D round ten: the panel keeps showing stored evidence after a policy swi
   assert.match(panel.evidence[0].computed!, /Policy: step/);
 });
 
+test("calculation upgrade revalidates saved evidence while preserving the legacy run", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const preview = (await service.panel(SITE, issueId)).report!;
+  const legacy = { ...preview, hash: "8".repeat(64) };
+  Reflect.deleteProperty(legacy, "calculationSemanticsVersion");
+  await db.saveRun(SITE, issueId, legacy);
+  const { hash, policy, counts, lots, customers, assumptions } = legacy;
+  const issue = fake.issues.get(issueId)!;
+  issue.properties!["asfound-lookback"] = { hash, policy, counts, lots, customers, assumptions };
+
+  const { report } = await service.panel(SITE, issueId);
+  assert.equal(report!.hash, preview.hash);
+  assert.notEqual(report!.hash, legacy.hash);
+  assert.equal(report!.calculationSemanticsVersion, 2);
+  assert.deepEqual(report!.counts, legacy.counts);
+
+  const current = (await service.run(SITE, issueId))!;
+  assert.equal(current.hash, report!.hash);
+  const summary = issue.properties!["asfound-lookback"]!;
+  assert.equal(summary.hash, current.hash);
+  assert.equal(summary.calculationSemanticsVersion, 2);
+  assert.deepEqual((await db.getRun(SITE, issueId, legacy.hash))?.report, legacy);
+  assert.deepEqual((await db.getRun(SITE, issueId, current.hash))?.report, current);
+});
+
 async function untilDone(step: () => Promise<{ done: boolean }>) {
   for (let i = 0; i < 30; i++) if ((await step()).done) return;
   assert.fail("sample operation did not finish");
@@ -7473,7 +7564,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   assert.equal(corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q4")?.gate, "stale");
   const refusal = await release();
   assert.equal(refusal.result, false);
-  assert.match(refusal.errorMessage!, /evidence changed/i);
+  assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
   assert.equal(q4.fields.status.name, "To Do");
   const available = corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q2");
   assert.deepEqual(available && "obsoleteNotice" in available && available.obsoleteNotice, {
@@ -7735,6 +7826,95 @@ test("an interrupted fixture hold write is resumed by Create without a second ho
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
 });
 
+test("Create rebinds an unfinished legacy fixture hold before publishing the sample", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  const previous = state.hold.generation;
+  delete state.hold.calculationSemanticsVersion;
+  state.hold.hash = "8".repeat(64);
+  await db.putContainment(SITE, state);
+
+  const resumed = new LabService(db, jira);
+  const operation = progress.operation;
+  const rebound = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(rebound.done, false);
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  const reboundHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(reboundHold?.calculationSemanticsVersion, CALCULATION_SEMANTICS_VERSION);
+  assert.notEqual(reboundHold?.generation, previous);
+  assert.equal(reboundHold?.ready, false);
+  assert.equal(reboundHold?.signer, undefined);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const placed = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(placed.done, false);
+  const readyHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(readyHold?.generation, reboundHold?.generation);
+  assert.equal(readyHold?.ready, true);
+  assert.equal(readyHold?.signer, undefined);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), true);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 1);
+  assert.equal(
+    await new ContainmentService(db, jira, resumed).validateRelease(SITE, lot.issueId, "Released"),
+    false,
+  );
+  const proposal = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(proposal.done, false);
+  assert.match(proposal.message, /Proposed the dated sample ticket/);
+  assert.equal((await resumed.createSample(SITE, undefined, { operation })).done, true);
+});
+
+test("Create requires explicit repair when an unfinished legacy hold has changed sample evidence", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  delete state.hold.calculationSemanticsVersion;
+  await db.putContainment(SITE, state);
+  const row = (await db.listMeasurements(SITE)).find((entry) => entry.lot === "GP-26Q4");
+  assert.ok(row);
+  await db.putMeasurements(SITE, [{ lotIssueId: lot.issueId, row: { ...row, value: row.value + 1 } }]);
+
+  const operation = progress.operation;
+  await assert.rejects(
+    service.createSample(SITE, undefined, { operation }),
+    /Calculation semantics changed.*Repair hold.*resume/i,
+  );
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  assert.deepEqual((await fixtureHoldState(db)).state, state);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), false);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const panel = await service.panel(SITE, state.hold.calibrationIssueId);
+  assert.ok(panel.report);
+  const containment = new ContainmentService(db, new Jira(fake.transport), service);
+  const repaired = await containment.hold(
+    SITE, state.hold.calibrationIssueId, state.lotId, panel.report.hash,
+    "fictional-setup-owner", undefined, panel.revision,
+  );
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, false);
+  const proposal = await service.createSample(SITE, undefined, { operation });
+  assert.equal(proposal.done, false);
+  assert.match(proposal.message, /Proposed the dated sample ticket/);
+  assert.equal((await service.createSample(SITE, undefined, { operation })).done, true);
+});
+
 test("measurement import never places a fixture hold, and a sample without GP-26Q4 gets none", async () => {
   const { db, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   // The sample hold exists; remove it so that only an import could place one.
@@ -7783,7 +7963,8 @@ test("a policy or release-status change between the two Create hold steps is ref
   await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
 });
 
-test("an acknowledged v1 pin upgrades from a saved July onset without resaving settings", async () => {
+for (const needsRepair of [false, true])
+test(`an acknowledged v1 pin upgrades from a saved July onset ${needsRepair ? "after guard-band repair" : "without resaving settings"}`, async () => {
   const { db, fake, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   const old = exportedNotebook(fake).index;
   const anchor = notebookIssueId(fake);
@@ -7805,6 +7986,42 @@ test("an acknowledged v1 pin upgrades from a saved July onset without resaving s
     registrations.push([revision, onsets?.length ?? 0]);
   });
   assert.equal(await service.agentSync(SITE), "pending");
+  if (needsRepair) {
+    const mapped = (await db.listRecords(SITE)).find(({ record }) => record.kind === "lot")!;
+    const record = structuredClone(mapped.record);
+    if (record.kind !== "lot") throw new Error("fixture lot missing");
+    const specification = record.data.specifications[0];
+    Object.assign(specification, {
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+    });
+    await db.putRecord(SITE, record, mapped.issueId, mapped.issueKey, true);
+    fake.issues.get(mapped.issueId!)!.properties = { asfound: record };
+    const measurements = (await db.listMeasurements(SITE)).filter(
+      (row) => row.lot === record.data.id && row.instrumentId === specification.instrumentId,
+    );
+    await db.putMeasurements(SITE, measurements.map((row) => ({
+      lotIssueId: mapped.issueId!,
+      row: { ...row, lower: specification.lower, upper: specification.upper, decisionRule: specification.decisionRule },
+    })));
+    await assert.rejects(service.reconcile(SITE), /guard band/i);
+    assert.deepEqual(fake.notebookProperties.get(`${anchor}:asfound-notebook`), { version: 1, ready: false });
+    assert.equal(registrations.length, 0);
+    assert.equal(await service.agentSync(SITE), "pending");
+    const repairable = await service.snapshot(SITE);
+    assert.deepEqual(repairable.guardBandRepairs, [{ lotId: record.data.id, instrumentId: specification.instrumentId }]);
+    const repaired = structuredClone(record);
+    repaired.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    await service.saveRecord(SITE, repairable.revision, repaired);
+    const upgraded = exportedNotebook(fake).index;
+    assert.equal(upgraded.version, 2);
+    assert.notEqual(upgraded.revision, old.revision);
+    assert.deepEqual(registrations.filter(([revision]) => revision !== null), [[upgraded.revision, 1]]);
+    assert.equal(await service.agentSync(SITE), "ready");
+    assert.equal((await service.panel(SITE, issueId)).report?.pinnedOnset, SAMPLE_V3_EVENTS[1].at);
+    return;
+  }
   fake.failNotebookIndex = true;
   await assert.rejects(service.reconcile(SITE), /503/);
   assert.deepEqual(fake.notebookProperties.get(`${anchor}:asfound-notebook`), { version: 1, ready: false });
@@ -7988,6 +8205,7 @@ test("Create proposes the 14 July ticket as the onset as the fictional technicia
   const { lot, state } = await fixtureHoldState(db);
   assert.equal(state?.hold?.by, FIXTURE_HOLDER);
   assert.equal(state?.hold?.hash, after.report!.hash);
+  assert.equal(state?.hold?.calculationSemanticsVersion, CALCULATION_SEMANTICS_VERSION);
   assert.equal(state?.hold?.ready, true);
   assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), false);
   await containment.sign(SITE, failure.issueId!, "GP-26Q4", after.report!.hash, judge, undefined, after.revision);

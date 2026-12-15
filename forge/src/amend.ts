@@ -1,5 +1,6 @@
 import type { Request } from "@forge/resolver";
 import {
+  CALCULATION_SEMANTICS_VERSION,
   canonical,
   flagged,
   type LookBackReport,
@@ -37,10 +38,14 @@ import {
 export const MATERIALITY =
   "the gate binds approval to evidence identity; it does not judge materiality";
 
+const STALE_CALCULATION_APPROVAL =
+  "Requires renewed review (calculation semantics changed)";
+
 export type ApprovalState =
   | "Current"
   | "Held, awaiting approval"
   | "Requires renewed review"
+  | typeof STALE_CALCULATION_APPROVAL
   | "None recorded";
 
 export interface ComparisonRow {
@@ -162,6 +167,8 @@ function approval(
   revision: string,
   mirrored: boolean,
 ): ApprovalState {
+  if (hold.calculationSemanticsVersion !== CALCULATION_SEMANTICS_VERSION)
+    return STALE_CALCULATION_APPROVAL;
   if (
     hold.hash !== hash ||
     hold.revision !== revision ||
@@ -484,12 +491,16 @@ export function compareAmendment(
     const source = snapshot.records.find(
       (entry) => entry.issueId === hold.calibrationIssueId,
     );
+    const status =
+      hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION
+        ? "Requires renewed review"
+        : STALE_CALCULATION_APPROVAL;
     return [
       {
         kind: "approval",
         label: `${approvalLabel(lotId, hold.signer)} (${source?.issueKey ?? hold.calibrationIssueId})`,
-        saved: "Requires renewed review",
-        proposed: "Requires renewed review",
+        saved: status,
+        proposed: status,
         changed: false,
       },
     ];

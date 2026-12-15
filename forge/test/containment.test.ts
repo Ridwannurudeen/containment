@@ -4,6 +4,7 @@ import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
   draftNoticeText,
+  finishFixtureHold,
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
@@ -689,7 +690,7 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
 
-for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST"] as const)
+for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST", "legacy calculation"] as const)
   test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
     const f = massV3();
     const start = await f.panelNow();
@@ -699,6 +700,8 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
     const item = f.issues.get(f.lot.issueId!)!;
     Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
     assert.equal(item.fields.status.name, "Held");
+    if (outcome === "legacy calculation")
+      f.states.get(item.id)!.hold!.calculationSemanticsVersion = 1;
     if (outcome === "refused") {
       const state = f.states.get(item.id)!;
       state.workflowProtection = {
@@ -778,7 +781,9 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
       path.endsWith("/transitions") && method === "POST" &&
       JSON.stringify(body) === JSON.stringify({ transition: { id: "32" } }),
     );
-    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST"].includes(outcome) ? 0 : 1);
+    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST", "legacy calculation"].includes(outcome) ? 0 : 1);
+    if (outcome === "legacy calculation")
+      assert.match(result.message, /repair its current, unapproved sample hold/);
     if (outcome === "stale tab") {
       assert.equal(reads, 0);
       assert.match(result.message, /Reload Setup/);
@@ -2328,6 +2333,44 @@ async function releasedApproved(f: ReturnType<typeof fixture>) {
   return issue;
 }
 
+for (const canReturn of [false, true])
+  test(`revert guard explains an expired calculation approval with return transition ${canReturn}`, async () => {
+    const f = fixture();
+    const issue = await releasedApproved(f);
+    const state = f.states.get(issue.id)!;
+    delete state.hold!.calculationSemanticsVersion;
+    issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+    if (canReturn)
+      f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+    for (let attempt = 0; attempt < 2; attempt++)
+      await f.service.revertRelease(SITE, issue.id, { id: "9019", from: "41" }, labPath);
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+    assert.match(posted[0], /Review the recalculated evidence/);
+    assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+    assert.doesNotMatch(posted[0], new RegExp(f.report.hash));
+    assert.doesNotMatch(posted[0], /was released without second-person approval/);
+    assert.equal(issue.fields.status.name, canReturn ? "Held" : "Done");
+    assert.equal(issue.fields.labels.includes(UNAPPROVED_LABEL), !canReturn);
+  });
+
+test("revert guard reports a legacy calculation approval safely when the current failure is unavailable", async () => {
+  const f = fixture();
+  const issue = await releasedApproved(f);
+  delete f.states.get(issue.id)!.hold!.calculationSemanticsVersion;
+  f.panel.report = null;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  await f.service.revertRelease(SITE, issue.id, { id: "9020", from: "41" }, labPath);
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /could not verify/);
+  assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+  assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+  assert.equal(issue.fields.status.name, "Done");
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+});
+
 for (const [name, drift] of [
   [
     "the calibration is no longer failed",
@@ -2812,6 +2855,68 @@ test("an approved fixture hold needs a new approval after it is repaired", async
   assert.equal(await f.release(), false);
   await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
   assert.equal(await f.release(), true);
+});
+
+test("legacy calculation approvals go stale and require a new approval", async () => {
+  const f = v3Fixture();
+  const issueId = f.lot.issueId!;
+  assert.equal(await f.place(), true);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  const state = f.states.get(issueId)!;
+  const hold = state.hold!;
+  assert.equal(await f.release(), true);
+
+  // Model a persisted, signed hold and Jira mirror from before the upgrade.
+  const legacyGeneration = hold.generation;
+  delete hold.calculationSemanticsVersion;
+  hold.hash = "8".repeat(64);
+  const issue = f.issues.get(issueId)!;
+  issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+  const legacy = structuredClone(state);
+  const stale = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(stale.gate, "stale");
+  assert.equal(stale.approved, false);
+  assert.equal(stale.maySign, false);
+  const reason = /calculation semantics changed from version 1 to version 2/i;
+  assert.match(stale.reason!, reason);
+  let releaseReason: string | undefined;
+  assert.equal(await f.service.validateRelease(SITE, issueId, "Done", (value) => {
+    releaseReason = value;
+  }), false);
+  assert.match(releaseReason!, reason);
+  for (const hash of [hold.hash, f.report.hash])
+    await assert.rejects(
+      f.service.sign(SITE, f.failure.issueId, f.lot.id, hash, JUDGE, undefined, f.panel.revision),
+      reason,
+    );
+  assert.deepEqual(f.states.get(issueId), legacy);
+
+  const repaired = await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, true);
+  assert.notEqual(repaired.generation, legacyGeneration);
+  const current = f.states.get(issueId)!.hold!;
+  assert.equal(current.calculationSemanticsVersion, 2);
+  assert.equal(current.signer, undefined);
+  assert.equal(await f.release(), false);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(await f.release(), true);
+});
+
+test("sample create leaves an interrupted legacy hold for explicit repair", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const state = f.states.get(f.lot.issueId!)!;
+  delete state.hold!.calculationSemanticsVersion;
+  state.hold!.ready = false;
+  const requests = f.calls.length;
+  assert.equal(await finishFixtureHold(
+    { db: f.db, jira: f.jira }, SITE, state, f.failure.issueKey, f.panel.settings.projectId,
+  ), false);
+  assert.equal(f.calls.length, requests);
+  assert.equal(state.hold!.ready, false);
 });
 
 test("a solo judge loads the corrected evidence, repairs the hold, approves it and releases", async () => {

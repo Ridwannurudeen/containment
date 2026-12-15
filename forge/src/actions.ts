@@ -1,5 +1,5 @@
 import { canonical, type LookBackReport } from "../../shared/engine.ts";
-import { HELD_LABEL } from "./containment.ts";
+import { calculationUpgradeReason, HELD_LABEL } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
 import type { Jira } from "./jira.ts";
@@ -264,13 +264,20 @@ export function createAgentActions(dependencies: ActionDependencies) {
       if (marked || hold) {
         requirement =
           "Release needs second-person approval of current evidence by someone other than the person who placed the hold.";
+        const sameLotAndCalibration =
+          state?.lotId === value.lotId &&
+          state.lotIssueId === mapped.issueId &&
+          hold?.calibrationIssueId === value.issueId;
+        const upgradeReason = hold && sameLotAndCalibration
+          ? calculationUpgradeReason(hold)
+          : "";
         if (!hold)
           requirement +=
             " The Jira hold marker has no authoritative SQL hold; repair containment before release.";
+        else if (upgradeReason)
+          requirement += ` ${upgradeReason}Repair the hold and obtain a new second-person approval.`;
         else if (
-          state.lotId !== value.lotId ||
-          state.lotIssueId !== mapped.issueId ||
-          hold.calibrationIssueId !== value.issueId ||
+          !sameLotAndCalibration ||
           hold.hash !== evidence.hash ||
           hold.revision !== snapshot.revision
         )

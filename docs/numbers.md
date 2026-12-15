@@ -48,6 +48,19 @@ The corrected export leaves the verdict totals unchanged. Customer B leaves the 
 additional GP-26Q4 measurement requires review. The calculation identifies lots for review. A Jira hold
 requires a separate action.
 
+## Evidence hashes after the calculation upgrade
+
+Calculation semantics version 2 preserves all 213 reference verdicts across the three scenarios,
+including the out-of-scope rows. The hashes change because the calculation version is part of the
+report identity and the engine keeps corrections exact through the decision. These hashes come from
+the Forge Look-back calculation. The earlier values were recorded on `8321d64`.
+
+| Scenario | Earlier hash | Version 2 hash |
+|---|---|---|
+| Baseline | `bb99cc31b589e882cc1baa526ed5f8c41ac8b9aa800957123067a8e91052ee21` | `d0ad6f47c2c4a6474efcaa93ecb956bdfb7b595d9788b5ae5560c0c88353efa8` |
+| July 14 preview | `6be6523ff84d2fb197f7bca466a8db08b33cc5f33ce0af13cf2d687ee8454bfb` | `65613ffb78eb618d97cba0d9878b9a4d707b92db4564831219ef32357005b959` |
+| Corrected export | `179bac82af1f4611b3ed3a47fb896d3b2d778437a86c9fc6412e11f4fc0f22ea` | `f1fd3e6a17685daf3a52f65862be31ecca9640dc4a8c8daed85b15b928f47d98` |
+
 ## Lots
 
 | Lot | Customer | Shipment |

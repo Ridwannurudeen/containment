@@ -526,7 +526,7 @@ function IntervalStrip({
     <figure className="interval-strip" aria-labelledby={caption}>
       <figcaption id={caption}>
         Coverage interval against the limits, in {row.unit}. Shaded:
-        specification {format(row.lower)} to {format(row.upper)}
+        specification {String(row.lower)} to {String(row.upper)}
         {limits.length === 4
           ? "; dashed: acceptance and failure limits with the guard band"
           : "; dashed: the specification limits"}
@@ -588,12 +588,9 @@ export function Arithmetic({
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
   const format = imported ? String : number;
   const limit = (value: number, offset: number) => {
-    if (!imported || row.models[model].arithmetic === "approximate") {
-      const position = value + offset;
-      return { position, label: format(position) };
-    }
-    const label = decimalSumText(value, offset);
-    return { position: Number(label), label };
+    const exact = decimalSumText(value, offset);
+    const position = Number(exact);
+    return { position, label: exact };
   };
   const acceptanceLower = limit(row.lower, band);
   const acceptanceUpper = limit(row.upper, -band);
@@ -606,8 +603,8 @@ export function Arithmetic({
         )
       : [row.lower, row.upper];
   const correctedRange = (result: ModelResult) => {
-    if (!imported || result.arithmetic === "approximate")
-      return range(result.corrected, format);
+    if (result.arithmetic === "approximate")
+      return `≈${range(result.corrected, format)}`;
     const low = decimalSumText(row.value, -result.bias[1]);
     const high = decimalSumText(row.value, -result.bias[0]);
     return low === high ? low : `${low} to ${high}`;
@@ -622,7 +619,7 @@ export function Arithmetic({
         <div>
           <dt>Recorded v</dt>
           <dd>
-            {format(row.value)} {row.unit}
+            {String(row.value)} {row.unit}
           </dd>
         </div>
         <div>
@@ -634,14 +631,14 @@ export function Arithmetic({
         <div>
           <dt>Specification</dt>
           <dd>
-            {format(row.lower)} to {format(row.upper)} {row.unit}
+            {String(row.lower)} to {String(row.upper)} {row.unit}
           </dd>
         </div>
         <div>
           <dt>Agreed rule</dt>
           <dd>
             {rule.kind === "guarded"
-              ? `Guarded, band ${format(band)} ${row.unit}`
+              ? `Guarded, band ${band} ${row.unit}`
               : "Simple acceptance"}
           </dd>
         </div>
@@ -676,7 +673,8 @@ export function Arithmetic({
                   {ONSETS[entry]} ({entry})
                 </th>
                 <td data-label="Correction −b">
-                  {range([-result.bias[1], -result.bias[0]], format)}
+                  {result.arithmetic === "approximate" ? "≈" : ""}
+                  {range([-result.bias[1], -result.bias[0]], String)}
                 </td>
                 <td data-label="Corrected v − b">
                   {correctedRange(result)}
@@ -697,8 +695,8 @@ export function Arithmetic({
         Acceptance limits: {acceptanceLower.label} to{" "}
         {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
         {failureLower.label} to {failureUpper.label} {row.unit}.
-        Overall verdict also considers bounded coverage and the original release
-        decision.
+        Overall verdict also considers the bounded correction and the original
+        release decision.
       </p>
       <IntervalStrip
         row={row}
