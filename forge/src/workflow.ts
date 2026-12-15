@@ -239,7 +239,7 @@ export class WorkflowSetup {
     input: WorkflowSetupInput,
     lotIssueId: string,
     coverage: NonNullable<WorkflowSetupResult["coverage"]>,
-    beforePost: (transition: { id: string; statusId: string }) => Promise<string>,
+    beforePost: (transition: { id: string; name: string; statusId: string }) => Promise<string>,
   ): Promise<ReleaseObservation | string> {
     const issueSegment = encodeURIComponent(lotIssueId);
     const readStatus = async () => {
@@ -268,7 +268,7 @@ export class WorkflowSetup {
     const transitionId = text(transition.id);
     const transitionName = text(transition.name);
     const statusId = text(object(transition.to).id);
-    const expectedRefusal = await beforePost({ id: transitionId, statusId });
+    const expectedRefusal = await beforePost({ id: transitionId, name: transitionName, statusId });
     const response = await this.request(`/rest/api/3/issue/${issueSegment}/transitions`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },

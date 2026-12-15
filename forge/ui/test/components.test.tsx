@@ -11,7 +11,7 @@ import { parseWhatIf, type LabRecord, type OnsetCalibration } from "../../src/re
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import { Lab } from "../src/Lab.tsx";
-import type { Client } from "../src/client.ts";
+import { MeasurementSaveOutcomeUnknown, type Client } from "../src/client.ts";
 import { correctedExport } from "../src/corrected-export.ts";
 import { parseMeasurementCsv } from "../src/csv.ts";
 import { flagged } from "../../../shared/engine.ts";
@@ -1498,6 +1498,66 @@ test("the Lab recovers an acknowledged import with a read and retains honest sta
   assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
 });
 
+test("a lost reply after commit reconciles by reading the Lab and never repeats the import", async () => {
+  const app = fixture("mass-v3");
+  app.client.notify = () => new Promise<void>(() => {});
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const result = await request<T>(name, payload);
+    if (name === "saveMeasurements") {
+      app.flags.failRead = true;
+      throw new MeasurementSaveOutcomeUnknown(new Error("Forge bridge disconnected"));
+    }
+    return result;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(await view.findByRole("button", { name: "Import 2 measurements" }));
+  assert(await view.findByText(/Measurement save could not be confirmed/));
+  assert(await view.findByText(/Jira permission denied/));
+  app.flags.failRead = false;
+  fireEvent.click(view.getByRole("button", { name: "Check saved measurements" }));
+  assert(await view.findByText(/The current lab contains the imported readings/));
+  assert(view.getByRole("button", { name: "Return to failed calibration" }));
+  assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+});
+
+for (const acknowledged of [true, false]) {
+  test(`the Lab can adopt current readings after ${acknowledged ? "exact restoration" : "an unknown save outcome"}`, async () => {
+    const app = fixture("mass-v3");
+    const before = app.snapshot();
+    const request = app.client.request.bind(app.client);
+    let restored = false;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "labSnapshot" && restored) return before as T;
+      if (name === "saveMeasurements") {
+        await request<T>(name, payload);
+        assert.notEqual(app.snapshot().revision, before.revision);
+        restored = true;
+        if (acknowledged) return { measurementSave: "reconciling" } as T;
+        throw new MeasurementSaveOutcomeUnknown(new Error("Forge bridge disconnected"));
+      }
+      return request<T>(name, payload);
+    };
+    const view = render(<App mode="lab" client={app.client} />);
+    fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+    fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+    fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+    const submit = await view.findByRole("button", { name: "Import 2 measurements" });
+    fireEvent.click(submit);
+    const adopt = await view.findByRole("button", { name: "Use current readings" });
+    assert((submit as HTMLButtonElement).disabled);
+    fireEvent.click(adopt);
+    assert(await view.findByText(/Review the current evidence before making another edit/));
+    assert(!view.queryByRole("button", { name: "Check saved measurements" }));
+    assert(!view.queryByRole("button", { name: "Return to failed calibration" }));
+    assert(view.getByRole("tab", { name: "Record edit" }));
+    assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+  });
+}
+
 test("the current investigation and full-text reads are available before additional evidence pages", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
@@ -1568,7 +1628,7 @@ test("the current investigation and full-text reads are available before additio
     { name: "storedEvidence", payload: { hash } },
     { name: "storedEvidence", payload: { hash, receipt } },
   ]);
-  fireEvent.click(view.getByRole("button", { name: "Load more stored evidence" }));
+  fireEvent.click(view.getByRole("button", { name: "Check for more stored evidence" }));
   assert(await view.findByText("Verified on the next page"));
   assert(view.getByText("Complete computed evidence"));
   assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
@@ -1594,7 +1654,7 @@ test("history failure stays with stored evidence and an older retry cannot repla
     return value;
   };
   const view = render(<App mode="panel" client={app.client} />);
-  fireEvent.click(await view.findByRole("button", { name: "Load more stored evidence" }));
+  fireEvent.click(await view.findByRole("button", { name: "Check for more stored evidence" }));
   const history = within(view.getByRole("region", { name: "Stored evidence" }));
   assert.match((await history.findByRole("alert")).textContent!, /temporarily unavailable/);
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
@@ -1607,6 +1667,29 @@ test("history failure stays with stored evidence and an older retry cannot repla
     evidence: [{ hash, inputs: [{ headline: "Old input", evidence: "Outdated page" }], confirmers: [] }],
   }));
   assert(!view.queryByText("Outdated page"));
+});
+
+test("stored evidence can check a full filtered page without promising more visible entries", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const first = `0.${app.snapshot().revision}`;
+  const later = `8.${"d".repeat(64)}`;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      app.calls.push({ name, payload });
+      return { evidence: [], evidenceCursor: payload.evidenceCursor === first ? later : undefined } as T;
+    }
+    const value = await request<T>(name, payload);
+    return name === "panelSnapshot" ? { ...value, evidenceCursor: first, evidence: [] } as T : value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const history = within(await view.findByRole("region", { name: "Stored evidence" }));
+  assert(!history.queryByText(/More stored evidence is available/));
+  fireEvent.click(history.getByRole("button", { name: "Check for stored evidence" }));
+  assert(await history.findByText("No visible stored evidence found."));
+  assert.deepEqual(app.calls.filter(({ payload }) => payload?.evidenceCursor).map(({ payload }) => payload!.evidenceCursor), [
+    first, later,
+  ]);
 });
 
 test("the impact record waits for all verified evidence when opened before history", async () => {

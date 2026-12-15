@@ -15,6 +15,7 @@ import {
   type EvidenceHandoff,
 } from "../src/evidence-handoff.ts";
 import { Jira, JiraError, type JiraIssue } from "../src/jira.ts";
+import { createLabResolver } from "../src/index.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
 import type { SiteSettings } from "../src/records.ts";
 import { LabService, legacyResetGeneration, sampleRecords, type LabSnapshot } from "../src/service.ts";
@@ -209,6 +210,7 @@ async function fixture() {
   requests.length = 0;
   return {
     service,
+    db,
     access,
     hash,
     issueId,
@@ -298,6 +300,22 @@ test("a rate-limited acknowledged comment stops panel evidence assembly", async 
   assert(f.requests.at(-1)?.endsWith("/comment/55"));
 });
 
+test("a temporary Jira response cannot look like complete stored evidence", async () => {
+  const handoff = await fixture();
+  handoff.addInput("retryable context", "visible");
+  handoff.state.status = 503;
+  await assert.rejects(handoff.service.panel(site, handoff.issueId, handoff.access), /could not verify stored evidence/);
+
+  const comment = await fixture();
+  comment.confirmers.push({ hash: comment.hash, accountId: "visible" });
+  comment.claims.push({ hash: comment.hash, owner: "owner", commentId: "55" });
+  comment.comments.set("55", { id: "55", body: renderEvidenceComment({
+    headline: "Run", evidence: `look-back ${comment.hash}`, confirmedBy: "visible",
+  }) });
+  comment.state.status = 503;
+  await assert.rejects(comment.service.panel(site, comment.issueId, comment.access), /could not verify stored evidence/);
+});
+
 test("a rate-limited handoff manifest stops sibling chunk reads and later batches", async () => {
   const f = await fixture();
   const receipts = Array.from({ length: 10 }, (_, i) =>
@@ -357,14 +375,36 @@ test("a slow historical page stops scheduling proof reads after the deadline", a
     return listing;
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const pending = f.service.panel(site, f.issueId, f.access);
-  const refused = assert.rejects(pending, /Stored evidence took too long to verify/);
+  const resolver = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    service: f.service,
+    readService: f.service,
+    user: f.access.jira,
+    appContext: () => ({}),
+    containment: { async snapshot() { return { holds: [], notices: [] }; } },
+  } as unknown as Parameters<typeof createLabResolver>[0]);
+  const panel = (payload?: Record<string, unknown>) => resolver(
+    { call: { functionKey: "panelSnapshot", payload }, context: { cloudId: site, extension: { issue: { id: f.issueId } } } },
+    { principal: { accountId: "ordinary-reader" } },
+  );
+  // Fail promptly if initial resolution attempts to list receipts.
+  const initial = await Promise.race([panel(), started.then(() => "listed receipts")]);
+  assert.notEqual(initial, "listed receipts");
+  assert.partialDeepStrictEqual(initial, {
+    ok: true, value: { report: { hash: f.hash }, evidence: [], evidenceCursor: `0.${f.view.revision}` },
+  });
+  f.requests.length = 0;
+  const pending = panel({ evidenceCursor: `0.${f.view.revision}` });
   await started;
   t.mock.timers.tick(8_000);
-  await refused;
+  assert.partialDeepStrictEqual(await pending, { ok: false });
   resolve([receipt]);
   await new Promise<void>((complete) => setImmediate(complete));
-  assert.deepEqual(f.requests, []);
+  assert.equal(f.requests.some((path) => path.includes("asfound-evidence-")), false);
+  assert.partialDeepStrictEqual(await panel({ evidenceCursor: `0.${f.view.revision}` }), {
+    ok: true, value: { evidence: [{ hash: f.hash }] },
+  });
 });
 
 test("a missing, inaccessible or changed source never reveals text, metadata or existence", async () => {

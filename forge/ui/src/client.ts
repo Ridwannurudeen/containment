@@ -1,5 +1,12 @@
 import type { TeamworkGraph } from "./graph.ts";
 
+export class MeasurementSaveOutcomeUnknown extends Error {
+  constructor(cause: unknown) {
+    super("Measurement save could not be confirmed.", { cause });
+    this.name = "MeasurementSaveOutcomeUnknown";
+  }
+}
+
 export interface Client {
   request<T>(name: string, payload?: Record<string, unknown>): Promise<T>;
   watch(

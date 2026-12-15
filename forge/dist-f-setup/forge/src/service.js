@@ -1,0 +1,2170 @@
+import { createHash, randomUUID } from "node:crypto";
+import { guardBandFits } from "../../shared/decimal.js";
+import { CALCULATION_SEMANTICS_VERSION, canonical, flagged, rankChecks, validateCalibrations, } from "../../shared/engine.js";
+import { DEFAULT_SAMPLE, SAMPLES, OPTIONAL_SAMPLES, } from "../../shared/sample-lab.js";
+import { jiraEvidenceAssumptions, reportForCalibration } from "./core.js";
+import { JiraError, PRIVATE_LOT_CUSTOMER, SAMPLE_LABEL, CHECK_PROPOSAL_LABEL, } from "./jira.js";
+import { calculationUpgradeReason, FIXTURE_HOLD_LOT, FIXTURE_HOLDER, finishFixtureHold, placeFixtureOnsetProposal, startFixtureHold, HELD_LABEL, approvedLotEvidence, evidenceLinkOf, mirror, matchesFixtureCalibration, matchesFixtureEvidence, matchesLotIssue, } from "./containment.js";
+import { evidenceCommentHasLinks, evidenceHash, evidenceConfirmers, evidenceInput, PANEL_POINTER, renderEvidenceSummary, } from "./evidence-comment.js";
+import { handoffReceipt } from "./evidence-handoff.js";
+import { EvidenceUnavailable, verifyOnsetSources } from "./read-auth.js";
+import { onsetKey } from "./onset-key.js";
+import { parseRecord, parseMeasurement, parseSettings, parseCheckProposal, parseWhatIf, } from "./records.js";
+/** The failure item id of the sample this build seeds. */
+export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
+const identity = (record) => `${record.kind}:${record.data.id}`;
+/** Every record identity any known sample seeds: what Reset may remove. */
+const sampleIdentities = () => new Set(Object.values(SAMPLES).flatMap((sample) => sampleRecords(sample).map(identity)));
+/** The records of `existing` that `sample` does not seed. */
+const outside = (existing, sample) => {
+    const target = new Set(sampleRecords(sample).map(identity));
+    return existing.filter((entry) => !target.has(identity(entry.record)));
+};
+/**
+ * Infer a sample when no choice is stored. The shared mass prefix belongs to
+ * mass-v2 on legacy sites. An empty notebook uses the preferred sample.
+ */
+export function sampleOf(records, preferred = DEFAULT_SAMPLE) {
+    if (!records.length)
+        return preferred;
+    const legacy = SAMPLES["mass-v2"];
+    if (!outside(records, legacy).length)
+        return legacy;
+    return ([preferred, ...Object.values(SAMPLES)].find((sample) => !outside(records, sample).length) ?? preferred);
+}
+const identityLabel = (record) => `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
+/** Bind a pre-upgrade lab without a persisted generation to its saved mappings. */
+export function legacyResetGeneration(records) {
+    return createHash("sha256")
+        .update(canonical(records.map(({ record, issueId }) => [
+        identity(record),
+        issueId ?? null,
+    ])))
+        .digest("hex");
+}
+function invalidGuardBand(value) {
+    return (value.decisionRule.kind === "guarded" &&
+        Number.isFinite(value.decisionRule.guardBand) &&
+        value.decisionRule.guardBand >= 0 &&
+        !guardBandFits(value.lower, value.upper, value.decisionRule.guardBand));
+}
+export const GUARD_BAND_REPAIR = "The agreed guard band exceeds half the recorded limits. Open Record edit to correct the lot specification and its matching measurements before running or approving evidence.";
+export function snapshotRevision({ settings, lab, records, failures, }) {
+    return createHash("sha256")
+        .update(canonical({
+        settings,
+        lab,
+        records,
+        failures,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+    }))
+        .digest("hex");
+}
+/**
+ * Empty while a record is unready, and an error per failure the engine
+ * rejects, so the Lab page still loads to repair the records.
+ */
+export function labView(snapshot) {
+    const ready = snapshot.records.every((entry) => entry.ready);
+    return {
+        ...snapshot,
+        lookBacks: ready
+            ? snapshot.failures.flatMap((failure) => {
+                if (snapshot.guardBandRepairs?.length)
+                    return [{ failureId: failure.id, error: GUARD_BAND_REPAIR }];
+                const calibration = snapshot.lab.calibrations.find((entry) => entry.id === failure.id);
+                if (!calibration)
+                    return [];
+                try {
+                    return [
+                        {
+                            failureId: failure.id,
+                            report: reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy),
+                        },
+                    ];
+                }
+                catch (error) {
+                    return [
+                        {
+                            failureId: failure.id,
+                            error: error instanceof Error
+                                ? error.message
+                                : "The look-back could not be computed.",
+                        },
+                    ];
+                }
+            })
+            : [],
+    };
+}
+/**
+ * Serialized UTF-8 bytes of evidence text (computed and remote) that one panel
+ * response carries: the size of one complete remote handoff.
+ */
+export const PANEL_EVIDENCE_BYTES = 262_144;
+const PANEL_RECEIPTS_PER_PAGE = 8;
+const PANEL_RECEIPT_CONCURRENCY = 4;
+const PANEL_EVIDENCE_TIMEOUT_MS = 8_000;
+const serializedBytes = (text) => Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+/** The longest prefix whose serialized text fits in `bytes`, never ending inside a surrogate pair. */
+function prefixWithin(text, bytes) {
+    const whole = (length) => /[\uD800-\uDBFF]/.test(text.charAt(length - 1)) ? length - 1 : length;
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (serializedBytes(text.slice(0, whole(middle))) <= bytes)
+            low = middle;
+        else
+            high = middle - 1;
+    }
+    return text.slice(0, whole(low));
+}
+const proposalHash = (proposal) => createHash("sha256").update(canonical(proposal)).digest("hex");
+export function assertFiniteEvidence(value) {
+    if (typeof value === "number" && !Number.isFinite(value))
+        throw new Error("The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load.");
+    if (value && typeof value === "object")
+        for (const entry of Object.values(value))
+            assertFiniteEvidence(entry);
+}
+export function validateLabEdit({ lab, settings, records = [], }) {
+    if (records.some(({ record }) => record.kind === "lot" &&
+        record.data.specifications.some(invalidGuardBand)))
+        throw new Error(GUARD_BAND_REPAIR);
+    validateCalibrations(lab);
+    const reports = new Map();
+    for (const calibration of lab.calibrations) {
+        const report = reportForCalibration(lab, calibration, settings.policy);
+        assertFiniteEvidence(report);
+        reports.set(calibration.id, report);
+    }
+    return reports;
+}
+class NotebookConflictError extends Error {
+}
+export function sampleRecords(sample = DEFAULT_SAMPLE) {
+    const lab = sample.lab();
+    const { failure } = sample;
+    const records = [
+        ...lab.instruments.map((data) => ({
+            version: 1,
+            kind: "instrument",
+            sample: true,
+            data,
+        })),
+        ...lab.calibrations.map((data) => ({
+            version: 1,
+            kind: "calibration",
+            sample: true,
+            data,
+        })),
+        {
+            version: 1,
+            kind: "calibration",
+            sample: true,
+            data: {
+                id: sample.failureId,
+                instrumentId: failure.instrumentId,
+                at: failure.at,
+                asFound: failure.asFound,
+                asFoundU: failure.asFoundU,
+                k: failure.k,
+                link: sample.failureLink,
+                result: "fail",
+                adjusted: false,
+            },
+        },
+    ];
+    for (const id of [...new Set(lab.measurements.map((row) => row.lot))]) {
+        const rows = lab.measurements.filter((row) => row.lot === id);
+        const instrumentIds = [...new Set(rows.map((row) => row.instrumentId))];
+        records.push({
+            version: 1,
+            kind: "lot",
+            sample: true,
+            data: {
+                id,
+                customer: rows[0].customer,
+                shipped: rows[0].shipped ?? false,
+                instrumentIds,
+                specifications: instrumentIds.map((instrumentId) => {
+                    const row = rows.find((measurement) => measurement.instrumentId === instrumentId);
+                    return {
+                        instrumentId,
+                        lower: row.lower,
+                        upper: row.upper,
+                        U: row.U,
+                        k: row.k ?? 2,
+                        decisionRule: row.decisionRule,
+                    };
+                }),
+            },
+        });
+    }
+    return records.map(parseRecord);
+}
+function targets(record) {
+    if (record.kind === "calibration")
+        return [
+            record.data.instrumentId,
+            ...(record.data.standardId ? [record.data.standardId] : []),
+        ];
+    if (record.kind === "lot")
+        return record.data.instrumentIds;
+    return [];
+}
+function pendingMirror(entry, settings) {
+    return (settings.recordsMode === "forge-storage" &&
+        !entry.ready &&
+        !entry.issueId &&
+        entry.record.kind === "calibration" &&
+        entry.record.data.result === "fail");
+}
+export class LabService {
+    db;
+    jira;
+    sample;
+    optional;
+    constructor(db, jira, sample = DEFAULT_SAMPLE, optional = OPTIONAL_SAMPLES) {
+        this.db = db;
+        this.jira = jira;
+        this.sample = sample;
+        this.optional = optional;
+    }
+    eventStore(site) {
+        const get = this.db.getSampleEvents?.bind(this.db);
+        const put = this.db.putSampleEvents?.bind(this.db);
+        if (!get || !put)
+            throw new Error("SQL event ownership storage is unavailable. No event work items were changed.");
+        return {
+            get: (issueId) => get(site, issueId),
+            put: (issueId, setup) => put(site, issueId, setup),
+        };
+    }
+    /** The containment store, when this notebook provides one (the Forge database does). */
+    containmentStore() {
+        const get = this.db.getContainment?.bind(this.db);
+        const put = this.db.putContainment?.bind(this.db);
+        return get && put ? { getContainment: get, putContainment: put } : undefined;
+    }
+    async settings(site) {
+        const settings = await this.db.getSettings(site);
+        if (!settings)
+            throw new Error("Choose a software space and save the lab settings first.");
+        return settings;
+    }
+    async configure(site, value, recordsMode) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Lab setup or another operation is running; retry shortly.");
+        try {
+            if (await this.db.isResetting(site))
+                throw new Error("Finish the sample reset before changing settings.");
+            const settings = parseSettings(value);
+            settings.recordsMode = recordsMode;
+            const project = await this.jira.project(settings.projectId);
+            if (project.projectTypeKey !== "software")
+                throw new Error("Choose a Jira software space.");
+            if (!project.issueTypes?.some((type) => type.id === settings.issueTypeId && !type.subtask))
+                throw new Error("Choose an existing non-subtask work-item type in this software space.");
+            if (!(await this.jira.linkTypes()).some((type) => type.id === settings.linkTypeId))
+                throw new Error("Choose an existing work-item link type.");
+            const previous = await this.db.getSettings(site);
+            const records = await this.db.listRecords(site);
+            if ((records.length || (await this.db.isSampleCreating(site))) &&
+                previous &&
+                (previous.projectId !== settings.projectId ||
+                    previous.issueTypeId !== settings.issueTypeId ||
+                    previous.linkTypeId !== settings.linkTypeId ||
+                    previous.recordsMode !== settings.recordsMode))
+                throw new Error("Reset the existing sample before changing its space, types or record storage mode.");
+            // The sample hold is bound to the evidence in between its two Create
+            // steps; a change of policy or release status would make it stale.
+            if (previous &&
+                (await this.db.isSampleCreating(site)) &&
+                (previous.policy !== settings.policy ||
+                    previous.releaseStatus !== settings.releaseStatus))
+                throw new Error("Finish creating the sample lab before changing the policy or release status.");
+            await this.db.saveSettings(site, settings);
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async createSample(site, requested, request, verifySnapshot) {
+        const owner = randomUUID();
+        const cooldownLease = "sample-create-rate-limit";
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Sample setup is already running. Retry after it finishes.");
+        try {
+            const settings = await this.settings(site);
+            if (await this.db.isResetting(site))
+                throw new Error("Finish the sample reset before creating it again.");
+            const activeOperation = await this.db.getSampleOperation(site);
+            const optionalSetup = request && "operation" in request && request.optionalSetup;
+            if (request &&
+                "operation" in request &&
+                (optionalSetup
+                    ? activeOperation || request.operation !== await this.db.getSampleOperation(site, true)
+                    : request.operation !== activeOperation))
+                throw new Error("This sample setup is no longer active. Reload to check the current sample.");
+            if (request &&
+                "projectId" in request &&
+                request.projectId !== settings.projectId)
+                throw new Error("The saved software space changed. Reload before creating the sample lab.");
+            const cooldown = await this.db.leaseSecondsRemaining(site, cooldownLease);
+            if (cooldown > 0)
+                throw new Error(`Jira's rate limit is still active. Retry Create sample lab in ${cooldown} seconds.`);
+            const existing = await this.db.listRecords(site);
+            const savedChoice = await this.db.getSampleChoice(site);
+            if (optionalSetup) {
+                const sample = SAMPLES["mass-v3"];
+                if (savedChoice !== "mass-v3")
+                    throw new Error("Reload Setup to confirm the current mass-v3 sample.");
+                const snapshot = await this.readSnapshot(site);
+                await verifySnapshot?.(snapshot);
+                const failure = snapshot.failures.find(({ id }) => id === sample.failureId);
+                if (!failure || !matchesFixtureEvidence(snapshot, failure.issueId) ||
+                    !matchesFixtureCalibration(await this.jira.issue(failure.issueId), settings.projectId, failure.issueId))
+                    throw new Error("Only the fictional mass-v3 sample supports optional setup. Review the current evidence in Look-back.");
+                const message = await this.advanceSampleFixtures(site, settings, existing, sample, snapshot);
+                return message
+                    ? { done: false, message, operation: request.operation }
+                    : { done: true, message: "Optional sample setup complete." };
+            }
+            if (savedChoice && !Object.hasOwn(SAMPLES, savedChoice))
+                throw new Error("The saved sample is unavailable. Reset the sample lab before choosing another.");
+            const savedSample = savedChoice
+                ? SAMPLES[savedChoice]
+                : sampleOf(existing, this.sample);
+            if (request &&
+                "repair" in request &&
+                request.repair &&
+                (!existing.length || requested !== savedSample))
+                throw new Error("This saved sample is no longer available to repair.");
+            const sample = requested ?? savedSample;
+            const sampleId = Object.entries(SAMPLES).find(([, value]) => value.failureId === sample.failureId)?.[0];
+            if (!sampleId)
+                throw new Error("Choose a registered sample lab.");
+            if (sampleId === "thermal" &&
+                this.sample !== SAMPLES.thermal &&
+                !this.optional.includes("thermal"))
+                throw new Error("This sample is no longer available for Create. Use Reset sample lab to choose an available sample.");
+            if (((activeOperation || existing.length) &&
+                savedSample.failureId !== sample.failureId) ||
+                this.holdsAnotherSample(existing, sample)) {
+                await this.recoverLostCreates(site, settings, existing);
+                throw new Error("The notebook holds records of another sample. Reset sample lab, then create it again.");
+            }
+            const operationId = activeOperation ?? owner;
+            if (!activeOperation)
+                await this.db.setSampleChoice(site, sampleId, operationId);
+            const records = sampleRecords(sample).map((record) => existing.find((entry) => identity(entry.record) === identity(record))
+                ?.record ?? record);
+            const next = records.find((record) => !existing.some((entry) => identity(entry.record) === identity(record) &&
+                entry.ready &&
+                (record.kind !== "instrument" || entry.issueId)));
+            if (next) {
+                const previous = existing.find((entry) => identity(entry.record) === identity(next));
+                const mirror = settings.recordsMode === "jira" ||
+                    next.kind === "lot" ||
+                    next.kind === "instrument" ||
+                    (next.kind === "calibration" && next.data.result === "fail");
+                let issueId = previous?.issueId;
+                let issueKey = previous?.issueKey;
+                if (previous && pendingMirror(previous, settings)) {
+                    const recovered = await this.failureMirror(site, settings, previous, previous.record);
+                    issueId = recovered.issueId;
+                    issueKey = recovered.issueKey;
+                }
+                if (mirror && !issueId) {
+                    const found = await this.findSampleItem(settings, next);
+                    if (found) {
+                        issueId = found.id;
+                        issueKey = found.key;
+                    }
+                    else {
+                        if (previous && !previous.ready)
+                            throw new Error("A previous work-item create has an unknown outcome. Wait for Jira search to index it and retry Create sample lab before resetting.");
+                        try {
+                            await this.db.putRecord(site, next);
+                        }
+                        catch (error) {
+                            const claim = (await this.db.listRecords(site)).find((entry) => identity(entry.record) === identity(next));
+                            if (claim &&
+                                !claim.ready &&
+                                !claim.issueId &&
+                                canonical(claim.record) === canonical(next)) {
+                                if (previous)
+                                    await this.db.putRecord(site, previous.record, previous.issueId, previous.issueKey, previous.ready);
+                                else
+                                    await this.db.deleteRecord(site, next.kind, next.data.id);
+                            }
+                            throw error;
+                        }
+                        let created;
+                        try {
+                            created = await this.jira.create(settings.projectId, settings.issueTypeId, next, identityLabel(next));
+                        }
+                        catch (error) {
+                            if (error instanceof JiraError &&
+                                [400, 401, 403, 422, 429].includes(error.status)) {
+                                if (previous)
+                                    await this.db.putRecord(site, previous.record, previous.issueId, previous.issueKey, previous.ready);
+                                else
+                                    await this.db.deleteRecord(site, next.kind, next.data.id);
+                            }
+                            throw error;
+                        }
+                        issueId = created.id;
+                        issueKey = created.key;
+                    }
+                    await this.db.putRecord(site, next, issueId, issueKey);
+                }
+                if (issueId && settings.recordsMode === "jira") {
+                    const issue = await this.jira.issue(issueId);
+                    for (const target of targets(next)) {
+                        const mapped = existing.find((entry) => entry.record.kind === "instrument" &&
+                            entry.record.data.id === target);
+                        if (!mapped?.issueId)
+                            throw new Error(`Create the instrument ${target} before its calibration or lot.`);
+                        await this.jira.link(issue, mapped.issueId, settings.linkTypeId);
+                    }
+                }
+                await this.db.putRecord(site, previous?.record ?? next, issueId, issueKey, true);
+                return {
+                    done: false,
+                    message: `Created ${next.kind} ${next.data.id}.`,
+                    operation: operationId,
+                };
+            }
+            const lab = sample.lab();
+            for (const instrumentId of new Set(sample.events.map((event) => event.instrumentId))) {
+                const standard = existing.find((entry) => entry.record.kind === "instrument" &&
+                    entry.record.data.id === instrumentId);
+                if (!standard?.issueId)
+                    throw new Error("The event standard has no work item. Retry sample setup.");
+                const event = await this.jira.seedEvents(standard.issueId, settings.projectId, settings.issueTypeId, settings.linkTypeId, sample.events.filter((event) => event.instrumentId === instrumentId), this.eventStore(site));
+                if (event)
+                    return {
+                        done: false,
+                        message: `Linked dated sample event: ${event.summary}.`,
+                        operation: operationId,
+                    };
+            }
+            const stored = new Set((await this.db.listMeasurements(site)).map((row) => row.id));
+            await this.db.putMeasurements(site, lab.measurements
+                .filter((row) => !stored.has(row.id))
+                .map((row) => {
+                const lot = existing.find((entry) => entry.record.kind === "lot" && entry.record.data.id === row.lot);
+                if (!lot?.issueId)
+                    throw new Error(`Lot ${row.lot} has no work item.`);
+                return { lotIssueId: lot.issueId, row };
+            }));
+            const checks = new Set((await this.db.listChecks(site)).map((row) => row.id));
+            await this.db.putChecks(site, (lab.checks ?? []).filter((row) => !checks.has(row.id)));
+            if (request?.pauseAfterEvidence && sampleId === "mass-v3") {
+                const snapshot = await this.readSnapshot(site);
+                await verifySnapshot?.(snapshot);
+                await this.db.finishSampleCreation(site);
+                return {
+                    done: true,
+                    message: "Investigation ready. Open it now or finish the optional sample setup.",
+                };
+            }
+            const message = await this.advanceSampleFixtures(site, settings, existing, sample);
+            if (message)
+                return { done: false, message, operation: operationId };
+            await this.db.finishSampleCreation(site);
+            return {
+                done: true,
+                message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
+                failureIssueKey: existing.find((entry) => entry.record.data.id === sample.failureId)?.issueKey,
+            };
+        }
+        catch (error) {
+            if (error instanceof JiraError &&
+                error.retryAfterSeconds !== undefined &&
+                error.retryAfterSeconds > 0) {
+                // UNIX_TIMESTAMP() truncates to seconds. Round the lease up so that
+                // it cannot expire before the end of Jira's promised backoff.
+                await this.db.acquireLease(site, cooldownLease, owner, error.retryAfterSeconds + 1);
+            }
+            throw error;
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async advanceSampleFixtures(site, settings, existing, sample, snapshot) {
+        const failure = existing.find((entry) => entry.record.data.id === sample.failureId);
+        // Bind and publish on separate calls. An intervening edit must never
+        // publish the earlier evidence, even when both versions are sample data.
+        const fixtureLot = existing.find((entry) => entry.record.kind === "lot" &&
+            entry.record.data.id === FIXTURE_HOLD_LOT);
+        const store = this.containmentStore();
+        if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
+            const saved = await store.getContainment(site, fixtureLot.issueId);
+            const deps = { db: store, jira: this.jira };
+            const hold = saved?.hold;
+            const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+            const upgradeReason = unfinishedFixture
+                ? calculationUpgradeReason(hold)
+                : "";
+            if (!hold || unfinishedFixture) {
+                if (hold?.signer)
+                    throw new Error("The person who started approving this hold must finish its interrupted approval.");
+                const current = await startFixtureHold(store, site, this.panelSnapshot(snapshot ?? await this.readSnapshot(site), failure.issueId), failure.issueId, sample.failureId);
+                if (current && (!hold || upgradeReason))
+                    return `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`;
+                if (unfinishedFixture) {
+                    if (!current || !(await finishFixtureHold(deps, site, current, failure.issueKey, settings.projectId)))
+                        throw new Error(`${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`);
+                    return `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`;
+                }
+            }
+        }
+        // The sample ticket that dates the onset is proposed by the same
+        // fictional technician; the judge approves it as the second person.
+        // One Jira read: the ticket the event ledger recorded for the event.
+        const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
+        const eventStandard = existing.find((entry) => entry.record.kind === "instrument" &&
+            entry.record.data.id === onsetEvent?.instrumentId);
+        if (store && failure?.issueId && onsetEvent && eventStandard?.issueId) {
+            const saved = await store.getContainment(site, onsetKey(sample.failureId));
+            const ledger = saved?.onset
+                ? undefined
+                : (await this.eventStore(site).get(eventStandard.issueId));
+            const ticketId = ledger?.events?.find((entry) => entry.event?.id === onsetEvent.id)?.issueId;
+            const ticket = ticketId ? await this.jira.issue(ticketId) : undefined;
+            const at = ticket?.properties?.["asfound-event"]
+                ?.at;
+            if (ticket &&
+                ticket.id === ticketId &&
+                ticket.fields.project.id === settings.projectId &&
+                at === onsetEvent.at &&
+                typeof ticket.fields.summary === "string" &&
+                (await placeFixtureOnsetProposal(store, site, sample.failureId, {
+                    date: onsetEvent.at,
+                    issueId: ticket.id,
+                    issueKey: ticket.key,
+                    summary: ticket.fields.summary,
+                })))
+                return "Proposed the dated sample ticket as the onset, as the fictional sample technician, so you can approve it.";
+        }
+    }
+    async resetSample(site, request, verify) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Sample setup or reset is already running.");
+        try {
+            const settings = await this.settings(site);
+            let existing = await this.db.listRecords(site);
+            const missingMapping = await verify?.(settings, existing);
+            const [resetting, generation] = await Promise.all([
+                this.db.isResetting(site),
+                this.db.getSampleOperation(site, true),
+            ]);
+            if (request && "operation" in request) {
+                if (!resetting || request.operation !== generation)
+                    throw new Error("This sample reset is no longer active. Reload to check the current sample.");
+            }
+            else if (request &&
+                ((resetting && generation) ||
+                    (!resetting && !generation && !existing.length) ||
+                    request.generation !== (generation ?? legacyResetGeneration(existing)))) {
+                throw new Error("The sample lab changed. Reload and confirm Reset for the current sample lab.");
+            }
+            const operation = (resetting && generation) || owner;
+            const expected = sampleIdentities();
+            if (existing.some((entry) => !expected.has(identity(entry.record))))
+                throw new Error("Reset stopped: the notebook contains records outside the app's samples.");
+            if (existing.some((entry) => !entry.issueId && !entry.ready)) {
+                const recover = missingMapping || [this.sample, ...this.optional.map((id) => SAMPLES[id])].every((sample) => this.holdsAnotherSample(existing, sample));
+                if (recover)
+                    existing = await this.recoverLostCreates(site, settings, existing, verify && (async (entry) => { await verify(settings, [entry]); }));
+                if (existing.some((entry) => !entry.issueId && !entry.ready))
+                    throw new Error(recover
+                        ? "Reset stopped: a work-item create has an unknown outcome. Wait for Jira search to index it, then retry Reset sample lab."
+                        : "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.");
+            }
+            if (!resetting || !generation)
+                await this.db.setResetting(site, true, operation);
+            const next = existing.at(-1);
+            if (next) {
+                if (next.issueId) {
+                    if (next.record.kind === "instrument")
+                        await this.jira.removeEvents(next.issueId, settings.projectId, this.eventStore(site));
+                    const removed = await this.jira.removeSample(next.issueId, next.record);
+                    await this.db.deleteEvidence(site, next.issueId, removed ? undefined : settings.projectId);
+                }
+                await this.db.deleteRecord(site, next.record.kind, next.record.data.id);
+                return {
+                    done: false,
+                    message: `Reset ${next.record.kind} ${next.record.data.id}.`,
+                    operation,
+                };
+            }
+            await this.db.reset(site);
+            return { done: true, message: "Sample lab reset. Settings retained." };
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    /** The notebook holds records of a registered sample other than `sample`. */
+    holdsAnotherSample(existing, sample) {
+        const known = sampleIdentities();
+        return outside(existing, sample).some((entry) => known.has(identity(entry.record)));
+    }
+    /** The sample work item carrying this record's identity label, if Jira search finds it. */
+    async findSampleItem(settings, record) {
+        const found = await this.jira.findSample(settings.projectId, identityLabel(record));
+        if (found &&
+            (identity(parseRecord(found.properties?.asfound)) !== identity(record) ||
+                found.fields.project.id !== settings.projectId ||
+                !found.fields.labels.includes(SAMPLE_LABEL)))
+            throw new Error("A sample identity is already used by another work item. Resolve it before retrying setup.");
+        return found;
+    }
+    /**
+     * Recover a lost create by its identity label. Search can be stale, so keep
+     * the pending record until the issue can be identified.
+     */
+    async recoverLostCreates(site, settings, existing, verify) {
+        const recovered = [];
+        for (const entry of existing) {
+            if (entry.issueId || entry.ready) {
+                recovered.push(entry);
+                continue;
+            }
+            const found = await this.findSampleItem(settings, entry.record);
+            if (found) {
+                const mapped = { ...entry, issueId: found.id, issueKey: found.key };
+                await verify?.(mapped);
+                await this.db.putRecord(site, entry.record, found.id, found.key);
+                recovered.push(mapped);
+            }
+            else
+                recovered.push(entry);
+        }
+        return recovered;
+    }
+    async notebook(site, settings, allowPendingMirrors = false, issues, readIssue = (id) => this.jira.issue(id), allowEmpty = false) {
+        const mappings = await this.db.listRecords(site);
+        if (allowEmpty && !mappings.length && !(await this.db.isSampleCreating(site))) {
+            const lab = {
+                instruments: [],
+                calibrations: [],
+                measurements: [],
+                checks: [],
+            };
+            return { lab, records: [], failures: [] };
+        }
+        if (!mappings.length ||
+            mappings.some((entry) => !entry.ready &&
+                !(allowPendingMirrors && pendingMirror(entry, settings))))
+            throw new Error("Finish creating the sample lab before running a look-back.");
+        const items = await Promise.all(mappings.map(async (entry) => {
+            if (settings.recordsMode === "forge-storage") {
+                const issue = entry.issueId
+                    ? (issues?.get(entry.issueId) ?? (await readIssue(entry.issueId)))
+                    : undefined;
+                if (issue && issue.fields.project.id !== settings.projectId)
+                    throw new Error("A lab record has moved. Repair its mapping before running.");
+                return { record: entry.record, issue };
+            }
+            if (!entry.issueId)
+                throw new Error("A lab record has no Jira work item.");
+            const issue = issues?.get(entry.issueId) ?? (await readIssue(entry.issueId));
+            const record = parseRecord(issue.properties?.asfound);
+            if (issue.fields.project.id !== settings.projectId ||
+                identity(record) !== identity(entry.record))
+                throw new Error("A lab record has moved or its identity changed. Repair its mapping before running.");
+            if (record.kind === "lot" && entry.record.kind === "lot" &&
+                record.data.customer !== PRIVATE_LOT_CUSTOMER && record.data.customer !== entry.record.data.customer)
+                throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
+            return {
+                record: record.kind === "lot" && entry.record.kind === "lot"
+                    ? { ...record, data: { ...record.data, customer: entry.record.data.customer } }
+                    : record,
+                issue,
+            };
+        }));
+        const conflicts = await this.db.lotCustomerConflicts(site);
+        if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
+            throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
+        if (settings.recordsMode === "jira") {
+            for (const { record, issue } of items) {
+                for (const target of targets(record)) {
+                    const parent = items.find((item) => item.record.kind === "instrument" &&
+                        item.record.data.id === target);
+                    if (!parent?.issue ||
+                        !issue?.fields.issuelinks.some((link) => link.type.id === settings.linkTypeId &&
+                            link.outwardIssue?.id === parent.issue.id))
+                        throw new Error(`Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`);
+                }
+            }
+        }
+        const lab = {
+            instruments: [],
+            calibrations: [],
+            measurements: await this.db.listMeasurements(site),
+            checks: await this.db.listChecks(site),
+        };
+        for (const { record } of items) {
+            if (record.kind === "instrument")
+                lab.instruments.push(record.data);
+            if (record.kind === "calibration") {
+                lab.calibrations.push(record.data);
+            }
+        }
+        for (const row of lab.measurements) {
+            const lot = items.find((item) => item.record.kind === "lot" && item.record.data.id === row.lot);
+            if (!lot ||
+                lot.record.kind !== "lot" ||
+                !lot.record.data.instrumentIds.includes(row.instrumentId))
+                throw new Error(`Measurement ${row.id} has no matching lot/instrument record.`);
+            const specification = lot.record.data.specifications.find((entry) => entry.instrumentId === row.instrumentId);
+            if (!specification ||
+                specification.lower !== row.lower ||
+                specification.upper !== row.upper ||
+                specification.U !== row.U ||
+                specification.k !== (row.k ?? 2) ||
+                (canonical(specification.decisionRule) !== canonical(row.decisionRule) &&
+                    !(specification.decisionRule.kind === "guarded" &&
+                        row.decisionRule.kind === "guarded" &&
+                        (invalidGuardBand(specification) || invalidGuardBand(row)))))
+                throw new Error(`Lot ${row.lot} specification conflicts with recorded release evidence. Repair the lot specification or its measurement records before running.`);
+            row.customer = lot.record.data.customer;
+            row.shipped = lot.record.data.shipped;
+        }
+        const sample = sampleOf(mappings, this.sample).lab();
+        if (sample.measurements.some((expected) => !lab.measurements.some((row) => row.id === expected.id)) ||
+            sample.checks?.some((expected) => !lab.checks?.some((row) => row.id === expected.id)))
+            throw new Error("Finish creating the sample measurements and checks before running a look-back.");
+        const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        const byTime = (a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b));
+        lab.instruments.sort(byId);
+        lab.calibrations.sort(byTime);
+        lab.measurements.sort(byTime);
+        lab.checks?.sort(byTime);
+        const failures = items.flatMap(({ record, issue }) => record.kind === "calibration" &&
+            issue &&
+            (record.data.result === "fail" ||
+                issue.fields.status.name.toLowerCase() === "failed")
+            ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
+            : []);
+        await this.attachSavedOnsets(site, lab, failures);
+        return {
+            lab,
+            records: mappings.map((entry, index) => ({
+                ...entry,
+                record: items[index].record,
+            })),
+            failures,
+        };
+    }
+    /**
+     * Attach each failed calibration's approved onset to a copy of the
+     * calibration. The Lab revision binds the full saved onset. That calibration's
+     * report uses the effective date. The stored record is never touched.
+     */
+    async attachSavedOnsets(site, lab, failures) {
+        const store = this.containmentStore();
+        if (!store)
+            return;
+        for (const failure of failures) {
+            const applied = (await store.getContainment(site, onsetKey(failure.id)))
+                ?.onset?.applied;
+            if (!applied)
+                continue;
+            const index = lab.calibrations.findIndex((entry) => entry.id === failure.id);
+            if (index < 0)
+                continue;
+            const saved = {
+                date: applied.date,
+                issueId: applied.issueId,
+                issueKey: applied.issueKey,
+                proposedBy: applied.proposedBy,
+                approvedBy: applied.approvedBy,
+            };
+            lab.calibrations[index] = {
+                ...lab.calibrations[index],
+                savedOnset: saved,
+            };
+        }
+    }
+    async readSnapshot(site, issues, readIssue, allowEmpty = false) {
+        if (await this.db.isResetting(site))
+            throw new Error("Finish the sample reset before opening the lab.");
+        const settings = await this.settings(site);
+        const notebook = await this.notebook(site, settings, true, issues, readIssue, allowEmpty);
+        // A caller who cannot read the ticket behind a saved onset is refused
+        // the lab, so the ticket is not disclosed through it.
+        if (readIssue)
+            await verifyOnsetSources(notebook.lab, readIssue);
+        const guardBandRepairs = notebook.records.flatMap(({ record }) => record.kind === "lot"
+            ? record.data.specifications.flatMap((specification) => invalidGuardBand(specification) ||
+                notebook.lab.measurements.some((row) => row.lot === record.data.id &&
+                    row.instrumentId === specification.instrumentId &&
+                    invalidGuardBand(row))
+                ? [{
+                        lotId: record.data.id,
+                        instrumentId: specification.instrumentId,
+                    }]
+                : [])
+            : []);
+        validateCalibrations(guardBandRepairs.length
+            ? {
+                ...notebook.lab,
+                measurements: notebook.lab.measurements.filter((row) => !invalidGuardBand(row)),
+            }
+            : notebook.lab);
+        notebook.records.sort((a, b) => identity(a.record).localeCompare(identity(b.record)));
+        notebook.failures.sort((a, b) => a.id.localeCompare(b.id));
+        const value = { settings, ...notebook };
+        return {
+            ...value,
+            revision: snapshotRevision(value),
+            ...(guardBandRepairs.length ? { guardBandRepairs } : {}),
+        };
+    }
+    async snapshot(site, access, allowEmpty = false) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300))) {
+            const seconds = await this.db.leaseSecondsRemaining(site, "sample");
+            throw new Error(seconds > 0
+                ? `Another lab operation is running. Retry in ${seconds} second${seconds === 1 ? "" : "s"} or when it finishes.`
+                : "The previous lab operation ended. Retry now.");
+        }
+        try {
+            return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty);
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async panel(site, issueId, access, cursor, deferEvidence = false) {
+        const snapshot = cursor
+            ? await this.readSnapshot(site, access?.issues, access?.readIssue)
+            : await this.snapshot(site, access);
+        await access?.verifySnapshot(snapshot);
+        const firstPage = cursor?.startsWith("0.");
+        if (firstPage && cursor !== `0.${snapshot.revision}`)
+            throw new Error("Stored evidence changed. Refresh the panel and retry.");
+        const view = this.panelSnapshot(snapshot, issueId);
+        const lot = snapshot.records.find((entry) => entry.issueId === issueId && entry.record.kind === "lot");
+        if (lot?.record.kind === "lot") {
+            const lotId = lot.record.data.id;
+            const state = await this.db.getContainment?.(site, issueId);
+            if (state && (state.lotId !== lotId || state.lotIssueId !== issueId))
+                throw new EvidenceUnavailable();
+            const issue = access
+                ? await access.readIssue(issueId)
+                : await this.jira.issue(issueId);
+            if (issue.id !== issueId ||
+                issue.fields.project.id !== snapshot.settings.projectId)
+                throw new EvidenceUnavailable();
+            const hold = state?.hold;
+            const sources = [];
+            const sourceReports = new Map();
+            const sourceIssues = new Map();
+            for (const failure of snapshot.failures) {
+                const calibration = snapshot.lab.calibrations.find(({ id }) => id === failure.id);
+                if (!calibration)
+                    continue;
+                const report = reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy);
+                sourceReports.set(failure.issueId, report);
+                const readings = report.results.filter((row) => row.lot === lotId && flagged(row));
+                if (!readings.length && hold?.calibrationIssueId !== failure.issueId)
+                    continue;
+                const source = access
+                    ? await access.readIssue(failure.issueId)
+                    : await this.jira.issue(failure.issueId);
+                if (source.id !== failure.issueId ||
+                    source.fields.project.id !== snapshot.settings.projectId)
+                    throw new EvidenceUnavailable();
+                sourceIssues.set(source.id, source);
+                sources.push({
+                    issueId: source.id,
+                    issueKey: source.key,
+                    calibrationId: calibration.id,
+                    readings,
+                    heldSource: hold?.calibrationIssueId === source.id,
+                    approvedSource: !!(hold?.calibrationIssueId === source.id &&
+                        hold.ready &&
+                        hold.signer &&
+                        hold.by !== hold.signer &&
+                        hold.hash === report.hash &&
+                        hold.revision === snapshot.revision),
+                });
+            }
+            if (hold &&
+                !sources.some((source) => source.issueId === hold.calibrationIssueId)) {
+                const source = access
+                    ? await access.readIssue(hold.calibrationIssueId)
+                    : await this.jira.issue(hold.calibrationIssueId);
+                const record = parseRecord(source.properties?.asfound);
+                if (source.id !== hold.calibrationIssueId ||
+                    source.fields.project.id !== snapshot.settings.projectId ||
+                    record.kind !== "calibration")
+                    throw new EvidenceUnavailable();
+                sources.push({
+                    issueId: source.id,
+                    issueKey: source.key,
+                    calibrationId: record.data.id,
+                    readings: [],
+                    heldSource: true,
+                    approvedSource: false,
+                });
+            }
+            const heldReport = hold && sourceReports.get(hold.calibrationIssueId);
+            const holdRenewalAvailable = !!heldReport?.lots.some((lot) => lot.lot === lotId);
+            const current = !!hold &&
+                hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
+                holdRenewalAvailable &&
+                hold.revision === snapshot.revision &&
+                heldReport?.hash === hold.hash;
+            const heldLabel = issue.fields.labels.includes(HELD_LABEL);
+            const hasMarker = heldLabel ||
+                Object.hasOwn(issue.properties ?? {}, "asfound-containment");
+            const heldKey = hold && snapshot.records.find((entry) => entry.issueId === hold.calibrationIssueId && entry.record.kind === "calibration")?.issueKey;
+            let validLot = false;
+            if (hold && issue.properties?.asfound !== undefined) {
+                try {
+                    validLot = matchesLotIssue(issue, snapshot.settings.projectId, lotId);
+                }
+                catch {
+                    // A malformed Jira lot marker cannot support approval.
+                    validLot = false;
+                }
+            }
+            const marker = !!hold &&
+                !!heldKey &&
+                canonical(issue.properties?.["asfound-containment"]) ===
+                    canonical(mirror(state, evidenceLinkOf(heldKey)));
+            const fixture = !hold ||
+                hold.by !== FIXTURE_HOLDER ||
+                (lotId === FIXTURE_HOLD_LOT &&
+                    sourceIssues
+                        .get(hold.calibrationIssueId)
+                        ?.fields.labels.includes(SAMPLE_LABEL) === true &&
+                    matchesFixtureEvidence(snapshot, hold.calibrationIssueId));
+            let approval = hasMarker ? "repair" : "none";
+            if (hold) {
+                const secondPerson = hold.signer && hold.signer !== hold.by;
+                if (!current)
+                    approval = "stale";
+                else if (!validLot || !heldLabel || !heldKey || !fixture)
+                    approval = "repair";
+                else if (!hold.ready && secondPerson)
+                    approval = hold.signer === access?.actor ? "resume-approval" : "approval-interrupted";
+                else if (!hold.ready || !marker)
+                    approval = "repair";
+                else
+                    approval = secondPerson ? "current" : "awaiting";
+            }
+            if (approval !== "current")
+                for (const source of sources)
+                    source.approvedSource = false;
+            const changes = [];
+            if (hold?.signer) {
+                const upgrade = calculationUpgradeReason(hold);
+                if (upgrade)
+                    changes.push(upgrade.trimEnd());
+                if (!heldReport)
+                    changes.push("The source is no longer a failed calibration.");
+                else if (hold.hash !== heldReport.hash)
+                    changes.push("The saved-policy look-back changed.");
+                if (hold.revision !== snapshot.revision)
+                    changes.push("The notebook records or settings changed.");
+                if (hold.ready && hold.reviewedLot && heldReport && hold.hash !== heldReport.hash) {
+                    const evidence = approvedLotEvidence({ ...view, report: heldReport }, lotId);
+                    if (hold.reviewedLot.sources === evidence.sources) {
+                        const reviewed = new Map(hold.reviewedLot.rows.map((row) => [row.id, row]));
+                        const current = new Map(evidence.rows.map((row) => [row.id, row]));
+                        for (const { id, requiresReview, fingerprint } of evidence.rows) {
+                            const prior = reviewed.get(id);
+                            if (requiresReview && !prior?.requiresReview)
+                                changes.push(`${id} now requires review.`);
+                            else if (!requiresReview && prior?.requiresReview)
+                                changes.push(`${id} no longer requires review under this calibration.`);
+                            else if (requiresReview && prior?.fingerprint !== fingerprint)
+                                changes.push(`${id} still requires review and its saved result changed.`);
+                        }
+                        for (const row of snapshot.lab.measurements)
+                            if (row.lot === lotId && reviewed.get(row.id)?.requiresReview && !current.has(row.id))
+                                changes.push(`${row.id} is now outside this calibration's look-back.`);
+                    }
+                }
+            }
+            return {
+                ...view,
+                evidence: [],
+                lotContext: {
+                    lotId,
+                    status: issue.fields.status.name,
+                    held: !!hold,
+                    approval,
+                    holdRenewalAvailable,
+                    fictionalHolder: hold?.by === FIXTURE_HOLDER,
+                    changes,
+                    sources,
+                },
+            };
+        }
+        if (deferEvidence)
+            return {
+                ...view,
+                evidence: [],
+                ...(view.report ? { evidenceCursor: `0.${view.revision}` } : {}),
+            };
+        return {
+            ...view,
+            ...(await this.storedEvidence(site, issueId, view, access, firstPage ? undefined : cursor)),
+        };
+    }
+    /**
+     * The Jira-linked and graph-found tickets that could date the onset, read
+     * as the caller. A ticket the caller cannot read is skipped without a trace.
+     */
+    async onsetScan(site, issueId, readIssue, verifySnapshot, graphIssueIds = [], loaded, linkedIssueId) {
+        // A caller that already read and verified the lab under its lease passes
+        // it in, so one invocation does not read every lab item again.
+        const snapshot = loaded ?? (await this.readSnapshot(site));
+        if (!loaded)
+            await verifySnapshot?.(snapshot);
+        // Candidates are dated against the unpinned look-back, so the ticket a
+        // saved onset came from stays a candidate after it is saved.
+        const report = this.panelSnapshot({
+            ...snapshot,
+            lab: {
+                ...snapshot.lab,
+                calibrations: snapshot.lab.calibrations.map((entry) => {
+                    const { savedOnset: _saved, ...rest } = entry;
+                    return rest;
+                }),
+            },
+        }, issueId).report;
+        if (!report)
+            throw new Error("Open a failed Calibration to investigate it.");
+        const standard = snapshot.records.find((entry) => entry.record.kind === "instrument" &&
+            entry.record.data.id === report.failure.instrumentId);
+        const onsetCandidates = [];
+        let graphSkipped = 0;
+        if (standard?.issueId) {
+            const root = await readIssue(standard.issueId);
+            if (root.id !== standard.issueId ||
+                root.fields.project.id !== snapshot.settings.projectId)
+                throw new Error("The standard moved outside the configured software space.");
+            const links = [
+                ...new Set(root.fields.issuelinks.flatMap((link) => {
+                    const id = link.outwardIssue?.id ?? link.inwardIssue?.id;
+                    return id && !snapshot.records.some((entry) => entry.issueId === id)
+                        ? [id]
+                        : [];
+                })),
+            ];
+            if (links.length > 200)
+                throw new Error("The standard has too many context links. Narrow its linked context before investigating.");
+            const from = report.exposures.find((entry) => entry.path.length === 1)?.from;
+            const graphNew = graphIssueIds.filter((id) => !links.includes(id) &&
+                !snapshot.records.some((entry) => entry.issueId === id));
+            const graphOnly = graphNew.slice(0, Math.max(0, 200 - links.length));
+            graphSkipped = graphNew.length - graphOnly.length;
+            const candidates = linkedIssueId === undefined
+                ? [...links, ...graphOnly]
+                : links.filter((id) => id === linkedIssueId);
+            const items = new Map();
+            for (let i = 0; i < candidates.length; i += 10)
+                await Promise.all(candidates.slice(i, i + 10).map(async (id) => {
+                    try {
+                        items.set(id, await readIssue(id));
+                    }
+                    catch (error) {
+                        if (!(error instanceof EvidenceUnavailable) &&
+                            !(error instanceof JiraError &&
+                                [403, 404].includes(error.status)))
+                            throw error;
+                        if (graphIssueIds.includes(id))
+                            graphSkipped++;
+                    }
+                }));
+            for (const id of candidates) {
+                const item = items.get(id);
+                if (!item ||
+                    item.id !== id ||
+                    item.fields.project.id !== snapshot.settings.projectId ||
+                    item.properties?.asfound !== undefined)
+                    continue;
+                const event = item.properties?.["asfound-event"];
+                const explicit = event !== undefined;
+                const rawDate = explicit && event && typeof event === "object" && "at" in event
+                    ? event.at
+                    : explicit
+                        ? undefined
+                        : item.fields.duedate
+                            ? `${item.fields.duedate}T00:00:00.000Z`
+                            : item.fields.created;
+                const raw = !explicit && !item.fields.duedate && typeof rawDate === "string"
+                    ? rawDate.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")
+                    : rawDate;
+                let date;
+                try {
+                    date = parseWhatIf({ pinnedOnset: raw }).pinnedOnset;
+                    if (!date)
+                        continue;
+                }
+                catch (error) {
+                    if (!(error instanceof Error))
+                        throw error;
+                    continue;
+                }
+                if ((from && Date.parse(date) <= Date.parse(from)) ||
+                    Date.parse(date) > Date.parse(report.failure.at))
+                    continue;
+                if (typeof item.fields.summary !== "string" ||
+                    item.fields.summary.length > 1000 ||
+                    !item.fields.summary.trim() ||
+                    onsetCandidates.some((entry) => entry.issueKey === item.key))
+                    continue;
+                onsetCandidates.push({
+                    issueId: item.id,
+                    issueKey: item.key,
+                    date,
+                    dateSource: explicit
+                        ? "asfound-event"
+                        : item.fields.duedate
+                            ? "due date"
+                            : "created",
+                    summary: item.fields.summary,
+                    source: links.includes(id) ? "jira-link" : "teamwork-graph",
+                });
+            }
+        }
+        return { snapshot, onsetCandidates, graphSkipped };
+    }
+    /**
+     * One Jira-linked candidate by key, as the caller sees it, with the id of
+     * its work item. Undefined for a ticket that is hidden, unlinked, undated or
+     * absent: the four cases are not told apart.
+     */
+    async onsetSource(site, issueId, issueKey, readIssue, verifySnapshot, loaded, linkedIssueId) {
+        const { onsetCandidates } = await this.onsetScan(site, issueId, readIssue, verifySnapshot, [], loaded, linkedIssueId);
+        return onsetCandidates.find((entry) => entry.issueKey === issueKey && entry.source === "jira-link");
+    }
+    async investigationContext(site, issueId, readIssue, verifySnapshot, graphIssueIds = []) {
+        const { snapshot, onsetCandidates, graphSkipped } = await this.onsetScan(site, issueId, readIssue, verifySnapshot, graphIssueIds);
+        const checkProposals = [];
+        for (const mapped of snapshot.records.filter((entry) => entry.record.kind === "instrument" && entry.issueId)) {
+            const item = await readIssue(mapped.issueId);
+            if (item.id !== mapped.issueId ||
+                item.fields.project.id !== snapshot.settings.projectId)
+                throw new Error("A proposal item is outside the configured software space.");
+            if (!item.fields.labels.includes(CHECK_PROPOSAL_LABEL))
+                continue;
+            const proposal = parseCheckProposal(item.properties?.["asfound-check-proposal"]);
+            if (proposal.instrumentId !== mapped.record.data.id)
+                throw new Error("The check proposal identifies a different instrument.");
+            const hash = proposalHash(proposal);
+            checkProposals.push({
+                issueId: item.id,
+                issueKey: item.key,
+                hash,
+                proposal,
+                accepted: snapshot.lab.checks?.some((check) => check.id === `check-${hash}`) ??
+                    false,
+            });
+        }
+        return {
+            onsetCandidates: onsetCandidates
+                .sort((a, b) => a.date.localeCompare(b.date) ||
+                a.issueKey.localeCompare(b.issueKey))
+                .map(({ issueId: _issueId, ...entry }) => entry),
+            checkProposals,
+            ...(graphIssueIds.length ? { graphSkipped } : {}),
+        };
+    }
+    async whatIf(site, issueId, input, verifySnapshot) {
+        const options = parseWhatIf(input);
+        const snapshot = await this.readSnapshot(site);
+        await verifySnapshot?.(snapshot);
+        if (snapshot.guardBandRepairs?.length)
+            throw new Error(GUARD_BAND_REPAIR);
+        const failure = snapshot.failures.find((entry) => entry.issueId === issueId);
+        const original = snapshot.lab.calibrations.find((entry) => entry.id === failure?.id);
+        if (!original || snapshot.records.some((entry) => !entry.ready))
+            throw new Error("Open a ready failed Calibration to preview its evidence.");
+        const calibration = {
+            ...original,
+            ...(options.error === undefined ? {} : { asFound: options.error }),
+        };
+        const lab = {
+            ...snapshot.lab,
+            calibrations: snapshot.lab.calibrations.map((entry) => entry.id === calibration.id ? calibration : entry),
+        };
+        const baseline = reportForCalibration(lab, calibration, snapshot.settings.policy, options);
+        const savedStability = snapshot.lab.checks?.some((check) => check.assessment?.calibrationId === calibration.id);
+        const ranking = options.check
+            ? rankChecks({
+                ...lab,
+                calibrations: lab.calibrations.filter((entry) => entry.id !== calibration.id),
+            }, baseline.failure, [options.check], snapshot.settings.policy, calibration, {
+                ...options,
+                pinnedOnset: baseline.pinnedOnset,
+                ...(savedStability && options.checkStability === undefined
+                    ? { checkStability: "since-calibration" }
+                    : {}),
+            })
+            : [];
+        const report = options.check
+            ? reportForCalibration({ ...lab, checks: [...(lab.checks ?? []), options.check] }, calibration, snapshot.settings.policy, options)
+            : baseline;
+        assertFiniteEvidence({ report, ranking });
+        return { saved: false, report, ranking };
+    }
+    async acceptCheckProposal(site, issueId, instrumentIssueId, revision, hash, checkStability, authorize, verifySnapshot) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Another lab operation is running. Retry shortly.");
+        try {
+            if (await this.db.isSampleCreating(site))
+                throw new Error("Finish creating the sample lab before accepting its proposal.");
+            const snapshot = await this.readSnapshot(site);
+            await verifySnapshot?.(snapshot);
+            const failure = snapshot.failures.find((entry) => entry.issueId === issueId);
+            const instrument = snapshot.records.find((entry) => entry.issueId === instrumentIssueId &&
+                entry.record.kind === "instrument");
+            if (!failure || !instrument)
+                throw new Error("Choose a mapped instrument proposal and failed Calibration.");
+            await authorize(issueId);
+            await authorize(instrumentIssueId);
+            const item = await this.jira.issue(instrumentIssueId);
+            if (item.id !== instrumentIssueId ||
+                item.fields.project.id !== snapshot.settings.projectId ||
+                !item.fields.labels.includes(CHECK_PROPOSAL_LABEL))
+                throw new Error("Reload the current instrument proposal before accepting it.");
+            const proposal = parseCheckProposal(item.properties?.["asfound-check-proposal"]);
+            if (proposal.instrumentId !== instrument.record.data.id ||
+                proposalHash(proposal) !== hash)
+                throw new Error("The proposal changed. Reload before accepting it.");
+            const check = {
+                id: `check-${hash}`,
+                ...proposal,
+                ...(checkStability
+                    ? { assessment: { calibrationId: failure.id, checkStability } }
+                    : {}),
+            };
+            const existing = snapshot.lab.checks?.find((entry) => entry.id === check.id);
+            if (existing && canonical(existing) !== canonical(check))
+                throw new Error("This reading was accepted with a different assessment choice. Reload its evidence.");
+            if (!existing && snapshot.revision !== revision)
+                throw new Error("The lab changed. Reload before accepting the proposal.");
+            if (!existing)
+                snapshot.lab.checks = [...(snapshot.lab.checks ?? []), check].sort((a, b) => a.at < b.at
+                    ? -1
+                    : a.at > b.at
+                        ? 1
+                        : a.id < b.id
+                            ? -1
+                            : a.id > b.id
+                                ? 1
+                                : 0);
+            validateLabEdit(snapshot);
+            const fresh = await this.persistEdit(site, snapshot, verifySnapshot, undefined, undefined, undefined, existing ? [] : [check], async () => {
+                await authorize(issueId);
+                await authorize(instrumentIssueId);
+                const current = await this.jira.issue(instrumentIssueId);
+                if (current.id !== instrumentIssueId ||
+                    current.fields.project.id !== snapshot.settings.projectId ||
+                    !current.fields.labels.includes(CHECK_PROPOSAL_LABEL) ||
+                    proposalHash(parseCheckProposal(current.properties?.["asfound-check-proposal"])) !== hash)
+                    throw new Error("The proposal changed. Reload before accepting it.");
+            });
+            await verifySnapshot?.(fresh);
+            const report = await this.runUnderLease(site, issueId, verifySnapshot);
+            if (!report)
+                throw new Error("The failed Calibration changed. Reload its evidence.");
+            const confirmed = await this.readSnapshot(site);
+            await verifySnapshot?.(confirmed);
+            return { report, revision: confirmed.revision };
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async visibleHandoff(access, projectId, issueId, receipt, readInput, controller) {
+        const signal = controller?.signal;
+        let proof;
+        try {
+            const payload = await access.jira.evidenceHandoff(issueId, receipt, projectId, controller);
+            if (!payload ||
+                payload.issueId !== issueId ||
+                payload.revision === "0".repeat(64) ||
+                handoffReceipt(payload) !== receipt)
+                return undefined;
+            proof = {
+                hash: payload.hash,
+                source: evidenceInput(payload.body),
+                accounts: evidenceConfirmers(payload.body),
+            };
+        }
+        catch (error) {
+            if (error instanceof JiraError && error.status === 429)
+                throw error;
+            signal?.throwIfAborted();
+            // An unreadable or malformed Jira source cannot authorize a stored copy.
+            return undefined;
+        }
+        signal?.throwIfAborted();
+        const input = await readInput(proof.hash);
+        if (!input ||
+            proof.source.headline !== input.headline ||
+            proof.source.evidence !== input.evidence)
+            return undefined;
+        return {
+            input: { hash: proof.hash, receipt, ...input },
+            accounts: proof.accounts,
+        };
+    }
+    async verifiedEvidenceRows(site, issueId, view, access, cursor, controller) {
+        const { signal } = controller;
+        const current = new Map(Object.values(view.reports ?? {}).map((report) => [report.hash, report]));
+        const runs = [];
+        const inputs = [];
+        const visible = new Map([...current.keys()].map((hash) => [hash, new Set()]));
+        if (!current.size && !cursor)
+            return { runs, inputs, confirmers: [] };
+        let receipts;
+        try {
+            receipts = await access.jira.evidenceReceipts(issueId);
+        }
+        catch (error) {
+            if (error instanceof JiraError && [403, 404].includes(error.status))
+                throw new EvidenceUnavailable();
+            throw error;
+        }
+        const version = createHash("sha256")
+            .update(canonical([site, issueId, view.revision, receipts]))
+            .digest("hex");
+        const start = cursor ? Number(cursor.split(".")[0]) : 0;
+        if (cursor &&
+            (cursor !== `${start}.${version}` ||
+                start < PANEL_RECEIPTS_PER_PAGE ||
+                start >= receipts.length ||
+                start % PANEL_RECEIPTS_PER_PAGE !== 0 ||
+                !current.size))
+            throw new Error("Stored evidence changed. Refresh the panel and retry.");
+        const end = Math.min(start + PANEL_RECEIPTS_PER_PAGE, receipts.length);
+        for (let offset = start; offset < end; offset += PANEL_RECEIPT_CONCURRENCY) {
+            signal.throwIfAborted();
+            const proofs = await Promise.all(receipts
+                .slice(offset, Math.min(end, offset + PANEL_RECEIPT_CONCURRENCY))
+                .map((receipt) => this.visibleHandoff(access, view.settings.projectId, issueId, receipt, async (hash) => current.has(hash)
+                ? this.db.getEvidenceInput(site, issueId, hash, receipt)
+                : undefined, controller)));
+            for (const proof of proofs) {
+                if (!proof)
+                    continue;
+                inputs.push(proof.input);
+                for (const id of proof.accounts)
+                    visible.get(proof.input.hash).add(id);
+            }
+        }
+        signal.throwIfAborted();
+        const confirmers = await this.db.listEvidenceConfirmers(site, issueId);
+        if (!cursor) {
+            const saved = await Promise.all([...current.keys()].map((hash) => this.db.getRun(site, issueId, hash)));
+            for (const row of saved)
+                if (row && current.has(row.report.hash) &&
+                    canonical(current.get(row.report.hash)) === canonical(row.report))
+                    runs.push(row.report);
+            const pending = new Set(confirmers.flatMap(({ hash, accountId }) => {
+                const ids = visible.get(hash);
+                return ids && !ids.has(accountId) ? [hash] : [];
+            }));
+            if (pending.size) {
+                const [claims, legacy] = await Promise.all([
+                    this.db.listEvidenceClaims(site, issueId),
+                    this.db.listRunComments(site, issueId),
+                ]);
+                for (const hash of pending) {
+                    const commentId = [...claims, ...legacy].find((entry) => entry.hash === hash && entry.commentId)?.commentId;
+                    if (!commentId)
+                        continue;
+                    signal.throwIfAborted();
+                    try {
+                        const body = await access.jira.evidenceComment(issueId, commentId);
+                        if (evidenceHash(body) === hash)
+                            for (const id of evidenceConfirmers(body))
+                                visible.get(hash).add(id);
+                    }
+                    catch (error) {
+                        if (error instanceof JiraError && error.status === 429)
+                            throw error;
+                        // Restricted and absent comments grant no access to SQL identities.
+                    }
+                }
+            }
+        }
+        return {
+            runs,
+            inputs,
+            confirmers: confirmers.filter(({ hash, accountId }) => visible.get(hash)?.has(accountId)),
+            ...(end < receipts.length ? { evidenceCursor: `${end}.${version}` } : {}),
+        };
+    }
+    async storedEvidence(site, issueId, view, access, cursor) {
+        const currentHash = view.report?.hash;
+        let rows;
+        if (access) {
+            const controller = new AbortController();
+            let timer;
+            try {
+                rows = await Promise.race([
+                    this.verifiedEvidenceRows(site, issueId, view, access, cursor, controller),
+                    new Promise((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            const error = new Error("Stored evidence took too long to verify. Refresh the panel and retry.");
+                            controller.abort(error);
+                            reject(error);
+                        }, PANEL_EVIDENCE_TIMEOUT_MS);
+                    }),
+                ]);
+            }
+            finally {
+                clearTimeout(timer);
+                controller.abort();
+            }
+        }
+        else {
+            const [runs, inputs, confirmers] = await Promise.all([
+                this.db.listRuns(site, issueId),
+                this.db.listEvidenceInputs(site, issueId),
+                this.db.listEvidenceConfirmers(site, issueId),
+            ]);
+            rows = { runs, inputs, confirmers };
+        }
+        const { runs, inputs, confirmers, evidenceCursor } = rows;
+        const hashes = [
+            ...new Set([
+                ...runs.map((report) => report.hash),
+                ...inputs.map((input) => input.hash),
+                ...confirmers.map((entry) => entry.hash),
+            ]),
+        ].sort();
+        const computed = runs.map((report) => ({
+            hash: report.hash,
+            text: summary(report),
+        }));
+        const texts = [
+            ...computed.map(({ hash, text }) => ({
+                hash,
+                headline: "",
+                evidence: text,
+            })),
+            ...inputs,
+        ];
+        const sizes = texts.map(({ headline, evidence }) => serializedBytes(headline) + serializedBytes(evidence));
+        // The current run's computed evidence comes first, whole if it fits; every
+        // other text shares the rest, so smaller ones stay complete and larger ones
+        // get equal prefixes.
+        const first = computed.findIndex((entry) => entry.hash === currentHash);
+        const allowances = [];
+        let remaining = PANEL_EVIDENCE_BYTES;
+        if (first >= 0) {
+            allowances[first] = Math.min(sizes[first], remaining);
+            remaining -= allowances[first];
+        }
+        const rest = sizes
+            .map((_, i) => i)
+            .filter((i) => i !== first)
+            .sort((a, b) => sizes[a] - sizes[b]);
+        let left = rest.length;
+        for (const index of rest) {
+            allowances[index] = Math.min(sizes[index], Math.floor(remaining / left));
+            remaining -= allowances[index];
+            left--;
+        }
+        const characters = (text) => [...text].length;
+        const shown = texts.map(({ headline, evidence }, index) => {
+            if (allowances[index] === sizes[index])
+                return undefined;
+            const title = prefixWithin(headline, allowances[index]);
+            return {
+                headline: title,
+                evidence: prefixWithin(evidence, allowances[index] - serializedBytes(title)),
+            };
+        });
+        const evidence = hashes.map((hash) => {
+            const run = computed.findIndex((entry) => entry.hash === hash);
+            const cut = shown[run];
+            return {
+                hash,
+                ...(run < 0
+                    ? {}
+                    : cut
+                        ? {
+                            computed: cut.evidence,
+                            computedShortened: {
+                                characters: characters(computed[run].text),
+                            },
+                        }
+                        : { computed: computed[run].text }),
+                inputs: inputs.flatMap(({ hash: inputHash, receipt, headline, evidence }, i) => {
+                    if (inputHash !== hash)
+                        return [];
+                    const part = shown[computed.length + i];
+                    if (!part)
+                        return [{ headline, evidence }];
+                    return [
+                        {
+                            ...part,
+                            shortened: {
+                                receipt,
+                                characters: characters(evidence),
+                                ...(part.headline === headline
+                                    ? {}
+                                    : { headlineCharacters: characters(headline) }),
+                            },
+                        },
+                    ];
+                }),
+                confirmers: confirmers
+                    .filter((entry) => entry.hash === hash)
+                    .map((entry) => entry.accountId),
+            };
+        });
+        return { evidence, ...(evidenceCursor ? { evidenceCursor } : {}) };
+    }
+    async currentEvidence(site, issueId, hash, access) {
+        const snapshot = await this.readSnapshot(site, access.issues, access.readIssue);
+        await access.verifySnapshot(snapshot);
+        const { reports } = this.panelSnapshot(snapshot, issueId);
+        const report = reports && Object.values(reports).find((run) => run.hash === hash);
+        if (!report)
+            throw new EvidenceUnavailable();
+        return { report, projectId: snapshot.settings.projectId };
+    }
+    async storedInput(site, issueId, hash, receipt, access) {
+        const current = access && (await this.currentEvidence(site, issueId, hash, access));
+        const input = await this.db.getEvidenceInput(site, issueId, hash, receipt);
+        if (access &&
+            (!input ||
+                !(await this.visibleHandoff(access, current.projectId, issueId, receipt, async (sourceHash) => sourceHash === hash ? input : undefined))))
+            throw new EvidenceUnavailable();
+        if (!input)
+            throw new Error("This stored evidence is no longer available. Refresh the panel.");
+        return input;
+    }
+    async storedComputed(site, issueId, hash, access) {
+        const current = access && (await this.currentEvidence(site, issueId, hash, access));
+        const run = await this.db.getRun(site, issueId, hash);
+        if (current &&
+            (!run || canonical(current.report) !== canonical(run.report)))
+            throw new EvidenceUnavailable();
+        if (!run)
+            throw new Error("This stored evidence is no longer available. Refresh the panel.");
+        return summary(run.report);
+    }
+    async panelUnderLease(site, issueId) {
+        return this.panelSnapshot(await this.readSnapshot(site), issueId);
+    }
+    panelSnapshot(snapshot, issueId) {
+        if (snapshot.guardBandRepairs?.length)
+            throw new Error(GUARD_BAND_REPAIR);
+        if (snapshot.records.some((entry) => !entry.ready))
+            throw new Error("Finish saving the pending failed calibration on the Lab page before opening its look-back.");
+        const failure = snapshot.failures.find((entry) => entry.issueId === issueId);
+        const calibration = failure
+            ? snapshot.lab.calibrations.find((entry) => entry.id === failure.id)
+            : undefined;
+        const reports = calibration
+            ? Object.fromEntries(["step", "linear", "bounded"].map((policy) => [
+                policy,
+                reportForCalibration(snapshot.lab, calibration, policy),
+            ]))
+            : null;
+        return {
+            ...snapshot,
+            report: reports?.[snapshot.settings.policy] ?? null,
+            reports,
+            lots: snapshot.records.flatMap((entry) => entry.record.kind === "lot"
+                ? [
+                    {
+                        id: entry.record.data.id,
+                        issueId: entry.issueId,
+                        issueKey: entry.issueKey,
+                    },
+                ]
+                : []),
+        };
+    }
+    async failureMirror(site, settings, previous, record, authorize) {
+        const found = await this.jira.findSample(settings.projectId, identityLabel(record));
+        let issueId = found?.id;
+        let issueKey = found?.key;
+        if (!found) {
+            if (pendingMirror(previous, settings))
+                throw new Error("A previous work-item create has an unknown outcome. Wait for Jira search to index it and save this pending calibration again.");
+            await this.db.putRecord(site, record, undefined, undefined, false);
+            try {
+                const created = await this.jira.create(settings.projectId, settings.issueTypeId, record, identityLabel(record));
+                issueId = created.id;
+                issueKey = created.key;
+            }
+            catch (error) {
+                if (error instanceof JiraError &&
+                    [400, 401, 403, 422].includes(error.status))
+                    await this.db.putRecord(site, previous.record, previous.issueId, previous.issueKey, previous.ready);
+                throw error;
+            }
+        }
+        await authorize?.(issueId);
+        const issue = await this.jira.issue(issueId);
+        const property = parseRecord(issue.properties?.asfound);
+        if (identity(property) !== identity(record) ||
+            issue.fields.project.id !== settings.projectId ||
+            !issue.fields.labels.includes(SAMPLE_LABEL))
+            throw new Error("The new failure item does not identify this lab record. Repair it before retrying the save.");
+        if (canonical(property) !== canonical(record))
+            await this.jira.setRecord(issue.id, record);
+        const mapped = {
+            record,
+            issueId: issue.id,
+            issueKey: issueKey,
+            ready: true,
+        };
+        await this.db.putRecord(site, record, mapped.issueId, mapped.issueKey, true);
+        return mapped;
+    }
+    async persistEdit(site, snapshot, verifySnapshot, record, rows, authorizeMirror, checks, beforeChecks, onMeasurementsSaved) {
+        await verifySnapshot?.(snapshot);
+        await beforeChecks?.();
+        const current = await this.readSnapshot(site);
+        await verifySnapshot?.(current);
+        if (current.revision !== snapshot.revision)
+            throw new NotebookConflictError("The lab changed. Reload before saving your edit.");
+        if (record) {
+            const mapped = snapshot.records.find((entry) => identity(entry.record) === identity(record));
+            if (!mapped.issueId &&
+                snapshot.settings.recordsMode === "forge-storage" &&
+                record.kind === "calibration" &&
+                record.data.result === "fail")
+                await this.failureMirror(site, snapshot.settings, current.records.find((entry) => identity(entry.record) === identity(record)), record, authorizeMirror);
+            else if (mapped.issueId)
+                await this.jira.setRecord(mapped.issueId, record);
+            if (snapshot.settings.recordsMode === "forge-storage" &&
+                (mapped.issueId ||
+                    record.kind !== "calibration" ||
+                    record.data.result !== "fail"))
+                await this.db.putRecord(site, record, mapped.issueId, mapped.issueKey, mapped.ready);
+        }
+        if (rows) {
+            await this.db.putMeasurements(site, rows.map((row) => {
+                const lot = snapshot.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id === row.lot);
+                return { lotIssueId: lot.issueId, row };
+            }));
+        }
+        const confirmation = rows && onMeasurementsSaved?.();
+        const checkDeadline = () => {
+            if (confirmation && (confirmation.expired || Date.now() >= confirmation.deadline))
+                throw new Error("Measurement confirmation timed out.");
+        };
+        let fresh;
+        try {
+            checkDeadline();
+            if (checks?.length)
+                await this.db.putChecks(site, checks);
+            fresh = await this.readSnapshot(site);
+            checkDeadline();
+            await verifySnapshot?.(fresh);
+            if (beforeChecks &&
+                canonical({ ...fresh, revision: snapshot.revision }) !==
+                    canonical(snapshot))
+                throw new NotebookConflictError("The lab changed. Reload before saving your edit.");
+            if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
+                validateLabEdit(fresh);
+            for (const entry of fresh.records) {
+                checkDeadline();
+                const write = this.db.putRecord(site, entry.record, entry.issueId, entry.issueKey, entry.ready);
+                if (confirmation)
+                    confirmation.cacheWrite = write;
+                await write;
+            }
+        }
+        catch (error) {
+            for (const check of checks ?? [])
+                await this.db.deleteCheck(site, check.id);
+            throw error;
+        }
+        try {
+            let confirmed;
+            try {
+                checkDeadline();
+                confirmed = await this.readSnapshot(site);
+                checkDeadline();
+                await verifySnapshot?.(confirmed);
+            }
+            catch (cause) {
+                throw new NotebookConflictError("The lab changed or could not be rechecked. Reload before saving your edit.", { cause });
+            }
+            if (confirmed.revision !== fresh.revision)
+                throw new NotebookConflictError("The lab changed. Reload before saving your edit.");
+            return confirmed;
+        }
+        catch (error) {
+            if (error instanceof NotebookConflictError)
+                for (const check of checks ?? [])
+                    await this.db.deleteCheck(site, check.id);
+            throw error;
+        }
+    }
+    async saveRecord(site, revision, input, authorizeMirror, verifySnapshot) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Lab setup or another operation is running; retry shortly.");
+        try {
+            const snapshot = await this.readSnapshot(site);
+            await verifySnapshot?.(snapshot);
+            const record = parseRecord(input);
+            const mapped = snapshot.records.find((entry) => identity(entry.record) === identity(record));
+            if (!mapped)
+                throw new Error("Choose an existing lab record; its identity cannot change.");
+            if (record.kind === "lot") {
+                if (revision !== snapshot.revision)
+                    throw new Error("The lab changed. Reload before saving your edit.");
+                if (mapped.record.kind !== "lot" ||
+                    !snapshot.guardBandRepairs?.some((repair) => repair.lotId === record.data.id))
+                    throw new Error("Edit an instrument or calibration on the Lab page.");
+                const permitted = structuredClone(mapped.record);
+                for (const specification of permitted.data.specifications) {
+                    if (!snapshot.guardBandRepairs.some((repair) => repair.lotId === record.data.id &&
+                        repair.instrumentId === specification.instrumentId))
+                        continue;
+                    const proposed = record.data.specifications.find((entry) => entry.instrumentId === specification.instrumentId);
+                    if (proposed?.decisionRule.kind !== "guarded")
+                        throw new Error("Repair the affected guard band while retaining the recorded limits and guarded decision rule.");
+                    specification.decisionRule = proposed.decisionRule;
+                }
+                if (canonical(permitted) !== canonical(record))
+                    throw new Error("Repair only the affected guard band. Retain the lot identity, shipment, customer, instruments and other release specifications.");
+                const rows = snapshot.lab.measurements
+                    .filter((row) => row.lot === record.data.id)
+                    .map((row) => ({
+                    ...row,
+                    decisionRule: record.data.specifications.find((specification) => specification.instrumentId === row.instrumentId).decisionRule,
+                }));
+                const replacements = new Map(rows.map((row) => [row.id, row]));
+                mapped.record = record;
+                snapshot.lab.measurements = snapshot.lab.measurements.map((row) => replacements.get(row.id) ?? row);
+                validateLabEdit({
+                    ...snapshot,
+                    records: snapshot.records.filter((entry) => entry.record.kind !== "lot" ||
+                        entry.record.data.id === record.data.id),
+                    lab: {
+                        ...snapshot.lab,
+                        measurements: snapshot.lab.measurements.filter((row) => row.lot === record.data.id || !invalidGuardBand(row)),
+                    },
+                });
+                return await this.persistEdit(site, snapshot, verifySnapshot, record, rows, authorizeMirror);
+            }
+            if (snapshot.guardBandRepairs?.length)
+                throw new Error(GUARD_BAND_REPAIR);
+            if (pendingMirror(mapped, snapshot.settings)) {
+                if (canonical(record) !== canonical(mapped.record))
+                    throw new Error("Finish saving the exact pending calibration before changing its data.");
+            }
+            else if (revision !== snapshot.revision)
+                throw new Error("The lab changed. Reload before saving your edit.");
+            if (canonical(targets(mapped.record)) !== canonical(targets(record)))
+                throw new Error("Calibration instrument and standard links cannot change in this editor.");
+            if (record.kind === "instrument" &&
+                mapped.record.kind === "instrument" &&
+                record.data.unit !== mapped.record.data.unit &&
+                (snapshot.lab.calibrations.some((entry) => entry.instrumentId === record.data.id ||
+                    entry.standardId === record.data.id) ||
+                    snapshot.lab.measurements.some((entry) => entry.instrumentId === record.data.id) ||
+                    snapshot.lab.checks?.some((entry) => entry.instrumentId === record.data.id) ||
+                    snapshot.records.some((entry) => entry.record.kind === "lot" &&
+                        entry.record.data.instrumentIds.includes(record.data.id))))
+                throw new Error(`Cannot change unit for ${record.data.id}: historical evidence uses ${mapped.record.data.unit}.`);
+            mapped.record = record;
+            if (record.kind === "instrument")
+                snapshot.lab.instruments = snapshot.lab.instruments.map((entry) => entry.id === record.data.id ? record.data : entry);
+            else {
+                const calibrationId = record.data.id;
+                const index = snapshot.lab.calibrations.findIndex((entry) => entry.id === calibrationId);
+                const prior = snapshot.lab.calibrations[index];
+                snapshot.lab.calibrations[index] = record.data;
+                if (record.data.result === "fail" ||
+                    (prior.savedOnset && mapped.issueId &&
+                        (await this.jira.issue(mapped.issueId)).fields.status.name.toLowerCase() === "failed")) {
+                    await this.attachSavedOnsets(site, snapshot.lab, [{ id: calibrationId }]);
+                    const candidate = snapshot.lab.calibrations[index];
+                    // A dormant onset was absent from the caller's original snapshot.
+                    if (!prior.savedOnset && candidate.savedOnset)
+                        await verifySnapshot?.(snapshot);
+                }
+            }
+            validateLabEdit(snapshot);
+            return await this.persistEdit(site, snapshot, verifySnapshot, record, undefined, authorizeMirror);
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async legacyLotCustomer(site, issueId, authorize, resolution) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Another lab operation is running. Retry shortly.");
+        try {
+            const settings = await this.settings(site);
+            const issue = await authorize(settings.projectId, issueId);
+            if (issue.id !== issueId || issue.fields.project.id !== settings.projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+                throw new EvidenceUnavailable();
+            const mapped = (await this.db.listRecords(site)).find((entry) => entry.issueId === issueId && entry.ready);
+            const record = parseRecord(issue.properties?.asfound);
+            if (mapped?.record.kind !== "lot" || record.kind !== "lot" || record.data.id !== mapped.record.data.id)
+                throw new EvidenceUnavailable();
+            const saved = (await this.db.lotCustomerConflicts(site)).get(issueId);
+            if (saved && (saved.projectId !== settings.projectId || saved.lotId !== record.data.id))
+                throw new EvidenceUnavailable();
+            const rawCustomer = record.data.customer !== PRIVATE_LOT_CUSTOMER ? record.data.customer : undefined;
+            const current = rawCustomer !== undefined && (saved ||
+                (settings.recordsMode === "jira" && rawCustomer !== mapped.record.data.customer))
+                ? { projectId: settings.projectId, lotId: record.data.id, jiraCustomer: rawCustomer,
+                    sqlCustomer: saved?.sqlCustomer ?? mapped.record.data.customer }
+                : saved;
+            if (!current) {
+                if (resolution)
+                    throw new Error("The lot customer conflict changed. Reload before resolving it.");
+                return;
+            }
+            const previous = saved && saved.jiraCustomer !== current.jiraCustomer ? saved : null;
+            const version = createHash("sha256").update(canonical({ current, previous })).digest("hex");
+            if (!resolution)
+                return { ...current, previous, version };
+            if (resolution.version !== version)
+                throw new Error("The lot customer conflict changed. Reload before resolving it.");
+            if (rawCustomer !== undefined) {
+                const fresh = await this.jira.issue(issueId);
+                if (fresh.id !== issueId || fresh.fields.project.id !== settings.projectId ||
+                    !fresh.fields.labels.includes(SAMPLE_LABEL) || canonical(parseRecord(fresh.properties?.asfound)) !== canonical(record))
+                    throw new Error("The lot customer conflict changed. Reload before resolving it.");
+                await this.db.preserveLotCustomerConflict(site, issueId, current, previous ?? undefined);
+                await this.jira.setRecord(issueId, settings.recordsMode === "jira" ? record : mapped.record);
+            }
+            const customer = resolution.use === "jira" ? current.jiraCustomer : current.sqlCustomer;
+            await this.db.putRecord(site, { ...mapped.record, data: { ...mapped.record.data, customer } }, issueId, mapped.issueKey, true);
+            await this.db.clearLotCustomerConflict(site, issueId);
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async saveMeasurements(site, revision, input, verifySnapshot, started = Date.now()) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Lab setup or another operation is running; retry shortly.");
+        // Include resolver authorization in the 25-second budget. Only arm the
+        // receipt timeout once SQL has acknowledged the measurement write.
+        const confirmation = {
+            deadline: started + 22_000,
+            expired: false,
+        };
+        let timer;
+        let acknowledge;
+        const timeout = new Promise((_resolve, reject) => {
+            acknowledge = () => {
+                timer = setTimeout(() => {
+                    confirmation.expired = true;
+                    reject(new Error("Measurement confirmation timed out."));
+                }, Math.max(0, confirmation.deadline - Date.now()));
+                return confirmation;
+            };
+        });
+        let result;
+        try {
+            const snapshot = await this.readSnapshot(site);
+            await verifySnapshot?.(snapshot);
+            if (snapshot.guardBandRepairs?.length)
+                throw new Error(GUARD_BAND_REPAIR);
+            if (revision !== snapshot.revision)
+                throw new Error("The lab changed. Reload before saving your edit.");
+            if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
+                throw new Error("Import at least one measurement and at most 1000 rows per batch.");
+            const rows = input.map(parseMeasurement);
+            if (new Set(rows.map((row) => row.id)).size !== rows.length)
+                throw new Error("Duplicate measurement ids in the import batch.");
+            for (const row of rows) {
+                const previous = snapshot.lab.measurements.find((entry) => entry.id === row.id);
+                if (previous &&
+                    (previous.lot !== row.lot ||
+                        previous.instrumentId !== row.instrumentId))
+                    throw new Error(`Measurement ${row.id} cannot move to another lot or instrument.`);
+                const lot = snapshot.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id === row.lot);
+                if (!lot?.issueId || lot.record.kind !== "lot")
+                    throw new Error(`Measurement ${row.id} needs a mapped lot.`);
+                const specification = lot.record.data.specifications.find((entry) => entry.instrumentId === row.instrumentId);
+                if (!specification ||
+                    specification.lower !== row.lower ||
+                    specification.upper !== row.upper ||
+                    specification.U !== row.U ||
+                    specification.k !== (row.k ?? 2) ||
+                    canonical(specification.decisionRule) !== canonical(row.decisionRule))
+                    throw new Error(`Measurement ${row.id} must retain the lot's recorded release limits, uncertainty and decision rule.`);
+                row.customer = lot.record.data.customer;
+                row.shipped = lot.record.data.shipped;
+            }
+            const proposed = new Map(snapshot.lab.measurements.map((row) => [row.id, row]));
+            for (const row of rows)
+                proposed.set(row.id, row);
+            snapshot.lab.measurements = [...proposed.values()];
+            validateLabEdit(snapshot);
+            const confirmed = await Promise.race([
+                this.persistEdit(site, snapshot, verifySnapshot, undefined, rows, undefined, undefined, undefined, acknowledge),
+                timeout,
+            ]);
+            const byId = new Map(confirmed.lab.measurements.map((row) => [row.id, row]));
+            result = rows.every(({ id, at, value }) => {
+                const saved = byId.get(id);
+                return saved?.at === at && saved.value === value;
+            }) ? confirmed : { measurementSave: "reconciling" };
+        }
+        catch (error) {
+            if (timer === undefined)
+                throw error;
+            result = { measurementSave: "reconciling" };
+        }
+        finally {
+            try {
+                // A cache write already issued must finish before another owner enters.
+                const release = () => this.db.releaseLease(site, "sample", owner);
+                const cleanup = confirmation.cacheWrite?.then(release, release) ?? release();
+                await Promise.race([cleanup, timeout]);
+            }
+            catch (error) {
+                if (timer === undefined)
+                    throw error;
+                result = { measurementSave: "reconciling" };
+            }
+            finally {
+                clearTimeout(timer);
+            }
+        }
+        return result;
+    }
+    async run(site, issueId, verifySnapshot) {
+        const owner = randomUUID();
+        if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+            throw new Error("Lab setup or another look-back is running; retry shortly.");
+        try {
+            return await this.runUnderLease(site, issueId, verifySnapshot);
+        }
+        finally {
+            await this.db.releaseLease(site, "sample", owner);
+        }
+    }
+    async runUnderLease(site, issueId, verifySnapshot) {
+        const settings = await this.db.getSettings(site);
+        if (!settings ||
+            (await this.db.isResetting(site)) ||
+            (await this.db.isSampleCreating(site)))
+            return undefined;
+        const mappings = await this.db.listRecords(site);
+        const mapped = mappings.find((entry) => entry.issueId === issueId && entry.record.kind === "calibration");
+        if (!mapped || mappings.some((entry) => !entry.ready))
+            return undefined;
+        const issue = await this.jira.issue(issueId);
+        if (issue.fields.project.id !== settings.projectId)
+            return undefined;
+        const property = settings.recordsMode === "jira"
+            ? parseRecord(issue.properties?.asfound)
+            : mapped.record;
+        if (property.kind !== "calibration" ||
+            identity(property) !== identity(mapped.record))
+            return undefined;
+        if (property.data.result !== "fail" &&
+            issue.fields.status.name.toLowerCase() !== "failed") {
+            await this.recoverEvidence(site, settings, issueId);
+            return undefined;
+        }
+        const notebook = await this.notebook(site, settings);
+        if (notebook.records.some(({ record }) => record.kind === "lot" &&
+            record.data.specifications.some(invalidGuardBand)) || notebook.lab.measurements.some(invalidGuardBand))
+            throw new Error(GUARD_BAND_REPAIR);
+        if (verifySnapshot) {
+            const snapshot = { settings, ...notebook };
+            await verifySnapshot({
+                ...snapshot,
+                revision: snapshotRevision(snapshot),
+            });
+        }
+        const { lab } = notebook;
+        const calibration = lab.calibrations.find((entry) => entry.id === property.data.id);
+        if (!calibration)
+            throw new Error("The failed calibration is missing from the loaded notebook.");
+        if (calibration.result !== "fail" &&
+            issue.fields.status.name.toLowerCase() !== "failed") {
+            await this.recoverEvidence(site, settings, issueId);
+            return undefined;
+        }
+        const report = reportForCalibration(lab, calibration, settings.policy);
+        const previous = await this.db.getRun(site, issueId, report.hash);
+        if (!previous) {
+            await this.db.putResults(site, issueId, report);
+            await this.db.saveRun(site, issueId, report);
+        }
+        const evidence = {
+            hash: report.hash,
+        };
+        if (canonical(issue.properties?.["asfound-lookback"]) !== canonical(evidence))
+            await this.jira.setEvidence(issueId, evidence);
+        if (settings.writeBack === "system") {
+            const commentId = await this.writeEvidence(site, issueId, report);
+            if (commentId && commentId !== previous?.commentId)
+                await this.db.saveRun(site, issueId, report, commentId);
+        }
+        return report;
+    }
+    /** Reconcile previously published evidence even after the failure was corrected. */
+    async recoverEvidence(site, settings, issueId) {
+        if (settings.writeBack === "system")
+            await this.writeEvidence(site, issueId);
+    }
+    async writeEvidence(site, issueId, report) {
+        const comments = await this.jira.evidenceComments(issueId);
+        const groups = new Map();
+        for (const comment of comments) {
+            const hash = evidenceHash(comment.body);
+            groups.set(hash, [...(groups.get(hash) ?? []), comment]);
+        }
+        // Every confirmer in an owned comment is stored before any comment is
+        // rewritten or deleted, so recovery never depends on comment text.
+        for (const comment of comments)
+            await this.db.saveEvidenceConfirmers(site, issueId, evidenceHash(comment.body), evidenceConfirmers(comment.body));
+        const savedConfirmers = await this.db.listEvidenceConfirmers(site, issueId);
+        // Comment ids saved by earlier versions become acknowledged claims, so an
+        // invisible comment is pending rather than a licence to post again.
+        const acknowledged = await this.db.listEvidenceClaims(site, issueId);
+        for (const run of await this.db.listRunComments(site, issueId))
+            if (!acknowledged.some((claim) => claim.hash === run.hash && claim.commentId))
+                await this.db.acknowledgeEvidencePost(site, issueId, run.hash, run.commentId);
+        const claims = await this.db.listEvidenceClaims(site, issueId);
+        const hashes = new Set([
+            ...groups.keys(),
+            ...claims.map((claim) => claim.hash),
+            ...(report ? [report.hash] : []),
+        ]);
+        let activeId;
+        let activePending = false;
+        for (const hash of hashes) {
+            const entries = groups.get(hash) ?? [];
+            const claim = claims.find((entry) => entry.hash === hash);
+            const preserveOriginals = entries.some(({ body, visibility }) => visibility !== undefined || evidenceCommentHasLinks(body));
+            let body;
+            if (entries.length !== 1 && !preserveOriginals) {
+                const saved = await this.db.getRun(site, issueId, hash);
+                if (saved) {
+                    const [headline, ...rest] = summary(saved.report, jiraEvidenceAssumptions(saved.report)).split("\n");
+                    const visible = new Set(entries.flatMap(({ body }) => evidenceConfirmers(body)));
+                    body = renderEvidenceSummary({
+                        headline,
+                        evidence: rest.join("\n"),
+                        confirmers: savedConfirmers
+                            .filter((entry) => entry.hash === hash && visible.has(entry.accountId))
+                            .map((entry) => entry.accountId),
+                        pointer: PANEL_POINTER,
+                    });
+                }
+                else if (entries.length > 1)
+                    throw new Error("Stored evidence records are missing. Restore them before duplicate recovery.");
+            }
+            let commentId;
+            if (entries.length) {
+                const primary = entries[0];
+                if (body && canonical(body) !== canonical(primary.body))
+                    await this.jira.updateEvidenceComment(issueId, primary.id, body);
+                if (!preserveOriginals)
+                    for (const duplicate of entries.slice(1))
+                        await this.jira.removeEvidenceComment(issueId, duplicate.id);
+                commentId = preserveOriginals ? claim?.commentId ?? primary.id : primary.id;
+                await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
+            }
+            else {
+                // Invisible acknowledged comments and unknown POSTs never permit a create.
+                if (claim) {
+                    if (hash === report?.hash)
+                        activePending = true;
+                    continue;
+                }
+                if (!body)
+                    continue;
+                const owner = randomUUID();
+                if (!(await this.db.claimEvidencePost(site, issueId, hash, owner))) {
+                    if (hash === report?.hash)
+                        activePending = true;
+                    continue;
+                }
+                try {
+                    commentId = await this.jira.postEvidenceBody(issueId, body);
+                }
+                catch (error) {
+                    if (error instanceof JiraError &&
+                        error.status >= 400 &&
+                        error.status < 500 &&
+                        error.status !== 408)
+                        await this.db.releaseEvidencePost(site, issueId, hash, owner);
+                    throw error;
+                }
+                await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
+            }
+            if (hash === report?.hash)
+                activeId = commentId;
+        }
+        if (activePending)
+            throw new Error("The evidence POST has an unknown outcome or is pending visibility. Retry recovery later.");
+        return activeId;
+    }
+    async reconcile(site) {
+        const records = await this.db.listRecords(site);
+        const failures = [];
+        for (const entry of records) {
+            if (entry.record.kind === "calibration" && entry.issueId) {
+                try {
+                    await this.run(site, entry.issueId);
+                }
+                catch (error) {
+                    failures.push(error);
+                }
+            }
+        }
+        if (failures.length)
+            throw failures[0];
+    }
+}
+function summary(report, assumptions = report.assumptions) {
+    return [
+        `Computed evidence; disposition by a qualified person. Policy: ${report.policy}.`,
+        `${report.counts["still conforms"]} still conform; ${report.counts["now fails"]} now fail; ${report.counts.indeterminate} indeterminate.`,
+        `Failure: ${report.failure.instrumentId}, ${report.failure.at}, as-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
+        `Lots: ${report.lots.map((lot) => `${lot.lot}: ${lot.verdict} (${lot.measurements})`).join("; ")}.`,
+        ...assumptions,
+        `look-back ${report.hash}`,
+    ].join("\n");
+}
+export function eventIssueId(event) {
+    if (!event || typeof event !== "object" || !("issue" in event))
+        return undefined;
+    const issue = event.issue;
+    if (!issue ||
+        typeof issue !== "object" ||
+        !("id" in issue) ||
+        typeof issue.id !== "string" ||
+        !/^\d+$/.test(issue.id))
+        return undefined;
+    return issue.id;
+}

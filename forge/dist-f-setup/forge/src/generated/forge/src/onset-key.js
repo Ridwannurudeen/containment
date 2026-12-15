@@ -1,0 +1,12 @@
+import { createHash } from "node:crypto";
+const ONSET_PREFIX = "asfound-onset:";
+/**
+ * Onset state lives in the containment table under this key, so it needs no
+ * schema change and a sample reset removes it with every other decision. The
+ * row key is a 128-character column, so a long calibration id is hashed to
+ * fit. Kept out of records.ts, which the browser bundle imports.
+ */
+export const onsetKey = (calibrationId) => ONSET_PREFIX.length + calibrationId.length <= 128
+    ? `${ONSET_PREFIX}${calibrationId}`
+    : `${ONSET_PREFIX}sha256-${createHash("sha256").update(calibrationId).digest("hex")}`;
+//# sourceMappingURL=onset-key.js.map

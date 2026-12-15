@@ -1,0 +1,1144 @@
+import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { JSDOM } from "jsdom";
+import { lookBack } from "../../../shared/engine.js";
+import { draftNoticeText } from "../../src/containment.js";
+import { App } from "../src/App.js";
+import { CaseImport } from "../src/CaseImport.js";
+import { Lab } from "../src/Lab.js";
+import { Arithmetic, LookBack } from "../src/Panel.js";
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://fictional.invalid",
+});
+class TestResizeObserver {
+    callback;
+    constructor(callback) {
+        this.callback = callback;
+    }
+    observe() {
+        this.callback([{ contentRect: { width: 600 } }], this);
+    }
+    unobserve() { }
+    disconnect() { }
+}
+Object.defineProperties(globalThis, {
+    window: { value: dom.window, configurable: true },
+    document: { value: dom.window.document, configurable: true },
+    navigator: { value: dom.window.navigator, configurable: true },
+    HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+    ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react");
+afterEach(cleanup);
+function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {}) {
+    const lab = {
+        instruments: [
+            { id: "PRESS-REF", kind: "standard", unit: "kPa", nominal: 100 },
+            { id: "PRESS-17", kind: "instrument", unit: "kPa" },
+        ],
+        calibrations: [
+            {
+                id: "P-START",
+                instrumentId: "PRESS-REF",
+                at: "2026-01-01T00:00:00Z",
+                link: "offset",
+                result: "pass",
+                asFound: 0,
+                asFoundU: 0.1,
+                k: 2,
+                adjusted: false,
+            },
+            {
+                id: "P-ADJUST",
+                instrumentId: "PRESS-17",
+                standardId: "PRESS-REF",
+                at: "2026-02-01T00:00:00Z",
+                link: "offset",
+                result: "pass",
+                asFound: 0,
+                asFoundU: 0.1,
+                k: 2,
+                adjusted: true,
+                asLeft: 0,
+                asLeftU: 0.1,
+            },
+            {
+                id: "P-FAIL",
+                instrumentId: "PRESS-REF",
+                at: "2026-11-01T00:00:00Z",
+                link: "offset",
+                result: "fail",
+                asFound,
+                asFoundU,
+                k: 2,
+                adjusted: false,
+            },
+        ],
+        measurements: [
+            {
+                id: "P-M1",
+                instrumentId: "PRESS-17",
+                at: "2026-06-01T00:00:00Z",
+                value,
+                lower: 99,
+                upper,
+                U: 0.1,
+                k: 2,
+                decisionRule: { kind: "simple" },
+                lot: "P-LOT",
+                customer: "Customer P",
+                shipped: true,
+            },
+        ],
+    };
+    const failure = lab.calibrations[2];
+    const report = lookBack({
+        ...lab,
+        calibrations: lab.calibrations.filter((row) => row.id !== failure.id),
+    }, {
+        instrumentId: failure.instrumentId,
+        at: failure.at,
+        asFound: failure.asFound,
+        asFoundU: failure.asFoundU,
+        k: failure.k,
+        dateSource: "Imported case",
+    }, "step", failure);
+    const preview = {
+        caseId: "pressure-review",
+        title: "Pressure review",
+        source: "imported",
+        digest: "d".repeat(64),
+        policy: "step",
+        counts: {
+            instruments: 2,
+            calibrations: 3,
+            lots: 1,
+            measurements: 1,
+            evidence: 1,
+        },
+        instruments: lab.instruments,
+        calibrations: lab.calibrations,
+        measurements: lab.measurements.map(({ id, instrumentId, at, value, lot }) => ({
+            id,
+            instrumentId,
+            at,
+            value,
+            lot,
+            unit: "kPa",
+        })),
+        lots: [
+            {
+                id: "P-LOT",
+                customer: "Customer P",
+                shipped: true,
+                instrumentIds: ["PRESS-17"],
+                specifications: [
+                    {
+                        instrumentId: "PRESS-17",
+                        lower: 99,
+                        upper,
+                        U: 0.1,
+                        k: 2,
+                        decisionRule: { kind: "simple" },
+                    },
+                ],
+            },
+        ],
+        evidence: [
+            {
+                id: "P-EVENT",
+                instrumentId: "PRESS-REF",
+                at: "2026-03-10T00:00:00Z",
+                kind: "maintenance",
+                reference: "MAINT-17",
+                summary: "Pressure seal replaced",
+            },
+        ],
+        lookBacks: [
+            {
+                calibrationId: failure.id,
+                counts: report.counts,
+                customers: report.customers,
+                lots: report.lots,
+                held: report.held,
+            },
+        ],
+    };
+    const saved = {
+        ...preview,
+        revision: "a".repeat(64),
+        lab,
+        report,
+        calibrationId: failure.id,
+    };
+    const calls = [];
+    const client = {
+        async request(name, payload) {
+            calls.push({ name, payload });
+            switch (name) {
+                case "labSnapshot":
+                    return {
+                        revision: "a".repeat(64),
+                        settings: {
+                            projectId: "10000",
+                            issueTypeId: "10001",
+                            linkTypeId: "10002",
+                            policy: "step",
+                            writeBack: "none",
+                            recordsMode: "jira",
+                        },
+                        records: [],
+                        lab: { instruments: [], calibrations: [], measurements: [] },
+                        failures: [],
+                        lookBacks: [],
+                    };
+                case "listCases":
+                    return {
+                        cases: [{
+                                caseId: preview.caseId,
+                                title: preview.title,
+                                source: "imported",
+                            }],
+                    };
+                case "previewCase":
+                    return preview;
+                case "importCase":
+                case "openCase":
+                case "previewCaseAmendment":
+                case "amendCaseMeasurements":
+                    return saved;
+                default:
+                    throw new Error("Finish creating the sample lab before running a look-back.");
+            }
+        },
+        async watch() {
+            return async () => { };
+        },
+        async notify() { },
+        async openIssue() { },
+        async openLab() { },
+    };
+    return { client, calls, preview, saved };
+}
+async function open(view) {
+    fireEvent.click(view.getByRole("button", { name: "Import case" }));
+    await view.findByRole("button", { name: "Open Pressure review" });
+}
+test("case import is available in Lab before the sample is created", async () => {
+    const app = fixture();
+    const view = render(_jsx(App, { mode: "lab", client: app.client }));
+    assert(await view.findByRole("heading", { name: "No sample lab is set up" }));
+    const heading = view.getByRole("heading", { name: "Lab", level: 1 });
+    const entry = view.getByRole("heading", { name: "Import case", level: 2 });
+    assert(heading.compareDocumentPosition(entry) & 4);
+    await open(view);
+    assert(view.getByLabelText("Case JSON"));
+    assert.equal(app.calls.filter((call) => call.name === "listCases").length, 1);
+});
+test("a refused sample snapshot leaves independent cases available in Lab", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => name === "labSnapshot"
+        ? Promise.reject(new Error("A mapped sample issue is not visible."))
+        : original(name, payload);
+    const view = render(_jsx(App, { mode: "lab", client: app.client }));
+    assert.match((await view.findByRole("alert")).textContent, /sample issue/);
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    assert(await view.findByRole("heading", { name: "Imported case: Pressure review" }));
+    assert.equal(view.queryByRole("tab", { name: "Record edit" }) === null, true);
+});
+test("an empty sample notebook explains first-time setup without inviting an empty record edit", () => {
+    const view = render(_jsx(Lab, { data: {
+            revision: "a".repeat(64),
+            settings: {
+                projectId: "10000",
+                issueTypeId: "10001",
+                linkTypeId: "10002",
+                policy: "step",
+                writeBack: "none",
+                recordsMode: "jira",
+            },
+            records: [],
+            lab: { instruments: [], calibrations: [], measurements: [] },
+            failures: [],
+            lookBacks: [],
+        }, busy: false, epoch: 0, onDirty: () => { }, saveRecord: async () => { }, saveMeasurements: async () => { }, openIssue: () => { } }));
+    assert(view.getByRole("heading", { name: "No sample lab is set up" }));
+    assert(view.queryByRole("button", { name: "Open Record edit" }) === null);
+});
+test("case preview shows ancestry, shipment and dated evidence and confirmation binds its digest", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: '{"version":1}' },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    await view.findByRole("heading", { name: "Preview Pressure review" });
+    fireEvent.click(view.getByText(/Instruments, calibrations, lots/));
+    assert(view.getByRole("row", {
+        name: /P-ADJUST PRESS-REF PRESS-17.*Offset.*k = 2.*Pass.*Adjusted/,
+    }));
+    assert(view.getByText(/PRESS-REF.*nominal 100 kPa/));
+    assert(view.getByRole("row", { name: /P-LOT Customer P Shipped/ }));
+    assert(view.getByRole("row", { name: /P-LOT PRESS-17 99 101 0.1 2 Simple/ }));
+    assert(view.getByRole("row", { name: /P-M1 PRESS-17.*100 kPa P-LOT/ }));
+    assert(view.getByText("Pressure seal replaced"));
+    assert.equal(app.calls.filter((call) => call.name === "importCase").length, 0);
+    fireEvent.click(view.getByRole("button", { name: "Import Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    assert.deepEqual(app.calls.find((call) => call.name === "importCase").payload, { json: '{"version":1}', digest: app.preview.digest });
+    assert(view.getByRole("heading", { name: "Look-back: PRESS-REF" }));
+    assert(view.getByText(/Jira release checks use the sample workflow/));
+});
+test("case tables preserve recorded digits on either side of a release limit", async () => {
+    const app = fixture();
+    app.preview.lots[0].specifications[0].upper = 100.00000000001;
+    app.preview.measurements[0].value = 100.00000000002;
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    await view.findByRole("heading", { name: "Preview Pressure review" });
+    fireEvent.click(view.getByText(/Instruments, calibrations, lots/));
+    assert(view.getByRole("cell", { name: "100.00000000001" }));
+    assert(view.getByRole("cell", { name: "100.00000000002 kPa" }));
+});
+test("saved case arithmetic distinguishes a corrected value from a nearby acceptance limit", async () => {
+    const app = fixture({ upper: 101.99999999999 });
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const arithmetic = await view.findByRole("region", { name: "P-M1" });
+    assert.match(arithmetic.textContent, /Acceptance limits: 99 to 101\.99999999999 kPa/);
+    assert.match(arithmetic.textContent, /Step change \(step\)2102.*fails/);
+});
+test("saved case arithmetic shows a verdict-critical correction smaller than a number's spacing", async () => {
+    const app = fixture({ upper: 100, asFound: 1e-17 });
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const arithmetic = await view.findByRole("region", { name: "P-M1" });
+    assert.equal(app.saved.report?.results[0].models.step.verdict, "fails");
+    assert.match(arithmetic.textContent, /Acceptance limits: 99 to 100 kPa/);
+    assert.match(arithmetic.textContent, /Corrected value 100\.00000000000000001 kPa/);
+});
+test("native and imported arithmetic preserve the same exact failing endpoint", () => {
+    const report = fixture({ upper: 100, asFound: 1e-17 }).saved.report;
+    const row = report.results[0];
+    assert.equal(row.models.step.verdict, "fails");
+    assert.equal(row.models.step.arithmetic, undefined);
+    const view = render(_jsx(Arithmetic, { row: row, model: "step" }));
+    for (const imported of [false, true]) {
+        view.rerender(_jsx(Arithmetic, { row: row, model: "step", imported: imported }));
+        const text = view.getByRole("region", { name: "P-M1" }).textContent;
+        assert.match(text, /Corrected value 100\.00000000000000001 kPa/);
+        assert.match(text, /Acceptance limits: 99 to 100 kPa/);
+    }
+});
+test("the customer notice preserves an engine-generated failing endpoint beyond binary64 spacing", () => {
+    const report = fixture({ upper: 100, asFound: 1e-17 }).saved.report;
+    const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+    assert.match(text, /corrected \[100\.00000000000000001, 100\.00000000000000001\]/);
+    assert.match(text, /; fails;/);
+});
+test("native worked arithmetic preserves the recorded value, correction and agreed band", () => {
+    const row = fixture({ value: 100.00000000001, upper: 103, asFound: 2.000000000001 }).saved.report.results[0];
+    row.decisionRule = { kind: "guarded", guardBand: 0.1000000000001 };
+    const view = render(_jsx(Arithmetic, { row: row, model: "step" }));
+    const text = view.getByRole("region", { name: "P-M1" }).textContent;
+    assert.match(text, /Recorded v100\.00000000001 kPa/);
+    assert.match(text, /Guarded, band 0\.1000000000001 kPa/);
+    assert.equal(view.container.querySelector('td[data-label="Correction −b"]').textContent, "2.000000000001");
+});
+test("the customer notice marks a rounded engine ratio", () => {
+    const lab = fixture().saved.lab;
+    lab.calibrations[1].link = "relative";
+    lab.calibrations[1].point = 3;
+    const failure = lab.calibrations[2];
+    failure.asFound = 1;
+    const report = lookBack({ ...lab, calibrations: lab.calibrations.slice(0, 2) }, { ...failure, dateSource: "Imported case" }, "step", failure);
+    assert.equal(report.results[0].models.step.arithmetic, "approximate");
+    const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+    assert.match(text, /correction ≈\[/);
+    assert.match(text, /corrected ≈\[/);
+});
+test("rounded corrections are marked without rounding the printed decision limits", () => {
+    const row = fixture().saved.report.results[0];
+    row.lower = 0.1;
+    row.upper = 1.1333333333333333;
+    row.decisionRule = { kind: "guarded", guardBand: 0.2 };
+    row.models.step.arithmetic = "approximate";
+    row.models.step.corrected = [1.3333333333333333, 1.3333333333333333];
+    const view = render(_jsx(Arithmetic, { row: row, model: "step", imported: true }));
+    const text = view.getByRole("region", { name: "P-M1" }).textContent;
+    assert.match(text, /Acceptance limits: 0\.3 to 0\.9333333333333333 kPa/);
+    assert.match(text, /Failure limits: -0\.1 to 1\.3333333333333333 kPa/);
+    assert.match(text, /Corrected value ≈1\.3333333333333333 kPa/);
+    view.rerender(_jsx(Arithmetic, { row: row, model: "step" }));
+    const nativeText = view.getByRole("region", { name: "P-M1" }).textContent;
+    assert.match(nativeText, /Specification0\.1 to 1\.1333333333333333 kPa/);
+    assert.match(nativeText, /Shaded: specification 0\.1 to 1\.1333333333333333/);
+    assert.match(nativeText, /Acceptance limits: 0\.3 to 0\.9333333333333333 kPa/);
+    assert.match(nativeText, /Corrected value ≈1\.33333333333 kPa/);
+});
+test("the saved case header preserves the recorded as-found value and uncertainty", async () => {
+    const app = fixture({ asFound: 2.000000000001, asFoundU: 0.1000000000001 });
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("heading", { name: "Look-back: PRESS-REF" });
+    assert(view.getByText(/as-found 2\.000000000001 ± 0\.1000000000001 kPa/));
+});
+test("sample and imported Look-backs label their own regions when both are mounted", async () => {
+    const app = fixture();
+    const report = structuredClone(app.saved.report);
+    report.results[0].measurementId = "SAMPLE-READING";
+    const view = render(_jsxs(_Fragment, { children: [_jsx(CaseImport, { client: app.client }), _jsx(LookBack, { report: report, lab: app.saved.lab, records: [], heading: "h2", lotsNote: null, openIssue: () => { } })] }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("region", { name: "P-M1" });
+    assert(view.getByRole("region", { name: "SAMPLE-READING" }));
+    const duplicateIds = [...view.container.querySelectorAll("[id]")]
+        .map((element) => element.id)
+        .filter((id, index, ids) => ids.indexOf(id) !== index);
+    assert.deepEqual(duplicateIds, []);
+});
+test("editing the JSON invalidates confirmation and late previews cannot revive it", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    let finish;
+    app.client.request = (name, payload) => name === "previewCase"
+        ? new Promise((resolve) => {
+            finish = (value) => resolve(value);
+        })
+        : original(name, payload);
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "old" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "new" },
+    });
+    await act(async () => finish(app.preview));
+    assert(view.queryByRole("button", { name: "Import Pressure review" }) === null);
+    assert.equal(view.getByLabelText("Case JSON").value, "new");
+});
+test("precise server field errors preserve the JSON and provide no confirmation", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => name === "previewCase"
+        ? Promise.reject(new Error("calibrations[2].standardId: Unknown instrument LOST"))
+        : original(name, payload);
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "bad source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    assert.match((await view.findByRole("alert")).textContent, /calibrations\[2\]\.standardId: Unknown instrument LOST/);
+    assert.equal(view.getByLabelText("Case JSON").value, "bad source");
+    assert(view.queryByRole("button", { name: "Import Pressure review" }) === null);
+});
+test("saved imported cases use a read-only CSV preview before a revision-bound amendment", async () => {
+    const app = fixture();
+    const reviewedDigest = "e".repeat(64);
+    const request = app.client.request.bind(app.client);
+    app.client.request = async (name, payload) => {
+        const result = await request(name, payload);
+        return name === "previewCaseAmendment"
+            ? { ...app.saved, digest: reviewedDigest }
+            : result;
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    fireEvent.change(view.getByLabelText("Case measurement CSV"), {
+        target: {
+            value: "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,100.2,P-LOT",
+        },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    await view.findByRole("heading", { name: "Measurement amendment preview" });
+    assert.equal(app.calls.filter((call) => call.name === "amendCaseMeasurements").length, 0);
+    fireEvent.click(view.getByRole("button", { name: "Save 1 case measurement" }));
+    await waitFor(() => assert.equal(app.calls.filter((call) => call.name === "amendCaseMeasurements").length, 1));
+    const payload = app.calls.find((call) => call.name === "amendCaseMeasurements").payload;
+    assert.equal(payload.revision, app.saved.revision);
+    assert.equal(payload.digest, reviewedDigest);
+    assert.deepEqual(payload.rows, [
+        {
+            id: "P-M1",
+            instrumentId: "PRESS-17",
+            at: "2026-06-01T00:00:00Z",
+            value: 100.2,
+            lot: "P-LOT",
+        },
+    ]);
+    assert(view.queryByRole("button", { name: "Save 1 case measurement" }) === null);
+});
+test("invalid imported-case CSV never previews or writes a partial batch", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByLabelText("Case measurement CSV");
+    fireEvent.change(view.getByLabelText("Case measurement CSV"), {
+        target: {
+            value: "id,instrumentId,at,value,lot\nP-M1,UNKNOWN,2026-06-01T00:00:00Z,100.2,P-LOT",
+        },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    assert.match((await view.findByRole("alert")).textContent, /Row 2: Unknown instrumentId/);
+    assert.equal(app.calls.filter((call) => call.name === "previewCaseAmendment" ||
+        call.name === "amendCaseMeasurements").length, 0);
+});
+test("oversize files are rejected before reading and failed file reads can retry", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    const large = {
+        size: 262145,
+        arrayBuffer: async () => {
+            throw new Error("must not read");
+        },
+    };
+    fireEvent.change(view.getByLabelText("Case file"), {
+        target: { files: [large] },
+    });
+    assert.match((await view.findByRole("alert")).textContent, /256 KiB/);
+    fireEvent.change(view.getByLabelText("Case file"), {
+        target: {
+            files: [
+                {
+                    size: 1,
+                    arrayBuffer: async () => {
+                        throw new Error("disk");
+                    },
+                },
+            ],
+        },
+    });
+    assert.match((await view.findByRole("alert")).textContent, /Case file could not be read/);
+    fireEvent.change(view.getByLabelText("Case file"), {
+        target: { files: [new File(["replacement"], "replacement.json")] },
+    });
+    await waitFor(() => assert.equal(view.getByLabelText("Case JSON").value, "replacement"));
+});
+test("case file decoding rejects malformed UTF-8 in a customer identifier", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    const previous = '{"customer":"Harbor Components"}';
+    fireEvent.change(view.getByLabelText("Case file"), {
+        target: { files: [new File([previous], "original-case.json")] },
+    });
+    const json = view.getByLabelText("Case JSON");
+    await waitFor(() => assert.equal(json.value, previous));
+    const file = new File(['{"customer":"', Uint8Array.of(0xff), 'arbor Components"}'], "invalid-case.json");
+    assert.match(await file.text(), /\uFFFDarbor Components/);
+    fireEvent.change(view.getByLabelText("Case file"), {
+        target: { files: [file] },
+    });
+    assert.match((await view.findByRole("alert")).textContent, /valid UTF-8/);
+    assert.equal(json.value, "");
+    assert.equal(view.getByRole("button", { name: "Preview case" }).disabled, true);
+    assert.equal(app.calls.some((call) => call.name === "previewCase"), false);
+});
+test("imported evidence is displayed as text", async () => {
+    const app = fixture();
+    app.preview.evidence[0].summary = '<img src=x onerror="alert(1)">';
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    assert(await view.findByText('<img src=x onerror="alert(1)">'));
+    assert(view.container.querySelector("img") === null);
+});
+test("an obsolete case list response cannot remove a just imported case", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    let finish;
+    app.client.request = (name, payload) => name === "listCases"
+        ? new Promise((resolve) => {
+            finish = (value) => resolve(value);
+        })
+        : original(name, payload);
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    fireEvent.click(view.getByRole("button", { name: "Import case" }));
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    fireEvent.click(await view.findByRole("button", { name: "Import Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    await act(async () => finish({ cases: [] }));
+    assert(view.getByRole("button", { name: "Open Pressure review" }));
+});
+test("case preview accounts for every verdict and flagged unshipped lots", async () => {
+    const app = fixture();
+    app.preview.lookBacks[0].counts["not made worse"] = 2;
+    app.preview.lookBacks[0].counts["not accepted at release"] = 3;
+    app.preview.lookBacks[0].held = ["UNSHIPPED-P"];
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    assert(await view.findByRole("columnheader", { name: "Not made worse" }));
+    assert(view.getByRole("columnheader", { name: "Not accepted at release" }));
+    assert(view.getByRole("cell", { name: "UNSHIPPED-P" }));
+});
+test("a dry run without a failure explains the result without an empty consequence table", async () => {
+    const app = fixture();
+    app.preview.lookBacks = [];
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    assert(await view.findByText("No failed calibration recorded in this case."));
+    assert(view.queryByRole("columnheader", { name: "Failed calibration" }) === null);
+});
+test("a saved case with no failed calibration confirms the import without promising a look-back", async () => {
+    const app = fixture();
+    app.preview.lookBacks = [];
+    app.saved.lookBacks = [];
+    delete app.saved.report;
+    delete app.saved.calibrationId;
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    fireEvent.click(await view.findByRole("button", { name: "Import Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    assert.equal(view.getByRole("status").textContent, "Case imported.");
+    assert(view.getByText("No failed calibration recorded in this case."));
+});
+test("a case CSV draft prevents a new case import from discarding it", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    fireEvent.change(await view.findByLabelText("Case measurement CSV"), {
+        target: { value: "measurement draft" },
+    });
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    assert((await view.findByRole("button", {
+        name: "Import Pressure review",
+    })).disabled);
+    assert.equal(view.getByLabelText("Case measurement CSV").value, "measurement draft");
+});
+test("a failed case list refresh leaves the CSV draft available to save or discard", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    fireEvent.change(await view.findByLabelText("Case measurement CSV"), {
+        target: { value: "draft" },
+    });
+    const original = app.client.request.bind(app.client);
+    let first = true;
+    app.client.request = (name, payload) => {
+        if (name === "listCases" && first) {
+            first = false;
+            return Promise.reject(new Error("List unavailable"));
+        }
+        return original(name, payload);
+    };
+    const reload = view.getByRole("button", { name: "Reload cases" });
+    fireEvent.click(reload);
+    assert.match((await view.findByRole("alert")).textContent, /List unavailable/);
+    assert.equal(view.getByLabelText("Case measurement CSV").value, "draft");
+    fireEvent.click(reload);
+    await waitFor(() => assert(!view.queryByRole("alert")));
+    fireEvent.click(view.getByRole("button", { name: "Discard case CSV" }));
+    assert.equal(view.getByRole("button", {
+        name: "Open Pressure review",
+    }).disabled, false);
+});
+for (const refresh of ["Reload cases", "Refresh"]) {
+    test(`${refresh} reloads the selected calibration and clears outdated previews while retaining the drafts`, async () => {
+        const app = fixture();
+        app.preview.existingCase = "same-source";
+        const view = render(_jsx(App, { mode: "lab", client: app.client }));
+        await view.findByRole("heading", { name: "No sample lab is set up" });
+        await open(view);
+        fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+        const json = await view.findByLabelText("Case JSON");
+        const csv = await view.findByLabelText("Case measurement CSV");
+        fireEvent.change(json, { target: { value: "source" } });
+        fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+        await view.findByRole("heading", { name: "Preview Pressure review" });
+        const draft = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,99.2,P-LOT";
+        fireEvent.change(csv, { target: { value: draft } });
+        fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+        await view.findByRole("heading", { name: "Measurement amendment preview" });
+        const changed = fixture({ value: 100.7 }).saved;
+        changed.revision = "new-revision";
+        const original = app.client.request.bind(app.client);
+        app.client.request = async (name, payload) => {
+            if (name === "openCase") {
+                assert.deepEqual(payload, { caseId: "pressure-review", calibrationId: "P-FAIL" });
+                return changed;
+            }
+            return original(name, payload);
+        };
+        fireEvent.click(view.getByRole("button", { name: refresh }));
+        await waitFor(() => assert.match(view.getByRole("region", { name: "P-M1" }).textContent, /Recorded v100\.7 kPa/));
+        assert.equal(json.value, "source");
+        assert.equal(csv.value, draft);
+        assert.equal(view.queryByRole("heading", { name: "Preview Pressure review" }) === null, true);
+        assert.equal(view.queryByRole("heading", { name: "Measurement amendment preview" }) === null, true);
+    });
+}
+test("a failed reload marks last-loaded case evidence and prevents preview until a successful retry", async () => {
+    const app = fixture();
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const csv = await view.findByLabelText("Case measurement CSV");
+    const draft = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,99.2,P-LOT";
+    fireEvent.change(csv, { target: { value: draft } });
+    const original = app.client.request.bind(app.client);
+    let refuse = true;
+    app.client.request = (name, payload) => refuse && name === "openCase"
+        ? Promise.reject(new Error("Case unavailable"))
+        : original(name, payload);
+    const reload = view.getByRole("button", { name: "Reload cases" });
+    fireEvent.click(reload);
+    assert.match((await view.findByRole("alert")).textContent, /last loaded evidence.*Case unavailable/i);
+    assert.equal(csv.value, draft);
+    const preview = view.getByRole("button", { name: "Preview measurement amendment" });
+    assert.equal(preview.disabled, true);
+    refuse = false;
+    fireEvent.click(reload);
+    await waitFor(() => assert.equal(preview.disabled, false));
+    assert.equal(view.queryByRole("alert") === null, true);
+});
+test("a refused amendment can reload the current revision without losing its CSV draft", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => name === "amendCaseMeasurements"
+        ? Promise.reject(new Error("The case changed. Open the saved case again."))
+        : original(name, payload);
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const csv = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,100.2,P-LOT";
+    fireEvent.change(await view.findByLabelText("Case measurement CSV"), {
+        target: { value: csv },
+    });
+    const preview = view.getByRole("button", {
+        name: "Preview measurement amendment",
+    });
+    fireEvent.click(preview);
+    fireEvent.click(await view.findByRole("button", { name: "Save 1 case measurement" }));
+    assert.match((await view.findByRole("alert")).textContent, /The case changed/);
+    assert(view.queryByRole("button", { name: "Save 1 case measurement" }) === null);
+    const beforeReload = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => name === "openCase"
+        ? Promise.resolve({ ...app.saved, revision: "new-revision" })
+        : beforeReload(name, payload);
+    fireEvent.click(view.getByRole("button", { name: "Reload current case" }));
+    await waitFor(() => assert.equal(preview.disabled, false));
+    assert.equal(view.getByLabelText("Case measurement CSV").value, csv);
+    fireEvent.click(preview);
+    await view.findByRole("button", { name: "Save 1 case measurement" });
+    assert.equal(app.calls.filter((call) => call.name === "previewCaseAmendment").at(-1)
+        ?.payload?.revision, "new-revision");
+});
+for (const existingCase of ["same-source", "different-source"]) {
+    test(`preview of an existing ${existingCase} case offers the correct recovery without promising creation`, async () => {
+        const app = fixture();
+        app.preview.existingCase = existingCase;
+        const view = render(_jsx(CaseImport, { client: app.client }));
+        await open(view);
+        fireEvent.change(view.getByLabelText("Case JSON"), {
+            target: { value: "source" },
+        });
+        fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+        await view.findByRole("heading", { name: "Preview Pressure review" });
+        assert(view.queryByRole("button", { name: "Import Pressure review" }) === null);
+        assert(view.queryByText(/will be created/) === null);
+        if (existingCase === "same-source")
+            assert(view.getByRole("button", { name: "Open saved Pressure review" }));
+        else
+            assert(view.getByText(/Give the file a new caseId/));
+    });
+}
+test("an acknowledged retry names the existing case accurately", async () => {
+    const app = fixture();
+    app.saved.existingCase = "same-source";
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), {
+        target: { value: "source" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    fireEvent.click(await view.findByRole("button", { name: "Import Pressure review" }));
+    assert(await view.findByText("Existing case loaded. The saved Look-back is shown below."));
+});
+test("measurement preview explicitly compares saved and proposed consequences", async () => {
+    const app = fixture();
+    app.saved.lots[0].id = "SEAL-2605-A";
+    app.saved.lots[0].customer = "Harbor Components";
+    const measured = {
+        reading: 100, unit: "kPa", lot: "SEAL-2605-A", at: "2026-06-01T00:00:00Z",
+        instrumentId: "PRESS-17", paths: [["P-REF", "PRESS-17"]], customer: "Harbor Components",
+        shipped: true, bias: "-2", corrected: "102", uncertainty: "0.1",
+        coverage: "101.9 to 102.1", limits: "97 to 101", rule: "Simple",
+        verdict: "fails", overall: "now fails",
+    };
+    const original = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => {
+        if (name !== "previewCaseAmendment")
+            return original(name, payload);
+        const proposed = structuredClone(app.saved);
+        proposed.lookBacks[0].counts["still conforms"] = 1;
+        proposed.lookBacks[0].customers[0].lots = ["P-LOT-2"];
+        proposed.comparison = {
+            calibrationId: "P-FAIL",
+            savedFailures: ["PRS-READ-001", "PRS-READ-003"],
+            proposedFailures: ["PRS-READ-002", "PRS-READ-003"],
+            savedCustomers: [{ customer: "Harbor Components", lots: ["SEAL-2605-A"] }],
+            proposedCustomers: [{ customer: "Harbor Components", lots: ["SEAL-2605-A"] }],
+            measurements: [
+                { id: "PRS-READ-001", saved: measured, proposed: { ...measured, reading: 98, corrected: "100", coverage: "99.9 to 100.1", verdict: "conforms", overall: "still conforms" } },
+                { id: "PRS-READ-002", saved: { ...measured, reading: 98, corrected: "100", coverage: "99.9 to 100.1", verdict: "conforms", overall: "still conforms" }, proposed: measured },
+            ],
+        };
+        return Promise.resolve(proposed);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    fireEvent.change(await view.findByLabelText("Case measurement CSV"), {
+        target: {
+            value: "id,instrumentId,at,value,lot\nPRS-READ-001,PRESS-17,2026-06-01T00:00:00Z,98,SEAL-2605-A\nPRS-READ-002,PRESS-17,2026-06-01T00:00:00Z,100,SEAL-2605-A",
+        },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    await view.findByRole("heading", { name: "Measurement amendment preview" });
+    const table = view.getByRole("table", {
+        name: /Saved evidence against proposed measurement amendment/,
+    });
+    assert.match(table.textContent, /Saved 0Proposed 1/);
+    assert.match(table.textContent, /Saved Customer P \(P-LOT\)Proposed Customer P \(P-LOT-2\)/);
+    const outcomes = view.getByRole("table", { name: /saved and proposed outcomes/i });
+    assert.equal(outcomes.querySelector('tbody tr:first-child td[data-label="Saved"]')?.textContent, "PRS-READ-001, PRS-READ-003");
+    assert.equal(outcomes.querySelector('tbody tr:first-child td[data-label="Proposed"]')?.textContent, "PRS-READ-002, PRS-READ-003");
+    assert.equal(outcomes.querySelector('tbody tr:last-child td[data-label="Saved"]')?.textContent, "Harbor Components (SEAL-2605-A)");
+    assert.equal(outcomes.querySelector('tbody tr:last-child td[data-label="Proposed"]')?.textContent, "Harbor Components (SEAL-2605-A)");
+    for (const [id, saved, proposed] of [["PRS-READ-001", "102 kPa", "100 kPa"], ["PRS-READ-002", "100 kPa", "102 kPa"]]) {
+        fireEvent.click(view.getByText(id, { selector: "summary" }));
+        const arithmetic = view.getByRole("table", { name: `${id} arithmetic` });
+        const correction = [...arithmetic.querySelectorAll("tr")].find((row) => row.querySelector("th")?.textContent === "Corrected v − b");
+        assert.equal(correction.querySelector('td[data-label="Saved"]')?.textContent, saved);
+        assert.equal(correction.querySelector('td[data-label="Proposed"]')?.textContent, proposed);
+    }
+});
+test("Jira review acknowledgement binds the shown revision and opens the stored issue", async () => {
+    const app = fixture();
+    const messages = [];
+    const opened = [];
+    const request = app.client.request.bind(app.client);
+    app.client.openIssue = async (issue) => { opened.push(issue); };
+    app.client.request = async (name, payload) => {
+        messages.push({ name, payload });
+        if (name === "createCaseReview")
+            return {
+                ...app.saved,
+                reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report?.hash, state: "current", hasIssue: true, jiraStalePending: false }],
+            };
+        if (name === "openCaseReview")
+            return "LAB-321";
+        return request(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const create = await view.findByRole("button", { name: "Create Jira review" });
+    assert.equal(create.disabled, true);
+    fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+    fireEvent.click(create);
+    assert.deepEqual(messages.find(({ name }) => name === "createCaseReview")?.payload, {
+        caseId: app.saved.caseId,
+        calibrationId: app.saved.calibrationId,
+        revision: app.saved.revision,
+        reportHash: app.saved.report?.hash,
+        acknowledged: true,
+    });
+    fireEvent.click(await view.findByRole("button", { name: /open current jira review/i }));
+    await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
+});
+test("an interrupted Jira create reconciles a pending claim and exposes its check", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    let interrupted = false;
+    app.client.request = async (name, payload) => {
+        if (name === "createCaseReview") {
+            interrupted = true;
+            throw new Error("Jira create acknowledgement interrupted");
+        }
+        if (name === "openCase" && interrupted)
+            return {
+                ...app.saved,
+                reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report.hash,
+                        state: "pending", hasIssue: false, jiraStalePending: false }],
+            };
+        if (name === "checkCaseReview")
+            return {
+                ...app.saved,
+                reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report.hash,
+                        state: "current", hasIssue: true, jiraStalePending: false }],
+            };
+        return original(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("button", { name: "Create Jira review" });
+    fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+    fireEvent.click(view.getByRole("button", { name: "Create Jira review" }));
+    assert.match((await view.findByRole("alert")).textContent, /Jira create acknowledgement interrupted/);
+    const check = await view.findByRole("button", { name: "Check Jira review" });
+    assert.ok(view.queryByRole("button", { name: "Create Jira review" }) === null);
+    fireEvent.click(check);
+    await view.findByRole("button", { name: "Open current Jira review" });
+});
+test("an interrupted Jira create requires reload when reconciliation fails", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    let interrupted = false;
+    let reloadWorks = false;
+    app.client.request = async (name, payload) => {
+        if (name === "createCaseReview") {
+            interrupted = true;
+            throw new Error("Jira create acknowledgement interrupted");
+        }
+        if (name === "openCase" && interrupted && !reloadWorks)
+            throw new Error("Case unavailable");
+        return original(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("button", { name: "Create Jira review" });
+    fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+    fireEvent.click(view.getByRole("button", { name: "Create Jira review" }));
+    await view.findByText(/Reload this case.*last loaded evidence/);
+    assert(view.getByText("Jira create acknowledgement interrupted"));
+    const acknowledgement = view.getByRole("checkbox", { name: /acknowledge this saved evidence/i });
+    assert.equal(acknowledgement.disabled, true);
+    assert.equal(view.getByRole("button", { name: "Create Jira review" }).disabled, true);
+    reloadWorks = true;
+    fireEvent.click(view.getByRole("button", { name: "Reload cases" }));
+    await waitFor(() => assert.equal(acknowledgement.disabled, false));
+});
+for (const pending of [true, false]) {
+    test(`stale Jira reviews expose an authorized ${pending ? "retry" : "recheck"}`, async () => {
+        const app = fixture();
+        app.saved.reviews = [{ revision: "earlier", calibrationId: "P-FAIL", reportHash: app.saved.report.hash,
+                state: "stale", hasIssue: true, jiraStalePending: pending }];
+        const original = app.client.request.bind(app.client);
+        let synced = false;
+        app.client.request = async (name, payload) => {
+            if (name === "syncStaleCaseReview") {
+                assert.deepEqual(payload, { caseId: app.saved.caseId, revision: app.saved.revision,
+                    reviewRevision: "earlier", calibrationId: "P-FAIL", reportHash: app.saved.report.hash });
+                synced = true;
+                return { ...app.saved, reviews: [{ ...app.saved.reviews[0], jiraStalePending: false }] };
+            }
+            return original(name, payload);
+        };
+        const view = render(_jsx(CaseImport, { client: app.client }));
+        await open(view);
+        fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+        fireEvent.click(await view.findByRole("button", { name: pending ? "Retry Jira stale label" : "Check Jira stale label" }));
+        await waitFor(() => assert.equal(synced, true));
+        await view.findByRole("button", { name: "Check Jira stale label" });
+    });
+}
+test("review creation on a newer revision dismisses its obsolete comparison and announces stale evidence", async () => {
+    const app = fixture();
+    app.preview.existingCase = "same-source";
+    const original = app.client.request.bind(app.client);
+    app.client.request = async (name, payload) => {
+        if (name === "createCaseReview")
+            return {
+                ...app.saved, revision: "new-revision",
+                reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report.hash,
+                        state: "stale", hasIssue: true, jiraStalePending: false }],
+            };
+        return original(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const json = await view.findByLabelText("Case JSON");
+    fireEvent.change(json, { target: { value: "source" } });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    await view.findByRole("heading", { name: "Preview Pressure review" });
+    fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+    fireEvent.click(view.getByRole("button", { name: "Create Jira review" }));
+    await view.findByRole("button", { name: "Open stale Jira review" });
+    assert.match(view.getByRole("status").textContent, /Jira review confirmed.*stale.*case changed/i);
+    assert.ok(view.queryByRole("heading", { name: "Preview Pressure review" }) === null);
+    assert.equal(json.value, "source");
+});
+test("syncing another calibration's stale review preserves the selected calculation and CSV draft", async () => {
+    const app = fixture();
+    app.saved.lookBacks.push({ ...app.saved.lookBacks[0], calibrationId: "OTHER-FAIL" });
+    app.saved.reviews = [{ revision: "earlier", calibrationId: "OTHER-FAIL", reportHash: "b".repeat(64),
+            state: "stale", hasIssue: true, jiraStalePending: true }];
+    const original = app.client.request.bind(app.client);
+    app.client.request = async (name, payload) => {
+        if (name === "syncStaleCaseReview")
+            return {
+                ...app.saved, calibrationId: "OTHER-FAIL",
+                reviews: [{ ...app.saved.reviews[0], jiraStalePending: false }],
+            };
+        return original(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const csv = await view.findByLabelText("Case measurement CSV");
+    const draft = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,100.2,P-LOT";
+    fireEvent.change(csv, { target: { value: draft } });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    await view.findByRole("heading", { name: "Measurement amendment preview" });
+    fireEvent.click(view.getByRole("button", { name: "Retry Jira stale label" }));
+    await waitFor(() => assert.equal(view.getByLabelText("Case failed calibration").value, "P-FAIL"));
+    await waitFor(() => assert.ok(view.queryByRole("heading", { name: "Measurement amendment preview" }) === null));
+    assert.equal(csv.value, draft);
+});
+test("an edited shipment preview shows retained failures and unchanged arithmetic", async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    const measured = {
+        reading: 100, unit: "kPa", lot: "P-LOT", at: "2026-06-01T00:00:00Z",
+        instrumentId: "PRESS-17", paths: [["P-REF", "PRESS-17"]],
+        customer: "Customer P", shipped: true, bias: "-2", corrected: "102", uncertainty: "0.1",
+        coverage: "101.9 to 102.1", limits: "97 to 101", rule: "Simple",
+        verdict: "fail", overall: "now fails",
+    };
+    app.client.request = async (name, payload) => {
+        if (name === "previewCase")
+            return {
+                ...app.preview, existingCase: "different-source",
+                comparison: {
+                    calibrationId: "P-FAIL", savedFailures: ["P-M1"], proposedFailures: ["P-M1"],
+                    savedCustomers: [{ customer: "Customer P", lots: ["P-LOT"] }], proposedCustomers: [],
+                    measurements: [{ id: "P-M1", saved: measured, proposed: { ...measured, shipped: false } }],
+                },
+            };
+        return request(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), { target: { value: "{}" } });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    const comparison = await view.findByRole("table", { name: /saved and proposed outcomes/i });
+    assert.match(comparison.textContent, /P-M1.*P-M1/);
+    assert.match(comparison.textContent, /Customer P.*None/);
+    fireEvent.click(view.getByText("P-M1", { selector: "summary" }));
+    const arithmetic = view.getByRole("table", { name: /P-M1 arithmetic/i });
+    assert.match(arithmetic.textContent, /ShippedUnshipped/);
+    assert.match(arithmetic.textContent, /102 kPa102 kPa/);
+});
+test("a customer-only change names both assignments in the comparison", async () => {
+    const app = fixture();
+    const original = app.client.request.bind(app.client);
+    const measured = {
+        reading: 100, unit: "kPa", lot: "SEAL-2606-B", at: "2026-06-01T00:00:00Z",
+        instrumentId: "PRESS-17", paths: [["P-REF", "PRESS-17"]], customer: "Harbor Components",
+        shipped: false, bias: "-2", corrected: "102", uncertainty: "0.1",
+        coverage: "101.9 to 102.1", limits: "97 to 101", rule: "Simple",
+        verdict: "fails", overall: "now fails",
+    };
+    app.client.request = async (name, payload) => {
+        if (name === "previewCase")
+            return {
+                ...app.preview, existingCase: "different-source",
+                comparison: {
+                    calibrationId: "P-FAIL", savedFailures: ["PRS-READ-003"], proposedFailures: ["PRS-READ-003"],
+                    savedCustomers: [], proposedCustomers: [],
+                    measurements: [{ id: "PRS-READ-003", saved: measured, proposed: { ...measured, customer: "West Dock" } }],
+                },
+            };
+        return original(name, payload);
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.change(view.getByLabelText("Case JSON"), { target: { value: "{}" } });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    fireEvent.click(await view.findByText("PRS-READ-003", { selector: "summary" }));
+    const arithmetic = view.getByRole("table", { name: "PRS-READ-003 arithmetic" });
+    const customer = [...arithmetic.querySelectorAll("tr")].find((row) => row.querySelector("th")?.textContent === "Customer");
+    assert.equal(customer?.querySelector('td[data-label="Saved"]')?.textContent, "Harbor Components");
+    assert.equal(customer?.querySelector('td[data-label="Proposed"]')?.textContent, "West Dock");
+});
+test("saving an amendment dismisses the original JSON preview for the updated case", async () => {
+    const app = fixture();
+    app.preview.existingCase = "same-source";
+    const updated = fixture({ value: 101 }).saved;
+    updated.revision = "new-revision";
+    const original = app.client.request.bind(app.client);
+    app.client.request = (name, payload) => name === "amendCaseMeasurements"
+        ? Promise.resolve(updated)
+        : original(name, payload);
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const json = await view.findByLabelText("Case JSON");
+    fireEvent.change(json, { target: { value: "source" } });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    await view.findByRole("heading", { name: "Preview Pressure review" });
+    fireEvent.change(view.getByLabelText("Case measurement CSV"), {
+        target: { value: "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,101,P-LOT" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    fireEvent.click(await view.findByRole("button", { name: "Save 1 case measurement" }));
+    await view.findByText(/Case measurements saved/);
+    assert.match(view.getByRole("region", { name: "P-M1" }).textContent, /Recorded v101 kPa/);
+    assert.equal(view.queryByRole("heading", { name: "Preview Pressure review" }) === null, true);
+    assert.equal(json.value, "source");
+});
+test("loading another case page retains previous cases and passes the exact cursor", async () => {
+    const app = fixture();
+    const cursor = { caseId: app.preview.caseId, caseKey: "a".repeat(64) };
+    const original = app.client.request.bind(app.client);
+    app.client.request = async (name, payload) => {
+        if (name !== "listCases")
+            return original(name, payload);
+        if (payload?.cursor) {
+            assert.deepEqual(payload.cursor, cursor);
+            return { cases: [{ caseId: "torque-review", title: "Torque review", source: "imported" }] };
+        }
+        return { cases: [{ caseId: app.preview.caseId, title: app.preview.title, source: "imported" }], nextCursor: cursor };
+    };
+    const view = render(_jsx(CaseImport, { client: app.client }));
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Load more cases" }));
+    await view.findByRole("button", { name: "Open Torque review" });
+    assert.equal(view.getAllByRole("button", { name: "Open Pressure review" }).length, 1);
+    assert.equal(view.queryByRole("button", { name: "Load more cases" }) === null, true);
+});

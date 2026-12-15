@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
-import type { WorkflowProtection } from "../src/containment.ts";
+import { ContainmentService, type WorkflowProtection } from "../src/containment.ts";
 import {
   Database,
   type MappedRecord,
@@ -897,30 +897,38 @@ describe("Forge SQL diagnostic round trip", () => {
     }
     const progress = await invoke("createSample", {
       sample: "mass-v3", projectId: configured.projectId, pauseAfterEvidence: true,
-    }) as { ok: boolean; value: { operation: string } };
-    assert.partialDeepStrictEqual(progress, { ok: true, value: { done: false, evidenceReady: true } });
-    assert.equal(await db.isSampleCreating(site), true);
+    });
+    assert.partialDeepStrictEqual(progress, { ok: true, value: { done: true } });
+    assert.equal(await db.isSampleCreating(site), false);
+    const generation = await db.getSampleOperation(site, true);
+    assert.ok(generation);
     const fixtureLot = app.records.find(({ record }) => record.data.id === "GP-26Q4")!;
-    const pending = await db.getContainment(site, fixtureLot.issueId!);
-    assert.equal(pending?.hold?.ready, false);
+    assert.equal(await db.getContainment(site, fixtureLot.issueId!), undefined);
     assert.equal(optionalWriteAttempted, false);
     assert.partialDeepStrictEqual(await invoke("bootstrap"), {
-      ok: true, value: { sample: { evidenceReady: true, ready: false, operation: progress.value.operation } },
+      ok: true, value: { sample: { ready: true, optionalSetup: true, generation } },
     });
     const snapshot = await service.snapshot(site);
     assert.equal(snapshot.lab.measurements.length, 71);
     assert.partialDeepStrictEqual(await service.panel(site, app.failure.issueId!), {
       report: { counts: { "still conforms": 49, "now fails": 8, indeterminate: 8 } },
     });
-    assert.partialDeepStrictEqual(await invoke("createSample", { operation: progress.value.operation, pauseAfterEvidence: true }), {
-      ok: true, value: { done: false, evidenceReady: true, operation: progress.value.operation },
+    const view = await new ContainmentService(db, jira, service).snapshot(
+      site, app.failure.issueId!, "judge", snapshot.revision,
+    );
+    assert.partialDeepStrictEqual(view.holds.find(({ lotId }) => lotId === "GP-26Q4"), {
+      held: false, gate: "no-hold", maySign: false,
+    });
+    const optional = { operation: generation, optionalSetup: true };
+    assert.partialDeepStrictEqual(await invoke("createSample", optional), {
+      ok: true, value: { done: false, operation: generation },
     });
     assert.equal(optionalWriteAttempted, false);
-    assert.deepEqual(await db.getContainment(site, fixtureLot.issueId!), pending);
-    assert.partialDeepStrictEqual(await invoke("createSample", { operation: progress.value.operation }), { ok: false });
+    assert.partialDeepStrictEqual(await invoke("createSample", optional), { ok: false });
     assert.equal(optionalWriteAttempted, true);
+    assert.equal(await db.isSampleCreating(site), false);
     assert.partialDeepStrictEqual(await invoke("bootstrap"), {
-      ok: true, value: { sample: { evidenceReady: true, ready: false } },
+      ok: true, value: { sample: { ready: true, optionalSetup: true, generation } },
     });
   });
 

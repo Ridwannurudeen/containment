@@ -801,8 +801,10 @@ function StoredEvidenceList({
       <h2 id="stored-evidence-title">Stored evidence</h2>
       <p className="muted">
         {history?.incomplete
-          ? "More stored evidence is available for this work item."
-          : "The evidence behind the look-back comments on this work item, with every confirmer and every context and procedure citation."}
+          ? "Check Jira for evidence behind this work item's look-back comments."
+          : evidence.length > 0
+            ? "The evidence behind the look-back comments on this work item, with every confirmer and every context and procedure citation."
+            : ""}
         {evidence.some(
           (entry) =>
             entry.computedShortened ||

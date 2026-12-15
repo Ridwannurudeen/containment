@@ -6,7 +6,7 @@ import {
   view,
 } from "@forge/bridge";
 import { Jira, realtime } from "@forge/bridge/realtime";
-import type { Client } from "./client.ts";
+import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { attachRecord } from "./impact-record.ts";
 
 type Reply<T> =
@@ -14,13 +14,35 @@ type Reply<T> =
   | { ok: false; error: string };
 const CHANNEL = "asfound-notebook";
 const options = { contextOverrides: [Jira.Project] };
+const MEASUREMENT_REPLY_TIMEOUT_MS = 30_000;
 
 export const client: Client = {
   async request<T>(
     name: string,
     payload?: Record<string, unknown>,
   ): Promise<T> {
-    const response = await invoke<Reply<T>>(name, payload);
+    const request = invoke<Reply<T>>(name, payload);
+    let response: Awaited<typeof request>;
+    if (name === "saveMeasurements") {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        response = await Promise.race([
+          request,
+          new Promise<never>((_resolve, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error("Forge did not return a measurement reply in time.")),
+              MEASUREMENT_REPLY_TIMEOUT_MS,
+            );
+          }),
+        ]);
+      } catch (cause: unknown) {
+        throw new MeasurementSaveOutcomeUnknown(cause);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } else {
+      response = await request;
+    }
     const reply = "body" in response ? response.body : response;
     if (!reply.ok) throw new Error(reply.error);
     return reply.value;

@@ -121,6 +121,9 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       async getSampleChoice() {
         return sampleChoice;
       },
+      async getContainment() {
+        return undefined;
+      },
       async getSampleOperation(_site, includeInactive = false) {
         return includeInactive || sampleCreating ? persistedOperation : undefined;
       },
@@ -575,12 +578,15 @@ describe("admin invocation boundary", () => {
         count: prefix,
         id: "mass-v3",
         ready: false,
-        ...(prefix === completeRecordCount ? { evidenceReady: true } : {}),
         creating: true,
         operation: app.operation,
         generation: app.operation,
       });
     }
+    app.finishCreation();
+    assert.partialDeepStrictEqual(await app.invoke("bootstrap"), {
+      value: { sample: { ready: true, optionalSetup: true, generation: app.operation } },
+    });
   });
 
   test("bootstrap infers mass-v2 at every shared legacy prefix", async () => {

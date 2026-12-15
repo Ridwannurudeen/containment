@@ -17,7 +17,7 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { Client } from "./client.ts";
+import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
@@ -41,8 +41,13 @@ export function App({
     message: string;
     savedRevision?: string;
     reconcilingMeasurements?: boolean;
+    mayUseCurrentReadings?: boolean;
   }>();
-  const pendingMeasurementSave = useRef<{ rows: Measurement[]; previousRevision: string }>();
+  const pendingMeasurementSave = useRef<{
+    rows: Measurement[];
+    previousRevision: string;
+    acknowledged: boolean;
+  }>();
   const [history, setHistory] = useState<{
     sequence: number;
     evidence?: StoredEvidence[];
@@ -90,6 +95,11 @@ export function App({
   const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
   const sequence = requestId.current;
   const currentHistory = history?.sequence === sequence ? history : undefined;
+  const historyAddedEvidence = currentHistory?.evidence?.some((entry) => {
+    const previous = panel?.evidence.find(({ hash }) => hash === entry.hash);
+    return !previous || entry.inputs.length > previous.inputs.length ||
+      entry.confirmers.length > previous.confirmers.length;
+  });
   const reconcilingMeasurements = status?.reconcilingMeasurements === true;
   const returnIssue =
     mode === "lab" &&
@@ -209,7 +219,7 @@ export function App({
           sequence,
           error: problem instanceof Error
             ? problem.message
-            : "Additional stored evidence could not be loaded. Retry.",
+            : "Stored evidence could not be loaded. Retry.",
         });
     }
   }
@@ -218,7 +228,13 @@ export function App({
     preserveStatus = false,
     onLoaded,
     explicitRefresh = false,
-  }: { preserveStatus?: boolean; onLoaded?: () => void; explicitRefresh?: boolean } = {}) {
+    useCurrentReadings = false,
+  }: {
+    preserveStatus?: boolean;
+    onLoaded?: () => void;
+    explicitRefresh?: boolean;
+    useCurrentReadings?: boolean;
+  } = {}) {
     const sequence = ++requestId.current;
     historyRequest.current = undefined;
     setHistory(undefined);
@@ -240,18 +256,26 @@ export function App({
           return current?.at === row.at && current.value === row.value &&
             current.instrumentId === row.instrumentId && current.lot === row.lot;
         });
-        if (!matches && next.revision === savedMeasurements.previousRevision) {
-          setError("The refreshed lab has not caught up. Check saved measurements again.");
+        if (!matches && !useCurrentReadings && (!savedMeasurements.acknowledged ||
+          next.revision === savedMeasurements.previousRevision)) {
+          setStatus((previous) => previous && { ...previous, mayUseCurrentReadings: true });
+          setError(savedMeasurements.acknowledged
+            ? "The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings."
+            : "The current readings differ from the import. Check again or use the current readings.");
           return;
         }
         pendingMeasurementSave.current = undefined;
         setStatus(matches
           ? {
-              message: "Saved. The Look-back tab shows the updated evidence.",
+              message: savedMeasurements.acknowledged
+                ? "Saved. The Look-back tab shows the updated evidence."
+                : "The current lab contains the imported readings.",
               savedRevision: next.revision,
             }
           : {
-              message: "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
+              message: useCurrentReadings
+                ? "The current readings differ from the import. Review the current evidence before making another edit."
+                : "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
             });
       } else if (!preserveStatus)
         setStatus((previous) =>
@@ -433,15 +457,23 @@ export function App({
       const input = { revision: data.revision, ...edit };
       let next: LabView;
       if ("rows" in edit) {
-        const result = await client.request<LabView | MeasurementSavePending>("saveMeasurements", input);
+        const result = await client.request<LabView | MeasurementSavePending>("saveMeasurements", input)
+          .catch((cause: unknown) => {
+            if (cause instanceof MeasurementSaveOutcomeUnknown)
+              return { measurementSave: "unknown" } as const;
+            throw cause;
+          });
         if ("measurementSave" in result) {
-          pendingMeasurementSave.current = { rows: edit.rows, previousRevision: data.revision };
+          const acknowledged = result.measurementSave === "reconciling";
+          pendingMeasurementSave.current = { rows: edit.rows, previousRevision: data.revision, acknowledged };
           markDirty(false);
           setStatus({
-            message: "Measurements saved, still reconciling. Refresh to see the current lab evidence.",
+            message: acknowledged
+              ? "Measurements saved, still reconciling. Refresh to see the current lab evidence."
+              : "Measurement save could not be confirmed. Check the current lab before importing again.",
             reconcilingMeasurements: true,
           });
-          void publish(false);
+          if (acknowledged) void publish(false);
           pendingInvalidation.current = false;
           await load({ preserveStatus: true });
           return;
@@ -828,6 +860,23 @@ export function App({
             Check saved measurements
           </button>
         )}
+        {reconcilingMeasurements && status.mayUseCurrentReadings && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              void load({
+                useCurrentReadings: true,
+                onLoaded: () => {
+                  if (document.activeElement === button) activity.current?.focus();
+                },
+              });
+            }}
+          >
+            Use current readings
+          </button>
+        )}
       </div>
       {returnIssue && (
         <button
@@ -893,11 +942,17 @@ export function App({
                           void showHistory(panel, sequence);
                       }}
                     >
-                      {currentHistory?.error ? "Retry stored evidence" : "Load more stored evidence"}
+                      {currentHistory?.error
+                        ? "Retry stored evidence"
+                        : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
                     </button>
                   )}
                   <p className="muted" role="status">
-                    {currentHistory?.evidence ? "Additional stored evidence loaded." :
+                    {currentHistory?.evidence ? (
+                      historyAddedEvidence ? "Stored evidence loaded." :
+                        panel.evidence.length ? "No additional visible stored evidence found." :
+                          "No visible stored evidence found."
+                    ) :
                       currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
                   </p>
                   {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}

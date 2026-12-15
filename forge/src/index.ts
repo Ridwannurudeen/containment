@@ -17,10 +17,12 @@ import { createPrivacyHandler } from "./privacy.ts";
 import {
   ContainmentService,
   FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   REFRESH_RELEASE_CHECK,
   RELEASE_APPROVAL_REQUIRED,
   type ReleaseCheckTarget,
 } from "./containment.ts";
+import { onsetKey } from "./onset-key.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
@@ -57,6 +59,7 @@ interface AdminDependencies {
     | "getSettings"
     | "getSampleChoice"
     | "getSampleOperation"
+    | "getContainment"
     | "isResetting"
     | "listRecords"
     | "listMeasurements"
@@ -207,10 +210,23 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         entry.record.data.id === sample.failureId &&
         entry.ready,
     );
-    const inputsReady =
+    const ready =
+      !creating &&
       !resetting &&
       !resetRequired &&
       sampleInputsReady(sample, records, measurements, checks);
+    let optionalSetup = false;
+    if (ready && generation && sample === SAMPLES["mass-v3"]) {
+      const lot = records.find(({ record }) => record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT);
+      if (lot?.issueId) {
+        const [state, onset] = await Promise.all([
+          dependencies.db.getContainment(site, lot.issueId),
+          dependencies.db.getContainment(site, onsetKey(sample.failureId)),
+        ]);
+        const hold = state?.hold;
+        optionalSetup = !hold || (hold.by === FIXTURE_HOLDER && !hold.ready && !hold.signer) || !onset?.onset;
+      }
+    }
     return {
       settings,
       projects,
@@ -218,10 +234,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       recordsMode: dependencies.recordsMode,
       sample: {
         count: records.length,
-        ready: !creating && inputsReady,
-        ...(creating && inputsReady && sample === SAMPLES["mass-v3"]
-          ? { evidenceReady: true }
-          : {}),
+        ready,
+        ...(optionalSetup ? { optionalSetup } : {}),
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
         ...(resetRequired ? { resetRequired } : {}),
@@ -281,36 +295,19 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return { message: "Settings saved." };
   });
   define("createSample", async (site, input) => {
-    const { sample, operation, projectId, repair, pauseAfterEvidence } = payloadObject(input);
-    if (pauseAfterEvidence !== undefined && pauseAfterEvidence !== true)
+    const { sample, operation, projectId, repair, pauseAfterEvidence, optionalSetup } = payloadObject(input);
+    if (
+      (pauseAfterEvidence !== undefined && pauseAfterEvidence !== true) ||
+      (optionalSetup !== undefined && (optionalSetup !== true || operation === undefined || pauseAfterEvidence))
+    )
       throw new Error("Invalid sample setup request.");
-    async function pauseAtEvidence(operation: string, records: MappedRecord[]) {
-      const sample = SAMPLES["mass-v3"];
-      if (!pauseAfterEvidence || configuredSample(undefined, records) !== sample || records.some(({ ready }) => !ready))
-        return;
-      const [measurements, checks, current, resetting] = await Promise.all([
-        dependencies.db.listMeasurements(site),
-        dependencies.db.listChecks(site),
-        dependencies.db.getSampleOperation(site),
-        dependencies.db.isResetting(site),
-      ]);
-      if (operation === current && !resetting && sampleInputsReady(sample, records, measurements, checks))
-        return {
-          done: false as const,
-          evidenceReady: true as const,
-          message: "Investigation ready. Open it now or finish the optional sample setup.",
-          operation,
-        };
-    }
     async function verifyProgress(
       value: Awaited<ReturnType<LabService["createSample"]>>,
       verifyRecords: Awaited<ReturnType<typeof configuredAccess>>["verifyRecords"],
     ) {
       const records = await dependencies.db.listRecords(site);
       await verifyRecords(records);
-      // Creation persists the inputs before starting the private fixture hold.
-      // Pause before a continuation that could transition or comment in Jira.
-      return value.done ? value : (await pauseAtEvidence(value.operation, records)) ?? value;
+      return value;
     }
     if (operation !== undefined) {
       if (
@@ -323,10 +320,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
         );
-      const { records, verifyRecords } = await configuredAccess(site);
-      const paused = await pauseAtEvidence(operation, records);
-      if (paused) return paused;
-      const value = await dependencies.service.createSample(site, undefined, { operation });
+      const { verifyRecords, verifySnapshot } = await configuredAccess(site);
+      const value = await dependencies.service.createSample(site, undefined, {
+        operation,
+        ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
+        ...(optionalSetup ? { optionalSetup } : {}),
+      }, verifySnapshot);
       return verifyProgress(value, verifyRecords);
     }
     if (
@@ -336,12 +335,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error("Choose a listed sample.");
     if (typeof projectId !== "string" || !/^\d+$/.test(projectId))
       throw new Error("Reload to confirm the saved software space.");
-    const { settings, verifyRecords } = await configuredAccess(site);
+    const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
     if (projectId !== settings.projectId) throw new EvidenceUnavailable();
     const value = await dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
       projectId,
       repair: repair === true,
-    });
+      ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
+    }, verifySnapshot);
     return verifyProgress(value, verifyRecords);
   });
   define("installReleaseGate", async (site) => {
@@ -488,6 +488,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     "acceptCheckProposal",
   ]) {
     handlers[name] = async ({ context, payload }) => {
+      const started = Date.now();
       try {
         const site = trustedSite(context, dependencies.appContext());
         const actor = context.accountId;
@@ -853,7 +854,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           const value =
             name === "labSnapshot"
               ? await dependencies.service.snapshot(site, access, true)
-              : await dependencies.service.panel(site, panelIssueId!, evidence);
+              : await dependencies.service.panel(site, panelIssueId!, evidence, undefined, true);
           await verifySnapshot(value);
           const protection = name === "panelSnapshot" && "report" in value &&
             (value.report || ("lotContext" in value && value.lotContext))
@@ -975,6 +976,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.revision,
                 input.rows,
                 verifySnapshot,
+                started,
               );
         return {
           ok: true,

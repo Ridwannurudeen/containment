@@ -10,7 +10,7 @@ interface Bootstrap {
   sample: {
     count: number;
     ready: boolean;
-    evidenceReady?: boolean;
+    optionalSetup?: boolean;
     id?: string;
     creating?: boolean;
     resetting?: boolean;
@@ -27,7 +27,6 @@ interface Progress {
   done: boolean;
   message: string;
   operation?: string;
-  evidenceReady?: boolean;
 }
 interface SelfTest {
   ok: boolean;
@@ -100,10 +99,7 @@ let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
 
 function evidenceReady(sample: Bootstrap["sample"]): boolean {
-  return (
-    !sample.resetting && !sample.resetRequired &&
-    (sample.evidenceReady ?? sample.ready)
-  );
+  return !sample.resetting && !sample.resetRequired && sample.ready;
 }
 
 function investigationProject(): string | undefined {
@@ -162,6 +158,7 @@ function controls(): void {
     !state?.settings ||
     dirty ||
     !state.sample.ready ||
+    !!state.sample.optionalSetup ||
     !state.sample.generation ||
     state.sample.id !== "mass-v3" ||
     !!state.sample.resetting ||
@@ -218,15 +215,15 @@ async function projectDetails(selected = ""): Promise<void> {
 function sampleState(): void {
   if (!state) return;
   const ready = evidenceReady(state.sample);
-  const optionalSetup = ready && state.sample.id === "mass-v3" && !!state.sample.operation;
+  const optionalSetup = ready && state.sample.optionalSetup;
   const progress = state.sample.resetting
     ? `${state.sample.count} sample records remain. Reset sample lab resumes deletion.`
     : state.sample.resetRequired
       ? "Use Reset sample lab to remove the incomplete sample."
-      : state.sample.ready
-        ? `${state.sample.count} sample records ready.`
-        : ready && state.sample.id === "mass-v3"
-          ? `${state.sample.count} sample records ready for investigation. Finish optional sample setup for the fictional hold and onset proposal, to publish a look-back or accept a check proposal, and to change the saved policy or release status.`
+      : optionalSetup
+        ? `${state.sample.count} sample records ready for investigation. Finish optional sample setup for the fictional hold and onset proposal.`
+        : state.sample.ready
+          ? `${state.sample.count} sample records ready.`
           : !sampleChoice.value
             ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
             : state.sample.count === 0 && state.sample.creating
@@ -343,7 +340,6 @@ async function load(preserve = false): Promise<void> {
   if (
     !preserve &&
     next.sample.operation &&
-    (next.sample.id !== "mass-v3" || !evidenceReady(next.sample)) &&
     !next.sample.resetting &&
     sampleChoice.value
   )
@@ -427,6 +423,7 @@ function progress(
 ): () => Promise<void> {
   let reloadOnRetry = false;
   const pauseAfterEvidence = payload.pauseAfterEvidence === true;
+  const optionalSetup = payload.optionalSetup === true;
   return async () => {
     if (reloadOnRetry) return load(true);
     clearSelfTest();
@@ -442,8 +439,9 @@ function progress(
             );
           payload = { operation: result.operation };
           if (pauseAfterEvidence) payload.pauseAfterEvidence = true;
+          if (optionalSetup) payload.optionalSetup = true;
         }
-      } while (!result.done && !result.evidenceReady);
+      } while (!result.done);
     } catch (error: unknown) {
       // Refresh ambiguous starts and require a new confirmation after Reset errors.
       reloadOnRetry = name === "resetSample" || !payload.operation;
@@ -474,11 +472,13 @@ create.addEventListener("click", () => {
     !sampleChoice.value
   )
     return;
-  const { operation } = state.sample;
+  const { operation, generation, optionalSetup } = state.sample;
   const sample = sampleChoice.value;
-  const payload: Record<string, string | boolean> = operation
-    ? { operation }
-    : { sample, projectId: project.value };
+  const payload: Record<string, string | boolean> = optionalSetup && generation
+    ? { operation: generation, optionalSetup }
+    : operation
+      ? { operation }
+      : { sample, projectId: project.value };
   if (sample === "mass-v3" && !evidenceReady(state.sample))
     payload.pauseAfterEvidence = true;
   void action(
@@ -572,6 +572,21 @@ selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
     const result = await request<SelfTest>("selfTest");
+    if (state) {
+      const generation = state.sample.generation;
+      try {
+        await load(true);
+      } catch (error: unknown) {
+        state = undefined;
+        element("sample-state").textContent =
+          "Sample progress could not be read. Choose Retry to reload setup.";
+        throw error;
+      }
+      if (state.sample.generation !== generation) {
+        status.textContent = "The sample changed. Review the current setup and run Self-test again.";
+        return;
+      }
+    }
     for (const check of [
       ...(result.reference ? [result.reference] : []),
       ...result.checks,
@@ -601,11 +616,9 @@ selfTest.addEventListener("click", () => {
     selfTestResults.focus();
     status.textContent = !result.ok
       ? "Setup needs attention. Follow the fixes below, then run Self-test again."
-      : result.sampleReady
+      : result.sampleReady && state?.sample.ready
         ? "Investigation ready. Core setup self-test passed."
-        : state?.sample.id === "mass-v3" && state.sample.operation && evidenceReady(state.sample)
-          ? "Investigation ready to open. Finish optional sample setup for the fictional hold and onset proposal."
-          : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
+        : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
   }, "Checking lab setup…");
 });
 

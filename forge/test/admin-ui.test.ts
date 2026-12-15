@@ -44,7 +44,7 @@ async function fixture(
   sample: {
     count: number;
     ready: boolean;
-    evidenceReady?: boolean;
+    optionalSetup?: boolean;
     id?: string;
     creating?: boolean;
     operation?: string;
@@ -289,6 +289,7 @@ test("Start here and the judge guide make BAL-01 the correction and preview July
   assert.doesNotMatch(steps.slice(0, 7).join(" "), /Approve onset|GP-BAL03/);
   const guide = await readFile("../docs/release/judge-guide.md", "utf8");
   const journey = guide.split("## Optional")[0];
+  assert.match(journey, /Create sample lab\*\*[^*]*\*\*Open investigation\*\*.*Finish optional sample setup.*Install release gate.*Verify on held sample lot.*Approve release/s);
   assert.match(journey, /GP-BAL01-03.*GP-BAL01-20/);
   assert.match(journey, /49 conforming, 8 failing and 8 indeterminate/);
   assert.match(journey, /Withdraw draft.*Repair hold.*Preview 14 July/s);
@@ -335,7 +336,7 @@ test("a fresh site requires an explicit space choice before loading types or sav
 
 test("a new install opens populated evidence before finishing optional fictional workflow setup", async () => {
   const saved: Record<string, string> = {};
-  const sample = { count: 0, ready: false, evidenceReady: false, id: "mass-v3", operation: "", creating: false };
+  const sample = { count: 0, ready: false, optionalSetup: false, id: "mass-v3", generation: "" };
   let phases = 0;
   const f = await fixture(false, undefined, saved, sample, (name, payload) => {
     if (name === "saveSettings") {
@@ -348,12 +349,14 @@ test("a new install opens populated evidence before finishing optional fictional
       if (phases === 1) {
         assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "5", pauseAfterEvidence: true });
         sample.count = 18;
-        sample.evidenceReady = true;
-        sample.creating = true;
-        sample.operation = "core-ready";
-        return { ok: true, value: { done: false, message: "Evidence ready.", operation: sample.operation, evidenceReady: true } };
+        sample.ready = true;
+        sample.optionalSetup = true;
+        sample.generation = "core-ready";
+        return { ok: true, value: { done: true, message: "Evidence ready." } };
       }
-      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready" });
+      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready", optionalSetup: true });
+      if (phases === 2)
+        return { ok: true, value: { done: false, operation: "core-ready", message: "Bound the hold." } };
       return { ok: false, error: "The optional hold could not be finished." };
     }
     return undefined;
@@ -409,9 +412,44 @@ test("a populated site prioritizes its investigation and retains the direct fail
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
 });
 
+test("the guide reaches the investigation before finishing the sample and verifying the gate", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v3", generation: "", optionalSetup: false };
+  const steps: string[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name === "createSample") {
+      if (!sample.ready) {
+        Object.assign(sample, { count: 18, ready: true, generation: "original", optionalSetup: true });
+        steps.push("create");
+      } else {
+        assert.deepEqual({ ...(payload as object) }, { operation: "original", optionalSetup: true });
+        sample.optionalSetup = false;
+        steps.push("finish");
+      }
+      return { ok: true, value: { done: true, message: "Ready." } };
+    }
+    if (name === "selfTest") steps.push("test");
+    if (name === "installReleaseGate" || name === "verifyReleaseGate") {
+      steps.push(name);
+      return { ok: true, value: { message: "Checked.", verified: true } };
+    }
+  });
+  const button = (id: string) => f.document.getElementById(id) as HTMLButtonElement;
+  for (const id of ["create", "open-investigation", "self-test", "create", "install-gate", "verify-gate"]) {
+    assert.equal(button(id).disabled, false, id);
+    if (id === "open-investigation") assert.equal(button("verify-gate").disabled, true);
+    button(id).click();
+    await f.settled();
+    if (id === "open-investigation") {
+      assert.equal(f.navigation.paths.length, 1);
+      steps.push("open");
+    }
+  }
+  assert.deepEqual(steps, ["create", "open", "test", "finish", "installReleaseGate", "verifyReleaseGate"]);
+});
+
 test("reloading paused creation exposes the investigation without replaying optional setup", async () => {
   const f = await fixture(true, undefined, {}, {
-    count: 18, ready: false, evidenceReady: true, id: "mass-v3", creating: true, operation: "core-ready",
+    count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: "core-ready",
   });
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
   const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
@@ -420,8 +458,9 @@ test("reloading paused creation exposes the investigation without replaying opti
   assert.equal((f.document.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
   f.button.click();
   await f.settled();
-  assert.match(f.status.textContent!, /Investigation ready.*optional sample setup/i);
-  assert.match(f.document.getElementById("sample-state")!.textContent!, /publish.*accept a check proposal.*saved policy/i);
+  assert.match(f.status.textContent!, /Investigation ready/i);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /fictional hold and onset proposal/i);
+  assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, false);
 });
 
 test("investigation readiness keeps unchecked workflow protection separate", async () => {
@@ -447,6 +486,35 @@ test("passing core checks cannot announce readiness for an unfinished sample", a
   assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
   assert.match(f.status.textContent!, /Core setup self-test passed.*Finish Create sample lab/);
   assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, true);
+});
+
+test("Self-test withdraws an open investigation when another administrator replaces it with incomplete inputs", async () => {
+  const sample = { count: 18, ready: true, id: "mass-v3", generation: "original", optionalSetup: true };
+  const f = await fixture(true, undefined, {}, sample, (name) => {
+    if (name !== "selfTest") return;
+    Object.assign(sample, { ready: false, generation: "replacement", optionalSetup: false });
+    return { ok: true, value: { ok: true, sampleReady: false, checks: [] } };
+  });
+  const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
+  assert.equal(open.hidden, false);
+  f.button.click();
+  await f.settled();
+  assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
+  assert.equal(open.hidden, true);
+  assert.equal(open.disabled, true);
+  assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, true);
+  assert.equal((f.document.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
+  assert.equal(f.calls.includes("createSample"), false);
+});
+
+test("Self-test cannot leave an old investigation enabled when the refreshed settings are unavailable", async () => {
+  const f = await fixture();
+  f.flags.loadError = "SQL";
+  f.button.click();
+  await f.settled();
+  assert.equal((f.document.getElementById("open-investigation") as HTMLButtonElement).disabled, true);
+  assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
 });
 
 test("workflow verification is explicit, reports its recorded result and clears on settings edits", async () => {

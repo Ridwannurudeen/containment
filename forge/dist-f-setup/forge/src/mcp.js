@@ -1,0 +1,46 @@
+import { evidenceError, trustedSite } from "./read-auth.js";
+export function readOnlyJira(request) {
+    return (path, options) => {
+        if (options.method !== "GET")
+            throw new Error("Agent tools are read-only.");
+        return request(path, options);
+    };
+}
+export function createAgentHandler(tool, actions, appContext) {
+    return async (payload, context) => {
+        try {
+            if (!context || typeof context !== "object")
+                throw new Error("The invoking Jira user could not be verified.");
+            const runtime = context;
+            if (typeof runtime.principal?.accountId !== "string" ||
+                !runtime.principal.accountId.trim())
+                throw new Error("The invoking Jira user could not be verified.");
+            if (typeof runtime.installContext !== "string" ||
+                !/^ari:cloud:jira::site\/[A-Za-z0-9-]+$/.test(runtime.installContext))
+                throw new Error("Agent tools require a verified Jira installation.");
+            const site = trustedSite(runtime, appContext());
+            if (!payload || typeof payload !== "object" || Array.isArray(payload))
+                throw new Error("Invalid tool inputs.");
+            const input = { ...payload };
+            delete input.context;
+            const value = await actions(tool, input, site);
+            const encoded = JSON.stringify(value, (_key, entry) => {
+                if (typeof entry === "number" && !Number.isFinite(entry))
+                    throw new Error("The recorded metrology produces non-finite evidence.");
+                return entry;
+            });
+            if (Buffer.byteLength(encoded, "utf8") > 4_500_000)
+                throw new Error("This evidence exceeds the tool response limit. Use the Look-back panel.");
+            return { ok: true, value };
+        }
+        catch (error) {
+            const publicError = evidenceError(error);
+            return {
+                ok: false,
+                error: publicError instanceof Error
+                    ? publicError.message
+                    : "The tool could not verify current evidence.",
+            };
+        }
+    };
+}

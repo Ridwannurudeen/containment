@@ -1,0 +1,1267 @@
+import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
+import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
+import { createHash, randomUUID } from "node:crypto";
+import { parseCheck, parseMeasurement, parseRecord, parseSettings, } from "./records.js";
+// Non-numeric containment keys cannot collide with Jira lot issue IDs.
+const RELEASE_GUARD_PREFIX = "release-guard:";
+function legacyReleaseGuardKey(issueId, changeId) {
+    return (RELEASE_GUARD_PREFIX +
+        createHash("sha256").update(JSON.stringify([issueId, changeId])).digest("hex"));
+}
+function containmentAccounts({ hold, onset }) {
+    return [hold?.by, hold?.signer, onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy];
+}
+function eraseContainmentActor(state, accountId) {
+    const { hold, onset } = state;
+    if (hold && (hold.by === accountId || hold.signer === accountId)) {
+        hold.by = "asfound-erased-holder";
+        hold.ready = false;
+        delete hold.signer;
+        delete hold.reviewedLot;
+        delete state.releaseCheck;
+        delete state.workflowProtection;
+    }
+    if (onset?.proposal?.by === accountId)
+        delete onset.proposal;
+    const applied = onset?.applied;
+    if (onset && applied && (applied.proposedBy === accountId || applied.approvedBy === accountId)) {
+        // Keep the approved technical date. The new attribution changes the Lab
+        // revision, so erasure cannot reactivate approval of pre-onset evidence.
+        if (applied.proposedBy === accountId)
+            applied.proposedBy = "asfound-erased-holder";
+        if (applied.approvedBy === accountId)
+            applied.approvedBy = "asfound-erased-holder";
+        if (onset.approval?.phase === "hold")
+            delete onset.proposal;
+        delete onset.approval;
+    }
+}
+const CORE_MIGRATIONS = [
+    {
+        name: "asfound_001_settings",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_settings (
+      site_id VARCHAR(128) PRIMARY KEY,
+      settings_json LONGTEXT NOT NULL,
+      resetting BOOLEAN NOT NULL DEFAULT FALSE
+    )`,
+    },
+    {
+        name: "asfound_002_records",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_records (
+      site_id VARCHAR(128) NOT NULL,
+      record_kind VARCHAR(16) NOT NULL,
+      record_id VARCHAR(128) NOT NULL,
+      record_json LONGTEXT NOT NULL,
+      issue_id VARCHAR(128),
+      issue_key VARCHAR(128),
+      ready BOOLEAN NOT NULL DEFAULT FALSE,
+      PRIMARY KEY (site_id, record_kind, record_id),
+      UNIQUE KEY asfound_records_issue (site_id, issue_id)
+    )`,
+    },
+    {
+        name: "asfound_003_measurements",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_measurements (
+      site_id VARCHAR(128) NOT NULL,
+      lot_issue_id VARCHAR(128) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      row_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, lot_issue_id, row_id)
+    )`,
+    },
+    {
+        name: "asfound_004_checks",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_checks (
+      site_id VARCHAR(128) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      row_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, row_id)
+    )`,
+    },
+    {
+        name: "asfound_005_runs",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_runs (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      report_json LONGTEXT NOT NULL,
+      comment_id VARCHAR(128),
+      PRIMARY KEY (site_id, issue_id, run_hash)
+    )`,
+    },
+    {
+        name: "asfound_006_results",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_results (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      row_id VARCHAR(128) NOT NULL,
+      result_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, row_id)
+    )`,
+    },
+    {
+        name: "asfound_007_leases",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_leases (
+      site_id VARCHAR(128) NOT NULL,
+      lease_name VARCHAR(128) NOT NULL,
+      owner VARCHAR(128) NOT NULL,
+      expires_at BIGINT NOT NULL,
+      PRIMARY KEY (site_id, lease_name)
+    )`,
+    },
+    {
+        name: "asfound_008_schema",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_schema (
+      version INTEGER PRIMARY KEY
+    )`,
+    },
+    {
+        name: "asfound_009_containment",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_containment (
+      site_id VARCHAR(128) NOT NULL,
+      lot_issue_id VARCHAR(128) NOT NULL,
+      state_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, lot_issue_id)
+    )`,
+    },
+    {
+        name: "asfound_010_notebook_sync",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_notebook_sync (
+      site_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      revision CHAR(64),
+      anchor_issue_id VARCHAR(128),
+      generation VARCHAR(128) NOT NULL,
+      pending BOOLEAN NOT NULL DEFAULT TRUE,
+      PRIMARY KEY (site_id, project_id)
+    )`,
+    },
+    {
+        name: "asfound_011_evidence_posts",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_posts (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      owner VARCHAR(128) NOT NULL,
+      comment_id VARCHAR(128),
+      PRIMARY KEY (site_id, issue_id, run_hash)
+    )`,
+    },
+    {
+        name: "asfound_012_evidence_sources",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_sources (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      receipt CHAR(64) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, receipt)
+    )`,
+    },
+    {
+        name: "asfound_014_evidence_inputs",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_inputs (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      receipt CHAR(64) NOT NULL,
+      headline LONGTEXT NOT NULL,
+      evidence LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, receipt)
+    )`,
+    },
+    {
+        name: "asfound_015_run_posting_state",
+        statement: `ALTER TABLE asfound_runs ADD COLUMN IF NOT EXISTS posting_state VARCHAR(16) NULL`,
+    },
+    {
+        name: "asfound_016_evidence_confirmers",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_evidence_confirmers (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      run_hash CHAR(64) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, run_hash, account_id)
+    )`,
+    },
+    {
+        name: "asfound_017_release_guards",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_release_guards (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      change_id VARCHAR(128) NOT NULL,
+      from_status VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id, change_id)
+    )`,
+    },
+    {
+        name: "asfound_018_sample_events",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_sample_events (
+      site_id VARCHAR(128) NOT NULL,
+      standard_issue_id VARCHAR(128) NOT NULL,
+      setup_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, standard_issue_id)
+    )`,
+    },
+    {
+        name: "asfound_019_sample_choice",
+        statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_id VARCHAR(64) NULL`,
+    },
+    {
+        name: "asfound_020_sample_creating",
+        statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_creating BOOLEAN NOT NULL DEFAULT FALSE`,
+    },
+    {
+        name: "asfound_021_sample_operation",
+        statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_operation VARCHAR(36) NULL`,
+    },
+    {
+        name: "asfound_023_privacy_accounts",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_accounts (
+      site_id VARCHAR(128) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      next_report_at BIGINT NOT NULL DEFAULT 0,
+      action VARCHAR(16),
+      erase_cursor VARCHAR(128),
+      PRIMARY KEY (site_id, account_id)
+    )`,
+    },
+    {
+        name: "asfound_024_property_cleanup",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_property_cleanup (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+    },
+    {
+        name: "asfound_025_privacy_reset_targets",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_reset_targets (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+    },
+    {
+        name: "asfound_026_privacy_progress",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_progress (
+      site_id VARCHAR(128) NOT NULL,
+      operation VARCHAR(16) NOT NULL,
+      subject_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      progress_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, operation, subject_id, issue_id)
+    )`,
+    },
+    {
+        name: "asfound_027_lot_customer_conflicts",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_lot_customer_conflicts (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      lot_id VARCHAR(128) NOT NULL,
+      jira_customer VARCHAR(255) NOT NULL,
+      sql_customer VARCHAR(255) NOT NULL,
+      observed_at VARCHAR(32) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+    },
+];
+const MIGRATIONS = [
+    ...CORE_MIGRATIONS,
+    {
+        name: "asfound_022_imported_cases",
+        statement: `CREATE TABLE IF NOT EXISTS asfound_imported_cases (
+      site_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      case_key CHAR(64) NOT NULL,
+      case_id VARCHAR(128) NOT NULL,
+      title VARCHAR(200) NOT NULL,
+      policy VARCHAR(16) NOT NULL,
+      source_digest CHAR(64) NOT NULL,
+      revision CHAR(36) NOT NULL,
+      case_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, project_id, case_key)
+    )`,
+    },
+];
+// Version 5 records completion of the core migrations and backfills.
+const CORE_SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
+const CASE_PAGE_SIZE = 50;
+/** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
+const SCHEMA_STEP_STATEMENTS = 8;
+/** One schema step starts no statement after this, well inside the 25 s UI invocation limit. */
+const SCHEMA_STEP_MS = 10_000;
+const DDL_WINDOW_SECONDS = 60;
+// Leave space for ledger CREATE attempts from overlapping minute boundaries.
+const MIGRATION_DDL_BUDGET = 22;
+const DDL_ATTEMPT = "asfound-ddl-attempt";
+/** The schema is still being prepared; retrying continues where it stopped. */
+export class StoragePendingError extends Error {
+}
+function storagePending(remaining, total = MIGRATIONS.length) {
+    return new StoragePendingError(remaining > 0
+        ? `Preparing lab storage for first use: ${total - remaining} of ${total} steps are ready. Retry continues setup.`
+        : "Finishing lab storage setup. Retry continues setup.");
+}
+function missingTable(error) {
+    const debug = error instanceof ForgeSQLAPIError ? error.context?.debug : undefined;
+    return (error instanceof ForgeSQLAPIError &&
+        error.code === errorCodes.SQL_EXECUTION_ERROR &&
+        typeof debug === "object" &&
+        debug !== null &&
+        "code" in debug &&
+        debug.code === "ER_NO_SUCH_TABLE" &&
+        "errno" in debug &&
+        debug.errno === 1146);
+}
+/** Use Jira's 201 (created) response to elect one cold worker across Forge runtimes. */
+export async function claimMigrationLedger(request, installationId, slot) {
+    const namespace = createHash("sha256")
+        .update(installationId)
+        .digest("hex")
+        .slice(0, 24);
+    const prefix = `asfound-sql-ledger-${namespace}-`;
+    const key = `${prefix}${slot}`;
+    const requestProperty = (path, method) => request(path, {
+        method,
+        headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+        },
+        ...(method === "PUT" ? { body: "true" } : {}),
+    });
+    const listing = await requestProperty("/rest/forge/1/app/properties", "GET");
+    if (!listing.ok)
+        throw new Error(`Jira could not read storage preparation claims (${listing.status}). Retry setup.`);
+    const body = JSON.parse(await listing.text());
+    if (!body ||
+        typeof body !== "object" ||
+        !("keys" in body) ||
+        !Array.isArray(body.keys))
+        throw new Error("Jira returned invalid storage preparation claims.");
+    const keys = body.keys.flatMap((entry) => entry &&
+        typeof entry === "object" &&
+        "key" in entry &&
+        typeof entry.key === "string"
+        ? [entry.key]
+        : []);
+    if (keys.includes(key))
+        return false;
+    // Clean old claims before reserving another, including after a failed CREATE.
+    const expired = keys.filter((entry) => {
+        if (!entry.startsWith(prefix))
+            return false;
+        const suffix = entry.slice(prefix.length);
+        return /^\d+$/.test(suffix) && Number(suffix) < slot - 1;
+    });
+    await Promise.all(expired.slice(0, 3).map(async (entry) => {
+        const deleted = await requestProperty(`/rest/forge/1/app/properties/${entry}`, "DELETE");
+        if (!deleted.ok && deleted.status !== 404)
+            throw new Error(`Jira could not clear an expired storage preparation claim (${deleted.status}). Retry setup.`);
+    }));
+    const claim = await requestProperty(`/rest/forge/1/app/properties/${key}`, "PUT");
+    if (claim.status === 201)
+        return true;
+    if (claim.status === 200)
+        return false;
+    throw new Error(`Jira could not reserve storage preparation (${claim.status}). Retry setup.`);
+}
+/**
+ * Forge SQL with a resumable runner over the platform's `__migrations` table:
+ * applied names are listed through the DML endpoint, so a warm schema costs no
+ * DDL, and each invocation applies only what `proceed` allows.
+ */
+export function forgeSqlAdapter(client = sql, claimLedger = (slot) => claimMigrationLedger((url, options) => api.asApp().requestJira(assumeTrustedRoute(url), options), getAppContext().installationAri.installationId, slot)) {
+    const pendingMigrations = async (migrations) => {
+        const { rows } = await client
+            .prepare("SELECT name FROM __migrations")
+            .execute();
+        const applied = new Set(rows.map((row) => row.name));
+        return migrations.filter(({ name }) => !applied.has(name));
+    };
+    const bootstrapSlot = async () => {
+        const { rows } = await client
+            .prepare("SELECT UNIX_TIMESTAMP() AS server_time")
+            .execute();
+        const seconds = Number(rows[0]?.server_time);
+        if (!Number.isSafeInteger(seconds) || seconds <= 0)
+            throw new Error("SQL did not return a clock for storage preparation.");
+        return Math.floor(seconds / DDL_WINDOW_SECONDS);
+    };
+    return {
+        async migrate(migrations, proceed, withinDeadline = () => true) {
+            let pending;
+            try {
+                pending = await pendingMigrations(migrations);
+            }
+            catch (error) {
+                if (!missingTable(error))
+                    throw error;
+                if (!proceed())
+                    return migrations.length;
+                const slot = await bootstrapSlot();
+                if (!(await claimLedger(slot)))
+                    return migrations.length;
+                try {
+                    pending = await pendingMigrations(migrations);
+                }
+                catch (probeError) {
+                    if (!missingTable(probeError))
+                        throw probeError;
+                    if ((await bootstrapSlot()) !== slot || !withinDeadline())
+                        return migrations.length;
+                    await client.executeDDL("CREATE TABLE IF NOT EXISTS __migrations (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(255) NOT NULL, migratedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+                    pending = migrations;
+                }
+            }
+            if (!pending.length)
+                return 0;
+            // Migration ids are generated positive. Reserve -1 to serialize cold
+            // workers sharing a ledger, with server-clock takeover after a timeout.
+            const owner = `asfound-migration-lease:${randomUUID()}`;
+            await client
+                .prepare("INSERT IGNORE INTO __migrations (id, name) VALUES (-1, ?)")
+                .bindParams(owner)
+                .execute();
+            await client
+                .prepare(`UPDATE __migrations SET name = ?, migratedAt = CURRENT_TIMESTAMP
+           WHERE id = -1 AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - 60`)
+                .bindParams(owner)
+                .execute();
+            try {
+                // Expired attempts are safe to remove even if another worker owns the lease.
+                await client
+                    .prepare(`DELETE FROM __migrations WHERE name = ?
+             AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - ?`)
+                    .bindParams(DDL_ATTEMPT, DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1)
+                    .execute();
+                const { rows: ledger } = await client
+                    .prepare("SELECT id, name FROM __migrations")
+                    .execute();
+                const applied = new Set(ledger.map(({ name }) => name));
+                pending = migrations.filter(({ name }) => !applied.has(name));
+                if (!ledger.some(({ id, name }) => String(id) === "-1" && name === owner))
+                    return pending.length;
+                const spent = ledger.filter(({ name }) => name === DDL_ATTEMPT).length;
+                const available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
+                let done = 0;
+                for (const migration of pending.slice(0, available)) {
+                    if (!proceed())
+                        break;
+                    // Keep the reservation even if the DDL or its checkpoint fails.
+                    await client
+                        .prepare("INSERT INTO __migrations (name) VALUES (?)")
+                        .bindParams(DDL_ATTEMPT)
+                        .execute();
+                    if (!withinDeadline())
+                        break;
+                    await client.executeDDL(migration.statement);
+                    await client
+                        .prepare("INSERT INTO __migrations (name) VALUES (?)")
+                        .bindParams(migration.name)
+                        .execute();
+                    done++;
+                }
+                return pending.length - done;
+            }
+            finally {
+                await client
+                    .prepare("DELETE FROM __migrations WHERE id = -1 AND name = ?")
+                    .bindParams(owner)
+                    .execute();
+            }
+        },
+        async execute(statement, parameters) {
+            const result = await client
+                .prepare(statement)
+                .bindParams(...parameters)
+                .execute();
+            return { rows: result.rows };
+        },
+    };
+}
+export class Database {
+    adapter;
+    now;
+    options;
+    schemas = {};
+    readOnlyView = false;
+    releaseIntakeView = false;
+    constructor(adapter = forgeSqlAdapter(), now = Date.now, options = {}) {
+        this.adapter = adapter;
+        this.now = now;
+        this.options = options;
+    }
+    readOnly() {
+        const view = new Database({
+            async migrate() {
+                throw new Error("Database is read-only");
+            },
+            execute: async (statement, parameters) => {
+                if (!/^\s*SELECT\b/i.test(statement) ||
+                    statement.includes(";") ||
+                    /\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(statement))
+                    throw new Error("Database is read-only");
+                return this.adapter.execute(statement, parameters);
+            },
+        }, this.now, this.options);
+        view.readOnlyView = true;
+        return view;
+    }
+    /** Queue release events against stable tables while newer migrations run. */
+    releaseGuardIntake() {
+        const view = new Database(this.adapter, this.now);
+        view.releaseIntakeView = true;
+        return view;
+    }
+    async ensureSchema(feature = this.options.deferSchema || this.readOnlyView ? "core" : "cases") {
+        if (this.releaseIntakeView)
+            return;
+        const invocationId = this.options.invocationId?.();
+        let schema = this.schemas[feature];
+        if (!schema || schema.invocationId !== invocationId) {
+            schema = {
+                invocationId,
+                ready: this.readOnlyView && feature === "core"
+                    ? this.requireReadOnlyCoreSchema()
+                    : this.options.deferSchema || this.readOnlyView
+                        ? this.requirePreparedSchema(feature)
+                        : this.initializeSchema(feature),
+            };
+            this.schemas[feature] = schema;
+        }
+        try {
+            await schema.ready;
+        }
+        catch (error) {
+            if (this.schemas[feature] === schema)
+                delete this.schemas[feature];
+            throw error;
+        }
+    }
+    async requirePreparedSchema(feature) {
+        let remaining = MIGRATIONS.length;
+        try {
+            const { rows } = await this.adapter.execute("SELECT name FROM __migrations", []);
+            if (!Array.isArray(rows))
+                throw new Error("SQL migration probe did not return rows");
+            const applied = new Set(rows.map((row) => row.name));
+            remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
+            const required = feature === "core"
+                ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
+                : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
+            if (required.every(({ name }) => applied.has(name)) &&
+                (await this.schemaVersionReady(feature)))
+                return;
+        }
+        catch (error) {
+            if (!missingTable(error))
+                throw error;
+        }
+        throw storagePending(remaining);
+    }
+    async schemaVersionReady(feature) {
+        const { rows } = await this.adapter.execute(feature !== "cases"
+            ? "SELECT version FROM asfound_schema WHERE version IN (?, ?)"
+            : "SELECT version FROM asfound_schema WHERE version = ?", feature !== "cases" ? [CORE_SCHEMA_VERSION, SCHEMA_VERSION] : [SCHEMA_VERSION]);
+        if (!Array.isArray(rows))
+            throw new Error("SQL schema probe did not return rows");
+        return rows.some((row) => row !== null &&
+            typeof row === "object" &&
+            "version" in row &&
+            (row.version === SCHEMA_VERSION ||
+                (feature !== "cases" && row.version === CORE_SCHEMA_VERSION)));
+    }
+    async requireReadOnlyCoreSchema() {
+        if (!(await this.schemaVersionReady("core")))
+            throw new Error(`SQL schema version ${CORE_SCHEMA_VERSION} or ${SCHEMA_VERSION} is unavailable for read-only access`);
+    }
+    async initializeSchema(feature) {
+        const started = this.now();
+        try {
+            await this.schemaVersionReady(feature);
+        }
+        catch (error) {
+            if (!missingTable(error))
+                throw error;
+        }
+        // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
+        // New inserts always have a state, so replaying this UPDATE is harmless.
+        let statements = 0;
+        const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
+        const migrations = feature !== "cases" ? CORE_MIGRATIONS : MIGRATIONS;
+        const remaining = await this.adapter.migrate(migrations, () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(), withinDeadline);
+        if (remaining > 0 || !withinDeadline())
+            throw storagePending(remaining, migrations.length);
+        await this.adapter.execute(`UPDATE asfound_runs SET posting_state = CASE
+         WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
+       WHERE posting_state IS NULL`, []);
+        await this.adapter.execute(`UPDATE asfound_settings SET sample_operation = ?
+       WHERE sample_creating = TRUE AND sample_operation IS NULL`, [randomUUID()]);
+        await this.adapter.execute("INSERT IGNORE INTO asfound_schema (version) VALUES (?)", [feature !== "cases" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION]);
+    }
+    async rows(statement, parameters, feature) {
+        await this.ensureSchema(feature);
+        const result = await this.adapter.execute(statement, parameters);
+        if (!Array.isArray(result.rows))
+            throw new Error("SQL query did not return rows");
+        return result.rows;
+    }
+    async getSettings(site) {
+        try {
+            return (await this.getSettingsSnapshot(site))?.settings;
+        }
+        catch (error) {
+            // An installation without the settings table cannot own a release.
+            if (this.releaseIntakeView && missingTable(error))
+                return undefined;
+            throw error;
+        }
+    }
+    async getSettingsSnapshot(site) {
+        const [row] = await this.rows("SELECT settings_json FROM asfound_settings WHERE site_id = ?", [site]);
+        return row === undefined
+            ? undefined
+            : {
+                json: row.settings_json,
+                settings: parseSettings(JSON.parse(row.settings_json)),
+            };
+    }
+    async getSampleEvents(site, standardIssueId) {
+        const [row] = await this.rows("SELECT setup_json FROM asfound_sample_events WHERE site_id = ? AND standard_issue_id = ?", [site, standardIssueId]);
+        return row === undefined ? undefined : JSON.parse(row.setup_json);
+    }
+    async putSampleEvents(site, standardIssueId, setup) {
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_sample_events (site_id, standard_issue_id, setup_json) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE setup_json = VALUES(setup_json)`, [site, standardIssueId, JSON.stringify(setup)]);
+    }
+    async listImportedCases(site, projectId, cursor) {
+        const after = cursor
+            ? " AND (case_id > ? OR (case_id = ? AND case_key > ?))"
+            : "";
+        const rows = await this.rows(`SELECT case_id, case_key, title FROM asfound_imported_cases
+       WHERE site_id = ? AND project_id = ?${after}
+       ORDER BY case_id, case_key LIMIT ?`, [
+            site,
+            projectId,
+            ...(cursor ? [cursor.caseId, cursor.caseId, cursor.caseKey] : []),
+            CASE_PAGE_SIZE + 1,
+        ], "cases");
+        const page = rows.slice(0, CASE_PAGE_SIZE);
+        const last = page[CASE_PAGE_SIZE - 1];
+        return {
+            cases: page.map(({ case_id, title }) => ({
+                caseId: case_id,
+                title,
+                source: "imported",
+            })),
+            ...(rows.length > CASE_PAGE_SIZE
+                ? { nextCursor: { caseId: last.case_id, caseKey: last.case_key } }
+                : {}),
+        };
+    }
+    async getImportedCase(site, projectId, caseId) {
+        const [row] = await this.rows("SELECT case_json, policy, source_digest, revision FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? AND case_key = ?", [site, projectId, createHash("sha256").update(caseId).digest("hex")], "cases");
+        if (row === undefined)
+            return undefined;
+        const stored = JSON.parse(row.case_json);
+        return {
+            json: "document" in stored ? JSON.stringify(stored.document) : row.case_json,
+            reviews: "document" in stored ? stored.reviews : [],
+            storageJson: row.case_json,
+            policy: row.policy,
+            sourceDigest: row.source_digest,
+            revision: row.revision,
+        };
+    }
+    async insertImportedCase(site, projectId, document, policy, sourceDigest, revision, settingsJson) {
+        await this.ensureSchema("cases");
+        await this.adapter.execute(`INSERT INTO asfound_imported_cases (site_id, project_id, case_key, case_id, title, policy, source_digest, revision, case_json)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )
+       ON DUPLICATE KEY UPDATE revision = revision`, [
+            site,
+            projectId,
+            createHash("sha256").update(document.caseId).digest("hex"),
+            document.caseId,
+            document.title,
+            policy,
+            sourceDigest,
+            revision,
+            JSON.stringify(document),
+            site,
+            settingsJson,
+        ]);
+    }
+    async updateImportedCase(site, projectId, document, expected, revision, settingsJson, reviews) {
+        await this.ensureSchema("cases");
+        const { rows } = await this.adapter.execute(`UPDATE asfound_imported_cases SET case_json = ?, revision = ?
+       WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ? AND case_json = ?
+       AND EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )`, [
+            JSON.stringify(reviews.length ? { document, reviews } : document),
+            revision,
+            site,
+            projectId,
+            createHash("sha256").update(document.caseId).digest("hex"),
+            expected.revision,
+            expected.storageJson,
+            site,
+            settingsJson,
+        ]);
+        if (!rows ||
+            typeof rows !== "object" ||
+            !("affectedRows" in rows) ||
+            typeof rows.affectedRows !== "number")
+            throw new Error("SQL did not confirm the case update. Open the saved case to verify the result.");
+        return rows.affectedRows === 1;
+    }
+    async getContainment(site, issueId) {
+        const [row] = await this.rows("SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?", [site, issueId]);
+        if (!row)
+            return undefined;
+        const value = JSON.parse(row.state_json);
+        if (value.version !== 1 ||
+            value.lotIssueId !== issueId ||
+            typeof value.lotId !== "string")
+            throw new Error("Stored containment identity or version is invalid.");
+        if (value.hold || value.onset)
+            for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
+                eraseContainmentActor(value, accountId);
+        return value;
+    }
+    async putContainment(site, state) {
+        await this.ensureSchema();
+        const accounts = containmentAccounts(state);
+        if ((state.hold || state.onset) && (await this.pendingPrivacyActors(site, accounts)).length)
+            throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
+        await this.trackPrivacyAccounts(site, accounts);
+        await this.adapter.execute(`INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+      ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`, [site, state.lotIssueId, JSON.stringify(state)]);
+    }
+    async saveSettings(site, settings) {
+        const value = parseSettings(settings);
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json)`, [site, JSON.stringify(value)]);
+    }
+    /** The sample id Create persisted for this site, if any. */
+    async getSampleChoice(site) {
+        const [row] = await this.rows("SELECT sample_id FROM asfound_settings WHERE site_id = ?", [site]);
+        return row?.sample_id ?? undefined;
+    }
+    async setSampleChoice(site, sampleId, operation = randomUUID()) {
+        await this.ensureSchema();
+        await this.adapter.execute("UPDATE asfound_settings SET sample_id = ?, sample_creating = TRUE, sample_operation = ? WHERE site_id = ?", [sampleId, operation, site]);
+    }
+    async getSampleOperation(site, includeInactive = false) {
+        const [row] = await this.rows(`SELECT sample_operation FROM asfound_settings WHERE site_id = ?${includeInactive ? "" : " AND sample_creating = TRUE"}`, [site]);
+        return row?.sample_operation ?? undefined;
+    }
+    async isSampleCreating(site) {
+        const [row] = await this.rows("SELECT sample_creating FROM asfound_settings WHERE site_id = ?", [site]);
+        return Boolean(row?.sample_creating);
+    }
+    async finishSampleCreation(site) {
+        await this.ensureSchema();
+        await this.adapter.execute("UPDATE asfound_settings SET sample_creating = FALSE WHERE site_id = ?", [site]);
+    }
+    async queueReleaseGuard(site, guard) {
+        await this.ensureSchema();
+        try {
+            await this.adapter.execute(`INSERT INTO asfound_release_guards (site_id, issue_id, change_id, from_status) VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE from_status = VALUES(from_status)`, [site, guard.issueId, guard.changeId, guard.from]);
+        }
+        catch (error) {
+            if (!this.releaseIntakeView || !missingTable(error))
+                throw error;
+            // Older versions could hold a lot before the release guard table existed.
+            await this.adapter.execute(`INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`, [
+                site,
+                legacyReleaseGuardKey(guard.issueId, guard.changeId),
+                JSON.stringify(guard),
+            ]);
+        }
+    }
+    async listReleaseGuards(site) {
+        const rows = await this.rows("SELECT issue_id, change_id, from_status FROM asfound_release_guards WHERE site_id = ? ORDER BY issue_id, change_id", [site]);
+        const guards = rows.map((row) => ({
+            issueId: row.issue_id,
+            changeId: row.change_id,
+            from: row.from_status,
+        }));
+        const legacy = await this.rows("SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id LIKE ?", [site, `${RELEASE_GUARD_PREFIX}%`]);
+        if (!legacy.length)
+            return guards;
+        for (const row of legacy) {
+            const guard = JSON.parse(row.state_json);
+            if (!guards.some(({ issueId, changeId }) => issueId === guard.issueId && changeId === guard.changeId))
+                guards.push(guard);
+        }
+        return guards.sort((a, b) => a.issueId.localeCompare(b.issueId) || a.changeId.localeCompare(b.changeId));
+    }
+    async completeReleaseGuard(site, issueId, changeId) {
+        await this.ensureSchema();
+        await this.adapter.execute("DELETE FROM asfound_release_guards WHERE site_id = ? AND issue_id = ? AND change_id = ?", [site, issueId, changeId]);
+        await this.adapter.execute("DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?", [site, legacyReleaseGuardKey(issueId, changeId)]);
+    }
+    async isResetting(site) {
+        const [row] = await this.rows("SELECT resetting FROM asfound_settings WHERE site_id = ?", [site]);
+        return row?.resetting === 1 || row?.resetting === true;
+    }
+    async setResetting(site, resetting, operation) {
+        await this.ensureSchema();
+        if (operation)
+            await this.adapter.execute("UPDATE asfound_settings SET resetting = ?, sample_operation = ? WHERE site_id = ?", [resetting ? 1 : 0, operation, site]);
+        else
+            await this.adapter.execute("UPDATE asfound_settings SET resetting = ? WHERE site_id = ?", [resetting ? 1 : 0, site]);
+    }
+    async listRecords(site) {
+        const rows = await this.rows("SELECT record_json, issue_id, issue_key, ready FROM asfound_records WHERE site_id = ? ORDER BY record_kind, record_id", [site]);
+        return rows.map((row) => ({
+            record: parseRecord(JSON.parse(row.record_json)),
+            ...(row.issue_id === null ? {} : { issueId: row.issue_id }),
+            ...(row.issue_key === null ? {} : { issueKey: row.issue_key }),
+            ready: row.ready === 1 || row.ready === true,
+        }));
+    }
+    async putRecord(site, record, issueId, issueKey, ready = false) {
+        const value = parseRecord(record);
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_records (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE record_json = CASE
+         WHEN record_kind = VALUES(record_kind) AND record_id = VALUES(record_id)
+         THEN VALUES(record_json) ELSE NULL END, issue_id = VALUES(issue_id),
+         issue_key = VALUES(issue_key), ready = VALUES(ready)`, [
+            site,
+            value.kind,
+            value.data.id,
+            JSON.stringify(value),
+            issueId ?? null,
+            issueKey ?? null,
+            ready ? 1 : 0,
+        ]);
+    }
+    async deleteRecord(site, kind, id) {
+        await this.ensureSchema();
+        await this.adapter.execute("DELETE FROM asfound_records WHERE site_id = ? AND record_kind = ? AND record_id = ?", [site, kind, id]);
+    }
+    async listMeasurements(site) {
+        const rows = await this.rows("SELECT row_json FROM asfound_measurements WHERE site_id = ? ORDER BY lot_issue_id, row_id", [site]);
+        return rows.map((row) => parseMeasurement(JSON.parse(row.row_json)));
+    }
+    async putMeasurements(site, rows) {
+        const values = rows.map(({ lotIssueId, row }) => ({
+            lotIssueId,
+            row: parseMeasurement(row),
+        }));
+        if (values.length === 0)
+            return;
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
+       VALUES ${values.map(() => "(?, ?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`, values.flatMap(({ lotIssueId, row }) => [
+            site,
+            lotIssueId,
+            row.id,
+            JSON.stringify(row),
+        ]));
+    }
+    async listChecks(site) {
+        const rows = await this.rows("SELECT row_json FROM asfound_checks WHERE site_id = ? ORDER BY row_id", [site]);
+        return rows.map((row) => parseCheck(JSON.parse(row.row_json)));
+    }
+    async putChecks(site, checks) {
+        const values = checks.map(parseCheck);
+        if (values.length === 0)
+            return;
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_checks (site_id, row_id, row_json)
+       VALUES ${values.map(() => "(?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`, values.flatMap((row) => [site, row.id, JSON.stringify(row)]));
+    }
+    async deleteCheck(site, id) {
+        await this.ensureSchema();
+        await this.adapter.execute("DELETE FROM asfound_checks WHERE site_id = ? AND row_id = ?", [site, id]);
+    }
+    async getRun(site, issueId, hash) {
+        const [row] = await this.rows("SELECT report_json, comment_id FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash = ?", [site, issueId, hash]);
+        if (row === undefined)
+            return undefined;
+        const report = JSON.parse(row.report_json);
+        if (report.hash !== hash)
+            throw new Error("Stored look-back hash does not match the run");
+        return {
+            report,
+            ...(row.comment_id === null ? {} : { commentId: row.comment_id }),
+        };
+    }
+    async listRuns(site, issueId) {
+        const rows = await this.rows("SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash", [site, issueId]);
+        return rows.map((row) => {
+            const report = JSON.parse(row.report_json);
+            if (report.hash !== row.run_hash)
+                throw new Error("Stored look-back hash does not match the run");
+            return report;
+        });
+    }
+    async saveRun(site, issueId, report, commentId) {
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, comment_id, posting_state) VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE report_json = VALUES(report_json), comment_id = COALESCE(VALUES(comment_id), comment_id)`, [
+            site,
+            issueId,
+            report.hash,
+            JSON.stringify(report),
+            commentId ?? null,
+            commentId === undefined ? "unposted" : "posted",
+        ]);
+    }
+    async putResults(site, issueId, report) {
+        if (report.results.length === 0)
+            return;
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
+       VALUES ${report.results.map(() => "(?, ?, ?, ?, ?)").join(", ")}
+       ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`, report.results.flatMap((row) => [
+            site,
+            issueId,
+            report.hash,
+            row.measurementId,
+            JSON.stringify(row),
+        ]));
+    }
+    async claimEvidencePost(site, issueId, hash, owner) {
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+         SELECT 1 FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash = ?
+         AND posting_state = 'legacy' AND comment_id IS NULL
+       )`, [site, issueId, hash, owner, site, issueId, hash]);
+        const [claim] = await this.rows("SELECT owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? AND run_hash = ?", [site, issueId, hash]);
+        return claim?.owner === owner && claim.comment_id === null;
+    }
+    async listRunComments(site, issueId) {
+        await this.ensureSchema();
+        const rows = await this.rows("SELECT run_hash, comment_id FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND comment_id IS NOT NULL ORDER BY run_hash", [site, issueId]);
+        return rows.map((row) => ({
+            hash: row.run_hash,
+            commentId: row.comment_id,
+        }));
+    }
+    /** Releases this owner's claim only while it is still unacknowledged. */
+    async releaseEvidencePost(site, issueId, hash, owner) {
+        await this.ensureSchema();
+        await this.adapter.execute("DELETE FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND owner = ? AND comment_id IS NULL", [site, issueId, hash, owner]);
+    }
+    async acknowledgeEvidencePost(site, issueId, hash, commentId) {
+        await this.ensureSchema();
+        await this.adapter.execute(`INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner, comment_id) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE comment_id = VALUES(comment_id)`, [site, issueId, hash, "recovered", commentId]);
+    }
+    async listEvidenceClaims(site, issueId) {
+        const rows = await this.rows(`SELECT run_hash, owner, comment_id FROM asfound_evidence_posts WHERE site_id = ? AND issue_id = ?
+       UNION ALL
+       SELECT r.run_hash, 'legacy' AS owner, r.comment_id FROM asfound_runs r
+       WHERE r.site_id = ? AND r.issue_id = ? AND r.posting_state = 'legacy' AND r.comment_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM asfound_evidence_posts p
+         WHERE p.site_id = r.site_id AND p.issue_id = r.issue_id AND p.run_hash = r.run_hash)
+       ORDER BY run_hash`, [site, issueId, site, issueId]);
+        return rows.map((row) => ({
+            hash: row.run_hash,
+            owner: row.owner,
+            ...(row.comment_id === null ? {} : { commentId: row.comment_id }),
+        }));
+    }
+    async addEvidenceSource(site, issueId, hash, receipt) {
+        await this.ensureSchema();
+        await this.adapter.execute("INSERT IGNORE INTO asfound_evidence_sources (site_id, issue_id, run_hash, receipt) VALUES (?, ?, ?, ?)", [site, issueId, hash, receipt]);
+    }
+    async listEvidenceSources(site, issueId) {
+        const rows = await this.rows("SELECT run_hash, receipt FROM asfound_evidence_sources WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, receipt", [site, issueId]);
+        return rows.map((row) => ({ hash: row.run_hash, receipt: row.receipt }));
+    }
+    async saveEvidenceInput(site, issueId, input) {
+        await this.ensureSchema();
+        await this.adapter.execute("INSERT IGNORE INTO asfound_evidence_inputs (site_id, issue_id, run_hash, receipt, headline, evidence) VALUES (?, ?, ?, ?, ?, ?)", [
+            site,
+            issueId,
+            input.hash,
+            input.receipt,
+            input.headline,
+            input.evidence,
+        ]);
+    }
+    async listEvidenceInputs(site, issueId) {
+        const rows = await this.rows("SELECT run_hash, receipt, headline, evidence FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, receipt", [site, issueId]);
+        return rows.map((row) => ({
+            hash: row.run_hash,
+            receipt: row.receipt,
+            headline: row.headline,
+            evidence: row.evidence,
+        }));
+    }
+    async getEvidenceInput(site, issueId, hash, receipt) {
+        const [row] = await this.rows("SELECT headline, evidence FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?", [site, issueId, hash, receipt]);
+        return row && { headline: row.headline, evidence: row.evidence };
+    }
+    async saveEvidenceConfirmers(site, issueId, hash, accountIds) {
+        accountIds = accountIds.filter((accountId) => accountId !== "unknown");
+        if (accountIds.length === 0)
+            return;
+        if (accountIds.some((id) => !id.trim() || id.length > 128))
+            throw new Error("Invalid confirmer account id.");
+        await this.ensureSchema();
+        if (this.options.deferSchema)
+            await this.ensureSchema("privacy");
+        const pending = await this.rows("SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL", [site]);
+        const erasing = new Set(pending.map(({ account_id }) => account_id));
+        accountIds = accountIds.filter((accountId) => !erasing.has(accountId));
+        if (!accountIds.length)
+            return;
+        await this.trackPrivacyAccounts(site, accountIds);
+        await this.adapter.execute(`INSERT IGNORE INTO asfound_evidence_confirmers (site_id, issue_id, run_hash, account_id)
+       VALUES ${accountIds.map(() => "(?, ?, ?, ?)").join(", ")}`, accountIds.flatMap((id) => [site, issueId, hash, id]));
+    }
+    async listEvidenceConfirmers(site, issueId) {
+        const rows = await this.rows("SELECT run_hash, account_id FROM asfound_evidence_confirmers WHERE site_id = ? AND issue_id = ? ORDER BY run_hash, account_id", [site, issueId]);
+        return rows.map((row) => ({
+            hash: row.run_hash,
+            accountId: row.account_id,
+        }));
+    }
+    /** Removes Reset's SQL evidence while keeping unresolved Jira privacy targets and hash-only guards. */
+    async deleteEvidence(site, issueId, unresolvedProjectId) {
+        await this.ensureSchema("privacy");
+        if (unresolvedProjectId) {
+            await this.adapter.execute("INSERT IGNORE INTO asfound_privacy_reset_targets (site_id, issue_id, project_id) VALUES (?, ?, ?)", [site, issueId, unresolvedProjectId]);
+        }
+        else {
+            await this.adapter.execute("DELETE FROM asfound_privacy_reset_targets WHERE site_id = ? AND issue_id = ?", [site, issueId]);
+            await this.clearLotCustomerConflict(site, issueId);
+        }
+        await this.adapter.execute("UPDATE asfound_notebook_sync SET anchor_issue_id = NULL WHERE site_id = ? AND anchor_issue_id = ?", [site, issueId]);
+        for (const table of [
+            "asfound_evidence_inputs",
+            "asfound_evidence_confirmers",
+        ]) {
+            await this.adapter.execute(`DELETE FROM ${table} WHERE site_id = ? AND issue_id = ?`, [site, issueId]);
+        }
+    }
+    async trackPrivacyAccounts(site, accounts, retrievedAt = new Date(this.now()).toISOString()) {
+        if (this.options.deferSchema)
+            await this.ensureSchema("privacy");
+        const valid = [...new Set(accounts)].filter((account) => !!account && account !== "unknown" && account !== "asfound-fixture-technician" && account !== "asfound-erased-holder" && /^[A-Za-z0-9:-]{1,128}$/.test(account));
+        for (let offset = 0; offset < valid.length; offset += 90) {
+            const batch = valid.slice(offset, offset + 90);
+            await this.adapter.execute(`INSERT IGNORE INTO asfound_privacy_accounts (site_id, account_id, updated_at) VALUES ${batch.map(() => "(?, ?, ?)").join(", ")}`, batch.flatMap((account) => [site, account, retrievedAt]));
+        }
+    }
+    async pendingPrivacyActors(site, accounts) {
+        const migrations = await this.adapter.execute("SELECT name FROM __migrations", []);
+        if (!Array.isArray(migrations.rows))
+            throw new Error("SQL migration query did not return rows");
+        if (!migrations.rows.some(({ name }) => name === "asfound_023_privacy_accounts"))
+            return [];
+        const { rows } = await this.adapter.execute("SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL", [site]);
+        if (!Array.isArray(rows))
+            throw new Error("SQL privacy query did not return rows");
+        return rows.map(({ account_id }) => account_id)
+            .filter((accountId) => accounts.includes(accountId));
+    }
+    async registerHistoricalAccounts(site, accounts) {
+        await this.trackPrivacyAccounts(site, accounts, "1970-01-01T00:00:00.000Z");
+    }
+    async privacyProgress(site, operation, subject) {
+        const rows = await this.rows("SELECT issue_id, progress_json FROM asfound_privacy_progress WHERE site_id = ? AND operation = ? AND subject_id = ?", [site, operation, subject], "privacy");
+        return new Map(rows.map(({ issue_id, progress_json }) => [issue_id, JSON.parse(progress_json)]));
+    }
+    async savePrivacyProgress(site, operation, subject, issueId, progress) {
+        await this.adapter.execute(`INSERT INTO asfound_privacy_progress (site_id, operation, subject_id, issue_id, progress_json)
+       VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE progress_json = VALUES(progress_json)`, [site, operation, subject, issueId, JSON.stringify(progress)]);
+    }
+    async completePrivacyErasure(site, accountId) {
+        await this.adapter.execute("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND operation = 'erase' AND (subject_id = ? OR (subject_id = '' AND issue_id = ?))", [site, accountId, accountId]);
+        await this.adapter.execute("DELETE FROM asfound_privacy_accounts WHERE site_id = ? AND account_id = ?", [site, accountId]);
+    }
+    async lotCustomerConflicts(site) {
+        const migrations = await this.rows("SELECT name FROM __migrations", []);
+        if (!migrations.some(({ name }) => name === "asfound_027_lot_customer_conflicts"))
+            return new Map();
+        const rows = await this.rows("SELECT issue_id, project_id, lot_id, jira_customer, sql_customer, observed_at FROM asfound_lot_customer_conflicts WHERE site_id = ?", [site]);
+        return new Map(rows.map((row) => [row.issue_id, {
+                projectId: row.project_id, lotId: row.lot_id, jiraCustomer: row.jira_customer,
+                sqlCustomer: row.sql_customer, observedAt: row.observed_at,
+            }]));
+    }
+    async preserveLotCustomerConflict(site, issueId, conflict, previous) {
+        await this.ensureSchema("privacy");
+        const observed = new Date(this.now()).toISOString();
+        if (previous) {
+            await this.adapter.execute(`UPDATE asfound_lot_customer_conflicts SET jira_customer = ?, observed_at = ?
+         WHERE site_id = ? AND issue_id = ? AND project_id = ? AND lot_id = ? AND jira_customer = ? AND observed_at = ?`, [conflict.jiraCustomer, observed, site, issueId, previous.projectId, previous.lotId, previous.jiraCustomer, previous.observedAt]);
+        }
+        else {
+            await this.adapter.execute(`INSERT IGNORE INTO asfound_lot_customer_conflicts
+         (site_id, issue_id, project_id, lot_id, jira_customer, sql_customer, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [site, issueId, conflict.projectId, conflict.lotId, conflict.jiraCustomer, conflict.sqlCustomer, observed]);
+        }
+        const saved = (await this.lotCustomerConflicts(site)).get(issueId);
+        if (!saved || saved.projectId !== conflict.projectId || saved.lotId !== conflict.lotId ||
+            saved.jiraCustomer !== conflict.jiraCustomer || saved.sqlCustomer !== conflict.sqlCustomer)
+            throw new Error("Resolve the existing lot customer conflict before reconciling another Jira value.");
+    }
+    async clearLotCustomerConflict(site, issueId) {
+        await this.adapter.execute("DELETE FROM asfound_lot_customer_conflicts WHERE site_id = ? AND issue_id = ?", [site, issueId]);
+    }
+    async privacyIssueIds(site) {
+        const rows = await this.rows(`SELECT issue_id FROM asfound_records WHERE site_id = ?
+       UNION SELECT anchor_issue_id AS issue_id FROM asfound_notebook_sync WHERE site_id = ?
+       UNION SELECT lot_issue_id AS issue_id FROM asfound_containment WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_evidence_inputs WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_runs WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_privacy_reset_targets WHERE site_id = ?`, [site, site, site, site, site, site], "privacy");
+        return rows.flatMap(({ issue_id }) => issue_id && /^\d+$/.test(issue_id) ? [issue_id] : []).sort();
+    }
+    async privacyResetTargets(site) {
+        const rows = await this.rows("SELECT issue_id, project_id FROM asfound_privacy_reset_targets WHERE site_id = ?", [site], "privacy");
+        return new Map(rows.map(({ issue_id, project_id }) => [issue_id, project_id]));
+    }
+    async privacyCleanupCompleted(site) {
+        const rows = await this.rows("SELECT issue_id FROM asfound_property_cleanup WHERE site_id = ?", [site]);
+        return new Set(rows.map(({ issue_id }) => issue_id));
+    }
+    async completePrivacyCleanup(site, issueId) {
+        await this.ensureSchema();
+        await this.adapter.execute("INSERT IGNORE INTO asfound_property_cleanup (site_id, issue_id) VALUES (?, ?)", [site, issueId]);
+        await this.adapter.execute("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND operation = 'cleanup' AND subject_id = '' AND issue_id = ?", [site, issueId]);
+    }
+    async privacyAccounts(site) {
+        const states = await this.rows("SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?", [site, `${RELEASE_GUARD_PREFIX}%`]);
+        const accounts = states.flatMap(({ state_json }) => containmentAccounts(JSON.parse(state_json)));
+        const confirmers = await this.rows("SELECT DISTINCT account_id FROM asfound_evidence_confirmers WHERE site_id = ?", [site]);
+        // Older installations did not record retrieval age. An epoch age forces
+        // the reporting API to invalidate those copies instead of inventing an age.
+        await this.trackPrivacyAccounts(site, [...accounts, ...confirmers.map(({ account_id }) => account_id)], "1970-01-01T00:00:00.000Z");
+        const rows = await this.rows("SELECT account_id, updated_at, next_report_at, action, erase_cursor FROM asfound_privacy_accounts WHERE site_id = ? ORDER BY next_report_at, account_id", [site]);
+        return rows.map((row) => ({
+            accountId: row.account_id,
+            updatedAt: row.updated_at,
+            nextReportAt: row.next_report_at,
+            ...(row.action ? { action: row.action } : {}),
+            ...(row.erase_cursor ? { eraseCursor: row.erase_cursor } : {}),
+        }));
+    }
+    async duePrivacyAccounts(site, now) {
+        const rows = await this.rows(`SELECT account_id, updated_at FROM asfound_privacy_accounts
+       WHERE site_id = ? AND action IS NULL AND next_report_at <= ?
+       ORDER BY next_report_at, account_id LIMIT 90`, [site, now], "privacy");
+        return rows.map(({ account_id, updated_at }) => ({ accountId: account_id, updatedAt: updated_at }));
+    }
+    async recordPrivacyReport(site, accountId, nextReportAt, action) {
+        await this.ensureSchema();
+        await this.adapter.execute("UPDATE asfound_privacy_accounts SET next_report_at = ?, action = ? WHERE site_id = ? AND account_id = ?", [nextReportAt, action ?? null, site, accountId]);
+    }
+    async recordPrivacyReports(site, accounts) {
+        if (!accounts.length)
+            return;
+        await this.ensureSchema();
+        await this.adapter.execute(`UPDATE asfound_privacy_accounts SET
+       next_report_at = CASE account_id ${accounts.map(() => "WHEN ? THEN ?").join(" ")} ELSE next_report_at END,
+       action = CASE account_id ${accounts.map(() => "WHEN ? THEN ?").join(" ")} ELSE action END
+       WHERE site_id = ? AND account_id IN (${accounts.map(() => "?").join(", ")})`, [...accounts.flatMap(({ accountId, nextReportAt }) => [accountId, nextReportAt]),
+            ...accounts.flatMap(({ accountId, action }) => [accountId, action ?? null]), site,
+            ...accounts.map(({ accountId }) => accountId)]);
+    }
+    async erasePersonalData(site, accountId, retainAction = false, proceed = () => true) {
+        const rows = await this.rows("SELECT lot_issue_id, state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?", [site, `${RELEASE_GUARD_PREFIX}%`]);
+        for (const row of rows) {
+            const state = JSON.parse(row.state_json);
+            if (!containmentAccounts(state).includes(accountId))
+                continue;
+            if (!proceed())
+                return false;
+            eraseContainmentActor(state, accountId);
+            await this.adapter.execute("UPDATE asfound_containment SET state_json = ? WHERE site_id = ? AND lot_issue_id = ? AND state_json = ?", [JSON.stringify(state), site, row.lot_issue_id, row.state_json]);
+        }
+        if (!proceed())
+            return false;
+        await this.adapter.execute("DELETE FROM asfound_evidence_confirmers WHERE site_id = ? AND account_id = ?", [site, accountId]);
+        if (!proceed())
+            return false;
+        const inputs = await this.rows("SELECT issue_id, run_hash, receipt, headline, evidence FROM asfound_evidence_inputs WHERE site_id = ?", [site]);
+        for (const input of inputs) {
+            if (!input.headline.includes(accountId) && !input.evidence.includes(accountId))
+                continue;
+            if (!proceed())
+                return false;
+            await this.adapter.execute("DELETE FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?", [site, input.issue_id, input.run_hash, input.receipt]);
+        }
+        if (!retainAction)
+            await this.adapter.execute("DELETE FROM asfound_privacy_accounts WHERE site_id = ? AND account_id = ?", [site, accountId]);
+        return true;
+    }
+    async leaseSecondsRemaining(site, name) {
+        const [lease] = await this.rows(`SELECT expires_at - UNIX_TIMESTAMP() AS remaining FROM asfound_leases
+       WHERE site_id = ? AND lease_name = ? AND expires_at > UNIX_TIMESTAMP()`, [site, name]);
+        return lease?.remaining ?? 0;
+    }
+    async acquireLease(site, name, owner, ttlSeconds = 300) {
+        if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0)
+            throw new Error("Lease lifetime must be a positive number of seconds");
+        await this.ensureSchema();
+        await this.adapter.execute("INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() + ?)", [site, name, owner, ttlSeconds]);
+        await this.adapter.execute(`UPDATE asfound_leases SET owner = ?, expires_at = UNIX_TIMESTAMP() + ?
+       WHERE site_id = ? AND lease_name = ? AND (expires_at <= UNIX_TIMESTAMP() OR owner = ?)`, [owner, ttlSeconds, site, name, owner]);
+        const rows = await this.rows("SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at > UNIX_TIMESTAMP()", [site, name, owner]);
+        return rows.length === 1;
+    }
+    async releaseLease(site, name, owner) {
+        await this.ensureSchema();
+        await this.adapter.execute("DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?", [site, name, owner]);
+    }
+    async probeStorage(site) {
+        const owner = randomUUID();
+        const name = `self-test:${owner}`;
+        await this.ensureSchema();
+        try {
+            if (!(await this.acquireLease(site, name, owner)))
+                throw new Error("SQL diagnostic write could not be read back.");
+        }
+        finally {
+            await this.releaseLease(site, name, owner);
+        }
+        const remaining = await this.rows("SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?", [site, name, owner]);
+        if (remaining.length !== 0)
+            throw new Error("SQL diagnostic cleanup could not be verified.");
+    }
+    async reset(site) {
+        await this.ensureSchema();
+        // Keep uncertain legacy outcomes after their report rows are removed.
+        await this.adapter.execute(`INSERT IGNORE INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner)
+       SELECT site_id, issue_id, run_hash, 'legacy' FROM asfound_runs
+       WHERE site_id = ? AND posting_state = 'legacy' AND comment_id IS NULL`, [site]);
+        await this.adapter.execute("DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?", [site, `${RELEASE_GUARD_PREFIX}%`]);
+        for (const table of [
+            "asfound_results",
+            "asfound_runs",
+            "asfound_measurements",
+            "asfound_checks",
+            "asfound_sample_events",
+            "asfound_records",
+        ]) {
+            await this.adapter.execute(`DELETE FROM ${table} WHERE site_id = ?`, [
+                site,
+            ]);
+        }
+        await this.adapter.execute("UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE, sample_operation = NULL, resetting = FALSE WHERE site_id = ?", [site]);
+    }
+}

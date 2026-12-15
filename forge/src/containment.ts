@@ -1581,12 +1581,13 @@ export class ContainmentService {
       settings: SiteSettings,
       issueId: string,
       coverage: Coverage,
-      beforePost: (transition: Coverage["transitions"][number]) => Promise<string>,
+      beforePost: (transition: Coverage["transitions"][number] & { name: string }) => Promise<string>,
     ) => Promise<ReleaseObservation | string>,
   ): Promise<{ verified: boolean; message: string }> {
+    let attempted = "";
     const unverified = (reason: string) => ({
       verified: false,
-      message: `Workflow protection is unverified. ${reason}`,
+      message: `Workflow protection is unverified. ${attempted}${reason}`,
     });
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -1640,11 +1641,12 @@ export class ContainmentService {
 
       candidate = state;
       // The validator reads this private check without acquiring the sample lease.
-      const observation = await observe(settings, issue.id, coverage, async ({ statusId }) => {
+      const observation = await observe(settings, issue.id, coverage, async ({ id, name, statusId }) => {
         const reference = randomUUID();
         state.releaseCheck = { reference, statusId, holdGeneration: hold.generation };
         delete state.workflowProtection;
         await this.db.putContainment(site, state);
+        attempted = `Attempted "${name}" (Jira transition ID ${id}). `;
         awaitingJira = true;
         return refusalWithReference(reference);
       });
@@ -1665,7 +1667,9 @@ export class ContainmentService {
         message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" (Jira transition ID ${observation.transitionId}) on the fictional lot, and its status stayed "${observation.status}". Validator coverage inspected separately on all ${coverage.transitions.length} configured release transitions.`,
       };
     } catch (error: unknown) {
-      if (!awaitingJira) throw error;
+      if (!attempted) throw error;
+      if (!awaitingJira)
+        return unverified("The final workflow check could not be confirmed. Review the workflow and the fictional lot before retrying.");
       // Leave the issue-specific refusal in place until Reset removes the issue.
       return unverified(`${UNCONFIRMED_RELEASE_CHECK} Sample operations may be paused for up to five minutes.`);
     } finally {

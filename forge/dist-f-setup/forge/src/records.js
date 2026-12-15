@@ -1,0 +1,500 @@
+/**
+ * The release status of settings saved before it was configurable. New
+ * settings name one; the admin form starts at "Done".
+ */
+export const LEGACY_RELEASE_STATUS = "Released";
+export const CASE_MAX_BYTES = 256 * 1024;
+const OVERALL = [
+    "still conforms",
+    "not made worse",
+    "not accepted at release",
+    "indeterminate",
+    "now fails",
+];
+function object(input, fields) {
+    if (input === null || typeof input !== "object" || Array.isArray(input))
+        throw new Error("Expected a record object");
+    const value = input;
+    for (const key of Object.keys(value)) {
+        if (!fields.includes(key))
+            throw new Error(`Unknown field ${key}`);
+    }
+    return value;
+}
+function text(input, field, maximum = 200) {
+    if (typeof input !== "string" ||
+        input.trim().length === 0 ||
+        input.length > maximum)
+        throw new Error(`Invalid ${field}`);
+    return input;
+}
+function id(input, field) {
+    const value = text(input, field, 128);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value))
+        throw new Error(`Invalid ${field}`);
+    return value;
+}
+function number(input, field, minimum) {
+    if (typeof input !== "number" ||
+        !Number.isFinite(input) ||
+        (minimum !== undefined && input < minimum))
+        throw new Error(`Invalid ${field}`);
+    return input;
+}
+function positive(input, field) {
+    const value = number(input, field, 0);
+    if (value === 0)
+        throw new Error(`Invalid ${field}`);
+    return value;
+}
+function boolean(input, field) {
+    if (typeof input !== "boolean")
+        throw new Error(`Invalid ${field}`);
+    return input;
+}
+function choice(input, choices, field) {
+    if (typeof input !== "string" || !choices.includes(input))
+        throw new Error(`Invalid ${field}`);
+    return input;
+}
+function at(input) {
+    const value = text(input, "at");
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+    if (!match || !Number.isFinite(Date.parse(value)))
+        throw new Error("Invalid at: use a full ISO timestamp with timezone");
+    const [, year, month, day, hour, minute, second] = match;
+    if (Number(month) < 1 ||
+        Number(month) > 12 ||
+        Number(day) < 1 ||
+        Number(day) >
+            new Date(Date.UTC(Number(year) + 400, Number(month), 0)).getUTCDate() ||
+        Number(hour) > 23 ||
+        Number(minute) > 59 ||
+        Number(second) > 59)
+        throw new Error("Invalid at: impossible calendar date or time");
+    return value;
+}
+function list(input, field, parse) {
+    if (!Array.isArray(input))
+        throw new Error(`Invalid ${field}`);
+    return input.map(parse);
+}
+function unique(values, field) {
+    if (new Set(values).size !== values.length)
+        throw new Error(`Duplicate ${field}`);
+    return values;
+}
+function rule(input) {
+    const value = object(input, ["kind", "guardBand"]);
+    if (value.kind === "simple") {
+        if (Object.hasOwn(value, "guardBand"))
+            throw new Error("Simple decision rule has no guardBand");
+        return { kind: "simple" };
+    }
+    if (value.kind === "guarded")
+        return {
+            kind: "guarded",
+            guardBand: number(value.guardBand, "guardBand", 0),
+        };
+    throw new Error("Invalid decision rule");
+}
+function limits(value) {
+    const lower = number(value.lower, "lower");
+    const upper = number(value.upper, "upper");
+    if (lower >= upper)
+        throw new Error("lower must be less than upper");
+    return {
+        lower,
+        upper,
+        U: number(value.U, "U", 0),
+        k: positive(value.k, "k"),
+    };
+}
+function instrument(input) {
+    const value = object(input, ["id", "kind", "nominal", "unit", "resolution"]);
+    const kind = choice(value.kind, ["standard", "instrument"], "instrument kind");
+    if (kind === "standard" && value.nominal === undefined)
+        throw new Error("A standard requires nominal");
+    return {
+        id: id(value.id, "id"),
+        kind,
+        unit: text(value.unit, "unit", 32),
+        ...(value.nominal === undefined
+            ? {}
+            : { nominal: number(value.nominal, "nominal") }),
+        ...(value.resolution === undefined
+            ? {}
+            : { resolution: positive(value.resolution, "resolution") }),
+    };
+}
+export function parseEvidence(input) {
+    const value = object(input, [
+        "hash",
+        "calculationSemanticsVersion",
+        "policy",
+        "counts",
+        "lots",
+        "customers",
+        "assumptions",
+    ]);
+    const hash = text(value.hash, "hash", 64);
+    if (!/^[a-f0-9]{64}$/.test(hash))
+        throw new Error("Invalid hash");
+    const calculationSemanticsVersion = value.calculationSemanticsVersion === undefined
+        ? undefined
+        : number(value.calculationSemanticsVersion, "calculation semantics version", 1);
+    if (calculationSemanticsVersion !== undefined &&
+        !Number.isSafeInteger(calculationSemanticsVersion))
+        throw new Error("Invalid calculation semantics version");
+    const countsValue = object(value.counts, OVERALL);
+    const counts = Object.fromEntries(OVERALL.map((verdict) => {
+        const count = number(countsValue[verdict], verdict, 0);
+        if (!Number.isSafeInteger(count))
+            throw new Error(`Invalid count ${verdict}`);
+        return [verdict, count];
+    }));
+    const lots = list(value.lots, "lots", (inputLot) => {
+        const lot = object(inputLot, ["lot", "verdict", "measurements"]);
+        const measurements = number(lot.measurements, "measurements", 0);
+        if (!Number.isSafeInteger(measurements))
+            throw new Error("Invalid measurements count");
+        return {
+            lot: id(lot.lot, "lot"),
+            verdict: choice(lot.verdict, OVERALL, "verdict"),
+            measurements,
+        };
+    });
+    unique(lots.map((lot) => lot.lot), "lots");
+    const customers = list(value.customers, "customers", (inputCustomer) => {
+        const customer = object(inputCustomer, ["customer", "lots"]);
+        return {
+            customer: text(customer.customer, "customer"),
+            lots: unique(list(customer.lots, "customer lots", (lot) => id(lot, "lot")), "customer lots"),
+        };
+    });
+    unique(customers.map((customer) => customer.customer), "customers");
+    return {
+        hash,
+        ...(calculationSemanticsVersion === undefined
+            ? {}
+            : { calculationSemanticsVersion }),
+        policy: choice(value.policy, ["step", "linear", "bounded"], "policy"),
+        counts,
+        lots,
+        customers,
+        assumptions: list(value.assumptions, "assumptions", (assumption) => text(assumption, "assumption", 4000)),
+    };
+}
+function calibration(input) {
+    const value = object(input, [
+        "id",
+        "instrumentId",
+        "at",
+        "standardId",
+        "link",
+        "point",
+        "result",
+        "asFound",
+        "asFoundU",
+        "k",
+        "adjusted",
+        "asLeft",
+        "asLeftU",
+        "validUntil",
+    ]);
+    const instrumentId = id(value.instrumentId, "instrumentId");
+    const standardId = value.standardId === undefined
+        ? undefined
+        : id(value.standardId, "standardId");
+    if (standardId === instrumentId)
+        throw new Error("An instrument cannot be its own standard");
+    const adjusted = boolean(value.adjusted, "adjusted");
+    if (adjusted && standardId === undefined)
+        throw new Error("An adjusted calibration requires standardId");
+    if ((value.asLeft === undefined) !== (value.asLeftU === undefined))
+        throw new Error("asLeft and asLeftU must be recorded together");
+    if (adjusted && value.asLeft === undefined)
+        throw new Error("An adjusted calibration requires asLeft and asLeftU");
+    const timestamp = at(value.at);
+    const validUntil = value.validUntil === undefined ? undefined : at(value.validUntil);
+    if (validUntil !== undefined &&
+        Date.parse(validUntil) <= Date.parse(timestamp))
+        throw new Error("Calibration validUntil must be after its timestamp");
+    return {
+        id: id(value.id, "id"),
+        instrumentId,
+        at: timestamp,
+        link: choice(value.link, ["relative", "offset"], "link"),
+        result: choice(value.result, ["pass", "fail"], "result"),
+        asFound: number(value.asFound, "asFound"),
+        asFoundU: number(value.asFoundU, "asFoundU", 0),
+        k: positive(value.k, "k"),
+        adjusted,
+        ...(validUntil === undefined ? {} : { validUntil }),
+        ...(standardId === undefined ? {} : { standardId }),
+        ...(value.point === undefined
+            ? {}
+            : { point: number(value.point, "point") }),
+        ...(value.asLeft === undefined
+            ? {}
+            : {
+                asLeft: number(value.asLeft, "asLeft"),
+                asLeftU: number(value.asLeftU, "asLeftU", 0),
+            }),
+    };
+}
+function lot(input) {
+    const value = object(input, [
+        "id",
+        "customer",
+        "shipped",
+        "instrumentIds",
+        "specifications",
+    ]);
+    const instrumentIds = unique(list(value.instrumentIds, "instrumentIds", (item) => id(item, "instrumentId")), "instrumentIds");
+    if (instrumentIds.length === 0)
+        throw new Error("A lot requires instruments");
+    const specifications = list(value.specifications, "specifications", (inputSpec) => {
+        const spec = object(inputSpec, [
+            "instrumentId",
+            "lower",
+            "upper",
+            "U",
+            "k",
+            "decisionRule",
+        ]);
+        const instrumentId = id(spec.instrumentId, "instrumentId");
+        if (!instrumentIds.includes(instrumentId))
+            throw new Error("Specification references an instrument outside the lot");
+        return {
+            instrumentId,
+            ...limits(spec),
+            decisionRule: rule(spec.decisionRule),
+        };
+    });
+    unique(specifications.map((spec) => spec.instrumentId), "specifications");
+    if (specifications.length !== instrumentIds.length)
+        throw new Error("Every lot instrument requires a specification");
+    return {
+        id: id(value.id, "id"),
+        customer: text(value.customer, "customer"),
+        shipped: boolean(value.shipped, "shipped"),
+        instrumentIds,
+        specifications,
+    };
+}
+export function parseRecord(input) {
+    const value = object(input, ["version", "kind", "sample", "data"]);
+    if (value.version !== 1)
+        throw new Error("Unsupported asfound property version");
+    if (value.sample !== true)
+        throw new Error("Record does not belong to the sample lab");
+    switch (value.kind) {
+        case "instrument":
+            return {
+                version: 1,
+                kind: "instrument",
+                sample: true,
+                data: instrument(value.data),
+            };
+        case "calibration":
+            return {
+                version: 1,
+                kind: "calibration",
+                sample: true,
+                data: calibration(value.data),
+            };
+        case "lot":
+            return { version: 1, kind: "lot", sample: true, data: lot(value.data) };
+        default:
+            throw new Error("Unsupported asfound property kind");
+    }
+}
+export function parseMeasurement(input) {
+    const value = object(input, [
+        "id",
+        "instrumentId",
+        "at",
+        "value",
+        "lower",
+        "upper",
+        "U",
+        "k",
+        "decisionRule",
+        "lot",
+        "customer",
+        "shipped",
+    ]);
+    return {
+        id: id(value.id, "id"),
+        instrumentId: id(value.instrumentId, "instrumentId"),
+        at: at(value.at),
+        value: number(value.value, "value"),
+        ...limits(value),
+        decisionRule: rule(value.decisionRule),
+        lot: id(value.lot, "lot"),
+        ...(value.customer === undefined
+            ? {}
+            : { customer: text(value.customer, "customer") }),
+        ...(value.shipped === undefined
+            ? {}
+            : { shipped: boolean(value.shipped, "shipped") }),
+    };
+}
+export function parseCheck(input) {
+    const value = object(input, [
+        "id",
+        "instrumentId",
+        "referenceId",
+        "at",
+        "value",
+        "U",
+        "k",
+        "lower",
+        "upper",
+        "point",
+        "source",
+        "assessment",
+    ]);
+    const instrumentId = id(value.instrumentId, "instrumentId");
+    const referenceId = value.referenceId === undefined
+        ? undefined
+        : id(value.referenceId, "referenceId");
+    if (instrumentId === referenceId)
+        throw new Error("An instrument cannot be its own reference");
+    let assessment;
+    if (value.assessment !== undefined) {
+        if (referenceId === undefined)
+            throw new Error("An accepted assessment requires referenceId");
+        const recorded = object(value.assessment, [
+            "calibrationId",
+            "checkStability",
+        ]);
+        assessment = {
+            calibrationId: id(recorded.calibrationId, "calibrationId"),
+            checkStability: choice(recorded.checkStability, ["since-calibration"], "checkStability"),
+        };
+    }
+    return {
+        id: id(value.id, "id"),
+        instrumentId,
+        ...(referenceId === undefined ? {} : { referenceId }),
+        at: at(value.at),
+        value: number(value.value, "value"),
+        ...limits(value),
+        ...(value.point === undefined
+            ? {}
+            : { point: number(value.point, "point") }),
+        ...(value.source === undefined
+            ? {}
+            : { source: text(value.source, "source", 1000) }),
+        ...(assessment === undefined ? {} : { assessment }),
+    };
+}
+function boundedCheck(check) {
+    for (const field of ["value", "U", "k", "lower", "upper", "point"]) {
+        const value = check[field];
+        if (value !== undefined && Math.abs(value) > 1e12)
+            throw new Error(`Invalid ${field}: maximum magnitude is 1e12`);
+    }
+    if (check.k !== undefined && check.k < 1e-12)
+        throw new Error("Invalid k: minimum coverage factor is 1e-12");
+    if (check.point !== undefined && check.point < 1e-12)
+        throw new Error("Invalid point: minimum comparison load is 1e-12");
+}
+export function parseCheckProposal(input) {
+    const value = object(input, [
+        "instrumentId",
+        "referenceId",
+        "at",
+        "value",
+        "U",
+        "k",
+        "lower",
+        "upper",
+        "point",
+        "source",
+    ]);
+    const instrumentId = id(value.instrumentId, "instrumentId");
+    const referenceId = id(value.referenceId, "referenceId");
+    if (instrumentId === referenceId)
+        throw new Error("An instrument cannot be its own reference");
+    const proposal = {
+        instrumentId,
+        referenceId,
+        at: at(value.at),
+        value: number(value.value, "value"),
+        ...limits(value),
+        source: text(value.source, "source", 1000),
+        ...(value.point === undefined
+            ? {}
+            : { point: number(value.point, "point") }),
+    };
+    boundedCheck(proposal);
+    return proposal;
+}
+export function parseWhatIf(input) {
+    const value = object(input, [
+        "error",
+        "pinnedOnset",
+        "check",
+        "checkStability",
+    ]);
+    const error = value.error === undefined ? undefined : number(value.error, "error");
+    if (error !== undefined && Math.abs(error) > 1e12)
+        throw new Error("Invalid error: maximum magnitude is 1e12");
+    let check;
+    if (value.check !== undefined) {
+        const row = object(value.check, [
+            "id",
+            "instrumentId",
+            "referenceId",
+            "at",
+            "value",
+            "U",
+            "k",
+            "lower",
+            "upper",
+            "point",
+        ]);
+        check = parseCheck(row);
+        boundedCheck(check);
+    }
+    return {
+        ...(error === undefined ? {} : { error }),
+        ...(value.pinnedOnset === undefined
+            ? {}
+            : { pinnedOnset: at(value.pinnedOnset) }),
+        ...(check === undefined ? {} : { check }),
+        ...(value.checkStability === undefined
+            ? {}
+            : {
+                checkStability: choice(value.checkStability, ["since-calibration"], "checkStability"),
+            }),
+    };
+}
+export function parseSettings(input) {
+    const value = object(input, [
+        "projectId",
+        "issueTypeId",
+        "linkTypeId",
+        "policy",
+        "writeBack",
+        "recordsMode",
+        "releaseStatus",
+    ]);
+    return {
+        projectId: id(value.projectId, "projectId"),
+        issueTypeId: id(value.issueTypeId, "issueTypeId"),
+        linkTypeId: id(value.linkTypeId, "linkTypeId"),
+        policy: choice(value.policy, ["step", "linear", "bounded"], "policy"),
+        writeBack: choice(value.writeBack, ["system", "none"], "writeBack"),
+        recordsMode: choice(value.recordsMode, ["jira", "forge-storage"], "recordsMode"),
+        ...(value.releaseStatus === undefined
+            ? {}
+            : {
+                releaseStatus: text(value.releaseStatus, "releaseStatus", 255).trim(),
+            }),
+    };
+}
+export { at as parseTimestamp, boolean as parseBoolean, calibration as parseCalibration, id as parseRecordId, instrument as parseInstrument, limits as parseLimits, number as parseNumber, object as parseObject, rule as parseDecisionRule, text as parseText, };
