@@ -256,6 +256,12 @@ export const SAMPLE_V3_FAILURE: Failure = {
   dateSource: "fictional calibration certificate",
 };
 
+/** The two recorded values exchanged by the fictional mass-v3 corrected export. */
+export const MASS_V3_CORRECTIONS: readonly (readonly [id: string, value: number])[] = [
+  ["GP-BAL01-03", 100015],
+  ["GP-BAL01-20", 100034],
+];
+
 export const SAMPLE_V3_EVENTS: SampleEvent[] = [
   {
     id: "EV-0512-MAINT",

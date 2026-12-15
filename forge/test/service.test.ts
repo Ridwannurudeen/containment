@@ -67,6 +67,8 @@ import {
   sampleOf,
   sampleRecords as seedRecords,
 } from "../src/service.ts";
+import { correctedExport } from "../ui/src/corrected-export.ts";
+import { parseMeasurementCsv } from "../ui/src/csv.ts";
 
 // These fixtures model a site created with mass-v2, the previous default sample.
 const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
@@ -7295,12 +7297,31 @@ test("Create places the GP-26Q4 hold as the fictional technician, and a solo jud
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
 });
 
-test("Reset recreates the fixture hold exactly once", async () => {
-  const db = new MemoryNotebook();
-  const fake = new FakeJira();
-  const service = new LabService(db, new Jira(fake.transport));
-  await untilDone(() => service.createSample(SITE));
+test("Reset after fixture repair and approval recreates one fresh unsigned hold", async () => {
+  const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const containment = new ContainmentService(db, new Jira(fake.transport), service);
   const first = await fixtureHoldState(db);
+  const panel = await service.panelUnderLease(SITE, issueId);
+  const csv = correctedExport(panel.lab);
+  assert.ok(csv);
+  const revised = await service.saveMeasurements(
+    SITE,
+    panel.revision,
+    parseMeasurementCsv(csv, panel.records.map(({ record }) => record)),
+  );
+  const updated = await service.panelUnderLease(SITE, issueId);
+  const judge = "fictional-solo-judge";
+  const repaired = await containment.hold(
+    SITE, issueId, "GP-26Q4", updated.report!.hash, judge, undefined, revised.revision,
+  );
+  assert.equal(repaired.fictionalHolder, true);
+  assert.notEqual(repaired.generation, first.state?.hold?.generation);
+  const approved = await containment.sign(
+    SITE, issueId, "GP-26Q4", updated.report!.hash, judge, undefined, revised.revision,
+  );
+  assert.equal(approved.approved, true);
+  assert.equal((await fixtureHoldState(db)).state?.hold?.signer, judge);
+
   await untilDone(() => service.resetSample(SITE));
   assertResetClean(db, fake);
   await untilDone(() => service.createSample(SITE));
@@ -7308,10 +7329,25 @@ test("Reset recreates the fixture hold exactly once", async () => {
   assert.notEqual(second.lot.issueId, first.lot.issueId);
   assert.equal(second.state?.hold?.by, FIXTURE_HOLDER);
   assert.equal(second.state?.hold?.ready, true);
-  assert.equal(fixtureComments(fake, second.lot.issueId!).length, 1);
+  assert.equal(second.state?.hold?.signer, undefined);
+  assert.notEqual(second.state?.hold?.generation, repaired.generation);
+  assert.equal(await containment.validateRelease(SITE, second.lot.issueId!, "Released"), false);
+  const comments = fixtureComments(fake, second.lot.issueId!);
+  assert.equal(comments.length, 1);
+  assert.ok(JSON.stringify(comments[0].body).includes(`Hold ${second.state!.hold!.generation}.`));
   assert.equal(
     [...db.containment.values()].filter(({ hold }) => hold).length,
     1,
+  );
+  const beforeRepeat = fake.requests.length;
+  await untilDone(() => service.createSample(SITE));
+  assert.deepEqual(await fixtureHoldState(db), second);
+  assert.deepEqual(fixtureComments(fake, second.lot.issueId!), comments);
+  assert.equal(
+    fake.requests.slice(beforeRepeat).filter(({ method, path }) =>
+      method !== "GET" && path.startsWith(`/rest/api/3/issue/${second.lot.issueId}/`),
+    ).length,
+    0,
   );
 });
 

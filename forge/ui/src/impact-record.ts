@@ -19,6 +19,7 @@ export interface RecordHold {
   lotId: string;
   held: boolean;
   approved: boolean;
+  fictionalHolder?: true;
   /** Only a hold the gate does not accept: older evidence, or a hold needing repair. */
   gate?: "stale" | "repair";
 }
@@ -103,10 +104,11 @@ export function impactRecord(
     report,
     unit,
     holds: holds
-      .map(({ lotId, held, approved, gate }) => ({
+      .map(({ lotId, held, approved, gate, fictionalHolder }) => ({
         lotId,
         held,
         approved,
+        ...(fictionalHolder === true ? { fictionalHolder: true as const } : {}),
         ...(gate === "stale" || gate === "repair" ? { gate } : {}),
       }))
       .sort((a, b) => (a.lotId < b.lotId ? -1 : a.lotId > b.lotId ? 1 : 0)),

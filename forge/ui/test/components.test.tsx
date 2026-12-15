@@ -1486,10 +1486,9 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
       hash: app.snapshot().report!.hash,
       revision: action === "holdLot" ? initialRevision : app.snapshot().revision,
     });
-  assert.deepEqual(app.calls.at(-1), {
-    name: "openIssue",
-    payload: { key: "LAB-99" },
-  });
+  assert.deepEqual(app.calls.filter(({ name }) => name === "openIssue"), [
+    { name: "openIssue", payload: { key: "LAB-99" } },
+  ]);
 });
 
 test("a rejected hold reports the failure beside the focused lot and Refresh never repeats the write", async () => {
