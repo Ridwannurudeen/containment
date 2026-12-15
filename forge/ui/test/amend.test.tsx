@@ -16,6 +16,7 @@ import {
   type LabView,
 } from "../../src/service.ts";
 import { Amendment, MATERIALITY } from "../src/Amendment.tsx";
+import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import { Lab } from "../src/Lab.tsx";
 import { LookBack } from "../src/Panel.tsx";
@@ -398,6 +399,82 @@ test("only the latest request or selection can reveal an exchange result", async
     }) === null,
   );
 });
+
+for (const timing of ["visible", "pending"] as const) {
+  test(`a failed live Lab refresh invalidates a ${timing} exchange preview`, async () => {
+    const app = fixture();
+    const { request } = app.props().client;
+    let onChange!: () => void;
+    let rejectRefresh!: (error: Error) => void;
+    let finishPreview: (() => void) | undefined;
+    let failRefresh = false;
+    let delayPreview = timing === "pending";
+    const client: Client = {
+      async request<T>(name: string, payload?: Record<string, unknown>) {
+        if (name === "labSnapshot") {
+          if (failRefresh)
+            return new Promise<T>((_, reject) => {
+              rejectRefresh = reject;
+            });
+          return app.data as T;
+        }
+        if (name === "onsetCandidates")
+          return { onsetCandidates: [], checkProposals: [] } as T;
+        const comparison = await request<T>(name, payload);
+        if (delayPreview)
+          await new Promise<void>((complete) => {
+            finishPreview = complete;
+          });
+        return comparison;
+      },
+      async watch(listener) {
+        onChange = listener;
+        return async () => {};
+      },
+      async notify() {},
+      async openIssue() {},
+      async openLab() {},
+    };
+    const view = render(<App mode="lab" client={client} />);
+    fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+    const heading = { name: "Saved evidence vs Proposed evidence" };
+    await act(async () => {
+      fireEvent.click(view.getByRole("button", { name: "Preview 03 ↔ 20" }));
+    });
+    if (timing === "pending") {
+      assert(finishPreview);
+      assert(view.getByText("Comparing with the saved evidence…"));
+    } else {
+      assert.deepEqual(cells(view, "Existing GP-26Q4 approval"), [
+        "Current",
+        "Requires renewed review",
+      ]);
+    }
+
+    app.holds.clear();
+    failRefresh = true;
+    act(onChange);
+    assert(view.getByText("Updating lab…"));
+    const comparisonDuringRefresh = view.queryByRole("heading", heading);
+    await act(async () => rejectRefresh(new Error("Lab snapshot failed")));
+    assert.match(view.getByRole("alert").textContent!, /Lab snapshot failed/);
+    if (finishPreview) await act(async () => finishPreview?.());
+
+    assert.ok(view.queryByText("Current") === null, "Stale approval is visible");
+    assert.ok(view.queryByRole("heading", heading) === null);
+    assert.ok(comparisonDuringRefresh === null);
+
+    failRefresh = false;
+    delayPreview = false;
+    await act(async () => {
+      fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    });
+    assert.ok(view.queryByRole("alert") === null);
+    fireEvent.click(view.getByRole("button", { name: "Preview 03 ↔ 20" }));
+    await view.findByRole("heading", heading);
+    assert.ok(view.queryByText("Current") === null);
+  });
+}
 
 test("the exchange summary uses the challenge's failed calibration when another result comes first", () => {
   const { snapshot, holds } = fixture();

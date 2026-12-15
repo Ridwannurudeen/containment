@@ -49,6 +49,7 @@ export function App({
   >();
   const [dirty, setDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
+  const [exchangeRefreshVersion, setExchangeRefreshVersion] = useState(0);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const dirtyRef = useRef(false);
   const saving = useRef(false);
@@ -142,6 +143,7 @@ export function App({
     const sequence = ++requestId.current;
     // Lot evidence and containment decisions require a fresh authorized snapshot.
     if (mode === "panel") clearContainment();
+    else setExchangeRefreshVersion((value) => value + 1);
     setLoading(true);
     if (!containment.unresolved) setError("");
     try {
@@ -660,6 +662,7 @@ export function App({
             data={data as LabView | undefined}
             busy={busy}
             loading={loading}
+            exchangeRefreshVersion={exchangeRefreshVersion}
             caseRefreshVersion={caseRefreshVersion}
             client={client}
             canAccept={!dirty}

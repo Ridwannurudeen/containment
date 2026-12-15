@@ -33,6 +33,7 @@ interface Props {
   data: LabView;
   busy: boolean;
   epoch: number;
+  exchangeRefreshVersion?: number;
   onDirty(value: boolean): void;
   saveRecord(record: LabRecord): Promise<void>;
   saveMeasurements(rows: Measurement[]): Promise<void>;
@@ -131,6 +132,7 @@ function SampleLab({
   data,
   busy,
   epoch,
+  exchangeRefreshVersion = 0,
   onDirty,
   saveRecord,
   saveMeasurements,
@@ -713,7 +715,7 @@ function SampleLab({
           exchangeLookBack &&
           "report" in exchangeLookBack && (
             <ExchangeChallenge
-              key={`${data.revision}:${epoch}`}
+              key={`${data.revision}:${epoch}:${exchangeRefreshVersion}`}
               client={client}
               revision={data.revision}
               results={exchangeLookBack.report.results}
