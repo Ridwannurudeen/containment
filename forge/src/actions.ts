@@ -1,8 +1,19 @@
+import { createHash } from "node:crypto";
 import { canonical, type LookBackReport } from "../../shared/engine.ts";
-import { calculationUpgradeReason, HELD_LABEL, mirror } from "./containment.ts";
+import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
+import {
+  calculationUpgradeReason,
+  evidenceLinkOf,
+  FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
+  HELD_LABEL,
+  matchesFixtureEvidence,
+  matchesLotIssue,
+  mirror,
+} from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
-import type { Jira } from "./jira.ts";
+import { SAMPLE_LABEL, type Jira } from "./jira.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "./read-auth.ts";
 import { LEGACY_RELEASE_STATUS, parseWhatIf } from "./records.ts";
 import { GUARD_BAND_REPAIR, type LabService, type LabSnapshot } from "./service.ts";
@@ -21,19 +32,22 @@ export interface ActionDependencies {
 }
 
 const evidenceNote = "computed evidence; disposition by a qualified person";
+const evidenceChanged = "The evidence changed. Run run_lookback again before continuing.";
 
-function identifier(input: unknown, name: string, numeric = false): string {
+function identifier(input: unknown, name: string): string {
   if (
     typeof input !== "string" ||
     !input.trim() ||
     input !== input.trim() ||
     input.length > 200 ||
-    /[\x00-\x1f\x7f]/.test(input) ||
-    (numeric && !/^\d{1,128}$/.test(input))
+    /[\x00-\x1f\x7f]/.test(input)
   )
     throw new Error(`Choose a valid ${name}.`);
   return input;
 }
+
+const numericIssueId = /^\d{1,128}$/;
+const jiraKey = /^[a-z][a-z0-9_]*-\d+$/i;
 
 function toolInput(tool: AgentTool, input: unknown) {
   const fields = {
@@ -54,7 +68,9 @@ function toolInput(tool: AgentTool, input: unknown) {
     identifier(value.instrumentId, "instrument");
     if (value.at !== undefined) parseWhatIf({ pinnedOnset: value.at });
   } else {
-    identifier(value.issueId, "Calibration work-item id", true);
+    const target = identifier(value.issueId, "Calibration Jira key");
+    if (!numericIssueId.test(target) && !jiraKey.test(target))
+      throw new Error("Choose a valid Calibration Jira key.");
     if (
       (tool === "explain_verdict" || value.hash !== undefined) &&
       (typeof value.hash !== "string" || !/^[a-f0-9]{64}$/.test(value.hash))
@@ -96,13 +112,15 @@ export function createAgentActions(dependencies: ActionDependencies) {
     const value = toolInput(tool, input);
     const settings = await dependencies.db.getSettings(site);
     if (!settings) throw new EvidenceUnavailable();
+    const target = tool === "check_fit_for_use" ? "" : (value.issueId as string);
+    const numericTarget = numericIssueId.test(target) ? target : undefined;
     const access = await authorizeLabRead(
       dependencies.db,
       dependencies.user,
       site,
       settings,
-      tool === "check_fit_for_use" ? undefined : (value.issueId as string),
-      tool !== "check_fit_for_use",
+      numericTarget,
+      true,
     );
     // The caller's read covers the ticket behind a saved onset too.
     const snapshot = await dependencies.service.readSnapshot(
@@ -210,12 +228,37 @@ export function createAgentActions(dependencies: ActionDependencies) {
           "Recorded refusal conditions only; missing expiry does not establish a calibration interval or fitness for a particular measurement.",
       };
     }
-    const evidence = report(snapshot, value.issueId as string);
-    if (value.hash !== undefined && value.hash !== evidence.hash)
-      throw new Error(
-        "The evidence changed. Run run_lookback again before continuing.",
-      );
-    if (tool === "run_lookback") return { ...base, report: evidence };
+    const matches = numericTarget
+      ? [access.issues.get(numericTarget)]
+      : [...access.issues.values()].filter(
+          (issue) => issue.key.toUpperCase() === target.toUpperCase(),
+        );
+    const calibrationItem = matches[0];
+    if (
+      matches.length !== 1 ||
+      !calibrationItem ||
+      !jiraKey.test(calibrationItem.key) ||
+      !snapshot.failures.some((failure) => failure.issueId === calibrationItem.id)
+    )
+      throw new EvidenceUnavailable();
+
+    const evidence = report(snapshot, calibrationItem.id);
+    const continuationHash = createHash("sha256")
+      .update(canonical([
+        site,
+        calibrationItem.id,
+        calibrationItem.key,
+        snapshot.revision,
+        evidence.hash,
+      ]))
+      .digest("hex");
+    const assessment = { ...base, issueKey: calibrationItem.key };
+    if (
+      value.hash !== undefined &&
+      value.hash !== continuationHash &&
+      (!numericTarget || value.hash !== evidence.hash)
+    )
+      throw new Error(evidenceChanged);
     if (tool === "list_suspect_results") {
       const results = evidence.results.filter((entry) =>
         ["now fails", "indeterminate", "not accepted at release"].includes(
@@ -226,7 +269,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
       if (offset > results.length)
         throw new Error("The result offset is outside this evidence.");
       return {
-        ...base,
+        ...assessment,
         hash: evidence.hash,
         policy: evidence.policy,
         assumptions: evidence.assumptions,
@@ -235,26 +278,92 @@ export function createAgentActions(dependencies: ActionDependencies) {
         nextOffset: offset + 100 < results.length ? String(offset + 100) : null,
       };
     }
+    const sample = SAMPLES["mass-v3"];
+    const panelEvidence = { ...snapshot, report: evidence, reports: null, lots: [] };
+    const isMassV3 = snapshot.failures.some(
+      (failure) =>
+        failure.issueId === calibrationItem.id && failure.id === sample.failureId,
+    );
+    const hasSampleLabel = calibrationItem.fields.labels.includes(SAMPLE_LABEL);
+    const verifiedMassV3 =
+      isMassV3 &&
+      hasSampleLabel &&
+      matchesFixtureEvidence(panelEvidence, calibrationItem.id);
+    const originalReadings = verifiedMassV3 ? sample.lab().measurements : [];
+    const changedReadings = originalReadings.length
+      ? MASS_V3_CORRECTIONS.flatMap(([id, corrected]) => {
+          const current = evidence.results.find(
+            (row) => row.measurementId === id && row.value === corrected,
+          );
+          const original = originalReadings.find((row) => row.id === id);
+          return current && original && current.value !== original.value
+            ? [{
+                measurementId: id,
+                lot: current.lot,
+                before: original.value,
+                after: current.value,
+                unit: current.unit,
+              }]
+            : [];
+        })
+      : [];
+    const readingComparison = changedReadings.length
+      ? { changedReadings, comparisonBasis: "original fictional mass-v3 sample" }
+      : { changedReadings };
+    if (tool === "run_lookback")
+      return {
+        ...assessment,
+        continuationHash,
+        ...readingComparison,
+        report: evidence,
+      };
+
+    const lotId = value.lotId as string | undefined;
     const rows = evidence.results.filter((entry) =>
       value.measurementId !== undefined
         ? entry.measurementId === value.measurementId
-        : entry.lot === value.lotId,
+        : entry.lot === lotId,
     );
     if (!rows.length)
       throw new Error("Choose a measurement or lot from the current evidence.");
     let release:
-      | { held: boolean; requirement: string; destination: string }
+      | {
+          issueKey: string;
+          held: boolean;
+          sqlHoldRecorded: boolean;
+          jiraHoldMarkerPresent: boolean;
+          fictionalHolder: boolean;
+          approvalState:
+            | "none"
+            | "repair"
+            | "different-source"
+            | "expired"
+            | "stale-hold"
+            | "awaiting"
+            | "current";
+          requirement: string;
+          destination: string;
+        }
       | undefined;
-    if (value.lotId !== undefined) {
+    if (lotId !== undefined) {
       const mapped = snapshot.records.find(
         (entry) =>
-          entry.record.kind === "lot" && entry.record.data.id === value.lotId,
+          entry.record.kind === "lot" && entry.record.data.id === lotId,
       );
       if (!mapped?.issueId)
         throw new Error("Choose a mapped lot from this lab.");
+      // Compare Jira evidence on both reads. The snapshot restores the private
+      // customer from SQL, so its lot record has a different projection.
+      const recordedLot = access.issues.get(mapped.issueId)?.properties?.asfound;
       const item = await access.readIssue(mapped.issueId);
+      if (
+        snapshot.settings.recordsMode === "jira" &&
+        canonical(item.properties?.asfound) !== canonical(recordedLot)
+      )
+        throw new Error(evidenceChanged);
       const state = await dependencies.db.getContainment(site, mapped.issueId);
       const hold = state?.hold;
+      const upgradeReason = hold && calculationUpgradeReason(hold);
       if (hold && !access.issues.has(hold.calibrationIssueId))
         await access.readIssue(hold.calibrationIssueId);
       const marked =
@@ -262,52 +371,86 @@ export function createAgentActions(dependencies: ActionDependencies) {
         Object.hasOwn(item.properties ?? {}, "asfound-containment");
       let requirement =
         "No hold recorded; the workflow gate must check current release eligibility.";
+      let approvalState: NonNullable<typeof release>["approvalState"] = "none";
       if (marked || hold) {
         requirement =
           "Release needs second-person approval of current evidence by someone other than the person who placed the hold.";
-        const sameLotAndCalibration =
-          state?.lotId === value.lotId &&
-          state.lotIssueId === mapped.issueId &&
-          hold?.calibrationIssueId === value.issueId;
-        const upgradeReason = hold && sameLotAndCalibration
-          ? calculationUpgradeReason(hold)
-          : "";
-        if (!hold)
+        if (!hold) {
+          approvalState = "repair";
           requirement +=
             " The Jira hold marker has no authoritative SQL hold; repair containment before release.";
-        else if (upgradeReason)
+        } else if (
+          state.lotId !== lotId ||
+          state.lotIssueId !== mapped.issueId
+        ) {
+          approvalState = "repair";
+          requirement += " The recorded hold does not match this lot.";
+        } else if (hold.calibrationIssueId !== calibrationItem.id) {
+          approvalState = "different-source";
+          requirement += " The recorded hold belongs to a different Calibration.";
+        } else if (upgradeReason) {
+          approvalState = hold.signer ? "expired" : "stale-hold";
           requirement += ` ${upgradeReason}Repair the hold and obtain a new second-person approval.`;
-        else if (
-          !sameLotAndCalibration ||
-          hold.hash !== evidence.hash ||
-          hold.revision !== snapshot.revision
-        )
-          requirement +=
-            " The recorded hold is for different or stale evidence.";
-        else if (!hold.ready || !hold.signer || hold.signer === hold.by)
-          requirement += " A completed, different-person approval is missing.";
-        else {
+        } else {
           const calibration = snapshot.records.find(
             (entry) => entry.issueId === hold.calibrationIssueId,
           );
-          const marker = mirror(state, `/browse/${encodeURIComponent(calibration?.issueKey ?? "")}`);
-          requirement +=
-            item.fields.labels.includes(HELD_LABEL) &&
-            calibration?.issueKey &&
-            canonical(item.properties?.["asfound-containment"]) ===
-              canonical(marker)
-              ? " Second-person approval is recorded; the workflow gate must still check current release eligibility."
-              : " The Jira hold marker differs from the authoritative evidence; repair containment before release.";
+          let validLot = false;
+          if (item.properties?.asfound !== undefined) {
+            try {
+              validLot = matchesLotIssue(item, snapshot.settings.projectId, lotId);
+            } catch {
+              // An incomplete or malformed Jira lot cannot support approval.
+            }
+          }
+          const validFixture =
+            hold.by !== FIXTURE_HOLDER ||
+            (lotId === FIXTURE_HOLD_LOT &&
+              hasSampleLabel &&
+              (isMassV3
+                ? verifiedMassV3
+                : matchesFixtureEvidence(panelEvidence, calibrationItem.id)));
+          if (!hold.ready || (hold.signer && hold.signer === hold.by)) {
+            approvalState = "repair";
+            requirement += " A completed, different-person approval is missing.";
+          } else if (
+            !validLot ||
+            !item.fields.labels.includes(HELD_LABEL) ||
+            !calibration?.issueKey ||
+            canonical(item.properties?.["asfound-containment"]) !==
+              canonical(mirror(state, evidenceLinkOf(calibration.issueKey)))
+          ) {
+            approvalState = "repair";
+            requirement += " The Jira hold marker differs from the authoritative evidence; repair containment before release.";
+          } else if (hold.hash !== evidence.hash || hold.revision !== snapshot.revision) {
+            approvalState = hold.signer ? "expired" : "stale-hold";
+            requirement += " The recorded hold is for different or stale evidence.";
+          } else if (!validFixture) {
+            approvalState = "repair";
+            requirement += " The fictional hold no longer matches the sample evidence. A human hold is required.";
+          } else if (!hold.signer) {
+            approvalState = "awaiting";
+            requirement += " A completed, different-person approval is missing.";
+          } else {
+            approvalState = "current";
+            requirement += " Second-person approval is recorded; the workflow gate must still check current release eligibility.";
+          }
         }
       }
       release = {
+        issueKey: item.key,
         held: marked || !!hold,
+        sqlHoldRecorded: !!hold,
+        jiraHoldMarkerPresent: marked,
+        fictionalHolder: hold?.by === FIXTURE_HOLDER,
+        approvalState,
         requirement,
-        destination: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+        destination: snapshot.settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
       };
     }
     return {
-      ...base,
+      ...assessment,
+      ...readingComparison,
       hash: evidence.hash,
       policy: evidence.policy,
       assumptions: evidence.assumptions,
