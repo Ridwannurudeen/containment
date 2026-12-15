@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from "react";
+import { decimalSumText } from "../../../shared/decimal.ts";
 import type { MeasurementResult, Model } from "../../../shared/engine.ts";
 import { SAMPLES } from "../../../shared/sample-lab.ts";
 import type {
@@ -8,16 +9,16 @@ import type {
   SideResult,
 } from "../../src/amend.ts";
 import type { Client } from "./client.ts";
-import { number, ONSETS } from "./Panel.tsx";
+import { correctedValue, number, ONSETS } from "./Panel.tsx";
 
 /** Mirrors MATERIALITY in forge/src/amend.ts; a test keeps the two identical. */
 export const MATERIALITY =
   "the gate binds approval to evidence identity; it does not judge materiality";
 
-const range = (values: [number, number]) =>
-  number(values[0]) === number(values[1])
-    ? number(values[0])
-    : `${number(values[0])} to ${number(values[1])}`;
+const range = (values: [number, number], format = number) =>
+  format(values[0]) === format(values[1])
+    ? format(values[0])
+    : `${format(values[0])} to ${format(values[1])}`;
 const significant = (values: [number, number]) => {
   const format = (value: number) =>
     value.toLocaleString("en-GB", { maximumSignificantDigits: 2 });
@@ -51,10 +52,29 @@ function Arithmetic({
     ],
     [
       "Correction −b",
-      (result) =>
-        range([-result.models[policy].bias[1], -result.models[policy].bias[0]]),
+      (result) => {
+        const model = result.models[policy];
+        const correction = range([-model.bias[1], -model.bias[0]], String);
+        return `${model.arithmetic === "approximate" ? "≈" : ""}${correction}`;
+      },
     ],
-    ["Corrected v − b", (result) => range(result.models[policy].corrected)],
+    ["Corrected v − b", (result) => correctedValue(result, result.models[policy])],
+    [
+      "Acceptance limits",
+      (result) => {
+        const band = result.decisionRule.kind === "guarded"
+          ? result.decisionRule.guardBand : 0;
+        return `${decimalSumText(result.lower, band)} to ${decimalSumText(result.upper, -band)}`;
+      },
+    ],
+    [
+      "Failure limits",
+      (result) => {
+        const band = result.decisionRule.kind === "guarded"
+          ? result.decisionRule.guardBand : 0;
+        return `${decimalSumText(result.lower, -band)} to ${decimalSumText(result.upper, band)}`;
+      },
+    ],
     ["U′", (result) => significant(result.models[policy].U)],
     ["Coverage interval", (result) => range(result.models[policy].interval)],
     [`Verdict, ${ONSETS[policy]}`, (result) => result.models[policy].verdict],
@@ -139,7 +159,7 @@ function Detail({
         <div>
           <dt>Specification</dt>
           <dd>
-            {number(lower)} to {number(upper)} {unit}
+            {String(lower)} to {String(upper)} {unit}
           </dd>
         </div>
         <div>
@@ -152,7 +172,7 @@ function Detail({
           <dt>Agreed rule</dt>
           <dd>
             {decisionRule.kind === "guarded"
-              ? `Guarded, band ${number(decisionRule.guardBand)} ${unit}`
+              ? `Guarded, band ${String(decisionRule.guardBand)} ${unit}`
               : "Simple acceptance"}
           </dd>
         </div>
@@ -283,7 +303,7 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
                   ` · ${outcome(first.saved)} → ${outcome(first.proposed)}`}
                 {exchanged &&
                   first?.proposed &&
-                  ` · Corrected result ${range(first.proposed.result.models[policy].corrected)} ${entry.recorded.unit}`}
+                  ` · Corrected result ${correctedValue(first.proposed.result, first.proposed.result.models[policy])} ${entry.recorded.unit}`}
                 {first?.saved &&
                   first.proposed &&
                   first.saved.result.overall ===

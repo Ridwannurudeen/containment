@@ -903,12 +903,6 @@ class FakeJira {
         }
         return response({ id: issue.id, fields: issue.fields, properties: found });
       }
-      if (match[2] === "/properties" && options.method === "GET")
-        return response({
-          keys: [...this.evidenceProperties.keys()]
-            .filter((key) => key.startsWith(`${issue.id}:`))
-            .map((key) => ({ key: key.slice(issue.id.length + 1) })),
-        });
       if (match[2].startsWith("/properties/asfound-evidence-") && options.method === "DELETE") {
         const key = match[2].slice("/properties/".length);
         const deleted = this.evidenceProperties.delete(`${issue.id}:${key}`);
@@ -1034,6 +1028,20 @@ async function fixture(
   )!;
   return { db, fake, service, issueId: failure.issueId! };
 }
+
+test("Jira property mock lists ordinary and evidence keys only for the requested issue", async () => {
+  const { fake, issueId } = await fixture();
+  const other = [...fake.issues.keys()].find((id) => id !== issueId)!;
+  fake.evidenceProperties.set(`${issueId}:asfound-evidence-current`, { hash: "a".repeat(64) });
+  fake.evidenceProperties.set(`${other}:asfound-evidence-other`, { hash: "b".repeat(64) });
+  const response = await fake.transport(`/rest/api/3/issue/${issueId}/properties`, { method: "GET", headers: {} });
+  assert.equal(response.status, 200);
+  const value = JSON.parse(await response.text()) as { keys: { key: string }[] };
+  assert.deepEqual(value.keys.map(({ key }) => key).sort(), [
+    ...Object.keys(fake.issues.get(issueId)!.properties ?? {}),
+    "asfound-evidence-current",
+  ].sort());
+});
 
 async function storedEvidence(
   service: LabService,
@@ -2149,6 +2157,57 @@ for (const mode of ["jira", "forge-storage"] as const)
     assert.equal(Reflect.get(complete, "guardBandRepairs"), undefined);
     assert.ok((await service.panel(SITE, issueId)).report);
   });
+
+test("partial guard-band repair rechecks the revision after record-cache persistence", async () => {
+  const { db, fake, service } = await fixture("jira");
+  const original = await service.snapshot(SITE);
+  const lots = original.records.filter((entry) => entry.record.kind === "lot").slice(0, 2);
+  for (const mapped of lots) {
+    const record = structuredClone(mapped.record);
+    assert(record.kind === "lot");
+    Object.assign(record.data.specifications[0], {
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+    });
+    await db.putRecord(SITE, record, mapped.issueId, mapped.issueKey, true);
+    fake.issues.get(mapped.issueId!)!.properties!.asfound = record;
+  }
+  const rows = (await db.listMeasurements(SITE)).map((row) => {
+    const mapped = lots.find((entry) => entry.record.data.id === row.lot);
+    if (!mapped || mapped.record.kind !== "lot" || row.instrumentId !== mapped.record.data.specifications[0].instrumentId) return row;
+    return {
+      ...row,
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded" as const, guardBand: 0.15000000000000002 },
+    };
+  });
+  await db.putMeasurements(SITE, rows.map((row) => ({
+    lotIssueId: original.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id === row.lot)!.issueId!,
+    row,
+  })));
+  const snapshot = await service.snapshot(SITE);
+  assert.equal(snapshot.guardBandRepairs?.length, 2);
+  const repair = structuredClone(snapshot.records.find((entry) => entry.record.data.id === lots[0].record.data.id)!.record);
+  assert(repair.kind === "lot");
+  repair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+  const instrument = original.records.find(({ record }) => record.kind === "instrument" && record.data.id === "REF-100G")!;
+  const putRecord = db.putRecord.bind(db);
+  let changed = false;
+  db.putRecord = async (...parameters) => {
+    await putRecord(...parameters);
+    if (changed) return;
+    changed = true;
+    const record = fake.issues.get(instrument.issueId!)!.properties!.asfound as LabRecord;
+    assert(record.kind === "instrument");
+    record.data.resolution = 0.001;
+  };
+  await assert.rejects(service.saveRecord(SITE, snapshot.revision, repair), /lab changed.*reload/i);
+  assert.equal(changed, true);
+  const after = await service.snapshot(SITE);
+  assert.equal(after.guardBandRepairs?.length, 1);
+});
 
 test("record edit validates shape, fixed identities and traceability before writes", async () => {
   const { service, fake } = await fixture();
@@ -6166,6 +6225,60 @@ test(`a renewed shipment review can replace an uncertain withdrawal after restor
   assert.deepEqual(await view(), reflected);
 });
 
+for (const delayedDelivery of [false, true])
+test(`a changed revision requires explicit withdrawal reconciliation (${delayedDelivery ? "delayed marker" : "undelivered edit"})`, async () => {
+  const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  let delayed: Parameters<JiraTransport> | undefined;
+  let attempts = 0;
+  const jira = new Jira(async (path, options) => {
+    if (options.body?.includes("asfound-notice-withdrawn")) {
+      if (++attempts === 1) {
+        delayed = [path, options];
+        throw new Error("Jira withdrawal transport interrupted.");
+      }
+    }
+    return fake.transport(path, options);
+  });
+  const containment = new ContainmentService(db, jira, service);
+  const actor = "fictional-solo-judge";
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => jira.issue(id) };
+  const authorize = async () => {};
+  const before = await service.panelUnderLease(SITE, issueId);
+  const draft = await containment.draftNotice(SITE, issueId, "GP-26Q2", before.report!.hash, actor, authorize, before.revision, access);
+  const rows = parseMeasurementCsv(correctedExport(before.lab)!, before.records.map(({ record }) => record));
+  await service.saveMeasurements(SITE, before.revision, rows);
+  const corrected = await service.panelUnderLease(SITE, issueId);
+  const withdraw = (panel: typeof corrected) => containment.withdrawNotice(
+    SITE, issueId, "GP-26Q2", draft.noticeIssueId!, panel.report!.hash, panel.revision, authorize, access,
+  );
+  await assert.rejects(withdraw(corrected), /transport interrupted/);
+  const [first, second] = ["GP-BAL03-03", "GP-BAL03-06"].map((id) => corrected.lab.measurements.find((row) => row.id === id)!);
+  await service.saveMeasurements(SITE, corrected.revision, [{ ...first, value: second.value }, { ...second, value: first.value }]);
+  const amended = await service.panelUnderLease(SITE, issueId);
+  assert.notEqual(amended.revision, corrected.revision);
+  const lot = async () => (await containment.snapshot(SITE, issueId, actor, amended.revision, access)).holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  await assert.rejects(withdraw(amended), /previous evidence.*reconcile/i);
+  assert.equal((await lot()).obsoleteNotice?.mayWithdraw, false);
+  assert.match((await lot()).obsoleteNotice?.withdrawalReason ?? "", /previous evidence.*reconcile/i);
+  assert.equal(attempts, 1);
+  if (delayedDelivery) {
+    assert(delayed);
+    await fake.transport(...delayed);
+    await withdraw(amended);
+  } else {
+    const resume = (resumeRevision: string) => containment.withdrawNotice(
+      SITE, issueId, "GP-26Q2", draft.noticeIssueId!, amended.report!.hash, amended.revision, authorize, access, resumeRevision,
+    );
+    await assert.rejects(resume(before.revision), /withdrawal.*changed/i);
+    assert.equal((await lot()).obsoleteNotice?.resumeRevision, corrected.revision);
+    await resume(corrected.revision);
+  }
+  assert.deepEqual((await lot()).withdrawals?.[0]?.superseding, {
+    calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision,
+  });
+  assert.equal(attempts, delayedDelivery ? 1 : 2);
+});
+
 test("Reset after fixture repair and approval recreates one fresh unsigned hold", async () => {
   const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   const containment = new ContainmentService(db, new Jira(fake.transport), service);
@@ -6462,6 +6575,71 @@ for (const mode of ["jira", "forge-storage"] as const)
     assert.equal((await service.panel(SITE, issueId)).report?.pinnedOnset, proposal.date);
     assert.ok(fake.requests.every(({ path }) => !path.includes("/properties/asfound-notebook")));
   });
+
+test("slow measurement save authorizes five distinct onset sources within the resolver budget", async (context) => {
+  const { db, fake, service } = await fixture("jira", SAMPLES["mass-v3"]);
+  const source = [...fake.issues.values()].find(({ fields }) => fields.summary === SAMPLE_V3_EVENTS[0].summary)!;
+  const sources = Array.from({ length: 5 }, (_, index) => {
+    const id = String(40_000 + index);
+    const issue = { ...structuredClone(source), id, key: `LAB-${id}` };
+    fake.issues.set(id, issue);
+    return issue;
+  });
+  const calibrations = (await db.listRecords(SITE)).filter(({ record }) => record.kind === "calibration").slice(0, 6);
+  assert.equal(calibrations.length, 6);
+  for (const [index, { issueId, record }] of calibrations.entries()) {
+    assert(record.kind === "calibration" && issueId);
+    fake.issues.get(issueId)!.fields.status.name = "Failed";
+    const ticket = sources[index % sources.length];
+    await db.putContainment(SITE, {
+      version: 1, lotId: "onset", lotIssueId: onsetKey(record.data.id),
+      onset: { applied: {
+        date: new Date(Date.parse(record.data.at) - 1).toISOString(),
+        issueId: ticket.id, issueKey: ticket.key, proposedBy: "proposer", approvedBy: "approver",
+      } },
+    });
+  }
+  const before = await service.readSnapshot(SITE);
+  const row = before.lab.measurements[0];
+  const revised = { ...row, value: row.value + 1 };
+  const sourceReads = new Map(sources.map(({ id }) => [`/rest/api/3/issue/${id}`, 0]));
+  const slow = (user: boolean): JiraTransport => async (path, options) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      const permission = new URL(path, "https://fictional.invalid").searchParams.get("permissions")!;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ permissions: { [permission]: { havePermission: true } } }) };
+    }
+    const issuePath = path.split("?", 1)[0];
+    if (user && sourceReads.has(issuePath)) sourceReads.set(issuePath, sourceReads.get(issuePath)! + 1);
+    return fake.transport(path, options);
+  };
+  const jira = new Jira(slow(false));
+  const writer = new LabService(db, jira);
+  const resolver = createLabResolver({
+    db, readDb: db, service: writer, readService: writer, user: new Jira(slow(true)),
+    appContext: () => ({}), containment: new ContainmentService(db, jira, writer),
+  });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const start = Date.now();
+  let done = false;
+  const reply = resolver({
+    call: { functionKey: "saveMeasurements", payload: { revision: before.revision, rows: [revised] } },
+    context: { cloudId: SITE, extension: { project: { id: SETTINGS.projectId } } },
+  }, { principal: { accountId: "editor" } }).finally(() => { done = true; });
+  for (let step = 0; step < 90 && !done; step++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!done) context.mock.timers.tick(1000);
+  }
+  assert.ok(done, "save never completed");
+  const result = await reply as { ok: boolean; error?: string; value?: { revision: string } };
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.notEqual(result.value?.revision, before.revision);
+  const elapsed = Date.now() - start;
+  context.diagnostic(`Simulated save reply took ${elapsed} ms`);
+  assert.ok(elapsed < 25_000, `save reply took ${elapsed} ms`);
+  assert.deepEqual([...sourceReads.values()], [5, 5, 5, 5, 5]);
+  assert.equal((await service.readSnapshot(SITE)).lab.measurements.find(({ id }) => id === row.id)?.value, revised.value);
+});
 
 test("the slow solo resolver resumes approval and keeps the saved onset after a fixture write failure", async (context) => {
   const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);

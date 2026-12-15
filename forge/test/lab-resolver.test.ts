@@ -550,12 +550,14 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "stored-computed", site, issueId, value: { hash } });
         return "complete computed evidence";
       },
-      async saveRecord(site, revision, value, authorize) {
+      async saveRecord(site, revision, value, authorize, verifySnapshot) {
         await onSave?.(authorize);
+        await verifySnapshot?.(snapshot);
         calls.push({ name: "save-record", site, value: { revision, value } });
         return snapshot;
       },
-      async saveMeasurements(site, revision, value) {
+      async saveMeasurements(site, revision, value, verifySnapshot) {
+        await verifySnapshot?.(snapshot);
         calls.push({
           name: "save-measurements",
           site,

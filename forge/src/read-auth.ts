@@ -1,7 +1,7 @@
 import type { AppContext } from "@forge/api";
 import type { Database } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
-import type { SiteSettings } from "./records.ts";
+import type { OnsetCalibration, SiteSettings } from "./records.ts";
 import type { LabSnapshot } from "./service.ts";
 
 export type InstallationContext = Pick<AppContext, "installation">;
@@ -43,6 +43,18 @@ export async function readEvidenceIssue(
     throw new EvidenceUnavailable(error);
   }
   throw new EvidenceUnavailable();
+}
+
+export async function verifyOnsetSources(
+  lab: Pick<LabSnapshot["lab"], "calibrations">,
+  readIssue: (id: string) => Promise<JiraIssue>,
+) {
+  const ids = [...new Set((lab.calibrations as OnsetCalibration[]).flatMap(
+    ({ savedOnset }) => savedOnset ? [savedOnset.issueId] : [],
+  ))];
+  const concurrency = 5;
+  for (let offset = 0; offset < ids.length; offset += concurrency)
+    await Promise.all(ids.slice(offset, offset + concurrency).map(readIssue));
 }
 
 export function trustedSite(
@@ -152,11 +164,7 @@ export async function authorizeLabRead(
       if (value.settings.projectId !== settings.projectId)
         throw new EvidenceUnavailable();
       await verifyRecords(value.records);
-      // The ticket behind a saved onset must be readable by this caller too.
-      for (const entry of value.lab.calibrations) {
-        const saved = (entry as { savedOnset?: { issueId: string } }).savedOnset;
-        if (saved) await read(saved.issueId);
-      }
+      await verifyOnsetSources(value.lab, read);
     },
   };
 }

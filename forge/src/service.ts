@@ -61,7 +61,7 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
-import { EvidenceUnavailable } from "./read-auth.ts";
+import { EvidenceUnavailable, verifyOnsetSources } from "./read-auth.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   parseRecord,
@@ -1323,8 +1323,8 @@ export class LabService {
 
   /**
    * Attach each failed calibration's approved onset to a copy of the
-   * calibration. The stored record is never touched, so the onset is part of
-   * the evidence (hash and revision) without being written back as lab data.
+   * calibration. The Lab revision binds the full saved onset. That calibration's
+   * report uses the effective date. The stored record is never touched.
    */
   private async attachSavedOnsets(
     site: string,
@@ -1374,11 +1374,7 @@ export class LabService {
     );
     // A caller who cannot read the ticket behind a saved onset is refused
     // the lab, so the ticket is not disclosed through it.
-    if (readIssue)
-      for (const entry of notebook.lab.calibrations) {
-        const saved = (entry as OnsetCalibration).savedOnset;
-        if (saved) await readIssue(saved.issueId);
-      }
+    if (readIssue) await verifyOnsetSources(notebook.lab, readIssue);
     const guardBandRepairs = notebook.records.flatMap(({ record }) =>
       record.kind === "lot"
         ? record.data.specifications.flatMap((specification) =>
@@ -2645,7 +2641,6 @@ export class LabService {
           entry.issueKey,
           entry.ready,
         );
-      if (record?.kind === "lot" && fresh.guardBandRepairs?.length) return fresh;
     } catch (error: unknown) {
       for (const check of checks ?? [])
         await this.db.deleteCheck(site, check.id);

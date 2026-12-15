@@ -27,7 +27,6 @@ import {
   LEGACY_RELEASE_STATUS,
   parseMeasurement,
   parseRecord,
-  type OnsetCalibration,
   type SiteSettings,
 } from "./records.ts";
 import {
@@ -427,15 +426,6 @@ interface LabDependencies {
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
 
-/** The ticket behind a saved onset must be readable by the caller. */
-async function verifyOnsetSources(
-  snapshot: { lab: { calibrations: OnsetCalibration[] } },
-  readIssue: (id: string) => Promise<unknown>,
-) {
-  for (const entry of snapshot.lab.calibrations)
-    if (entry.savedOnset) await readIssue(entry.savedOnset.issueId);
-}
-
 function contextId(value: unknown): string | undefined {
   if (!value || typeof value !== "object" || !("id" in value)) return undefined;
   return typeof value.id === "string" && /^\d+$/.test(value.id)
@@ -589,7 +579,6 @@ export function createLabResolver(dependencies: LabDependencies) {
                   previewInput,
                   async (snapshot) => {
                     await verifySnapshot(snapshot);
-                    await verifyOnsetSources(snapshot, readIssue);
                     if (snapshot.revision !== revision)
                       throw new Error(
                         "The lab changed or its revision is missing. Refresh before previewing.",
@@ -600,10 +589,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   site,
                   panelIssueId!,
                   (id) => dependencies.user.issue(id),
-                  async (snapshot) => {
-                    await verifySnapshot(snapshot);
-                    await verifyOnsetSources(snapshot, readIssue);
-                  },
+                  verifySnapshot,
                   graphIssueIds as string[] | undefined,
                 );
           return { ok: true, value };
@@ -751,6 +737,9 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (name === "withdrawNotice") {
             if (typeof input.noticeIssueId !== "string" || !/^\d+$/.test(input.noticeIssueId))
               throw new Error("Choose the obsolete draft from the current Look-back panel.");
+            const resumeRevision = input.resumeRevision;
+            if (resumeRevision !== undefined && (typeof resumeRevision !== "string" || !/^[a-f0-9]{64}$/.test(resumeRevision)))
+              throw new Error("Reload the Look-back panel before resuming the withdrawal.");
             if (!dependencies.containment.withdrawNotice)
               throw new Error("Draft withdrawal is unavailable.");
             const value = await dependencies.containment.withdrawNotice(
@@ -760,6 +749,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 await dependencies.user.requirePermission(settings.projectId, "EDIT_ISSUES", id);
               },
               access,
+              resumeRevision,
             );
             return { ok: true, value };
           }
@@ -954,7 +944,6 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.rows,
                 verifySnapshot,
               );
-        await verifySnapshot(value);
         return { ok: true, value: labView(value) };
       } catch (error: unknown) {
         return failureReply(error);

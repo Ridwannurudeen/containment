@@ -78,7 +78,6 @@ function toolInput(tool: AgentTool, input: unknown) {
 }
 
 function report(snapshot: LabSnapshot, issueId: string): LookBackReport {
-  if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
   const failure = snapshot.failures.find((entry) => entry.issueId === issueId);
   const calibration = snapshot.lab.calibrations.find(
     (entry) => entry.id === failure?.id,
@@ -112,6 +111,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
       access.readIssue,
     );
     await access.verifySnapshot(snapshot);
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error("Finish saving the lab before reading its evidence.");
     const base = { saved: false, evidenceNote, revision: snapshot.revision };

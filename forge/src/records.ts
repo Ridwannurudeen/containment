@@ -49,8 +49,9 @@ export interface CheckProposal extends Omit<
 /**
  * A saved onset of one failed calibration: the date and the Jira ticket it
  * was adopted from, with the two different people who proposed and approved
- * it. Attached to a copy of the calibration while it is current, so it is
- * part of the look-back hash and the Lab revision.
+ * it. Attached to a copy of the calibration while it is current. Its
+ * effective date is part of the look-back hash. The Lab revision also
+ * binds the source ticket and attribution.
  */
 export interface SavedOnset {
   date: string;

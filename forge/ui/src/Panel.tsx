@@ -114,6 +114,18 @@ const range = (values: [number, number], format = number) =>
     ? format(values[0])
     : `${format(values[0])} to ${format(values[1])}`;
 
+export function correctedValue(
+  row: MeasurementResult,
+  result: ModelResult,
+  format = number,
+): string {
+  if (result.arithmetic === "approximate")
+    return `≈${range(result.corrected, format)}`;
+  const low = decimalSumText(row.value, -result.bias[1]);
+  const high = decimalSumText(row.value, -result.bias[0]);
+  return low === high ? low : `${low} to ${high}`;
+}
+
 function Chain({ report }: { report: LookBackReport }) {
   const headingId = useId();
   function branch(path: string[]) {
@@ -165,6 +177,7 @@ function Timeline({
   pinnedOnset,
   onPin,
   saved,
+  proposed,
   onPropose,
   openIssue,
 }: {
@@ -179,6 +192,7 @@ function Timeline({
   onPin?(candidate: OnsetCandidate): void;
   /** The ticket and date of the saved onset, if one is saved. */
   saved?: { issueKey: string; date: string };
+  proposed?: Pick<NonNullable<OnsetView["proposal"]>, "issueKey" | "date" | "summary">;
   onPropose?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
 }) {
@@ -289,6 +303,10 @@ function Timeline({
                   {saved?.issueKey === candidate.issueKey &&
                   saved.date === candidate.date ? (
                     <p className="muted">Saved onset.</p>
+                  ) : proposed?.issueKey === candidate.issueKey &&
+                    proposed.date === candidate.date &&
+                    proposed.summary === candidate.summary ? (
+                    <p className="muted">Proposed onset.</p>
                   ) : (
                     onPropose &&
                     candidate.source === "jira-link" && (
@@ -605,13 +623,8 @@ export function Arithmetic({
           ({ position }) => position,
         )
       : [row.lower, row.upper];
-  const correctedRange = (result: ModelResult) => {
-    if (result.arithmetic === "approximate")
-      return `≈${range(result.corrected, format)}`;
-    const low = decimalSumText(row.value, -result.bias[1]);
-    const high = decimalSumText(row.value, -result.bias[0]);
-    return low === high ? low : `${low} to ${high}`;
-  };
+  const correctedRange = (result: ModelResult) =>
+    correctedValue(row, result, format);
   return (
     <section className="arithmetic" aria-labelledby={headingId}>
       <h2 id={headingId}>{row.measurementId}</h2>
@@ -1010,7 +1023,7 @@ export function LookBack({
       </header>
       {savedOnset && (
         <p className="saved-onset" role="status">
-          Onset saved: {date(savedOnset.date)}, from {savedOnset.issueKey}.
+          Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date} UTC</time>, from {savedOnset.issueKey}.
           Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
           {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
           release gate below use it.
@@ -1026,7 +1039,7 @@ export function LookBack({
           ) : (
             <>
               <p>
-                Proposed onset: {date(onset.proposal.date)}, from{" "}
+                Proposed onset: <time dateTime={onset.proposal.date}>{onset.proposal.date} UTC</time>, from{" "}
                 {onset.proposal.issueKey}:{" "}
                 {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
                 {onset.proposal.fictionalProposer
@@ -1119,6 +1132,7 @@ export function LookBack({
           graphSkipped={investigationState.context?.graphSkipped}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
           saved={savedOnset}
+          proposed={onset?.proposal}
           onPropose={
             onset?.propose && !onset.busy && !onset.pending
               ? (candidate) =>
@@ -1247,7 +1261,7 @@ export function Panel({
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
-  onContainment?(action: ContainmentAction, lotId: string, noticeIssueId?: string): void;
+  onContainment?(action: ContainmentAction, lotId: string, noticeIssueId?: string, resumeRevision?: string): void;
   /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
   onOnset?(
     action: "proposeOnset" | "approveOnset",
@@ -1285,16 +1299,19 @@ export function Panel({
             >
               Open obsolete draft {obsoleteNotice.issueKey}
             </button>
-            {obsoleteNotice.mayWithdraw && (
+            {obsoleteNotice.resumeRevision && (
+              <p>Earlier withdrawal revision <code className="hash">{obsoleteNotice.resumeRevision}</code></p>
+            )}
+            {(obsoleteNotice.mayWithdraw || obsoleteNotice.resumeRevision) && (
               <button
                 type="button"
                 disabled={!onContainment}
                 aria-disabled={actionsBlocked || !onContainment}
                 onClick={() => {
-                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId);
+                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId, obsoleteNotice.resumeRevision);
                 }}
               >
-                Withdraw draft {obsoleteNotice.issueKey}
+                {obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}
               </button>
             )}
             {obsoleteNotice.withdrawalReason && (
@@ -1500,7 +1517,7 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
-          const clearedDraft = state?.obsoleteNotice?.mayWithdraw ||
+          const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
               !data.report!.customers.some((group) => group.lots.includes(lotId)));
           return (

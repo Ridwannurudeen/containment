@@ -147,6 +147,7 @@ export function attachmentRecord(record: ImpactRecordData): ImpactRecordData {
     ...record,
     report: {
       ...report,
+      controlCharts: [],
       assumptions: report.assumptions.map((assumption) =>
         pinnedOnset && assumption.startsWith(`Onset pinned to ${pinnedOnset}:`)
           ? "This assessment uses an approved onset. Open the Look-back with access to its source ticket for details."

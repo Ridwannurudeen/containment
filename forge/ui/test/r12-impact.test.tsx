@@ -955,6 +955,28 @@ test("R12 impact attachment omits caller-only evidence when there are no withdra
   assert.deepEqual(Reflect.get(verifyDocument(new JSDOM(html).window.document), "evidence"), []);
 });
 
+test("R12 impact shares no instrument check source while the local download retains it", async () => {
+  const data = panelData();
+  const source = "Restricted instrument check investigation note";
+  Object.assign(data.lab.checks![0], { source });
+  const failure = data.lab.calibrations.find((row) => row.id === SAMPLE_FAILURE_ID)!;
+  data.report = reportForCalibration(data.lab, failure, "step");
+  assert(canonical(data.report.controlCharts).includes(source));
+  const files: File[] = [];
+  const view = render(
+    <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
+  );
+  fireEvent.click(within(view.getByRole("region", { name: "Impact assessment record" }))
+    .getByRole("button", { name: "Attach to this work item" }));
+  await waitFor(() => assert.equal(files.length, 1));
+  const shared = await files[0].text();
+  assert(!shared.includes(source));
+  const sharedDocument = new JSDOM(shared).window.document;
+  assert(!canonical(verifyDocument(sharedDocument)).includes(source));
+  const localDocument = await downloaded(view);
+  assert(canonical(verifyDocument(localDocument)).includes(source));
+});
+
 test("R12 impact attach is offered again once the record changes", async () => {
   const data = panelData();
   const attachRecord = async () => {};

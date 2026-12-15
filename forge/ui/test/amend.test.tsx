@@ -502,9 +502,37 @@ test("the exchange summary uses the challenge's failed calibration when another 
   const view = render(<Amendment comparison={comparison} />);
   assert.match(
     view.getByRole("button", { name: /^GP-BAL01-03 / }).textContent!,
-    /still conforms · Corrected result 100,095\.012 mg/,
+    /still conforms · Corrected result 100095\.012 mg/,
   );
 });
+
+for (const approximate of [false, true]) {
+  test(`amendment ${approximate ? "approximate" : "exact"} arithmetic preserves the decimal boundary in details and exchange summaries`, () => {
+    const { snapshot, holds } = fixture();
+    const comparison = compareAmendment(
+      snapshot, ["GP-BAL01-03", "GP-BAL01-20"], holds, undefined, "exchange",
+    );
+    const entry = comparison.exchanged![0];
+    const result = entry.results[0].proposed!.result;
+    Object.assign(result, { value: 0.3, lower: 0.1, upper: 0.3,
+      decisionRule: { kind: "guarded", guardBand: 0.1 } });
+    Object.assign(entry.recorded, { lower: 0.1, upper: 0.3 });
+    result.models.step = {
+      bias: [-1e-18, -1e-18], corrected: [0.3, 0.3],
+      U: [0, 0], interval: [0.3, 0.3], verdict: "fails",
+      ...(approximate ? { arithmetic: "approximate" as const } : {}),
+    };
+    const view = render(<Amendment comparison={comparison} />);
+    const button = view.getByRole("button", { name: /^GP-BAL01-03 / });
+    const corrected = approximate ? "≈0.3" : "0.300000000000000001";
+    assert(button.textContent!.includes(`Corrected result ${corrected} mg`));
+    fireEvent.click(button);
+    assert.equal(cells(view, "Corrected v − b")[1], corrected);
+    assert.equal(cells(view, "Correction −b")[1], `${approximate ? "≈" : ""}1e-18`);
+    assert.equal(cells(view, "Acceptance limits")[1], "0.2 to 0.2");
+    assert.equal(cells(view, "Failure limits")[1], "0 to 0.4");
+  });
+}
 
 test("a zero-consequence amendment says so and still names the approval renewal", async () => {
   const app = fixture();
@@ -659,7 +687,7 @@ test("an in-place correction outside the failed look-back still shows the record
   const detail = view.getByRole("heading", { name: pre.id }).parentElement!;
   assert.match(detail.textContent!, /99,988 mg at 2026-01-20T09:00:00\.000Z/);
   assert.match(detail.textContent!, /99,989 mg at 2026-01-20T09:00:00\.000Z/);
-  assert.match(detail.textContent!, /99,900 to 100,100 mg/);
+  assert.match(detail.textContent!, /99900 to 100100 mg/);
   assert(within(detail).getByText("Guarded, band 0.2 mg"));
   assert(
     within(detail).getByText(/Calibration path and arithmetic do not apply/),

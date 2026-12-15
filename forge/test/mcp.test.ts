@@ -876,6 +876,32 @@ test("R11 tools also read the Forge-storage fallback without publishing mirrors"
   assert(app.sql.every((query) => /^SELECT\b/.test(query)));
 });
 
+for (const failures of [true, false])
+  test(`MCP fit check waits for guard-band repair with ${failures ? "later" : "no"} failures`, async () => {
+    const app = fixture();
+    const lot = app.records.find(({ record }) =>
+      record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+    )!;
+    const record = structuredClone(lot.record);
+    assert(record.kind === "lot");
+    const spec = record.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+    spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+    app.items.get(lot.issueId!)!.properties!.asfound = record;
+    if (!failures)
+      for (const entry of app.records) {
+        if (entry.record.kind !== "calibration") continue;
+        entry.record.data.result = "pass";
+        app.items.get(entry.issueId!)!.properties!.asfound = structuredClone(entry.record);
+      }
+    const result = await app.invoke("check_fit_for_use", {
+      instrumentId: "BAL-01",
+      at: "2026-10-15T00:00:00.000Z",
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /guard band exceeds/);
+    assert.equal(result.value, undefined);
+  });
+
 test("R11 fitness and its snapshot share one Jira read; a root that becomes Failed after it is refused on the next call", async () => {
   for (const kind of ["calibration", "instrument"] as const) {
     const app = fixture();

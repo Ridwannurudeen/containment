@@ -3397,6 +3397,52 @@ test("onset: the same person cannot approve their own proposal", async () => {
   assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
 });
 
+test("onset: a summary-only ticket correction hides the stale proposal and refuses approval", async () => {
+  const f = onsetFixture();
+  const proposal = (await f.propose()).proposal!;
+  f.issues.get("40001")!.fields.summary = "Corrected audit: the label was unrelated to this standard.";
+  assert.equal(await f.proposalOf(), undefined);
+  await assert.rejects(f.approve(proposal.generation), /ticket.*changed.*Propose it again/i);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+  const fresh = (await f.propose()).proposal!;
+  assert.notEqual(fresh.generation, proposal.generation);
+  assert.equal(fresh.summary, f.issues.get("40001")!.fields.summary);
+  await f.approve(fresh.generation);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, TAG_AT);
+});
+
+test("onset: re-proposing the unchanged seeded source preserves the fictional proposer and generation on reload", async () => {
+  const f = onsetFixture();
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", f.access.readIssue);
+  await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+  const seeded = (await f.proposalOf(JUDGE))!;
+  const repeated = (await f.propose("LAB-EVT1", JUDGE)).proposal!;
+  const reloaded = (await f.proposalOf(JUDGE))!;
+  for (const proposal of [repeated, reloaded]) {
+    assert.equal(proposal.generation, seeded.generation);
+    assert.equal(proposal.fictionalProposer, true);
+    assert.equal(proposal.maySign, true);
+  }
+  await f.approve(seeded.generation, JUDGE);
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId))?.onset?.applied?.proposedBy, FIXTURE_HOLDER);
+});
+
+test("onset: a same-date source replacement keeps the report hash, changes the revision and invalidates approval", async () => {
+  const f = onsetFixture();
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER, undefined, july.revision);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  f.issues.get("40002")!.properties!["asfound-event"] = { at: TAG_AT };
+  const replacement = (await f.propose("LAB-EVT2")).proposal!;
+  await f.approve(replacement.generation);
+  const replaced = await f.panelNow();
+  assert.equal(replaced.report!.hash, july.report!.hash);
+  assert.notEqual(replaced.revision, july.revision);
+  assert.equal((await f.release()).result, false);
+});
+
 test("onset: a hidden, unlinked or missing ticket is refused with one message that names nothing", async () => {
   const f = onsetFixture();
   f.hidden.add("40001");

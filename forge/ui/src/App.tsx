@@ -357,7 +357,7 @@ export function App({
     }
   }
 
-  async function contain(action: ContainmentAction, lotId: string, noticeIssueId?: string) {
+  async function contain(action: ContainmentAction, lotId: string, noticeIssueId?: string, resumeRevision?: string) {
     if (busy || saving.current || containment.unresolved) return;
     const current = panel;
     if (!current?.containment) return;
@@ -396,6 +396,7 @@ export function App({
         lotId,
         ...(!recovering ? { hash: report!.hash } : {}),
         ...(noticeIssueId ? { noticeIssueId } : {}),
+        ...(resumeRevision ? { resumeRevision } : {}),
         revision,
       });
       await publish();
@@ -727,7 +728,7 @@ export function App({
                   }
                 : undefined
             }
-            onContainment={(action, lotId, noticeIssueId) => void contain(action, lotId, noticeIssueId)}
+            onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
             onOnset={(action, input) => void changeOnset(action, input)}
             containmentFeedback={containmentFeedback}
             impact={{

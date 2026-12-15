@@ -44,6 +44,7 @@ export const HELD_LABEL = "asfound-held";
 export const UNAPPROVED_LABEL = "asfound-release-unapproved";
 const SUPERSEDED_NOTICE_LABEL = "asfound-notice-superseded";
 const WITHDRAWN_NOTICE_LABEL = "asfound-notice-withdrawn";
+const STALE_WITHDRAWAL = "A withdrawal started against previous evidence. Reconcile it from the current Look-back panel.";
 
 /**
  * The fixture holder of the sample lot hold. It is not a Jira account: the
@@ -367,7 +368,7 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
-  obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean; withdrawalReason?: string };
+  obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean; withdrawalReason?: string; resumeRevision?: string };
   withdrawals?: NoticeWithdrawal[];
 }
 
@@ -690,14 +691,18 @@ async function view(
         value.noticeIssueKey = issue.key;
       } else if (snapshot.report && !active) {
         const marked = issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
+        const stale = !marked && pending && !matchesEvidence(pending.superseding, calibrationIssueId, snapshot);
         const customer = pending?.customer ?? await noticeCustomer(notice, lotId, originalRun);
+        const shipmentCleared = typeof customer === "string" && !flagsShipment(snapshot.report, lotId, customer);
         value.obsoleteNotice = {
           issueId: issue.id,
           issueKey: issue.key,
           mayWithdraw: marked
             ? pending !== undefined
-            : typeof customer === "string" && !flagsShipment(snapshot.report, lotId, customer),
-          ...(!marked && customer === undefined ? { withdrawalReason: UNVERIFIED_NOTICE_ASSOCIATION } : {}),
+            : !stale && shipmentCleared,
+          ...(stale && shipmentCleared ? { resumeRevision: pending.superseding.revision } : {}),
+          ...(stale && shipmentCleared ? { withdrawalReason: STALE_WITHDRAWAL }
+            : !marked && customer === undefined ? { withdrawalReason: UNVERIFIED_NOTICE_ASSOCIATION } : {}),
         };
       }
     }
@@ -1284,6 +1289,7 @@ export class ContainmentService {
     expectedRevision: string,
     authorize: (issueId: string) => Promise<void>,
     access: EvidenceAccess,
+    resumeRevision?: string,
   ): Promise<{ lotId: string }> {
     return this.locked(site, async () => {
       const { snapshot, report, issue } = await this.current(
@@ -1301,6 +1307,8 @@ export class ContainmentService {
       )
         throw new Error("Choose the obsolete draft from the current Look-back panel.");
       await authorize(noticeIssueId);
+      if (resumeRevision !== undefined && withdrawal?.superseding.revision !== resumeRevision)
+        throw new Error("The pending withdrawal changed. Refresh the Look-back panel.");
       if (withdrawal?.ready) return { lotId };
       const reference = withdrawal
         ? { ...withdrawal.original, label: withdrawal.label, issueId: noticeIssueId }
@@ -1315,6 +1323,8 @@ export class ContainmentService {
       if (!marked) {
         if (notice?.issueId !== noticeIssueId || draft.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
           throw new Error("This draft has a replacement. Refresh the Look-back panel.");
+        if (withdrawal && resumeRevision === undefined && !matchesEvidence(withdrawal.superseding, calibrationIssueId, snapshot))
+          throw new Error(STALE_WITHDRAWAL);
         if (matchesEvidence(notice, calibrationIssueId, snapshot) || flagsShipment(report, lotId, customer))
           throw new Error("This draft's shipment still needs review on the current evidence.");
       }
@@ -1967,8 +1977,23 @@ export class ContainmentService {
     ))?.onset;
     const proposal = onset?.proposal;
     // A proposal whose ticket the caller cannot read is not shown to them.
-    if (!proposal || !(await visibleTo(access, proposal.issueId)))
-      return undefined;
+    if (!proposal) return undefined;
+    const resuming = onset?.approval && onset.approval.phase !== "complete";
+    if (resuming) {
+      if (!(await visibleTo(access, proposal.issueId))) return undefined;
+    } else {
+      const source = await this.lab.onsetSource?.(
+        site,
+        calibrationIssueId,
+        proposal.issueKey,
+        (id) => access ? access.readIssue(id) : this.jira.issue(id),
+        undefined,
+        snapshot,
+        proposal.issueId,
+      );
+      if (!source || source.date !== proposal.date || source.summary !== proposal.summary)
+        return undefined;
+    }
     let effect: OnsetEffect;
     try {
       effect = onsetEffect(snapshot, calibrationIssueId, proposal.date);
@@ -1976,7 +2001,6 @@ export class ContainmentService {
       if (error instanceof PinnedOnsetError) return undefined;
       throw error;
     }
-    const resuming = onset?.approval && onset.approval.phase !== "complete";
     const maySign = !!actor && proposal.by !== actor &&
       (!resuming || onset.applied?.approvedBy === actor);
     return {
@@ -2053,6 +2077,14 @@ export class ContainmentService {
       const state = await this.onsetState(site, found.failure.id);
       if (state.onset?.approval && state.onset.approval.phase !== "complete")
         throw new Error("Finish applying the approved onset before proposing another.");
+      const proposal = state.onset?.proposal;
+      if (
+        proposal?.issueId === source.issueId &&
+        proposal.issueKey === source.issueKey &&
+        proposal.date === source.date &&
+        proposal.summary === source.summary
+      )
+        return (await this.onsetView(site, snapshot, calibrationIssueId, actor, access)) ?? {};
       state.onset = {
         ...state.onset,
         proposal: {
@@ -2143,9 +2175,9 @@ export class ContainmentService {
       );
       if (!source || source.issueId !== proposal.issueId)
         throw new Error(ONSET_UNAVAILABLE);
-      if (source.date !== proposal.date)
+      if (source.date !== proposal.date || source.summary !== proposal.summary)
         throw new Error(
-          "The ticket's date changed after this onset was proposed. Propose it again.",
+          "The ticket's date or description changed after this onset was proposed. Propose it again.",
         );
       // The engine must still accept the date for the evidence as it is now.
       reportForCalibration(
