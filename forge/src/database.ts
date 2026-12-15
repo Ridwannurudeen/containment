@@ -94,6 +94,22 @@ export interface PrivacyAccount {
   eraseCursor?: string;
 }
 
+export interface PrivacyProgress {
+  attemptedAt?: number;
+  propertiesDone?: boolean;
+  offset?: number;
+  previousId?: string;
+  done?: boolean;
+}
+
+export interface LotCustomerConflict {
+  projectId: string;
+  lotId: string;
+  jiraCustomer: string;
+  sqlCustomer: string;
+  observedAt: string;
+}
+
 const CORE_MIGRATIONS: readonly SqlMigration[] = [
   {
     name: "asfound_001_settings",
@@ -290,6 +306,39 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
     statement: `CREATE TABLE IF NOT EXISTS asfound_property_cleanup (
       site_id VARCHAR(128) NOT NULL,
       issue_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+  },
+  {
+    name: "asfound_025_privacy_reset_targets",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_reset_targets (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+  },
+  {
+    name: "asfound_026_privacy_progress",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_progress (
+      site_id VARCHAR(128) NOT NULL,
+      operation VARCHAR(16) NOT NULL,
+      subject_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      progress_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, operation, subject_id, issue_id)
+    )`,
+  },
+  {
+    name: "asfound_027_lot_customer_conflicts",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_lot_customer_conflicts (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      lot_id VARCHAR(128) NOT NULL,
+      jira_customer VARCHAR(255) NOT NULL,
+      sql_customer VARCHAR(255) NOT NULL,
+      observed_at VARCHAR(32) NOT NULL,
       PRIMARY KEY (site_id, issue_id)
     )`,
   },
@@ -659,7 +708,7 @@ export class Database {
       );
       remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
       const required = feature === "core"
-        ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[34]_/.test(name))
+        ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
         : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
       if (
         required.every(({ name }) => applied.has(name)) &&
@@ -1518,9 +1567,21 @@ export class Database {
     }));
   }
 
-  /** Removes the evidence text and confirmers of a deleted work item; hash-only claims and sources stay as guards. */
-  async deleteEvidence(site: string, issueId: string): Promise<void> {
-    await this.ensureSchema();
+  /** Removes Reset's SQL evidence while keeping unresolved Jira privacy targets and hash-only guards. */
+  async deleteEvidence(site: string, issueId: string, unresolvedProjectId?: string): Promise<void> {
+    await this.ensureSchema("privacy");
+    if (unresolvedProjectId) {
+      await this.adapter.execute(
+        "INSERT IGNORE INTO asfound_privacy_reset_targets (site_id, issue_id, project_id) VALUES (?, ?, ?)",
+        [site, issueId, unresolvedProjectId],
+      );
+    } else {
+      await this.adapter.execute(
+        "DELETE FROM asfound_privacy_reset_targets WHERE site_id = ? AND issue_id = ?",
+        [site, issueId],
+      );
+      await this.clearLotCustomerConflict(site, issueId);
+    }
     await this.adapter.execute(
       "UPDATE asfound_notebook_sync SET anchor_issue_id = NULL WHERE site_id = ? AND anchor_issue_id = ?",
       [site, issueId],
@@ -1566,11 +1627,75 @@ export class Database {
 
   async registerHistoricalAccounts(site: string, accounts: string[]): Promise<void> {
     await this.trackPrivacyAccounts(site, accounts, "1970-01-01T00:00:00.000Z");
-    for (const accountId of new Set(accounts))
+  }
+
+  async privacyProgress(site: string, operation: "cleanup" | "erase", subject: string) {
+    const rows = await this.rows<{ issue_id: string; progress_json: string }>(
+      "SELECT issue_id, progress_json FROM asfound_privacy_progress WHERE site_id = ? AND operation = ? AND subject_id = ?",
+      [site, operation, subject], "privacy",
+    );
+    return new Map(rows.map(({ issue_id, progress_json }) => [issue_id, JSON.parse(progress_json) as PrivacyProgress]));
+  }
+
+  async savePrivacyProgress(site: string, operation: "cleanup" | "erase", subject: string, issueId: string, progress: PrivacyProgress): Promise<void> {
+    await this.adapter.execute(
+      `INSERT INTO asfound_privacy_progress (site_id, operation, subject_id, issue_id, progress_json)
+       VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE progress_json = VALUES(progress_json)`,
+      [site, operation, subject, issueId, JSON.stringify(progress)],
+    );
+  }
+
+  async completePrivacyErasure(site: string, accountId: string): Promise<void> {
+    await this.adapter.execute(
+      "DELETE FROM asfound_privacy_progress WHERE site_id = ? AND operation = 'erase' AND (subject_id = ? OR (subject_id = '' AND issue_id = ?))",
+      [site, accountId, accountId],
+    );
+    await this.adapter.execute("DELETE FROM asfound_privacy_accounts WHERE site_id = ? AND account_id = ?", [site, accountId]);
+  }
+
+  async lotCustomerConflicts(site: string): Promise<Map<string, LotCustomerConflict>> {
+    const migrations = await this.rows<{ name: string }>("SELECT name FROM __migrations", []);
+    if (!migrations.some(({ name }) => name === "asfound_027_lot_customer_conflicts")) return new Map();
+    const rows = await this.rows<{
+      issue_id: string; project_id: string; lot_id: string;
+      jira_customer: string; sql_customer: string; observed_at: string;
+    }>(
+      "SELECT issue_id, project_id, lot_id, jira_customer, sql_customer, observed_at FROM asfound_lot_customer_conflicts WHERE site_id = ?",
+      [site],
+    );
+    return new Map(rows.map((row) => [row.issue_id, {
+      projectId: row.project_id, lotId: row.lot_id, jiraCustomer: row.jira_customer,
+      sqlCustomer: row.sql_customer, observedAt: row.observed_at,
+    }]));
+  }
+
+  async preserveLotCustomerConflict(
+    site: string, issueId: string, conflict: Omit<LotCustomerConflict, "observedAt">,
+    previous?: LotCustomerConflict,
+  ): Promise<void> {
+    await this.ensureSchema("privacy");
+    const observed = new Date(this.now()).toISOString();
+    if (previous) {
       await this.adapter.execute(
-        "UPDATE asfound_privacy_accounts SET updated_at = ? WHERE site_id = ? AND account_id = ? AND updated_at > ?",
-        ["1970-01-01T00:00:00.000Z", site, accountId, "1970-01-01T00:00:00.000Z"],
+        `UPDATE asfound_lot_customer_conflicts SET jira_customer = ?, observed_at = ?
+         WHERE site_id = ? AND issue_id = ? AND project_id = ? AND lot_id = ? AND jira_customer = ? AND observed_at = ?`,
+        [conflict.jiraCustomer, observed, site, issueId, previous.projectId, previous.lotId, previous.jiraCustomer, previous.observedAt],
       );
+    } else {
+      await this.adapter.execute(
+        `INSERT IGNORE INTO asfound_lot_customer_conflicts
+         (site_id, issue_id, project_id, lot_id, jira_customer, sql_customer, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [site, issueId, conflict.projectId, conflict.lotId, conflict.jiraCustomer, conflict.sqlCustomer, observed],
+      );
+    }
+    const saved = (await this.lotCustomerConflicts(site)).get(issueId);
+    if (!saved || saved.projectId !== conflict.projectId || saved.lotId !== conflict.lotId ||
+      saved.jiraCustomer !== conflict.jiraCustomer || saved.sqlCustomer !== conflict.sqlCustomer)
+      throw new Error("Resolve the existing lot customer conflict before reconciling another Jira value.");
+  }
+
+  async clearLotCustomerConflict(site: string, issueId: string): Promise<void> {
+    await this.adapter.execute("DELETE FROM asfound_lot_customer_conflicts WHERE site_id = ? AND issue_id = ?", [site, issueId]);
   }
 
   async privacyIssueIds(site: string): Promise<string[]> {
@@ -1579,10 +1704,21 @@ export class Database {
        UNION SELECT anchor_issue_id AS issue_id FROM asfound_notebook_sync WHERE site_id = ?
        UNION SELECT lot_issue_id AS issue_id FROM asfound_containment WHERE site_id = ?
        UNION SELECT issue_id FROM asfound_evidence_inputs WHERE site_id = ?
-       UNION SELECT issue_id FROM asfound_runs WHERE site_id = ?`,
-      [site, site, site, site, site],
+       UNION SELECT issue_id FROM asfound_runs WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_privacy_reset_targets WHERE site_id = ?`,
+      [site, site, site, site, site, site],
+      "privacy",
     );
     return rows.flatMap(({ issue_id }) => issue_id && /^\d+$/.test(issue_id) ? [issue_id] : []).sort();
+  }
+
+  async privacyResetTargets(site: string): Promise<Map<string, string>> {
+    const rows = await this.rows<{ issue_id: string; project_id: string }>(
+      "SELECT issue_id, project_id FROM asfound_privacy_reset_targets WHERE site_id = ?",
+      [site],
+      "privacy",
+    );
+    return new Map(rows.map(({ issue_id, project_id }) => [issue_id, project_id]));
   }
 
   async privacyCleanupCompleted(site: string): Promise<Set<string>> {
@@ -1595,6 +1731,7 @@ export class Database {
   async completePrivacyCleanup(site: string, issueId: string): Promise<void> {
     await this.ensureSchema();
     await this.adapter.execute("INSERT IGNORE INTO asfound_property_cleanup (site_id, issue_id) VALUES (?, ?)", [site, issueId]);
+    await this.adapter.execute("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND operation = 'cleanup' AND subject_id = '' AND issue_id = ?", [site, issueId]);
   }
 
   async privacyAccounts(site: string): Promise<PrivacyAccount[]> {
@@ -1632,6 +1769,16 @@ export class Database {
     }));
   }
 
+  async duePrivacyAccounts(site: string, now: number): Promise<{ accountId: string; updatedAt: string }[]> {
+    const rows = await this.rows<{ account_id: string; updated_at: string }>(
+      `SELECT account_id, updated_at FROM asfound_privacy_accounts
+       WHERE site_id = ? AND action IS NULL AND next_report_at <= ?
+       ORDER BY next_report_at, account_id LIMIT 90`,
+      [site, now], "privacy",
+    );
+    return rows.map(({ account_id, updated_at }) => ({ accountId: account_id, updatedAt: updated_at }));
+  }
+
   async recordPrivacyReport(
     site: string,
     accountId: string,
@@ -1659,7 +1806,7 @@ export class Database {
     );
   }
 
-  async erasePersonalData(site: string, accountId: string, retainAction = false): Promise<void> {
+  async erasePersonalData(site: string, accountId: string, retainAction = false, proceed = () => true): Promise<boolean> {
     const rows = await this.rows<{ lot_issue_id: string; state_json: string }>(
       "SELECT lot_issue_id, state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
       [site, `${RELEASE_GUARD_PREFIX}%`],
@@ -1667,6 +1814,7 @@ export class Database {
     for (const row of rows) {
       const state = JSON.parse(row.state_json) as ContainmentRecord;
       if (state.hold?.by !== accountId && state.hold?.signer !== accountId) continue;
+      if (!proceed()) return false;
       state.hold!.by = "asfound-erased-holder";
       state.hold!.ready = false;
       delete state.hold!.signer;
@@ -1678,15 +1826,18 @@ export class Database {
         [JSON.stringify(state), site, row.lot_issue_id, row.state_json],
       );
     }
+    if (!proceed()) return false;
     await this.adapter.execute(
       "DELETE FROM asfound_evidence_confirmers WHERE site_id = ? AND account_id = ?",
       [site, accountId],
     );
+    if (!proceed()) return false;
     const inputs = await this.rows<{ issue_id: string; run_hash: string; receipt: string; headline: string; evidence: string }>(
       "SELECT issue_id, run_hash, receipt, headline, evidence FROM asfound_evidence_inputs WHERE site_id = ?", [site],
     );
     for (const input of inputs) {
       if (!input.headline.includes(accountId) && !input.evidence.includes(accountId)) continue;
+      if (!proceed()) return false;
       await this.adapter.execute(
         "DELETE FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?",
         [site, input.issue_id, input.run_hash, input.receipt],
@@ -1697,11 +1848,7 @@ export class Database {
         "DELETE FROM asfound_privacy_accounts WHERE site_id = ? AND account_id = ?",
         [site, accountId],
       );
-  }
-
-  async advancePrivacyErasure(site: string, accountId: string, issueId: string): Promise<void> {
-    await this.ensureSchema();
-    await this.adapter.execute("UPDATE asfound_privacy_accounts SET erase_cursor = ? WHERE site_id = ? AND account_id = ?", [issueId, site, accountId]);
+    return true;
   }
 
   async leaseSecondsRemaining(site: string, name: string): Promise<number> {

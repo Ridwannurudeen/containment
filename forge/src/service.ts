@@ -29,6 +29,7 @@ import type {
 import {
   Jira,
   JiraError,
+  PRIVATE_LOT_CUSTOMER,
   SAMPLE_LABEL,
   CHECK_PROPOSAL_LABEL,
   type JiraIssue,
@@ -46,6 +47,7 @@ import {
   matchesLotIssue,
 } from "./containment.ts";
 import {
+  evidenceCommentHasLinks,
   evidenceHash,
   evidenceConfirmers,
   evidenceInput,
@@ -432,6 +434,9 @@ type Notebook = Pick<
   | "saveEvidenceConfirmers"
   | "listEvidenceConfirmers"
   | "deleteEvidence"
+  | "lotCustomerConflicts"
+  | "preserveLotCustomerConflict"
+  | "clearLotCustomerConflict"
   | "putResults"
   | "leaseSecondsRemaining"
   | "acquireLease"
@@ -968,8 +973,10 @@ export class LabService {
               settings.projectId,
               this.eventStore(site),
             );
-          await this.jira.removeSample(next.issueId, next.record);
-          await this.db.deleteEvidence(site, next.issueId);
+          const removed = await this.jira.removeSample(next.issueId, next.record);
+          await this.db.deleteEvidence(
+            site, next.issueId, removed ? undefined : settings.projectId,
+          );
         }
         await this.db.deleteRecord(site, next.record.kind, next.record.data.id);
         return {
@@ -1094,6 +1101,9 @@ export class LabService {
           throw new Error(
             "A lab record has moved or its identity changed. Repair its mapping before running.",
           );
+        if (record.kind === "lot" && entry.record.kind === "lot" &&
+          record.data.customer !== PRIVATE_LOT_CUSTOMER && record.data.customer !== entry.record.data.customer)
+          throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
         return {
           record:
             record.kind === "lot" && entry.record.kind === "lot"
@@ -1103,6 +1113,9 @@ export class LabService {
         };
       }),
     );
+    const conflicts = await this.db.lotCustomerConflicts(site);
+    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
+      throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
     if (settings.recordsMode === "jira") {
       for (const { record, issue } of items) {
         for (const target of targets(record)) {
@@ -2487,6 +2500,57 @@ export class LabService {
     }
   }
 
+  async legacyLotCustomer(
+    site: string,
+    issueId: string,
+    authorize: (projectId: string, issueId: string) => Promise<JiraIssue>,
+    resolution?: { use: "jira" | "sql"; version: string },
+  ) {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error("Another lab operation is running. Retry shortly.");
+    try {
+      const settings = await this.settings(site);
+      const issue = await authorize(settings.projectId, issueId);
+      if (issue.id !== issueId || issue.fields.project.id !== settings.projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+        throw new EvidenceUnavailable();
+      const mapped = (await this.db.listRecords(site)).find((entry) => entry.issueId === issueId && entry.ready);
+      const record = parseRecord(issue.properties?.asfound);
+      if (mapped?.record.kind !== "lot" || record.kind !== "lot" || record.data.id !== mapped.record.data.id)
+        throw new EvidenceUnavailable();
+      const saved = (await this.db.lotCustomerConflicts(site)).get(issueId);
+      if (saved && (saved.projectId !== settings.projectId || saved.lotId !== record.data.id))
+        throw new EvidenceUnavailable();
+      const rawCustomer = record.data.customer !== PRIVATE_LOT_CUSTOMER ? record.data.customer : undefined;
+      const current = rawCustomer !== undefined && (saved ||
+        (settings.recordsMode === "jira" && rawCustomer !== mapped.record.data.customer))
+        ? { projectId: settings.projectId, lotId: record.data.id, jiraCustomer: rawCustomer,
+          sqlCustomer: saved?.sqlCustomer ?? mapped.record.data.customer }
+        : saved;
+      if (!current) {
+        if (resolution) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+        return;
+      }
+      const previous = saved && saved.jiraCustomer !== current.jiraCustomer ? saved : null;
+      const version = createHash("sha256").update(canonical({ current, previous })).digest("hex");
+      if (!resolution) return { ...current, previous, version };
+      if (resolution.version !== version) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+      if (rawCustomer !== undefined) {
+        const fresh = await this.jira.issue(issueId);
+        if (fresh.id !== issueId || fresh.fields.project.id !== settings.projectId ||
+          !fresh.fields.labels.includes(SAMPLE_LABEL) || canonical(parseRecord(fresh.properties?.asfound)) !== canonical(record))
+          throw new Error("The lot customer conflict changed. Reload before resolving it.");
+        await this.db.preserveLotCustomerConflict(site, issueId, current, previous ?? undefined);
+        await this.jira.setRecord(issueId, settings.recordsMode === "jira" ? record : mapped.record);
+      }
+      const customer = resolution.use === "jira" ? current.jiraCustomer : current.sqlCustomer;
+      await this.db.putRecord(site, { ...mapped.record, data: { ...mapped.record.data, customer } }, issueId, mapped.issueKey, true);
+      await this.db.clearLotCustomerConflict(site, issueId);
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
   async saveMeasurements(
     site: string,
     revision: string,
@@ -2716,8 +2780,12 @@ export class LabService {
     let activePending = false;
     for (const hash of hashes) {
       const entries = groups.get(hash) ?? [];
+      const claim = claims.find((entry) => entry.hash === hash);
+      const preserveOriginals = entries.some(
+        ({ body, visibility }) => visibility !== undefined || evidenceCommentHasLinks(body),
+      );
       let body: ReturnType<typeof renderEvidenceSummary> | undefined;
-      if (entries.length !== 1) {
+      if (entries.length !== 1 && !preserveOriginals) {
         const saved = await this.db.getRun(site, issueId, hash);
         if (saved) {
           const [headline, ...rest] = summary(saved.report).split("\n");
@@ -2740,12 +2808,12 @@ export class LabService {
         const primary = entries[0];
         if (body && canonical(body) !== canonical(primary.body))
           await this.jira.updateEvidenceComment(issueId, primary.id, body);
-        for (const duplicate of entries.slice(1))
-          await this.jira.removeEvidenceComment(issueId, duplicate.id);
-        commentId = primary.id;
+        if (!preserveOriginals)
+          for (const duplicate of entries.slice(1))
+            await this.jira.removeEvidenceComment(issueId, duplicate.id);
+        commentId = preserveOriginals ? claim?.commentId ?? primary.id : primary.id;
         await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
       } else {
-        const claim = claims.find((entry) => entry.hash === hash);
         // Invisible acknowledged comments and unknown POSTs never permit a create.
         if (claim) {
           if (hash === report?.hash) activePending = true;

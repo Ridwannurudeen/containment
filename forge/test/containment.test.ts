@@ -377,6 +377,9 @@ function massV3() {
   const confirmers = new Map<string, EvidenceConfirmer>();
   const db = {
     ...f.db,
+    async lotCustomerConflicts() {
+      return new Map();
+    },
     async isResetting() {
       return false;
     },

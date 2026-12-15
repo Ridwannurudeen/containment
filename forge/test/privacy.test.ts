@@ -11,7 +11,7 @@ import {
 import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "../src/jira.ts";
 import { createPrivacyHandler, reportPersonalData } from "../src/privacy.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
-import { sampleRecords } from "../src/service.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
 
 class PrivacySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
@@ -247,7 +247,7 @@ test("K3: private account inventory preserves the oldest retrieval age and erasu
       (await database.privacyAccounts("site")).find(
         ({ accountId }) => accountId === "holder-account",
       )!.updatedAt,
-      "1970-01-01T00:00:00.000Z",
+      "2027-01-15T08:00:00.000Z",
     );
     await database.erasePersonalData("site", "holder-account");
     const erased = await database.getContainment("site", state.lotIssueId);
@@ -312,13 +312,41 @@ test("K3: historical account inventory and erasure inspect only app-authored men
       text: async () => JSON.stringify({ comments, total: 2 }),
     };
   });
-  assert.deepEqual(await jira.userMentionAccounts("123"), [
-    "historical-account",
-  ]);
-  await jira.eraseUserMentions("123", "historical-account");
+  assert.deepEqual(await jira.privacyCommentPage("123", 0), {
+    accounts: ["historical-account"], nextOffset: 1, previousId: "1",
+  });
+  assert.deepEqual(await jira.privacyCommentPage("123", 1), { accounts: [] });
+  await jira.privacyCommentPage("123", 0, "historical-account");
+  await jira.privacyCommentPage("123", 1, "historical-account");
   assert.equal(writes.length, 1);
   assert.equal(JSON.stringify(writes).includes("historical-account"), false);
   assert.equal(JSON.stringify(writes).includes("Former user"), true);
+});
+
+test("K3: a removed earlier Jira comment restarts erasure from a checked boundary", async () => {
+  const mentions = ["1", "2", "3"].map((id) => ({
+    id, author: { accountId: "app" },
+    body: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "mention", attrs: { id: "closed-account" } }] }] },
+  }));
+  const updated: string[] = [];
+  const jira = new Jira(async (path, { method }) => {
+    let body: unknown;
+    if (path.endsWith("/myself")) body = { accountId: "app", accountType: "app" };
+    else if (method === "PUT") updated.push(path.split("/").at(-1)!);
+    else {
+      const start = Number(new URL(path, "https://example.test").searchParams.get("startAt"));
+      body = { comments: mentions.slice(start, start + 2), total: mentions.length };
+    }
+    return { status: 200, ok: true, text: async () => body === undefined ? "" : JSON.stringify(body) };
+  });
+  const first = await jira.privacyCommentPage("123", 0, "closed-account");
+  assert.equal(first.nextOffset, 2);
+  assert.equal(first.previousId, "2");
+  mentions.shift();
+  const shifted = await jira.privacyCommentPage("123", first.nextOffset, "closed-account", first.previousId);
+  assert.equal(shifted.nextOffset, 0);
+  await jira.privacyCommentPage("123", shifted.nextOffset, "closed-account");
+  assert.ok(updated.includes("3"));
 });
 
 for (const recordsMode of ["jira", "forge-storage"] as const)
@@ -335,7 +363,7 @@ for (const recordsMode of ["jira", "forge-storage"] as const)
       if (customer === "changed")
         current.data.customer = "Unverified Jira customer";
       current.data.shipped = !lot.data.shipped;
-      let written: unknown;
+      let written: typeof current | undefined;
       const jira = new Jira(async (path, options) => {
         if (path === "/rest/api/3/myself")
           return {
@@ -350,16 +378,15 @@ for (const recordsMode of ["jira", "forge-storage"] as const)
             text: async () =>
               JSON.stringify({
                 id: "123",
-                fields: { project: { id: "1" }, labels: ["asfound-sample-v1"] },
-                properties: { asfound: current },
+                key: "LAB-1",
+                fields: { project: { id: "1" }, labels: ["asfound-sample-v1"], issuelinks: [] },
+                properties: { asfound: written ?? current },
               }),
           };
         if (options.method === "PUT") {
           const saved = await database.listRecords("site");
-          assert.equal(
-            saved[0].record.kind === "lot" && saved[0].record.data.customer,
-            lot.data.customer,
-          );
+          if (!written)
+            assert.equal(saved[0].record.kind === "lot" && saved[0].record.data.customer, lot.data.customer);
           written = JSON.parse(options.body!);
         }
         const body = path.includes("/comment?")
@@ -400,6 +427,9 @@ for (const recordsMode of ["jira", "forge-storage"] as const)
           recordsMode,
         });
         await database.putRecord("site", lot, "123", "LAB-1", true);
+        const service = new LabService(database, jira);
+        if (customer === "changed" && recordsMode === "jira")
+          await assert.rejects(service.readSnapshot("site"), /customer conflict/i);
         const reported: string[] = [];
         const handler = createPrivacyHandler({
           database,
@@ -411,6 +441,38 @@ for (const recordsMode of ["jira", "forge-storage"] as const)
         });
         await handler("site");
         await handler("site");
+        if (customer === "changed" && recordsMode === "jira") {
+          await assert.rejects(service.readSnapshot("site"), /customer conflict/i);
+          const preserved = sql.db.prepare(
+            "SELECT project_id, lot_id, jira_customer, sql_customer FROM asfound_lot_customer_conflicts WHERE site_id = ? AND issue_id = ?",
+          ).get("site", "123");
+          assert.deepEqual({ ...preserved }, {
+            project_id: "1", lot_id: lot.data.id,
+            jira_customer: current.data.customer, sql_customer: lot.data.customer,
+          });
+          await assert.rejects(
+            async () => service.legacyLotCustomer("site", "123", async () => {
+              throw new Error("Lot access denied");
+            }),
+            /Lot access denied/,
+          );
+          const authorize = async () => jira.issue("123");
+          const conflict = await service.legacyLotCustomer("site", "123", authorize);
+          assert.equal(conflict?.jiraCustomer, current.data.customer);
+          assert.ok(conflict?.version);
+          await assert.rejects(service.legacyLotCustomer("site", "123", authorize, { use: "jira", version: "0".repeat(64) }), /changed/);
+          await service.legacyLotCustomer("site", "123", authorize, { use: "jira", version: conflict.version });
+          const resolved = (await database.listRecords("site"))[0].record;
+          assert.equal(resolved.kind === "lot" && resolved.data.customer, current.data.customer);
+          assert.equal(await service.legacyLotCustomer("site", "123", authorize), undefined);
+          written = { ...current, data: { ...current.data, customer: "Later Jira correction" } };
+          const later = await service.legacyLotCustomer("site", "123", authorize);
+          assert.equal(later?.jiraCustomer, "Later Jira correction");
+          await assert.rejects(service.legacyLotCustomer("site", "123", authorize, { use: "jira", version: conflict.version }), /changed/);
+          await service.legacyLotCustomer("site", "123", authorize, { use: "jira", version: later.version });
+          const updated = (await database.listRecords("site"))[0].record;
+          assert.equal(updated.kind === "lot" && updated.data.customer, "Later Jira correction");
+        }
         assert.equal(
           (written as { data: { customer: string } }).data.customer,
           PRIVATE_LOT_CUSTOMER,
@@ -729,6 +791,7 @@ test("K3: a populated 225-account inventory fits the reporting budget with slow 
       "a".repeat(64),
       Array.from({ length: 225 }, (_, index) => `account-${index}`),
     );
+    const started = now;
     await createPrivacyHandler({
       database,
       jira: new Jira(async () => {
@@ -741,6 +804,129 @@ test("K3: a populated 225-account inventory fits the reporting budget with slow 
       },
     })("site");
     assert.equal(reported, 90);
+    assert.ok(now - started < 25000);
+  } finally {
+    sql.db.close();
+  }
+});
+
+test("K3: pending erasure, due reporting and legacy cleanup each advance on consecutive ticks", async () => {
+  const sql = new PrivacySql();
+  let now = 1800000000000;
+  const database = new Database(sql, () => now);
+  const attempted: string[] = [];
+  const deleted: string[] = [];
+  const reports: string[] = [];
+  const jira = new Jira(async (path, { method }) => {
+    const issueId = /\/issue\/(\d+)/.exec(path)?.[1];
+    if (path.endsWith("/myself")) return { status: 200, ok: true, text: async () => '{"accountId":"app","accountType":"app"}' };
+    if (path.includes("/comment?") && deleted.length > 0) {
+      attempted.push(issueId!);
+      now += 5000;
+      throw new JiraError(403, "Denied erasure");
+    }
+    if (method === "DELETE") deleted.push(issueId!);
+    const body = path.includes("?fields=")
+      ? { id: issueId, fields: { project: { id: "1" }, labels: ["asfound-sample-v1"] } }
+      : path.includes("/comment?") ? { comments: [], total: 0 }
+      : { keys: [{ key: "asfound-notebook" }] };
+    return { status: 200, ok: true, text: async () => JSON.stringify(body) };
+  });
+  try {
+    await database.saveSettings("site", { projectId: "1", issueTypeId: "2", linkTypeId: "3", policy: "step", writeBack: "none", recordsMode: "jira" });
+    await database.putContainment("site", structuredClone(state));
+    await database.putContainment("site", { ...structuredClone(state), lotIssueId: "124" });
+    await database.recordPrivacyReport("site", "holder-account", now, "closed");
+    const handler = createPrivacyHandler({ database, jira, now: () => now, report: async (accounts) => {
+      reports.push(...accounts.map(({ accountId }) => accountId));
+      return { updates: [], cycleSeconds: 1 };
+    } });
+    for (let tick = 0; tick < 2; tick++) {
+      await assert.rejects(handler("site"), /Denied erasure/);
+      now += 3600000;
+    }
+    assert.deepEqual(reports, ["signer-account", "signer-account"]);
+    assert.deepEqual([...new Set(deleted)].sort(), ["123", "124"]);
+    assert.deepEqual([...new Set(attempted)].sort(), ["123", "124"]);
+    assert.equal((await database.privacyAccounts("site")).find(({ accountId }) => accountId === "holder-account")?.action, "closed");
+  } finally {
+    sql.db.close();
+  }
+});
+
+test("K3: repeated reporting failures do not block legacy property deletion", async () => {
+  const sql = new PrivacySql();
+  const database = new Database(sql, () => 1800000000000);
+  let reports = 0;
+  const deleted: string[] = [];
+  const jira = new Jira(async (path, { method }) => {
+    if (method === "DELETE") deleted.push(path);
+    const body = path.endsWith("/myself") ? { accountId: "app", accountType: "app" }
+      : path.includes("?fields=") ? { id: "123", fields: { project: { id: "1" }, labels: ["asfound-sample-v1"] } }
+      : path.includes("/comment?") ? { comments: [], total: 0 }
+      : { keys: [{ key: "asfound-notebook" }] };
+    return { status: 200, ok: true, text: async () => JSON.stringify(body) };
+  });
+  try {
+    await database.saveSettings("site", { projectId: "1", issueTypeId: "2", linkTypeId: "3", policy: "step", writeBack: "none", recordsMode: "jira" });
+    await database.putContainment("site", structuredClone(state));
+    const handler = createPrivacyHandler({ database, jira, report: async () => {
+      reports++;
+      throw new Error("Reporter unavailable");
+    } });
+    await assert.rejects(handler("site"), /Reporter unavailable/);
+    await assert.rejects(handler("site"), /Reporter unavailable/);
+    assert.equal(reports, 2);
+    assert.deepEqual(deleted, ["/rest/api/3/issue/123/properties/asfound-notebook"]);
+    assert.equal((await database.privacyCleanupCompleted("site")).has("123"), true);
+  } finally {
+    sql.db.close();
+  }
+});
+
+test("K3: slow native privacy inventory resumes within an issue and retains dated actors", async () => {
+  const sql = new PrivacySql();
+  let now = 1800000000000;
+  const database = new Database(sql, () => now);
+  let tick = 0;
+  const starts: number[][] = [];
+  const reports = new Map<string, string>();
+  const jira = new Jira(async (path) => {
+    let body: unknown;
+    if (path.includes("/comment?")) {
+      const params = new URL(path, "https://example.test").searchParams;
+      const start = Number(params.get("startAt"));
+      starts[tick].push(start);
+      now += 2400;
+      const count = params.get("maxResults") === "11" ? 2 : 1;
+      body = { comments: Array.from({ length: Math.min(count, 8 - start) }, (_, index) => {
+        const id = start + index;
+        return { id: String(id + 1), author: { accountId: "app" }, body: { type: "doc", version: 1, content: [{ type: "mention", attrs: { id: id === 0 ? "holder-account" : `historical-${id}` } }] } };
+      }), total: 8 };
+    } else if (path.endsWith("/myself")) body = { accountId: "app", accountType: "app" };
+    else if (path.includes("?fields=")) body = { id: "123", fields: { project: { id: "1" }, labels: ["asfound-sample-v1"] } };
+    else body = { keys: [] };
+    return { status: 200, ok: true, text: async () => JSON.stringify(body) };
+  });
+  try {
+    await database.saveSettings("site", { projectId: "1", issueTypeId: "2", linkTypeId: "3", policy: "step", writeBack: "none", recordsMode: "jira" });
+    await database.putContainment("site", structuredClone(state));
+    const handler = createPrivacyHandler({ database, jira, now: () => now, report: async (accounts) => {
+      for (const { accountId, updatedAt } of accounts) reports.set(accountId, updatedAt);
+      return { updates: [], cycleSeconds: 1 };
+    } });
+    for (; tick < 6; tick++) {
+      starts.push([]);
+      const started = now;
+      await handler("site");
+      assert.ok(now - started < 25000);
+      now += 3600000;
+    }
+    assert.equal(starts[0].includes(7), false);
+    assert.ok(starts.slice(1).some((offsets) => offsets[0] > 0));
+    assert.equal((await database.privacyCleanupCompleted("site")).has("123"), true);
+    assert.equal(reports.get("holder-account"), "2027-01-15T08:00:00.000Z");
+    assert.equal(reports.get("historical-7"), "1970-01-01T00:00:00.000Z");
   } finally {
     sql.db.close();
   }

@@ -15,7 +15,7 @@ The line numbers below refer to the unchanged files in the K3 base. They identif
 | `README.md:70–72` | Old sample values, 52/3/2 totals, customer names and lot 2292. The recommended v3 baseline is 49/8/8 with shipped B and C and unshipped GP-26Q4. |
 | `README.md:74–93` | VPS deployment as release setup, live host assumptions, in-memory task lifecycle, remote `DB_FILE` authority and fresh-database migration advice. Release setup uses native Forge and Jira. Former-service records need separate retention handling. |
 | `README.md:97` | “Keys are unchanged” and “only the agent's name and description change.” K3 removes connector modules and token scopes, changes persistence projections and adds privacy lifecycle behavior. A tested upgrade is required. |
-| `README.md:102–105` | Remote simulation and unsigned host probes as the release verification path. Retained remote tests are a repository regression gate. Use Forge build, manifest, tests, native staging and NOTICE gates. |
+| `README.md:102–105` | Remote simulation and unsigned host probes as the release verification path. Use Forge build, the local manifest checks, Forge and bench tests, and NOTICE for native checkout verification. The release checklist tracks upstream schema and staging proof. |
 | `README.md:110–114` | Connector invocation types, title-only trigger payload, GetTask/SubscribeToTask long-task behavior, remote token auth blocks and context middleware as current platform dependencies. They belong to historical remote source. |
 | `scripts/verify-site.md:3,6–9,13,31–32` | Earlier installation scope assumptions, mass-v2/thermal counts, full record/result Jira properties and release handshakes. Use the exact native candidate's roles and minimized properties, v3 numbers and configured policy. |
 | `scripts/verify-site.md:17–25` | Entire remote-door/restart checkpoint, notebook trust registration, system-token postback, remote contextual confirmation, streaming recovery, remote database inspection and allow-list rehearsal. Replace with native Rovo's four read-only tool checks and denied-user coverage. |
@@ -55,7 +55,9 @@ The guide supplies a two-row correction. It keeps the totals and moves the revie
 
 `forge/` contains the Jira app, Custom UI, Forge SQL, native Rovo agent and actions, MCP tools and workflow validator. `shared/` contains the deterministic engine and fixtures. `remote/` retains historical A2A source outside the judged release. `bench-bridge/` retains the local serial reader and signing tool. The native release uses Forge and Jira without registering or publishing a notebook to the former service.
 
-To verify a checkout, use Node 24, the locked dependencies and the supported globally installed Forge CLI. Run `npm run build`, `npm run check:manifest` and `npm test` in `forge/`, then `npm test` in `remote/` and `bench-bridge/`, and `node scripts/check-notice.mjs` at the root. Cloud lint, administrator consent and real Jira transitions are checked in the [site verification guide](scripts/verify-site.md).
+To verify a native checkout, use Node 24, the locked dependencies and the globally installed Forge CLI. Run `npm run build`, `npm run check:manifest` and `npm test` in `forge/`, `npm test` in `bench-bridge/`, and `node scripts/check-notice.mjs` at the root. The [release checklist](docs/release/checklist.md) records direct schema validation, cloud lint, administrator consent and real Jira transitions.
+
+The wave gate also records the archived `remote/` result. That suite is blocked at TypeScript compilation because its historical R8 fixture still calls the retired Forge notebook and receipt interfaces. It must be updated in the archive's owning lane.
 
 [Privacy policy]([OWNER: public HTTPS policy URL]) · [End-user terms]([OWNER: public HTTPS terms URL]) · [Support]([OWNER: support URL]) · [Third-party notices](NOTICE)
 ````
@@ -81,6 +83,8 @@ Review the [privacy policy]([OWNER: public HTTPS policy URL]) and agree to the [
 ## Upgrade a populated installation
 
 Before upgrading, capture the existing sample or notebook identity, settings, Jira mappings, measurements and evidence. After the approved upgrade, run **Self-test**, open the existing lab and verify those details against the baseline. Keep the existing lab intact. Avoid Reset or reseeding during the upgrade check. Create resumes the existing sample and preserves stored readings, including amendments. Use a separate fresh installation and isolated Jira space for the v3 numerical rehearsal below.
+
+Verify legacy property cleanup and resolve any saved Jira-mode lot customer conflicts with the configured Jira administrator before opening current reports or drafting notices. Follow the [populated upgrade procedure](../docs/release/manifest-truth.md#privacy-and-upgrade).
 
 ## Set up the lab and run the saved assessment
 

@@ -160,6 +160,17 @@ export function commentText(node: AdfNode | undefined | null): string {
 export interface EvidenceCommentRef {
   id: string;
   body: AdfNode | undefined;
+  visibility?: unknown;
+}
+
+export function evidenceCommentHasLinks(body: AdfNode | undefined): boolean {
+  if (!body) return false;
+  return (
+    /\bhttps?:\/\//i.test(body.text ?? "") ||
+    body.marks?.some(({ type }) => type === "link") === true ||
+    ["inlineCard", "blockCard", "embedCard"].includes(body.type ?? "") ||
+    body.content?.some(evidenceCommentHasLinks) === true
+  );
 }
 
 function primaryBlock(body: AdfNode | undefined | null): AdfNode | undefined {

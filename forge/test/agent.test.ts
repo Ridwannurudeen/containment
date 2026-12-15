@@ -258,6 +258,7 @@ function fixture() {
       assert.match(statement, /^SELECT\b/);
       if (statement.includes("FROM asfound_schema"))
         return { rows: [{ version: parameters[0] }] };
+      if (statement === "SELECT name FROM __migrations") return { rows: [] };
       assert.equal(parameters[0], SITE);
       if (statement.includes("settings_json"))
         return { rows: [{ settings_json: JSON.stringify(settings) }] };

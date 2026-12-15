@@ -89,6 +89,9 @@ async function fixture() {
     async listRecords() {
       return records;
     },
+    async lotCustomerConflicts() {
+      return new Map();
+    },
     async listMeasurements() {
       return sample.lab().measurements;
     },

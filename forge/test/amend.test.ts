@@ -140,6 +140,7 @@ function savedNotebook() {
     isSampleCreating: async () => false,
     isResetting: async () => false,
     listRecords: async () => structuredClone(records),
+    lotCustomerConflicts: async () => new Map(),
     listMeasurements: async () => structuredClone([...measurements.values()]),
     listChecks: async () => structuredClone(lab.checks ?? []),
     getContainment: async (_site: string, issueId: string) =>

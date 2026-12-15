@@ -79,6 +79,7 @@ interface AdminDependencies {
   }, target: ReleaseCheckTarget): Promise<{ verified: boolean; message: string }>;
   selfTest(site: string, verifyMappings: (settings: SiteSettings, records: MappedRecord[]) => Promise<void>): Promise<SetupResult>;
   resetItemRetired?(id: string): Promise<boolean>;
+  legacyLotCustomer?: LabService["legacyLotCustomer"];
 }
 
 function payloadObject(value: unknown): Context {
@@ -380,6 +381,22 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         "The sample calibration is not ready for look-back. Finish creating the sample and retry.",
       );
     return { counts: report.counts, policy: report.policy, hash: report.hash };
+  });
+  define("legacyLotCustomer", async (site, input) => {
+    const { issueId, use, version } = payloadObject(input);
+    if (typeof issueId !== "string" || !/^\d{1,20}$/.test(issueId)) throw new EvidenceUnavailable();
+    if (!dependencies.legacyLotCustomer) throw new Error("Legacy lot customer review is unavailable.");
+    const authorize = async (projectId: string, id: string) => {
+      await requireEvidenceBrowse(dependencies.user, projectId);
+      await dependencies.user.requirePermission(projectId, "EDIT_ISSUES", id);
+      return dependencies.user.issue(id);
+    };
+    if (use === undefined && version === undefined)
+      return (await dependencies.legacyLotCustomer(site, issueId, authorize)) ?? null;
+    if ((use !== "jira" && use !== "sql") || typeof version !== "string" || !/^[a-f0-9]{64}$/.test(version))
+      throw new Error("Choose a customer source from the current lot customer conflict.");
+    await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version });
+    return { resolved: true };
   });
   return makeResolver(handlers);
 }
@@ -875,7 +892,9 @@ const user = new Jira((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
 const service = new LabService(db, jira);
-const privacy = createPrivacyHandler({ database: db, jira });
+const privacy = createPrivacyHandler({
+  database: db, jira, prepareStorage: () => storagePreparation.ensureSchema("privacy"),
+});
 const releaseIntake = db.releaseGuardIntake();
 const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
@@ -911,6 +930,7 @@ export const handler = createAdminResolver({
   selectable: SELECTABLE_SAMPLES,
   prepareStorage: () => storagePreparation.ensureSchema(),
   selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
+  legacyLotCustomer: (site, issueId, authorize, resolution) => service.legacyLotCustomer(site, issueId, authorize, resolution),
   async verifyGate(site, access, target) {
     return containment.verifyWorkflowProtection(
       site, target, access,
@@ -1183,19 +1203,9 @@ export const issueUpdated = createIssueUpdated({
 });
 
 export async function reportPrivacy(_event: unknown, context: unknown): Promise<void> {
+  const started = Date.now();
   const site = trustedSite(context, getAppContext());
-  try {
-    await db.ensureSchema("privacy");
-  } catch (error: unknown) {
-    if (!(error instanceof StoragePendingError)) throw error;
-    try {
-      await storagePreparation.ensureSchema("privacy");
-    } catch (preparationError: unknown) {
-      if (preparationError instanceof StoragePendingError) return;
-      throw preparationError;
-    }
-  }
-  await privacy(site);
+  await privacy(site, started);
 }
 
 export async function reconcile(

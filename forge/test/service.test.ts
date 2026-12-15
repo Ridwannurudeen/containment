@@ -38,6 +38,7 @@ import type {
   EvidencePostClaim,
   EvidenceRendererInput,
   EvidenceConfirmer,
+  LotCustomerConflict,
 } from "../src/database.ts";
 import {
   handoffReceipt,
@@ -95,6 +96,15 @@ const SETTINGS: SiteSettings = {
 };
 
 class MemoryNotebook {
+  lotCustomerConflicts() {
+    return Promise.resolve(new Map<string, LotCustomerConflict>());
+  }
+  preserveLotCustomerConflict() {
+    return Promise.reject(new Error("Unexpected legacy customer conflict write."));
+  }
+  clearLotCustomerConflict() {
+    return Promise.reject(new Error("Unexpected legacy customer conflict deletion."));
+  }
   eventSetups = new Map<string, unknown>();
   async getSampleEvents(site: string, issueId: string) {
     return structuredClone(this.eventSetups.get(`${site}:${issueId}`));
@@ -748,6 +758,7 @@ class FakeJira {
       id: string;
       body: unknown;
       author: { accountType: string; accountId?: string };
+      visibility?: unknown;
     }[]
   >();
   creates = 0;
@@ -778,7 +789,10 @@ class FakeJira {
       return response(this.appIdentity, this.identityStatus);
     if (url.pathname === "/rest/api/3/mypermissions")
       return response({
-        permissions: { ADMINISTER: { havePermission: this.admin } },
+        permissions: {
+          ADMINISTER: { havePermission: this.admin },
+          BROWSE_PROJECTS: { havePermission: true },
+        },
       });
     if (url.pathname === "/rest/api/3/project/10000")
       return response({
@@ -864,7 +878,18 @@ class FakeJira {
           const value = this.evidenceProperties.get(`${issue.id}:${key}`);
           if (value) found[key] = value;
         }
-        return response({ properties: found });
+        return response({ id: issue.id, fields: issue.fields, properties: found });
+      }
+      if (match[2] === "/properties" && options.method === "GET")
+        return response({
+          keys: [...this.evidenceProperties.keys()]
+            .filter((key) => key.startsWith(`${issue.id}:`))
+            .map((key) => ({ key: key.slice(issue.id.length + 1) })),
+        });
+      if (match[2].startsWith("/properties/asfound-evidence-") && options.method === "DELETE") {
+        const key = match[2].slice("/properties/".length);
+        const deleted = this.evidenceProperties.delete(`${issue.id}:${key}`);
+        return response(undefined, deleted ? 204 : 404);
       }
       assert(!match[2].startsWith("/properties/asfound-notebook"), "Native operation accessed a retired notebook export");
       if (match[2] === "/properties/asfound-lookback") {
@@ -899,6 +924,10 @@ class FakeJira {
         return response(undefined, 201);
       }
       const removal = /^\/comment\/([^/]+)$/.exec(match[2]);
+      if (removal && options.method === "GET") {
+        const entry = this.comments.get(issue.id)?.find(({ id }) => id === removal[1]);
+        return response(entry, entry ? 200 : 404);
+      }
       if (removal && options.method === "PUT") {
         const entry = (this.comments.get(issue.id) ?? []).find(
           (value) => value.id === removal[1],
@@ -1569,7 +1598,7 @@ for (const mode of ["jira", "forge-storage"] as const)
     }
   });
 
-test("a raw customer restored in Jira cannot replace the SQL customer on read or unrelated save", async () => {
+test("a raw customer restored in Jira blocks read and unrelated save until reviewed", async () => {
   const { db, fake, service } = await fixture();
   const lot = (await db.listRecords(SITE)).find(
     (entry) => entry.record.kind === "lot",
@@ -1577,25 +1606,16 @@ test("a raw customer restored in Jira cannot replace the SQL customer on read or
   const property = fake.issues.get(lot.issueId!)!.properties!.asfound as LabRecord;
   assert.equal(property.kind, "lot");
   assert.equal(property.data.customer, PRIVATE_LOT_CUSTOMER);
-  property.data.customer = "Restored Jira customer";
   const before = await service.snapshot(SITE);
   const calibration = structuredClone(
     before.records.find((entry) => entry.record.data.id === SAMPLE_FAILURE_ID)!.record,
   );
   assert.equal(calibration.kind, "calibration");
   calibration.data.asFound = 40;
-  const after = await service.saveRecord(SITE, before.revision, calibration);
-  assert.equal(lot.record.kind, "lot");
-  for (const snapshot of [before, after]) {
-    assert.deepEqual(
-      snapshot.records.find((row) => row.issueId === lot.issueId)?.record,
-      lot.record,
-    );
-    assert.equal(
-      snapshot.lab.measurements.find((row) => row.lot === lot.record.data.id)?.customer,
-      lot.record.data.customer,
-    );
-  }
+  property.data.customer = "Restored Jira customer";
+  await assert.rejects(service.snapshot(SITE), /lot customer conflict/);
+  await assert.rejects(service.saveRecord(SITE, before.revision, calibration), /lot customer conflict/);
+  assert.equal(property.data.customer, "Restored Jira customer");
   assert.deepEqual(
     (await db.listRecords(SITE)).find((row) => row.issueId === lot.issueId)?.record,
     lot.record,
@@ -2652,14 +2672,12 @@ test("a legacy Jira handoff appearing mid-POST cannot inject new evidence or a c
   assert.doesNotMatch(JSON.stringify(comments), /Unverified|unverified-confirmer/);
 });
 
-test("R8 saved comment id does not stop duplicate cleanup, and the survivor keeps the confirmer and links", async () => {
+test("K3 historical Jira links remain readable after property cleanup without exposing archived SQL text", async () => {
   const { db, fake, service, issueId } = await fixture();
   const report = (await service.panel(SITE, issueId)).report!;
   const line = `look-back ${report.hash}`;
   for (const key of [...fake.comments.keys()]) fake.comments.delete(key);
   await db.saveRun(SITE, issueId, report, "30000");
-  // Forge posted first (lower id). The remote's richer comment landed after the
-  // run finished and the remote stopped before its own cleanup.
   fake.comments.set(issueId, [
     {
       id: "30000",
@@ -2712,19 +2730,61 @@ test("R8 saved comment id does not stop duplicate cleanup, and the survivor keep
   await db.saveEvidenceInput(SITE, issueId, {
     hash: report.hash, receipt, ...evidenceInput(payload.body),
   });
+  const jira = new Jira(async (path, options) => {
+    assert.equal(options.method, "GET");
+    return fake.transport(path, options);
+  });
+  const access = {
+    ...await authorizeLabRead(db, jira, SITE, SETTINGS, issueId, true),
+    jira,
+  };
+  assert.match(JSON.stringify((await service.panel(SITE, issueId, access)).evidence), /Stored remote context/);
+  await new Jira(fake.transport).reconcilePrivateProperties(issueId, SETTINGS.projectId);
+  assert.deepEqual(await jira.evidenceReceipts(issueId), []);
   await service.reconcile(SITE);
   await service.run(SITE, issueId);
-  const comments = fake.comments.get(issueId) ?? [];
-  assert.equal(comments.length, 1);
-  assert.equal(comments[0].id, "30000");
-  const body = JSON.stringify(comments[0].body);
+  assert.deepEqual(fake.comments.get(issueId)?.map(({ id }) => id), ["30000", "30001"]);
+  const body = JSON.stringify(await jira.evidenceComment(issueId, "30001"));
   assert.match(body, /"type":"mention","attrs":\{"id":"fictional-confirmer"\}/);
-  const stored = await storedEvidence(service, issueId, report.hash);
-  assert.match(stored, /fictional-confirmer/);
-  assert.match(stored, /example.invalid\/procedure/);
-  assert.match(stored, /example.invalid\/certificate/);
-  assert.equal(JSON.stringify(comments).split(line).length - 1, 1);
+  assert.match(body, /https:\/\/example\.invalid\/procedure/);
+  assert.match(body, /https:\/\/example\.invalid\/certificate/);
+  const evidence = (await service.panel(SITE, issueId, access)).evidence.find(({ hash }) => hash === report.hash);
+  assert.match(evidence?.computed ?? "", /Computed evidence/);
+  assert.deepEqual(evidence?.inputs, []);
 });
+
+for (const visibility of [{ type: "role", value: "Administrators", identifier: "10002" }, {}]) {
+  test(`K3 duplicate recovery preserves ${"type" in visibility ? "restricted" : "unverified"} comment audiences`, async () => {
+    const { db, fake, service, issueId } = await fixture();
+    const report = (await service.panel(SITE, issueId)).report!;
+    await db.saveRun(SITE, issueId, report, "30000");
+    const comments = ["public", "restricted"].map((audience, index) => ({
+      id: String(30000 + index),
+      author: { accountType: "app", accountId: "self-app" },
+      body: renderEvidenceComment({
+        headline: "Saved evidence",
+        evidence: `look-back ${report.hash}`,
+        confirmedBy: `${audience}-confirmer`,
+      }),
+      ...(index ? { visibility } : {}),
+    }));
+    fake.comments.set(issueId, structuredClone(comments));
+    const caller = new Jira(async (path, options) => {
+      if (path.endsWith(`/issue/${issueId}/comment/30001`))
+        return new Response(null, { status: 404 });
+      return fake.transport(path, options);
+    });
+    await service.reconcile(SITE);
+    const access = {
+      ...await authorizeLabRead(db, caller, SITE, SETTINGS, issueId, true),
+      jira: caller,
+    };
+    const evidence = (await service.panel(SITE, issueId, access)).evidence.find(({ hash }) => hash === report.hash);
+    assert.deepEqual(evidence?.confirmers, ["public-confirmer"]);
+    assert.deepEqual(fake.comments.get(issueId), comments);
+    assert.equal((await db.getRun(SITE, issueId, report.hash))?.commentId, "30000");
+  });
+}
 
 test("R8-D stored recovery ignores rule, wide code and centred donor formatting but retains every exact confirmer", async () => {
   const { db, fake, service, issueId } = await fixture();

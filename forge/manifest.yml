@@ -210,6 +210,7 @@ modules:
       handler: generated/forge/src/index.reconcile
     - key: lab-privacy
       handler: generated/forge/src/index.reportPrivacy
+      timeoutSeconds: 25
   trigger:
     - key: asfound-calibration-updated
       function: lab-issue-updated

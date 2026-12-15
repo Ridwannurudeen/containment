@@ -65,3 +65,41 @@ test("R8-D: every Forge document write rejects invalid ADF before transport", as
   );
   assert.equal(writes, 0);
 });
+
+test("K3 erasing a mention preserves the original Jira comment audience", async () => {
+  let visibility: unknown = { type: "role", value: "Administrators", identifier: "10002" };
+  const writes: unknown[] = [];
+  const jira = new Jira(async (path, options) => {
+    if (path === "/rest/api/3/myself")
+      return Response.json({ accountId: "asfound-app", accountType: "app" });
+    if (options.method === "PUT") {
+      writes.push(JSON.parse(options.body!));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({
+      comments: [{
+        id: "1",
+        author: { accountId: "asfound-app" },
+        body: renderEvidenceComment({
+          headline: "Historical evidence",
+          evidence: `look-back ${"a".repeat(64)}`,
+          confirmedBy: "restricted-confirmer",
+        }),
+        visibility,
+      }],
+      total: 1,
+    });
+  });
+  await jira.privacyCommentPage("100", 0, "restricted-confirmer");
+  assert.equal(writes.length, 1);
+  assert.deepEqual((writes[0] as { visibility?: unknown }).visibility, visibility);
+  assert.match(JSON.stringify(writes[0]), /Former user/);
+  assert.doesNotMatch(JSON.stringify(writes[0]), /restricted-confirmer/);
+
+  visibility = { type: "role" };
+  await assert.rejects(
+    jira.privacyCommentPage("100", 0, "restricted-confirmer"),
+    /audience could not be verified/,
+  );
+  assert.equal(writes.length, 1);
+});

@@ -1,6 +1,6 @@
 import api, { assumeTrustedRoute, type RequestInit } from "@forge/api";
 import { randomUUID } from "node:crypto";
-import type { Database, PrivacyAccount } from "./database.ts";
+import { StoragePendingError, type Database, type PrivacyProgress } from "./database.ts";
 import {
   Jira,
   JiraError,
@@ -32,6 +32,7 @@ export async function reportPersonalData(
   accounts: ReportAccount[],
   request: PrivacyTransport = (path, options) =>
     api.asApp().requestAtlassian(assumeTrustedRoute(path), options),
+  signal?: AbortSignal,
 ): Promise<PrivacyReport> {
   if (!accounts.length || accounts.length > 90)
     throw new Error("A personal-data report requires 1 to 90 accounts.");
@@ -39,6 +40,7 @@ export async function reportPersonalData(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ accounts }),
+    ...(signal ? { signal } : {}),
   });
   if (response.status === 429) {
     const delay = Number(response.headers?.get("Retry-After"));
@@ -110,156 +112,179 @@ export function createPrivacyHandler(dependencies: {
   jira: Jira;
   now?: () => number;
   report?: typeof reportPersonalData;
+  prepareStorage?: () => Promise<void>;
 }) {
   const { database, jira } = dependencies;
   const now = dependencies.now ?? Date.now;
   const report = dependencies.report ?? reportPersonalData;
   return async (
     site: string,
+    started = now(),
   ): Promise<{ reported: number; erased: number }> => {
-    const owner = randomUUID();
-    if (!(await database.acquireLease(site, "sample", owner, 300)))
-      return { reported: 0, erased: 0 };
-    const deadline = now() + 45000;
+    const deadline = started + 22000;
     let reported = 0;
     let erased = 0;
-    let failure: unknown;
+    if (now() >= deadline) return { reported, erased };
     try {
       await database.ensureSchema("privacy");
-      const issues = await database.privacyIssueIds(site);
-      const settings = await database.getSettings(site);
-      const reconcile = async () => {
-        if (settings) {
-          const records = await database.listRecords(site);
-          const complete = await database.privacyCleanupCompleted(site);
-          for (const issueId of issues) {
-            if (complete.has(issueId)) continue;
-            if (now() >= deadline) {
-              if (failure) throw failure;
-              return;
-            }
-            try {
-              const mapped = records.find(
-                (entry) =>
-                  entry.issueId === issueId && entry.record.kind === "lot",
-              );
-              if (mapped) {
-                const issue = await jira.issue(issueId);
-                const record = parseRecord(issue.properties?.asfound);
-                if (
-                  issue.id !== issueId ||
-                  issue.fields.project.id !== settings.projectId ||
-                  !issue.fields.labels.includes(SAMPLE_LABEL) ||
-                  record.kind !== "lot" ||
-                  record.data.id !== mapped.record.data.id
-                )
-                  throw new Error(
-                    "Privacy cleanup requires the original mapped lot identity.",
-                  );
-                if (record.data.customer !== PRIVATE_LOT_CUSTOMER) {
-                  await jira.setRecord(
-                    issueId,
-                    settings.recordsMode === "jira" ? record : mapped.record,
-                  );
-                }
-              }
-              await jira.reconcilePrivateProperties(
-                issueId,
-                settings.projectId,
-              );
-              await database.registerHistoricalAccounts(
-                site,
-                await jira.userMentionAccounts(issueId),
-              );
-              await database.completePrivacyCleanup(site, issueId);
-            } catch (error: unknown) {
-              failure ??= error;
-              if (error instanceof JiraError && error.status === 429) break;
-            }
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError) || !dependencies.prepareStorage) throw error;
+      if (now() < deadline) {
+        try {
+          await dependencies.prepareStorage();
+        } catch (preparationError: unknown) {
+          if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+        }
+      }
+      return { reported, erased };
+    }
+    const owner = randomUUID();
+    if (now() >= deadline || !(await database.acquireLease(site, "sample", owner, 30)))
+      return { reported, erased };
+    const failures: unknown[] = [];
+    const remember = (error: unknown) => {
+      if (!(error instanceof DOMException && error.name === "TimeoutError")) failures.push(error);
+    };
+    const oldestAttempt = (progress: Map<string, PrivacyProgress>, a: string, b: string) =>
+      (progress.get(a)?.attemptedAt ?? 0) - (progress.get(b)?.attemptedAt ?? 0);
+    try {
+      try {
+        const batch = await database.duePrivacyAccounts(site, now());
+        const cooldown = batch.length && await database.leaseSecondsRemaining(site, "privacy-rate-limit");
+        const remaining = Math.min(4000, deadline - 12000 - now());
+        if (batch.length && !cooldown && remaining > 0) {
+          const result = await report(
+            batch, undefined, AbortSignal.timeout(remaining),
+          );
+          await database.recordPrivacyReports(site, batch.map(({ accountId }) => ({
+            accountId, nextReportAt: now() + result.cycleSeconds * 1000,
+            action: result.updates.find((update) => update.accountId === accountId)?.status,
+          })));
+          reported = batch.length;
+        }
+      } catch (error: unknown) {
+        failures.push(error);
+        if (error instanceof JiraError && error.status === 429) {
+          try {
+            await database.acquireLease(site, "privacy-rate-limit", "reporting", error.retryAfterSeconds ?? 3600);
+          } catch (cooldownError: unknown) {
+            failures.push(cooldownError);
           }
         }
-      };
-      const erase = async (account: PrivacyAccount): Promise<boolean> => {
-        await database.erasePersonalData(site, account.accountId, true);
-        for (const issueId of issues) {
-          if (account.eraseCursor && issueId <= account.eraseCursor) continue;
-          if (now() >= deadline) return false;
-          await jira.eraseUserMentions(issueId, account.accountId);
-          await database.advancePrivacyErasure(
-            site,
-            account.accountId,
-            issueId,
-          );
-        }
-        await database.erasePersonalData(site, account.accountId);
-        erased++;
-        return true;
-      };
-      let accounts = await database.privacyAccounts(site);
-      for (const account of accounts.filter(({ action }) => action)) {
+      }
+
+      const issues = await database.privacyIssueIds(site);
+      let jiraRateLimited = false;
+      const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
+      if (issues.length && now() < cleanupDeadline) {
         try {
-          if (!(await erase(account))) {
-            if (failure) throw failure;
-            return { reported, erased };
+          const cleanupJira = jira.withPrivacyDeadline(cleanupDeadline, now);
+          const targets = await database.privacyResetTargets(site);
+          const settings = await database.getSettings(site);
+          const records = settings ? await database.listRecords(site) : [];
+          const lots = new Map(records.filter(({ record }) => record.kind === "lot").map((entry) => [entry.issueId, entry.record]));
+          const complete = await database.privacyCleanupCompleted(site);
+          const progress = await database.privacyProgress(site, "cleanup", "");
+          for (const issueId of [...issues].sort((a, b) => oldestAttempt(progress, a, b))) {
+            if (now() >= cleanupDeadline) break;
+            const projectId = targets.get(issueId) ?? settings?.projectId;
+            if (!projectId || complete.has(issueId)) continue;
+            try {
+              const checkpoint = { ...progress.get(issueId), attemptedAt: now() };
+              await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
+              if (!checkpoint.propertiesDone) {
+                const issue = await cleanupJira.issue(issueId);
+                if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+                  throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+                const mapped = lots.get(issueId);
+                if (mapped?.kind === "lot") {
+                  const record = parseRecord(issue.properties?.asfound);
+                  if (record.kind !== "lot" || record.data.id !== mapped.data.id)
+                    throw new Error("Privacy cleanup requires the original mapped lot identity.");
+                  if (record.data.customer !== PRIVATE_LOT_CUSTOMER) {
+                    if (settings?.recordsMode === "jira" && record.data.customer !== mapped.data.customer)
+                      await database.preserveLotCustomerConflict(site, issueId, {
+                        projectId, lotId: record.data.id,
+                        jiraCustomer: record.data.customer, sqlCustomer: mapped.data.customer,
+                      });
+                    await cleanupJira.setRecord(issueId, settings?.recordsMode === "jira" ? record : mapped);
+                  }
+                } else if (targets.has(issueId) && issue.properties?.asfound !== undefined) {
+                  const record = parseRecord(issue.properties.asfound);
+                  if (record.kind === "lot" && record.data.customer !== PRIVATE_LOT_CUSTOMER)
+                    await cleanupJira.setRecord(issueId, record);
+                }
+                if (!(await cleanupJira.reconcilePrivateProperties(issueId, projectId, issue))) continue;
+                checkpoint.propertiesDone = true;
+                await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
+              }
+              while (now() < cleanupDeadline) {
+                const page = await cleanupJira.privacyCommentPage(issueId, checkpoint.offset ?? 0, undefined, checkpoint.previousId);
+                await database.registerHistoricalAccounts(site, page.accounts);
+                if (page.nextOffset === undefined) {
+                  await database.completePrivacyCleanup(site, issueId);
+                  break;
+                }
+                checkpoint.offset = page.nextOffset;
+                checkpoint.previousId = page.previousId;
+                await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
+              }
+            } catch (error: unknown) {
+              remember(error);
+              if (error instanceof JiraError && error.status === 429) {
+                jiraRateLimited = true;
+                break;
+              }
+            }
           }
         } catch (error: unknown) {
-          failure ??= error;
+          remember(error);
         }
       }
-      accounts = (await database.privacyAccounts(site)).filter(
-        ({ nextReportAt, action }) => !action && nextReportAt <= now(),
-      );
-      const batch = accounts.slice(0, 90);
-      if (
-        !batch.length ||
-        now() >= deadline ||
-        (await database.leaseSecondsRemaining(site, "privacy-rate-limit")) > 0
-      ) {
-        await reconcile();
-        if (failure) throw failure;
-        return { reported, erased };
-      }
-      let result: PrivacyReport;
-      try {
-        result = await report(
-          batch.map(({ accountId, updatedAt }) => ({ accountId, updatedAt })),
-        );
-      } catch (error: unknown) {
-        if (error instanceof JiraError && error.status === 429)
-          await database.acquireLease(
-            site,
-            "privacy-rate-limit",
-            "reporting",
-            error.retryAfterSeconds ?? 3600,
-          );
-        throw error;
-      }
-      await database.recordPrivacyReports(
-        site,
-        batch.map(({ accountId }) => ({
-          accountId,
-          nextReportAt: now() + result.cycleSeconds * 1000,
-          action: result.updates.find(
-            (update) => update.accountId === accountId,
-          )?.status,
-        })),
-      );
-      reported += batch.length;
-      for (const account of batch) {
-        if (now() >= deadline) break;
-        const action = result.updates.find(
-          ({ accountId }) => accountId === account.accountId,
-        )?.status;
-        if (action) {
-          try {
-            if (!(await erase({ ...account, action }))) break;
-          } catch (error: unknown) {
-            failure ??= error;
+
+      if (!jiraRateLimited && now() < deadline) {
+        const eraseJira = jira.withPrivacyDeadline(deadline, now);
+        const attempts = await database.privacyProgress(site, "erase", "");
+        const pending = (await database.privacyAccounts(site)).filter(({ action }) => action)
+          .sort((a, b) => oldestAttempt(attempts, a.accountId, b.accountId));
+        for (const { accountId } of pending) {
+          if (now() >= deadline || jiraRateLimited) break;
+          await database.savePrivacyProgress(site, "erase", "", accountId, { attemptedAt: now() });
+          const progress = await database.privacyProgress(site, "erase", accountId);
+          if (!progress.get("")?.done) {
+            if (!(await database.erasePersonalData(site, accountId, true, () => now() < deadline))) break;
+            await database.savePrivacyProgress(site, "erase", accountId, "", { done: true });
+          }
+          for (const issueId of [...issues].sort((a, b) => oldestAttempt(progress, a, b))) {
+            if (now() >= deadline) break;
+            const checkpoint = { ...progress.get(issueId), attemptedAt: now() };
+            if (checkpoint.done) continue;
+            try {
+              await database.savePrivacyProgress(site, "erase", accountId, issueId, checkpoint);
+              while (now() < deadline) {
+                const page = await eraseJira.privacyCommentPage(issueId, checkpoint.offset ?? 0, accountId, checkpoint.previousId);
+                checkpoint.offset = page.nextOffset;
+                checkpoint.previousId = page.previousId;
+                checkpoint.done = page.nextOffset === undefined;
+                await database.savePrivacyProgress(site, "erase", accountId, issueId, checkpoint);
+                if (checkpoint.done) break;
+              }
+              progress.set(issueId, checkpoint);
+            } catch (error: unknown) {
+              remember(error);
+              if (error instanceof JiraError && error.status === 429) {
+                jiraRateLimited = true;
+                break;
+              }
+            }
+          }
+          if (now() < deadline && issues.every((id) => progress.get(id)?.done)) {
+            await database.completePrivacyErasure(site, accountId);
+            erased++;
           }
         }
       }
-      await reconcile();
-      if (failure) throw failure;
+      if (failures.length) throw failures[0];
       return { reported, erased };
     } finally {
       await database.releaseLease(site, "sample", owner);
