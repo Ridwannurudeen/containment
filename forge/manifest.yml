@@ -11,6 +11,32 @@ modules:
         - run_lookback
         - list_suspect_results
         - explain_verdict
+  rovo:agent:
+    - key: asfound-agent
+      name: As-Found look-back
+      description: Answers calibration look-back and containment questions from the evidence the asking person can already see in Jira. Reads only; saves and posts nothing.
+      prompt: resource:asfound-agent-files;prompt.md
+      conversationStarters:
+        - Which results now fail after this calibration failure?
+        - For this failed calibration, is a lot held and what does release need?
+        - Does this instrument have recorded refusal conditions?
+      actions:
+        - check_fit_for_use
+        - run_lookback
+        - list_suspect_results
+        - explain_verdict
+      skills:
+        - asfound-lookback-review
+  rovo:skill:
+    - key: asfound-lookback-review
+      source:
+        dir: skills/asfound-lookback-review
+      dependencies:
+        tools:
+          - check_fit_for_use
+          - run_lookback
+          - list_suspect_results
+          - explain_verdict
   action:
     - key: check_fit_for_use
       name: Check fitness for use
@@ -216,6 +242,8 @@ modules:
         appSystemToken:
           enabled: true
 resources:
+  - key: asfound-agent-files
+    path: agent
   - key: lab-lookback
     path: static/lookback
   - key: lab-admin

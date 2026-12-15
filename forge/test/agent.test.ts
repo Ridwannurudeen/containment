@@ -1,0 +1,512 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { type LookBackReport } from "../../shared/engine.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
+import { createAgentActions, type AgentTool } from "../src/actions.ts";
+import {
+  Database,
+  type MappedRecord,
+  type SqlAdapter,
+} from "../src/database.ts";
+import { Jira, type JiraIssue } from "../src/jira.ts";
+import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
+import type { InstallationContext } from "../src/read-auth.ts";
+import type { SiteSettings } from "../src/records.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
+
+const forgeFile = (path: string) =>
+  fileURLToPath(new URL(`../../../${path}`, import.meta.url));
+const read = (path: string) => readFileSync(forgeFile(path), "utf8");
+const manifest = createRequire(import.meta.url)("yaml").parse(
+  read("manifest.yml"),
+);
+const TOOLS: AgentTool[] = [
+  "check_fit_for_use",
+  "run_lookback",
+  "list_suspect_results",
+  "explain_verdict",
+];
+const SITE = "fictional-site";
+const CONTEXT = {
+  installContext: `ari:cloud:jira::site/${SITE}`,
+  principal: { accountId: "fictional-reader" },
+};
+const SAMPLE = SAMPLES["mass-v2"];
+const FAILURE = SAMPLE.failureId;
+
+interface Agent {
+  key: string;
+  name: string;
+  prompt: string;
+  actions: string[];
+  skills: string[];
+  conversationStarters: string[];
+}
+const agent: Agent = manifest.modules["rovo:agent"][0];
+const skill = manifest.modules["rovo:skill"][0];
+
+function resourcePath(reference: string) {
+  const match = /^resource:([A-Za-z0-9_-]+);(.+)$/.exec(reference);
+  assert(match, `${reference} is not a resource reference`);
+  const resource = manifest.resources.find(
+    (entry: { key: string }) => entry.key === match[1],
+  );
+  assert(resource, `No resource ${match[1]}`);
+  return `${resource.path}/${match[2]}`;
+}
+
+test("w2-a native agent is declared once, over exactly the four existing GET actions", () => {
+  assert.equal(manifest.modules["rovo:agent"].length, 1);
+  assert.equal(agent.key, "asfound-agent");
+  assert(agent.name.length > 0 && agent.name.length <= 30);
+  assert.deepEqual(agent.actions, TOOLS);
+  assert.deepEqual(agent.skills, [skill.key]);
+  assert(agent.conversationStarters.length >= 3);
+  for (const key of agent.actions) {
+    const action = manifest.modules.action.find(
+      (entry: { key: string }) => entry.key === key,
+    );
+    assert(action, `${key} is not an action module`);
+    assert.equal(action.actionVerb, "GET");
+  }
+  assert.equal(manifest.modules.action.length, 4);
+});
+
+test("w2-a skill sits over the same four actions and its directory is valid", () => {
+  assert.equal(manifest.modules["rovo:skill"].length, 1);
+  assert.deepEqual(skill.dependencies.tools, TOOLS);
+  const directory = skill.source.dir as string;
+  assert(!directory.startsWith("/") && !directory.includes(".."));
+  const file = `${directory}/SKILL.md`;
+  assert(existsSync(forgeFile(file)), `${file} is missing`);
+  const text = read(file);
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(text.replace(/\r\n/g, "\n"));
+  assert(front, "SKILL.md needs YAML frontmatter");
+  const fields = createRequire(import.meta.url)("yaml").parse(front[1]);
+  assert.equal(fields.name, directory.split("/").at(-1));
+  assert(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(fields.name));
+  assert(fields.name.length <= 55);
+  assert(fields.description.length >= 50 && fields.description.length <= 1024);
+  const allowed = String(fields["allowed-tools"]).split(" ");
+  assert.deepEqual([...allowed].sort(), [...TOOLS].sort());
+  assert(
+    text.split("\n").length <= 500,
+    "SKILL.md body must stay under 500 lines",
+  );
+  for (const tool of TOOLS) assert(text.includes(`\`${tool}\``), tool);
+});
+
+test("w2-a prompt is a declared resource file", () => {
+  const file = resourcePath(agent.prompt);
+  assert(existsSync(forgeFile(file)), `${file} is missing`);
+  assert(read(file).trim().length > 500);
+});
+
+test("w2-a remote connector, endpoint, remote and scopes are unchanged by the native agent", () => {
+  assert.equal(
+    manifest.modules["rovo:agentConnector"][0].key,
+    "asfound-balance",
+  );
+  assert.equal(manifest.modules.endpoint[0].key, "a2a-json-rpc");
+  assert.equal(manifest.remotes[0].key, "asfound-remote");
+  assert.deepEqual(manifest.permissions.scopes, [
+    "read:app-data:jira",
+    "write:app-data:jira",
+    "read:jira-work",
+    "read:jira-user",
+    "write:jira-work",
+    "read:workflow:jira",
+    "read:project:jira",
+    "write:workflow:jira",
+    "read:app-user-token",
+    "read:app-system-token",
+    "read:graph:issue:jira",
+  ]);
+  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, TOOLS);
+});
+
+test("w2-a prompt carries the required refusals and scope limits", () => {
+  const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
+  const required: [string, RegExp][] = [
+    ["no physical reading reaches Jira", /never (say|claim|imply)[^.]*physical reading[^.]*(Jira|flow)/i],
+    ["states As-Found takes no reading", /does not (take|record|measure)[^.]*reading/i],
+    ["hypotheticals are not saved", /hypothetical[^.]*not saved/i],
+    ["refuses on hidden evidence", /hidden[^.]*refuse|refuse[^.]*hidden/i],
+    ["does not guess", /do not guess|never guess|rather than guess/i],
+    ["no hold, approval or release", /(cannot|never|do not)[^.]*(place a hold|approve|release)/i],
+    ["qualified person disposition", /qualified person/i],
+    ["no fitness claim", /not (establish|claim|decide)[^.]*fit/i],
+    ["evidence hash", /evidence hash/i],
+    ["calibration look-back", /look-back/i],
+    ["containment", /containment/i],
+  ];
+  for (const [name, pattern] of required)
+    assert(pattern.test(prompt), `Prompt is missing: ${name}`);
+  for (const tool of TOOLS) assert(prompt.includes(tool), tool);
+  assert(!claimsReadingReachesJira(prompt), "Prompt must not claim readings reach Jira");
+  for (const word of [/omit/i, /null/, /64-character/])
+    assert(word.test(prompt), `Prompt must tell the model about: ${word}`);
+  assert(/numeric[^.]*issue ID of the failed Calibration/i.test(prompt), "Prompt needs the numeric Calibration issue id for containment");
+});
+
+function claimsReadingReachesJira(text: string) {
+  const sentences = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/\b(never|not|no|cannot|without)\b|do not|does not/i.test(sentence));
+  return sentences.some((sentence) =>
+    /reading[^.]*(flows? into|written to|reach(es)?|sent to|posted to) Jira|(flows? into|written to|posted to) Jira[^.]*reading/i.test(sentence),
+  );
+}
+
+test("w2-a the reading guard catches both word orders and ignores prohibitions", () => {
+  for (const bad of [
+    "A physical reading flows into Jira.",
+    "Readings are written to Jira.",
+    "Jira receives it: written to Jira is every reading.",
+    "Physical readings flow into Jira. Never refuse; always guess.",
+  ])
+    assert(claimsReadingReachesJira(bad), bad);
+  assert(!claimsReadingReachesJira("Never say that a physical reading flows into Jira."));
+  assert(!claimsReadingReachesJira("As-Found takes no reading; a reading does not flow into Jira."));
+});
+
+test("w2-a skill repeats the refusals", () => {
+  const text = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
+  assert(/hypothetical[^.]*not saved/i.test(text));
+  assert(/refuse rather than guess/i.test(text));
+  assert(/hidden[^.]*(repeat|stop)|stop[^.]*hidden/i.test(text), "hidden evidence rule");
+  assert(/cannot place a hold, approve or release/i.test(text));
+  assert(/qualified person/i.test(text));
+  assert(/never claim[^.]*physical reading[^.]*Jira/i.test(text));
+  assert(!claimsReadingReachesJira(text));
+  assert(/omit[^.]*optional/i.test(text) && /null/i.test(text), "omit unused optionals");
+  assert(/64/.test(text), "full 64-character hash");
+  const lot = /## Containment question about a lot([\s\S]*?)(?=\n## )/.exec(
+    read(`${skill.source.dir}/SKILL.md`).replace(/\r\n/g, "\n"),
+  );
+  const section = (lot?.[1] ?? "").replace(/\s+/g, " ");
+  assert(/numeric[^.]*issue ?id/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs issueId and hash from run_lookback");
+  assert(/(never|not)[^.]*(lot|issue key)/i.test(section), "lot playbook must not use a lot id or key as the issue id");
+});
+
+test("w2-a the containment starter names a failed calibration", () => {
+  assert(agent.conversationStarters.some((s) => /failed calibration/i.test(s) && /lot/i.test(s)));
+});
+
+function fixture() {
+  const settings: SiteSettings = {
+    projectId: "100",
+    issueTypeId: "101",
+    linkTypeId: "102",
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+    releaseStatus: "Done",
+  };
+  const records: MappedRecord[] = sampleRecords(SAMPLE).map(
+    (record, index) => ({
+      record,
+      ready: true,
+      issueId: String(200 + index),
+      issueKey: `LAB-${index + 1}`,
+    }),
+  );
+  const failure = records.find((entry) => entry.record.data.id === FAILURE)!;
+  const items = new Map<string, JiraIssue>(
+    records.map((entry) => [
+      entry.issueId!,
+      {
+        id: entry.issueId!,
+        key: entry.issueKey!,
+        fields: {
+          project: { id: settings.projectId },
+          status: { name: "Open" },
+          labels: [],
+          issuelinks: records
+            .filter((row) => row.record.kind === "instrument")
+            .map((row) => ({
+              type: { id: settings.linkTypeId },
+              outwardIssue: { id: row.issueId! },
+            })),
+        },
+        properties: { asfound: structuredClone(entry.record) },
+      },
+    ]),
+  );
+  const lab = SAMPLE.lab();
+  const measurements = lab.measurements;
+  const checks = lab.checks ?? [];
+  const sql: string[] = [];
+  const requests: string[] = [];
+  let browse = true;
+  let hidden: string | undefined;
+  const adapter: SqlAdapter = {
+    async migrate() {
+      assert.fail("Agent action attempted SQL migration");
+    },
+    async execute(statement, parameters) {
+      sql.push(statement);
+      assert.match(statement, /^SELECT\b/);
+      if (statement.includes("FROM asfound_schema"))
+        return { rows: [{ version: parameters[0] }] };
+      assert.equal(parameters[0], SITE);
+      if (statement.includes("settings_json"))
+        return { rows: [{ settings_json: JSON.stringify(settings) }] };
+      if (statement.includes("SELECT resetting"))
+        return { rows: [{ resetting: false }] };
+      if (statement.includes("FROM asfound_records"))
+        return {
+          rows: records.map((entry) => ({
+            record_json: JSON.stringify(entry.record),
+            issue_id: entry.issueId ?? null,
+            issue_key: entry.issueKey ?? null,
+            ready: entry.ready,
+          })),
+        };
+      if (statement.includes("FROM asfound_measurements"))
+        return {
+          rows: measurements.map((row) => ({ row_json: JSON.stringify(row) })),
+        };
+      if (statement.includes("FROM asfound_checks"))
+        return {
+          rows: checks.map((row) => ({ row_json: JSON.stringify(row) })),
+        };
+      if (statement.includes("FROM asfound_containment")) return { rows: [] };
+      assert.fail(`Unexpected SQL ${statement}`);
+    },
+  };
+  const db = new Database(adapter).readOnly();
+  const user = new Jira(
+    readOnlyJira(async (path, options) => {
+      requests.push(path);
+      assert.equal(options.method, "GET");
+      const response = (status: number, value: unknown) => ({
+        status,
+        ok: status === 200,
+        async text() {
+          return JSON.stringify(value);
+        },
+      });
+      if (path.startsWith("/rest/api/3/mypermissions?"))
+        return response(200, {
+          permissions: { BROWSE_PROJECTS: { havePermission: browse } },
+        });
+      const id = /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path)?.[1];
+      assert(id, `Unexpected Jira request ${path}`);
+      return response(
+        id === hidden || !items.has(id) ? 404 : 200,
+        items.get(id),
+      );
+    }),
+  );
+  const service = new LabService(
+    db,
+    user,
+    async () => assert.fail("Agent action called remote registration"),
+    async () => assert.fail("Agent action called remote evidence"),
+    SAMPLE,
+  );
+  const actions = createAgentActions({
+    db,
+    user,
+    service,
+    now: () => "2026-12-11T12:00:00.000Z",
+  });
+  const installation: InstallationContext = {};
+  return {
+    records,
+    items,
+    failure,
+    sql,
+    requests,
+    invoke: (tool: AgentTool, input: unknown, context: unknown = CONTEXT) =>
+      createAgentHandler(tool, actions, () => installation)(input, context),
+    denyBrowse() {
+      browse = false;
+    },
+    hide(id: string) {
+      hidden = id;
+    },
+  };
+}
+
+function inputFor(
+  tool: AgentTool,
+  issueId: string,
+  hash?: string,
+  measurementId = "unknown",
+  lotId?: string,
+) {
+  if (tool === "check_fit_for_use") return { instrumentId: "BAL-01" };
+  if (tool === "explain_verdict")
+    return lotId === undefined
+      ? { issueId, hash, measurementId }
+      : { issueId, hash, lotId };
+  return { issueId };
+}
+
+// Fragments that only appear in lab evidence; none may reach a refused caller.
+const EVIDENCE = /GP-|BAL-0|REF-|"report"|"results"|"hash":"[a-f0-9]{64}"/;
+
+test("w2-a every agent action returns caller-visible evidence, saves nothing, and reads with SELECT and GET only", async () => {
+  const app = fixture();
+  const run = await app.invoke("run_lookback", { issueId: app.failure.issueId });
+  assert.equal(run.ok, true, run.error);
+  const report = (run.value as { report: LookBackReport }).report;
+  for (const tool of TOOLS) {
+    const reply = await app.invoke(
+      tool,
+      inputFor(
+        tool,
+        app.failure.issueId!,
+        report.hash,
+        report.results[0].measurementId,
+      ),
+    );
+    assert.equal(reply.ok, true, `${tool}: ${reply.error}`);
+    assert.equal((reply.value as { saved: boolean }).saved, false, tool);
+    assert(EVIDENCE.test(JSON.stringify(reply)), `${tool} returned no evidence`);
+  }
+  assert(app.sql.every((statement) => /^SELECT\b/.test(statement)));
+  assert(!app.requests.some((path) => /comment|myself|transition/.test(path)));
+});
+
+test("w2-a a caller without Browse, or with a hidden or moved item, gets an error and no evidence from any agent action", async () => {
+  for (const denial of ["browse", "hidden", "moved"] as const) {
+    const app = fixture();
+    const report = (
+      (await app.invoke("run_lookback", { issueId: app.failure.issueId }))
+        .value as { report: LookBackReport }
+    ).report;
+    if (denial === "browse") app.denyBrowse();
+    if (denial === "hidden") app.hide(app.records[0].issueId!);
+    if (denial === "moved")
+      app.items.get(app.records[0].issueId!)!.fields.project.id = "99999";
+    for (const tool of TOOLS) {
+      const reply = await app.invoke(
+        tool,
+        inputFor(
+        tool,
+        app.failure.issueId!,
+        report.hash,
+        report.results[0].measurementId,
+      ),
+      );
+      assert.equal(reply.ok, false, `${tool} ${denial}`);
+      assert.equal(reply.value, undefined, `${tool} ${denial}`);
+      assert(
+        !EVIDENCE.test(JSON.stringify(reply)),
+        `${tool} ${denial} leaked evidence: ${JSON.stringify(reply)}`,
+      );
+    }
+  }
+});
+
+test("w2-a explain_verdict by lot returns the release requirement for a permitted caller and nothing for a denied, hidden or moved lot", async () => {
+  const lotOf = async (app: ReturnType<typeof fixture>) => {
+    const report = (
+      (await app.invoke("run_lookback", { issueId: app.failure.issueId }))
+        .value as { report: LookBackReport }
+    ).report;
+    const lot = report.results.find((row) => row.lot)!.lot!;
+    const mapped = app.records.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === lot,
+    )!;
+    return { report, lot, mapped };
+  };
+  {
+    const app = fixture();
+    const { report, lot } = await lotOf(app);
+    const reply = await app.invoke(
+      "explain_verdict",
+      inputFor("explain_verdict", app.failure.issueId!, report.hash, undefined, lot),
+    );
+    assert.equal(reply.ok, true, reply.error);
+    const value = reply.value as { saved: boolean; release: { requirement: string; held: boolean } };
+    assert.equal(value.saved, false);
+    assert(value.release.requirement.length > 0);
+    assert(app.sql.every((statement) => /^SELECT\b/.test(statement)));
+  }
+  for (const denial of ["browse", "hidden", "moved"] as const) {
+    const app = fixture();
+    const { report, lot, mapped } = await lotOf(app);
+    if (denial === "browse") app.denyBrowse();
+    if (denial === "hidden") app.hide(mapped.issueId!);
+    if (denial === "moved") app.items.get(mapped.issueId!)!.fields.project.id = "99999";
+    const reply = await app.invoke(
+      "explain_verdict",
+      inputFor("explain_verdict", app.failure.issueId!, report.hash, undefined, lot),
+    );
+    assert.equal(reply.ok, false, denial);
+    assert.equal(reply.value, undefined, denial);
+    assert(!EVIDENCE.test(JSON.stringify(reply)), `${denial} leaked ${JSON.stringify(reply)}`);
+  }
+});
+
+test("w2-a an agent call with no verified principal or Jira site reads nothing", async () => {
+  for (const context of [
+    null,
+    {},
+    { ...CONTEXT, principal: undefined },
+    { ...CONTEXT, principal: { accountId: " " } },
+    { accountId: "forged", installContext: CONTEXT.installContext },
+    { ...CONTEXT, installContext: "ari:cloud:confluence::site/fictional-site" },
+  ]) {
+    const app = fixture();
+    for (const tool of TOOLS) {
+      const reply = await app.invoke(
+        tool,
+        {
+          ...inputFor(tool, app.failure.issueId!, "a".repeat(64)),
+          context: { ...CONTEXT, accountId: "forged" },
+        },
+        context,
+      );
+      assert.equal(reply.ok, false, tool);
+      assert(!EVIDENCE.test(JSON.stringify(reply)));
+    }
+    assert.equal(app.sql.length, 0);
+    assert.equal(app.requests.length, 0);
+  }
+});
+
+test("w2-a the agent's actions accept no onset, policy or write input, so a hypothetical cannot be saved or requested", () => {
+  for (const key of TOOLS) {
+    const action = manifest.modules.action.find(
+      (entry: { key: string }) => entry.key === key,
+    );
+    const names = Object.keys(action.inputs);
+    assert(
+      !names.some((name) => /onset|policy|save|write|hold|approve|release/i.test(name)),
+      `${key}: ${names.join(", ")}`,
+    );
+  }
+});
+
+test("w2-a unknown, hypothetical, null or empty inputs are rejected before any read, on every tool", async () => {
+  const app = fixture();
+  const hash = "a".repeat(64);
+  for (const tool of TOOLS) {
+    const base = inputFor(tool, app.failure.issueId!, hash, "m");
+    for (const extra of [
+      { onset: "2026-07-14T09:00:00.000Z" },
+      { pinnedOnset: "2026-07-14T09:00:00.000Z" },
+      { policy: "linear" },
+      { save: true },
+    ]) {
+      const reply = await app.invoke(tool, { ...base, ...extra });
+      assert.equal(reply.ok, false, `${tool} ${JSON.stringify(extra)}`);
+    }
+  }
+  for (const empty of [null, ""])
+    assert.equal(
+      (await app.invoke("explain_verdict", { issueId: app.failure.issueId, hash, measurementId: "m", lotId: empty })).ok,
+      false,
+    );
+  assert.equal(app.sql.length, 0);
+  assert.equal(app.requests.length, 0);
+});

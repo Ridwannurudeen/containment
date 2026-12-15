@@ -13,6 +13,7 @@ interface Bootstrap {
     id?: string;
     creating?: boolean;
     resetting?: boolean;
+    resetRequired?: boolean;
     operation?: string;
     generation?: string;
     resetOperation?: string;
@@ -29,6 +30,8 @@ interface Progress {
 interface SelfTest {
   ok: boolean;
   checks: { name: string; ok: boolean; message: string }[];
+  /** This build's engine against the frozen reference workbook. */
+  reference?: { name: string; ok: boolean; message: string };
   optional?: {
     name: string;
     ok: boolean;
@@ -104,7 +107,8 @@ function controls(): void {
   const sampleStarted =
     !!state?.sample.count ||
     !!state?.sample.creating ||
-    !!state?.sample.resetting;
+    !!state?.sample.resetting ||
+    !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
@@ -113,6 +117,7 @@ function controls(): void {
     !state?.settings ||
     project.value !== state.settings.projectId ||
     !!state.sample.resetting ||
+    !!state.sample.resetRequired ||
     dirty ||
     !sampleChoice.value;
   run.disabled =
@@ -182,17 +187,19 @@ function sampleState(): void {
   if (!state) return;
   const progress = state.sample.resetting
     ? `${state.sample.count} sample records remain. Reset sample lab resumes deletion.`
-    : state.sample.ready
-      ? `${state.sample.count} sample records ready.`
-      : !sampleChoice.value
-        ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
-        : state.sample.count === 0 && state.sample.creating
-          ? "Sample setup was started. Create sample lab resumes setup."
-          : state.sample.count === 0
-            ? state.settings
-              ? "No sample records. Create the fictional sample lab in the saved space."
-              : "Save settings, then create the fictional sample lab."
-            : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
+    : state.sample.resetRequired
+      ? "Use Reset sample lab to remove the incomplete sample."
+      : state.sample.ready
+        ? `${state.sample.count} sample records ready.`
+        : !sampleChoice.value
+          ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
+          : state.sample.count === 0 && state.sample.creating
+            ? "Sample setup was started. Create sample lab resumes setup."
+            : state.sample.count === 0
+              ? state.settings
+                ? "No sample records. Create the fictional sample lab in the saved space."
+                : "Save settings, then create the fictional sample lab."
+              : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
   element("sample-state").textContent =
     state.sample.id === "thermal" ? `${THERMAL_SAMPLE_NAME}. ${progress}` : progress;
   openFailure.hidden = !state.failure?.key;
@@ -482,7 +489,10 @@ selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
     const result = await request<SelfTest>("selfTest");
-    for (const check of result.checks) {
+    for (const check of [
+      ...(result.reference ? [result.reference] : []),
+      ...result.checks,
+    ]) {
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.ok ? "passed" : "needs attention"}`;

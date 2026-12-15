@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { checkDomAsserts, selfCheck } from "./check-dom-asserts.mjs";
 
 const directory = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 process.chdir(directory);
@@ -244,6 +245,23 @@ for (const method of methods)
     missing.some((entry) => entry.message.includes(`"${method}"`)),
     `Forge lint did not report a missing ${method} export`,
   );
+// DOM-node equality asserts make a failing UI test serialise whole DOM trees (10-42 GB seen).
+const domAsserts = checkDomAsserts(directory);
+const domSelfCheck = selfCheck(directory);
+assert.deepEqual(
+  domSelfCheck.problems,
+  [],
+  "The DOM-assert gate must flag every bad sample and pass every good one",
+);
+assert(domAsserts.checked > 0, "No test files were scanned for DOM asserts");
+assert.deepEqual(
+  domAsserts.problems,
+  [],
+  "Compare booleans, ids or text instead of DOM nodes in assert.equal/deepEqual",
+);
+console.log(
+  `No DOM-node equality asserts in ${domAsserts.checked} test files (self-check: ${domSelfCheck.samples} samples).`,
+);
 console.log(
   `YAML/schema and ${linters.length} client-side Forge linters passed; ${transportCalls.length} transport calls checked against official public permission metadata; ${outbound} outbound requests; ${methods.length} missing handler exports detected by the self-check.`,
 );

@@ -1019,28 +1019,65 @@ export class Jira {
     }
   }
 
+  async evidenceComment(
+    issueId: string,
+    commentId: string,
+  ): Promise<AdfNode | undefined> {
+    const comment = await this.json<EvidenceCommentRef>(
+      `/rest/api/3/issue/${segment(issueId)}/comment/${segment(commentId)}`,
+    );
+    return comment.id === commentId ? comment.body : undefined;
+  }
+
+  async evidenceReceipts(issueId: string): Promise<string[]> {
+    const { keys } = await this.json<{ keys: { key: string }[] }>(
+      `/rest/api/3/issue/${segment(issueId)}/properties`,
+    );
+    return [...new Set(keys.flatMap(({ key }) => {
+      const receipt = /^asfound-evidence-([a-f0-9]{64})$/.exec(key)?.[1];
+      return receipt ? [receipt] : [];
+    }))].sort();
+  }
+
   async evidenceHandoff(
     issueId: string,
     receipt: string,
+    projectId?: string,
+    controller?: AbortController,
   ): Promise<EvidenceHandoff | undefined> {
+    const read = async (keys: string[]) => {
+      controller?.signal.throwIfAborted();
+      const issue = await this.json<{
+        id: string;
+        fields: Pick<JiraIssue["fields"], "project">;
+        properties?: Record<string, unknown>;
+      }>(
+        `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${keys.map(segment).join(",")}`,
+      ).catch((error: unknown) => {
+        if (error instanceof JiraError && error.status === 429)
+          controller?.abort(error);
+        throw error;
+      });
+      if (
+        projectId !== undefined &&
+        (issue.id !== issueId || issue.fields.project.id !== projectId)
+      )
+        return undefined;
+      return issue.properties;
+    };
     const key = handoffProperty(receipt);
-    const issue = await this.json<{ properties?: Record<string, unknown> }>(
-      `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${segment(key)}`,
-    );
-    const value = issue.properties?.[key];
+    const value = (await read([key]))?.[key];
     if (value === undefined) return undefined;
     const count = handoffChunkCount(receipt, value);
     if (count === undefined) return parseHandoff(value);
     const keys = Array.from({ length: count }, (_, i) =>
       handoffChunkProperty(receipt, i),
     );
-    const parts = await this.json<{ properties?: Record<string, unknown> }>(
-      `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=${keys.map(segment).join(",")}`,
-    );
+    const parts = await read(keys);
     return assembleHandoff(
       receipt,
       keys.map((name) => {
-        const part = parts.properties?.[name];
+        const part = parts?.[name];
         if (part === undefined)
           throw new Error("An evidence chunk is missing from Jira.");
         return part;

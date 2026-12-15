@@ -30,8 +30,14 @@ import type { LabStore } from "./store.js";
 import {
   type Continuation,
   DurableTaskStore,
+  taskActor,
   taskNamespace,
 } from "./task-store.js";
+import {
+  DEFAULT_RETENTION,
+  trimLog,
+  type RetentionPolicy,
+} from "./retention.js";
 import { readNotebook, type NotebookLoader } from "./notebook.js";
 import { createHealthVerifier, engineSelfTest } from "./health.js";
 
@@ -49,6 +55,10 @@ export interface AppOptions {
   fetchImpl?: typeof fetch;
   healthSecret?: string;
   benchSecret?: string;
+  /** How long stored state and logs live; defaults to DEFAULT_RETENTION. */
+  retention?: RetentionPolicy;
+  /** The invocation log the sweep trims by age. */
+  logFile?: string;
 }
 
 interface RpcBody {
@@ -184,9 +194,18 @@ function invocationRecord(req: Request, user: ForgeUser, body: RpcBody) {
   };
 }
 
+/** Forge functions that may signal a notebook reset or an erase. */
+const NOTEBOOK_FUNCTIONS = [
+  "lab-resolver",
+  "lab-ui-resolver",
+  "lab-issue-updated",
+  "lab-reconcile",
+];
+
 export function createApp(options: AppOptions): {
   app: Express;
   agent: AsFoundAgent;
+  sweep: (now?: number) => { tasks: number; continuations: number; hashes: number; logLines: number };
   close: () => Promise<void>;
 } {
   const { log } = options;
@@ -195,6 +214,26 @@ export function createApp(options: AppOptions): {
     options.keys,
   );
   const taskStore = new DurableTaskStore(options.store.file, taskNamespace);
+  const retention = options.retention ?? DEFAULT_RETENTION;
+  const sweep = (now = Date.now()) => {
+    const purged = taskStore.purgeExpired(retention, now);
+    const logLines = options.logFile
+      ? trimLog(options.logFile, retention.logDays, now)
+      : 0;
+    return { ...purged, logLines };
+  };
+  sweep();
+  const sweeper = setInterval(
+    () => {
+      try {
+        sweep();
+      } catch {
+        log({ event: "retention.failed" });
+      }
+    },
+    retention.sweepMinutes * 60_000,
+  );
+  sweeper.unref();
   const eventBuses = new DefaultExecutionEventBusManager(taskNamespace);
   const recoveryBus = (taskId: string, context: ServerCallContext) => {
     const existing = eventBuses.getByTaskId(taskId, context);
@@ -260,13 +299,14 @@ export function createApp(options: AppOptions): {
   const resubscribe = requestHandler.resubscribe.bind(requestHandler);
   requestHandler.resubscribe = async function* (params, context) {
     const user = context.user instanceof ForgeUser ? context.user : undefined;
-    if (!user?.systemToken) {
+    if (!user?.userToken) {
       yield* resubscribe(params, context);
       return;
     }
     const descriptor = taskStore.loadContinuation(
       taskNamespace(context),
       params.id,
+      taskActor(context),
     );
     if (
       !resumesWithoutContext(descriptor) &&
@@ -431,13 +471,63 @@ export function createApp(options: AppOptions): {
         return;
       }
       const user = users.get(req) as ForgeUser;
+      const namespace = taskNamespace({
+        user,
+        tenant: user.fit.context?.cloudId,
+      });
       taskStore.setNotebookRevision(
-        taskNamespace({ user, tenant: user.fit.context?.cloudId }),
+        namespace,
         body.projectId,
         body.revision,
         body.anchorIssueId,
       );
+      // A null revision is the reset signal: running tasks drop their cached notebook too.
+      if (body.revision === null) agent.purgeInstallation(namespace);
       res.status(204).end();
+    },
+  );
+
+  app.post(
+    "/data-deletion",
+    async (req, res, next) => {
+      try {
+        const fit = await verify(req.header("authorization"));
+        if (!fit.app?.module?.key || !NOTEBOOK_FUNCTIONS.includes(fit.app.module.key)) {
+          res.status(403).json({ error: "Forge notebook function required" });
+          return;
+        }
+        users.set(req, new ForgeUser(fit, undefined, undefined));
+        next();
+      } catch (error) {
+        if (!(error instanceof FitError)) throw error;
+        res.status(401).json({ error: "invalid Forge Invocation Token" });
+      }
+    },
+    express.json({ limit: "1kb" }),
+    (req, res) => {
+      const body: unknown = req.body;
+      if (
+        !body ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        Object.keys(body).join(",") !== "scope" ||
+        !("scope" in body) ||
+        body.scope !== "installation"
+      ) {
+        res.status(400).json({ error: "invalid deletion scope" });
+        return;
+      }
+      const user = users.get(req) as ForgeUser;
+      const namespace = taskNamespace({
+        user,
+        tenant: user.fit.context?.cloudId,
+      });
+      agent.purgeInstallation(namespace);
+      const purged = taskStore.purgeNamespace(namespace);
+      if (user.fit.context?.cloudId)
+        options.store.eraseLab(user.fit.context.cloudId);
+      log({ event: "data.deleted", ...purged });
+      res.json({ deleted: purged });
     },
   );
 
@@ -450,8 +540,8 @@ export function createApp(options: AppOptions): {
           req,
           new ForgeUser(
             fit,
-            req.header("x-forge-oauth-user"),
-            req.header("x-forge-oauth-system"),
+            req.header("x-forge-oauth-user") || undefined,
+            req.header("x-forge-oauth-system") || undefined,
           ),
         );
         next();
@@ -469,6 +559,11 @@ export function createApp(options: AppOptions): {
     async (req, res, next) => {
       const body = (req.body ?? {}) as RpcBody;
       const user = users.get(req) as ForgeUser;
+      if (typeof user.fit.principal !== "string" || !user.fit.principal.trim()) {
+        log({ event: "auth.rejected", reason: "no-principal", traceId: traceId(req) });
+        res.status(403).json({ error: "invoking user required" });
+        return;
+      }
       const ctx = defaultServerCallContextBuilder({
         user,
         tenant: user.fit.context?.cloudId,
@@ -495,10 +590,11 @@ export function createApp(options: AppOptions): {
         const mappedTaskId = agent.activeTaskForContext(message.contextId, ctx);
         if (mappedTaskId) message.taskId = mappedTaskId;
       }
-      if (body.params?.id && body.method === "GetTask" && user.systemToken) {
+      if (body.params?.id && body.method === "GetTask" && user.userToken) {
         const descriptor = taskStore.loadContinuation(
           taskNamespace(ctx),
           body.params.id,
+          taskActor(ctx),
         );
         if (resumesWithoutContext(descriptor)) {
           const recovery = recoveryBus(body.params.id, ctx);
@@ -557,7 +653,9 @@ export function createApp(options: AppOptions): {
   return {
     app,
     agent,
+    sweep,
     close: async () => {
+      clearInterval(sweeper);
       await agent.close();
       taskStore.close();
       options.store.close();

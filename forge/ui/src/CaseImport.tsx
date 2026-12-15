@@ -8,7 +8,7 @@ import type {
 import { CASE_MAX_BYTES } from "../../src/records.ts";
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
-import { LookBack, number } from "./Panel.tsx";
+import { LookBack } from "./Panel.tsx";
 
 type AmendmentRow = Pick<
   Measurement,
@@ -144,6 +144,10 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
         {preview.instruments.map((instrument) => (
           <li key={instrument.id}>
             {instrument.id} — {instrument.kind}, {instrument.unit}
+            {instrument.nominal !== undefined &&
+              `, nominal ${instrument.nominal} ${instrument.unit}`}
+            {instrument.resolution !== undefined &&
+              `, resolution ${instrument.resolution} ${instrument.unit}`}
           </li>
         ))}
       </ul>
@@ -155,6 +159,7 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
             <th scope="col">Parent</th>
             <th scope="col">Instrument</th>
             <th scope="col">Recorded at</th>
+            <th scope="col">Comparison</th>
             <th scope="col">As-found</th>
             <th scope="col">As-left</th>
             <th scope="col">Result</th>
@@ -169,14 +174,25 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
                 {calibration.standardId ?? "Unlinked"}
               </td>
               <td data-label="Instrument">{calibration.instrumentId}</td>
-              <td data-label="Recorded at">{calibration.at}</td>
+              <td data-label="Recorded at">
+                {calibration.at}
+                {calibration.validUntil && (
+                  <span className="case-comparison-value">
+                    Valid until {calibration.validUntil}
+                  </span>
+                )}
+              </td>
+              <td data-label="Comparison">
+                {calibration.link === "offset" ? "Offset" : "Relative"}
+                {calibration.point !== undefined && ` at ${calibration.point}`}
+              </td>
               <td data-label="As-found">
-                {number(calibration.asFound)} ± {number(calibration.asFoundU)}
+                {calibration.asFound} ± {calibration.asFoundU}, k = {calibration.k}
               </td>
               <td data-label="As-left">
                 {calibration.asLeft === undefined
                   ? "Not recorded"
-                  : `${number(calibration.asLeft)} ± ${number(calibration.asLeftU!)}`}
+                  : `${calibration.asLeft} ± ${calibration.asLeftU}`}
               </td>
               <td data-label="Result">
                 {calibration.result === "pass" ? "Pass" : "Fail"}
@@ -228,14 +244,14 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
               <tr key={`${lot.id}/${spec.instrumentId}`}>
                 <th scope="row">{lot.id}</th>
                 <td data-label="Instrument">{spec.instrumentId}</td>
-                <td data-label="Lower">{number(spec.lower)}</td>
-                <td data-label="Upper">{number(spec.upper)}</td>
-                <td data-label="U">{number(spec.U)}</td>
-                <td data-label="k">{number(spec.k)}</td>
+                <td data-label="Lower">{spec.lower}</td>
+                <td data-label="Upper">{spec.upper}</td>
+                <td data-label="U">{spec.U}</td>
+                <td data-label="k">{spec.k}</td>
                 <td data-label="Decision rule">
                   {spec.decisionRule.kind === "simple"
                     ? "Simple"
-                    : `Guarded, band ${number(spec.decisionRule.guardBand)}`}
+                    : `Guarded, band ${spec.decisionRule.guardBand}`}
                 </td>
               </tr>
             )),
@@ -261,7 +277,7 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
                 <td data-label="Instrument">{row.instrumentId}</td>
                 <td data-label="Recorded at">{row.at}</td>
                 <td data-label="Value">
-                  {number(row.value)} {row.unit}
+                  {row.value} {row.unit}
                 </td>
                 <td data-label="Lot">{row.lot}</td>
               </tr>
@@ -632,11 +648,12 @@ export function CaseImport({ client }: { client: Client }) {
                           source: "imported",
                         },
                       ]);
-                      setStatus(
-                        value.existingCase === "same-source"
-                          ? "Existing case loaded. The saved Look-back is shown below."
-                          : "Case imported. The saved Look-back is shown below.",
-                      );
+                      const result = value.existingCase === "same-source"
+                        ? "Existing case loaded."
+                        : "Case imported.";
+                      setStatus(value.report
+                        ? `${result} The saved Look-back is shown below.`
+                        : result);
                     },
                   )
                 }
@@ -689,8 +706,8 @@ export function CaseImport({ client }: { client: Client }) {
           <div className="case-saved">
             <h2>Imported case: {saved.title}</h2>
             <p className="muted">
-              {saved.caseId}. Imported case data is retained when the fictional
-              sample lab is reset.
+              {saved.caseId}. Sample reset preserves imported cases. Jira
+              release checks use the sample workflow.
             </p>
             {saved.lookBacks.length > 1 && (
               <label>
@@ -719,6 +736,7 @@ export function CaseImport({ client }: { client: Client }) {
                 report={saved.report}
                 lab={saved.lab}
                 records={[]}
+                imported
                 heading="h2"
                 openIssue={() => {}}
                 lotsNote={null}
@@ -818,7 +836,7 @@ export function CaseImport({ client }: { client: Client }) {
                           <th scope="row">{row.id}</th>
                           <td data-label="Instrument">{row.instrumentId}</td>
                           <td data-label="Recorded at">{row.at}</td>
-                          <td data-label="Value">{number(row.value)}</td>
+                          <td data-label="Value">{row.value}</td>
                           <td data-label="Lot">{row.lot}</td>
                         </tr>
                       ))}
@@ -846,9 +864,9 @@ export function CaseImport({ client }: { client: Client }) {
                           setSaved(value);
                           setCsv("");
                           setAmendment(undefined);
-                          setStatus(
-                            "Case measurements saved. The Look-back shows the updated evidence.",
-                          );
+                          setStatus(value.report
+                            ? "Case measurements saved. The Look-back shows the updated evidence."
+                            : "Case measurements saved.");
                         },
                         setAmendmentError,
                       );

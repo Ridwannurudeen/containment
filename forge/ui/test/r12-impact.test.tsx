@@ -300,7 +300,7 @@ test("R12 impact record renders the look-back facts and its evidence hash", asyn
       },
     ]),
   );
-  assert.equal(record.queryByText(report.hash), null, "closed until shown");
+  assert.ok(record.queryByText(report.hash) === null, "closed until shown");
   fireEvent.click(record.getByText("Show the record"));
   await waitFor(() => assert(record.getByText(expected)));
   assert(record.getByText(/Record evidence hash \(SHA-256\)/));
@@ -350,7 +350,7 @@ test("R12 impact record shows no hash and offers no download when complete evide
   fireEvent.click(record.getByText("Show the record"));
   await waitFor(() => assert(record.getByText(/could not be loaded/)));
   assert(record.getByText(/could not be loaded/).closest("article"));
-  assert.equal(record.queryByText(/Record evidence hash/), null);
+  assert.ok(record.queryByText(/Record evidence hash/) === null);
   assert.equal(
     (record.getByRole("button", { name: "Download" }) as HTMLButtonElement)
       .disabled,
@@ -840,7 +840,7 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   await waitFor(() => assert.equal(attach.disabled, false));
   fireEvent.click(attach);
   await waitFor(() => assert.equal(attach.disabled, true));
-  assert.equal(record.queryByText(/Attached to this work item/), null);
+  assert.ok(record.queryByText(/Attached to this work item/) === null);
   finish();
   await waitFor(() => assert(record.getByText(/Attached to this work item/)));
   assert.equal(attach.disabled, true, "no second post of the same record");

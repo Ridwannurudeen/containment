@@ -99,6 +99,7 @@ button.primary {
   font-weight: 600;
 }
 button:disabled,
+button[aria-disabled="true"],
 fieldset:disabled button {
   cursor: default;
   opacity: 0.6;
@@ -107,7 +108,9 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-summary:focus-visible {
+summary:focus-visible,
+a:focus-visible,
+[tabindex="-1"]:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
@@ -175,6 +178,25 @@ footer {
   gap: 12px;
   margin-bottom: 20px;
 }
+.journey {
+  margin-bottom: 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.journey .toolbar {
+  margin-bottom: 0;
+}
+.journey p {
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+.journey a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--link);
+  text-underline-offset: 3px;
+}
 .actions {
   display: flex;
   align-items: center;
@@ -191,6 +213,20 @@ footer {
 }
 .failure-heading p {
   color: var(--muted);
+}
+/* The consequence headline: what the look-back means, before the arithmetic. */
+.failure-heading p.consequence {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0 0 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--warning);
+}
+.problem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 .saved-policy {
   font-weight: 600;
@@ -713,10 +749,20 @@ summary {
   margin-bottom: 8px;
 }
 .status:empty {
-  display: none;
+  margin: 0;
 }
 .status {
   color: var(--muted);
+}
+.notebook-feedback[data-floating="true"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+.notebook-feedback[data-floating="true"] .status:not(:empty) {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--line);
 }
 .live-warning {
   margin-block: 8px 20px;
@@ -878,13 +924,17 @@ footer {
   .lots-table td,
   .preview-table td {
     display: grid;
-    grid-template-columns: minmax(92px, 1fr) minmax(0, 1.6fr);
+    grid-template-columns: minmax(112px, 1fr) minmax(0, 1.6fr);
     gap: 12px;
   }
   .lots-table td::before,
   .preview-table td::before {
     content: attr(data-label);
     color: var(--muted);
+  }
+  .lots-table td > .actions,
+  .lots-table td > .lot-onset {
+    grid-column: 2;
   }
   .editor-fields {
     grid-template-columns: minmax(0, 1fr);
@@ -901,6 +951,7 @@ footer {
   .toolbar {
     align-items: flex-start;
   }
+  .journey a,
   button,
   .onset label,
   input,
@@ -965,7 +1016,7 @@ footer {
 }
 .impact-document dl {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 4px 16px;
 }
 .impact-document dd {
@@ -984,7 +1035,8 @@ footer {
     color: #000;
     background: #fff;
   }
-  .notebook > :not(.impact-record),
+  .notebook > :not(.notebook-content),
+  .notebook-content > :not(.impact-record),
   .impact-record > :not(details),
   .impact-record summary {
     display: none;
@@ -1027,6 +1079,12 @@ footer {
   outline: 1px solid var(--focus);
   outline-offset: -3px;
 }
+.measurement-dot[aria-pressed="true"]:focus-visible,
+.candidate-marker[aria-pressed="true"]:focus-visible,
+.amend-list button[aria-pressed="true"]:focus-visible {
+  outline-width: 2px;
+  outline-offset: 3px;
+}
 .amend-detail {
   border-top: 1px solid var(--line);
   padding-top: 16px;
@@ -1036,6 +1094,18 @@ footer {
   margin: 0 0 8px;
 }
 @media (max-width: 650px) {
+  .impact-document dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .impact-document dt {
+    font-weight: 600;
+  }
+  .impact-document dd + dt {
+    margin-top: 8px;
+  }
+}
+@media screen and (max-width: 650px) {
+  .impact-document thead,
   .amendment-table thead {
     position: absolute;
     clip: rect(0, 0, 0, 0);
@@ -1043,27 +1113,36 @@ footer {
     height: 1px;
     overflow: hidden;
   }
+  .impact-document tbody,
+  .impact-document tr,
+  .impact-document th,
+  .impact-document td,
   .amendment-table tbody,
   .amendment-table tr,
   .amendment-table th,
   .amendment-table td {
     display: block;
   }
+  .impact-document tr,
   .amendment-table tr {
     padding-block: 12px;
     border-bottom: 1px solid var(--line);
   }
+  .impact-document th,
+  .impact-document td,
   .amendment-table th,
   .amendment-table td {
     border: 0;
     padding-block: 4px;
     padding-right: 0;
   }
+  .impact-document td,
   .amendment-table td {
     display: grid;
-    grid-template-columns: minmax(92px, 1fr) minmax(0, 1.6fr);
+    grid-template-columns: minmax(112px, 1fr) minmax(0, 1.6fr);
     gap: 12px;
   }
+  .impact-document td::before,
   .amendment-table td::before {
     content: attr(data-label);
     color: var(--muted);

@@ -3,7 +3,7 @@ import { HELD_LABEL } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
 import type { Jira } from "./jira.ts";
-import { authorizeLabRead } from "./read-auth.ts";
+import { authorizeLabRead, EvidenceUnavailable } from "./read-auth.ts";
 import { LEGACY_RELEASE_STATUS, parseWhatIf } from "./records.ts";
 import type { LabService, LabSnapshot } from "./service.ts";
 
@@ -95,10 +95,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
   return async (tool: AgentTool, input: unknown, site: string) => {
     const value = toolInput(tool, input);
     const settings = await dependencies.db.getSettings(site);
-    if (!settings)
-      throw new Error(
-        "Choose a software space and save the lab settings first.",
-      );
+    if (!settings) throw new EvidenceUnavailable();
     const access = await authorizeLabRead(
       dependencies.db,
       dependencies.user,
@@ -252,14 +249,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
       );
       if (!mapped?.issueId)
         throw new Error("Choose a mapped lot from this lab.");
-      const item = await dependencies.user.issue(mapped.issueId);
-      if (
-        item.id !== mapped.issueId ||
-        item.fields.project.id !== settings.projectId
-      )
-        throw new Error("A lab item is outside the configured software space.");
+      const item = await access.readIssue(mapped.issueId);
       const state = await dependencies.db.getContainment(site, mapped.issueId);
       const hold = state?.hold;
+      if (hold && !access.issues.has(hold.calibrationIssueId))
+        await access.readIssue(hold.calibrationIssueId);
       const marked =
         item.fields.labels.includes(HELD_LABEL) ||
         Object.hasOwn(item.properties ?? {}, "asfound-containment");

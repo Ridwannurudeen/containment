@@ -313,7 +313,12 @@ function parseDocument(input: unknown): CaseDocument {
   instruments.forEach(({ id }) => visit(id));
   const calibrationLab = { instruments, calibrations, measurements: [] };
   calibrations.forEach((calibration, index) => {
-    if (calibration.link !== "relative" || !calibration.standardId) return;
+    if (
+      calibration.link !== "relative" ||
+      (!calibration.standardId &&
+        byInstrument.get(calibration.instrumentId)?.kind === "standard")
+    )
+      return;
     const point = calibrationComparisonLoad(calibrationLab, calibration);
     if (point === undefined || point < 1e-12)
       throw new Error(
@@ -690,16 +695,11 @@ function amend(document: CaseDocument, input: unknown): CaseDocument {
 interface CaseDependencies {
   readDb: Pick<
     Database,
-    "getSettings" | "listImportedCases" | "getImportedCase"
+    "getSettingsSnapshot" | "listImportedCases" | "getImportedCase"
   >;
   db: Pick<
     Database,
-    | "getSettings"
-    | "getImportedCase"
-    | "insertImportedCase"
-    | "updateImportedCase"
-    | "acquireLease"
-    | "releaseLease"
+    "getImportedCase" | "insertImportedCase" | "updateImportedCase"
   >;
   user: Pick<Jira, "requirePermission">;
   appContext(): InstallationContext;
@@ -734,7 +734,7 @@ export function createCaseHandlers({
         try {
           const site = trustedSite(context, appContext());
           const projectId = context.extension?.project?.id;
-          const settings = await readDb.getSettings(site);
+          const settings = (await readDb.getSettingsSnapshot(site))?.settings;
           if (!settings)
             throw new Error(
               "Choose a software space and save the lab settings first.",
@@ -746,8 +746,8 @@ export function createCaseHandlers({
           )
             throw new Error("Open the lab in its configured software space.");
           const verifySpace = async () => {
-            const current = await readDb.getSettings(site);
-            if (!current || current.projectId !== projectId)
+            const current = await readDb.getSettingsSnapshot(site);
+            if (!current || current.settings.projectId !== projectId)
               throw new Error(
                 "The configured software space changed. Reload the page.",
               );
@@ -778,7 +778,10 @@ export function createCaseHandlers({
               projectId,
               document.caseId,
             );
-            const { policy } = await verifySpace();
+            const {
+              settings: { policy },
+              json: settingsJson,
+            } = await verifySpace();
             const sameSource = existing?.sourceDigest === sourceDigest;
             if (name === "previewCase") {
               const preview =
@@ -823,58 +826,48 @@ export function createCaseHandlers({
               throw new Error(
                 "The case file or saved policy changed. Preview the current file before importing.",
               );
-            const owner = randomUUID();
-            if (!(await db.acquireLease(site, "sample", owner, 300)))
+            const revision = randomUUID();
+            await db.insertImportedCase(
+              site,
+              projectId,
+              document,
+              policy,
+              sourceDigest,
+              revision,
+              settingsJson,
+            );
+            const saved = await db.getImportedCase(
+              site,
+              projectId,
+              document.caseId,
+            );
+            const current = await verifySpace();
+            if (!saved) {
+              if (current.json !== settingsJson)
+                throw new Error(
+                  "The lab settings or saved policy changed. Preview again.",
+                );
               throw new Error(
-                "Lab setup or another operation is running. Retry shortly.",
+                "SQL did not confirm the import. Reload imported cases and retry.",
               );
-            try {
-              const current = await db.getSettings(site);
-              if (
-                !current ||
-                current.projectId !== projectId ||
-                current.policy !== policy
-              )
-                throw new Error(
-                  "The configured space or saved policy changed. Preview again.",
-                );
-              await db.insertImportedCase(
-                site,
-                projectId,
-                document,
-                policy,
-                sourceDigest,
-                owner,
-              );
-              const saved = await db.getImportedCase(
-                site,
-                projectId,
-                document.caseId,
-              );
-              if (!saved)
-                throw new Error(
-                  "SQL did not confirm the import. Reload imported cases and retry.",
-                );
-              if (saved.sourceDigest !== sourceDigest)
-                throw new Error(
-                  `Case ${document.caseId} already exists with different content. Use a new caseId for a separate case.`,
-                );
-              return {
-                ok: true as const,
-                value:
-                  saved.revision === owner
-                    ? viewCase(evaluated, saved.revision)
-                    : {
-                        ...viewCase(
-                          evaluate(parseCase(saved.json), saved.policy),
-                          saved.revision,
-                        ),
-                        existingCase: "same-source" as const,
-                      },
-              };
-            } finally {
-              await db.releaseLease(site, "sample", owner);
             }
+            if (saved.sourceDigest !== sourceDigest)
+              throw new Error(
+                `Case ${document.caseId} already exists with different content. Use a new caseId for a separate case.`,
+              );
+            return {
+              ok: true as const,
+              value:
+                saved.revision === revision
+                  ? viewCase(evaluated, revision)
+                  : {
+                      ...viewCase(
+                        evaluate(parseCase(saved.json), saved.policy),
+                        saved.revision,
+                      ),
+                      existingCase: "same-source" as const,
+                    },
+            };
           }
           const caseId = parseRecordId(input.caseId, "caseId");
           const calibrationId =
@@ -882,7 +875,7 @@ export function createCaseHandlers({
               ? undefined
               : parseRecordId(input.calibrationId, "calibrationId");
           const saved = await readDb.getImportedCase(site, projectId, caseId);
-          await verifySpace();
+          const { json: settingsJson } = await verifySpace();
           if (!saved)
             throw new Error(
               `Imported case ${caseId} was not found in this space.`,
@@ -908,28 +901,21 @@ export function createCaseHandlers({
               value: viewCase(evaluated, saved.revision),
             };
           const revision = randomUUID();
-          if (!(await db.acquireLease(site, "sample", revision, 300)))
+          if (
+            !(await db.updateImportedCase(
+              site,
+              projectId,
+              next,
+              saved.revision,
+              revision,
+              settingsJson,
+            ))
+          )
             throw new Error(
-              "Lab setup or another operation is running. Retry shortly.",
+              "The case or configured space changed. Open the saved case again before amending measurements.",
             );
-          try {
-            if (
-              (await db.getSettings(site))?.projectId !== projectId ||
-              !(await db.updateImportedCase(
-                site,
-                projectId,
-                next,
-                saved.revision,
-                revision,
-              ))
-            )
-              throw new Error(
-                "The case or configured space changed. Open the saved case again before amending measurements.",
-              );
-            return { ok: true as const, value: viewCase(evaluated, revision) };
-          } finally {
-            await db.releaseLease(site, "sample", revision);
-          }
+          await verifySpace();
+          return { ok: true as const, value: viewCase(evaluated, revision) };
         } catch (error: unknown) {
           return {
             ok: false as const,

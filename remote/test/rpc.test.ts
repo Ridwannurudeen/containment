@@ -169,7 +169,7 @@ describe("JSON-RPC handler (SendMessage, GetTask, CancelTask)", () => {
     assert.equal(reply.result?.task.status.state, "TASK_STATE_COMPLETED");
     assert.match(
       reply.result?.task.status.message.parts[0].text,
-      /^Could not read CAL-22 \(HTTP 403: You do not have permission\)/,
+      /^Could not read CAL-22 \(it is not available to you\)/,
     );
   });
 

@@ -7,13 +7,14 @@ import type {
   Overall,
   Verdict,
 } from "../../../shared/engine.ts";
+
 import type { MappedRecord } from "../../src/database.ts";
 import type {
   FullEvidence,
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { ContainmentView, GateStatus } from "../../src/containment.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord } from "./Impact.tsx";
 import {
@@ -22,18 +23,34 @@ import {
   type InvestigationProps,
 } from "./WhatIf.tsx";
 
-export type ContainmentAction = "holdLot" | "draftNotice" | "signRelease";
+export type ContainmentAction =
+  | "holdLot"
+  | "draftNotice"
+  | "recoverNotice"
+  | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
   hash: string,
   receipt?: string,
 ) => Promise<FullEvidence>;
 export type PanelData = PanelView & {
-  containment?: { holds: LotContainmentView[] };
+  containment?: ContainmentView;
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
 /** Plain names for the onset models, shown with the engine name where both matter. */
+/** What the release gate does with a lot, per the gate status of its view. */
+const GATE_TEXT: Record<GateStatus, string> = {
+  clear: "Gate: not flagged in this look-back, no hold needed.",
+  "no-hold": "Gate: release refused. This lot is flagged and has no hold.",
+  "awaiting-approval":
+    "Gate: release refused until a different person approves the hold.",
+  approved: "Gate: approved for this evidence only.",
+  stale:
+    "Gate: release refused. The hold or approval is for older evidence.",
+  repair: "Gate: release refused until the hold is repaired.",
+};
+
 export const ONSETS: Record<Model, string> = {
   step: "Step change",
   linear: "Gradual",
@@ -71,6 +88,7 @@ const range = (values: [number, number], format = number) =>
     : `${format(values[0])} to ${format(values[1])}`;
 
 function Chain({ report }: { report: LookBackReport }) {
+  const headingId = useId();
   function branch(path: string[]) {
     const id = path.at(-1)!;
     const children = [
@@ -102,8 +120,8 @@ function Chain({ report }: { report: LookBackReport }) {
     );
   }
   return (
-    <section className="chain" aria-labelledby="chain-title">
-      <h2 id="chain-title">Traceability chain</h2>
+    <section className="chain" aria-labelledby={headingId}>
+      <h2 id={headingId}>Traceability chain</h2>
       <ul>{branch([report.failure.instrumentId])}</ul>
     </section>
   );
@@ -132,6 +150,7 @@ function Timeline({
   onPin?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
 }) {
+  const headingId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   useEffect(() => {
@@ -161,8 +180,8 @@ function Timeline({
     ...new Set(report.exposures.map((entry) => entry.instrumentId)),
   ];
   return (
-    <section className="timeline" aria-labelledby="timeline-title">
-      <h2 id="timeline-title">Measurement timeline</h2>
+    <section className="timeline" aria-labelledby={headingId}>
+      <h2 id={headingId}>Measurement timeline</h2>
       <div className="timeline-axis">
         <time dateTime={new Date(from).toISOString()}>
           {date(new Date(from).toISOString())}
@@ -518,11 +537,12 @@ export function Arithmetic({
   row: MeasurementResult;
   model: Model;
 }) {
+  const headingId = useId();
   const rule = row.decisionRule;
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
   return (
-    <section className="arithmetic" aria-labelledby="arithmetic-title">
-      <h2 id="arithmetic-title">{row.measurementId}</h2>
+    <section className="arithmetic" aria-labelledby={headingId}>
+      <h2 id={headingId}>{row.measurementId}</h2>
       <p className="muted">
         {row.instrumentId} · {date(row.at)} · Lot {row.lot}
       </p>
@@ -620,6 +640,7 @@ function StoredEvidenceList({
   currentHash?: string;
   loadEvidence?: EvidenceLoader;
 }) {
+  const id = useId();
   const [complete, setComplete] = useState<Record<string, FullEvidence>>({});
   const inFlight = useRef(new Set<string>());
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
@@ -648,6 +669,7 @@ function StoredEvidenceList({
   }
   function shortenedNote(note: string, hash: string, receipt?: string) {
     const key = `${hash}:${receipt ?? "computed"}`;
+    const target = `${id}-${key}`;
     return (
       <>
         <p className="muted">
@@ -655,10 +677,18 @@ function StoredEvidenceList({
           <button
             type="button"
             disabled={!loadEvidence || loading.has(key)}
-            onClick={() => void expand(hash, receipt)}
+            aria-controls={target}
+            onClick={(event) => {
+              if (document.activeElement === event.currentTarget)
+                document.getElementById(target)?.focus();
+              void expand(hash, receipt);
+            }}
           >
             Show complete evidence
           </button>
+          <span aria-live="polite">
+            {loading.has(key) && " Loading complete evidence…"}
+          </span>
         </p>
         {failed[key] && <p role="alert">{failed[key]}</p>}
       </>
@@ -694,7 +724,11 @@ function StoredEvidenceList({
             </summary>
             <p className="hash">Evidence hash: {entry.hash}</p>
             {entry.computed !== undefined && (
-              <pre className="evidence-text">
+              <pre
+                className="evidence-text"
+                id={`${id}-${entry.hash}:computed`}
+                tabIndex={-1}
+              >
                 {computed && "computed" in computed
                   ? computed.computed
                   : entry.computed}
@@ -713,7 +747,13 @@ function StoredEvidenceList({
               return (
                 <figure key={index}>
                   <figcaption>{shown.headline}</figcaption>
-                  <pre className="evidence-text">{shown.evidence}</pre>
+                  <pre
+                    className="evidence-text"
+                    id={cut ? `${id}-${entry.hash}:${cut.receipt}` : undefined}
+                    tabIndex={cut ? -1 : undefined}
+                  >
+                    {shown.evidence}
+                  </pre>
                   {cut &&
                     !full &&
                     shortenedNote(
@@ -748,6 +788,48 @@ function StoredEvidenceList({
  * onset recolours the dots and the caption only; the header counts, lots and
  * evidence stay the saved policy's.
  */
+/** "A", "A and B", "A, B and C". */
+function list(items: string[]) {
+  return items.length < 2
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
+ * The engine's `flagged`: a result that needs review. The engine module
+ * imports node:crypto, so the browser bundle carries this copy; a test proves
+ * the two agree.
+ */
+export function needsReview(row: MeasurementResult) {
+  return (
+    row.overall === "now fails" ||
+    row.overall === "indeterminate" ||
+    (row.overall === "not accepted at release" && Boolean(row.madeWorse))
+  );
+}
+
+/** What the saved-policy look-back means for customers and lots, in one sentence group. */
+export function consequence(report: LookBackReport) {
+  const review = report.results.filter(needsReview);
+  if (review.length === 0) return "No result needs review under the saved policy.";
+  const lots = (names: string[]) =>
+    `${names.length === 1 ? "lot" : "lots"} ${list(names)}`;
+  return [
+    `${review.length} ${review.length === 1 ? "result needs" : "results need"} review.`,
+    report.customers.length > 0 &&
+      `Shipped to ${list(report.customers.map((group) => `${group.customer} (${lots(group.lots)})`))}.`,
+    report.held.length > 0 &&
+      `Not shipped: ${list(
+        report.held.map((lot) => {
+          const count = review.filter((row) => row.lot === lot && !row.shipped).length;
+          return `lot ${lot}, ${count} ${count === 1 ? "result" : "results"}`;
+        }),
+      )}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function LookBack({
   report,
   lab,
@@ -757,6 +839,7 @@ export function LookBack({
   disposition,
   lotsNote,
   investigation,
+  imported = false,
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -767,8 +850,10 @@ export function LookBack({
   disposition?(lotId: string): ReactNode;
   lotsNote: ReactNode;
   investigation?: InvestigationProps;
+  imported?: boolean;
 }) {
   const group = useId();
+  const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
   const [model, setModel] = useState<Model>(report.policy);
   const investigationState = useInvestigation(
     investigation,
@@ -779,15 +864,17 @@ export function LookBack({
     )?.issueId,
   );
   const exploredReport = investigationState.preview?.report ?? report;
+  // Open on the first result the saved policy cannot decide, where the interval strip matters most.
+  const firstOpen = (rows: LookBackReport["results"]) =>
+    rows.find((row) => row.overall === "indeterminate") ??
+    rows.find((row) => row.overall === "now fails") ??
+    rows[0];
   const [selectedId, setSelectedId] = useState(
-    report.results.find((row) => row.overall === "now fails")?.measurementId ??
-      report.results[0]?.measurementId ??
-      "",
+    firstOpen(report.results)?.measurementId ?? "",
   );
   const selected =
     exploredReport.results.find((row) => row.measurementId === selectedId) ??
-    exploredReport.results.find((row) => row.overall === "now fails") ??
-    exploredReport.results[0];
+    firstOpen(exploredReport.results);
   const instrument = lab.instruments.find(
     (item) => item.id === report.failure.instrumentId,
   )!;
@@ -806,6 +893,7 @@ export function LookBack({
     <>
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
+        <p className="consequence">{consequence(report)}</p>
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
           {number(report.failure.asFound)} ± {number(report.failure.asFoundU)}{" "}
@@ -854,8 +942,9 @@ export function LookBack({
         </p>
       )}
       <p className="muted">
-        Exploring is not saved; the counts above, holds and notices use the
-        saved policy.
+        {imported
+          ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
+          : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
       </p>
       <div className="lookback-grid">
         <Chain report={report} />
@@ -896,8 +985,10 @@ export function LookBack({
         />
       )}
       <ControlCharts report={report} />
-      <section aria-labelledby={`${group}-lots`}>
-        <h2 id={`${group}-lots`}>Lots and customers</h2>
+      <section aria-labelledby={lotsHeadingId}>
+        <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
+          Lots and customers
+        </h2>
         <table className="lots-table">
           <thead>
             <tr>
@@ -974,18 +1065,52 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  containmentFeedback,
   loadEvidence,
   investigation,
   attachRecord,
+  impact,
 }: {
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
   onContainment?(action: ContainmentAction, lotId: string): void;
+  containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
   attachRecord?(file: File): Promise<void>;
+  impact?: {
+    blocked: boolean;
+    containmentGeneration: number;
+    refresh(button: HTMLButtonElement): void;
+  };
 }) {
+  const historyTitle = useId();
+  const reasonId = useId();
+  const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  // A failure for a lot with no row (a historical notice, or no current report) is shown on its own.
+  const looseFeedback =
+    containmentFeedback &&
+    !data.report?.lots.some((lot) => lot.lot === containmentFeedback.lotId)
+      ? containmentFeedback.content
+      : undefined;
+  const historicalNotices = historicalLots.length > 0 && (
+    <section aria-labelledby={historyTitle}>
+      <h2 id={historyTitle}>Historical notices</h2>
+      <div className="actions">
+        {historicalLots.map((lotId) => (
+          <button
+            key={lotId}
+            type="button"
+            disabled={busy || !onContainment}
+            onClick={() => onContainment?.("recoverNotice", lotId)}
+          >
+            Resume notice for {lotId}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
   if (!data.report)
     return (
       <>
@@ -993,6 +1118,8 @@ export function Panel({
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
         </div>
+        {looseFeedback}
+        {historicalNotices}
         <StoredEvidenceList
           evidence={data.evidence}
           loadEvidence={loadEvidence}
@@ -1012,35 +1139,77 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
+          const actionsBlocked = busy || Boolean(impact?.blocked);
           return (
             <>
+              {state?.gate && (
+                <p className="gate" data-gate={state.gate}>
+                  {GATE_TEXT[state.gate]}
+                </p>
+              )}
               {state?.held && (
                 <p>
                   {state.approved
                     ? "Held · second-person approval recorded"
-                    : "Held · awaiting second-person approval"}
+                    : state.gate === "stale"
+                      ? "Held · older evidence, a new hold is needed"
+                      : state.gate === "repair"
+                        ? "Held · hold needs repair"
+                        : "Held · awaiting second-person approval"}
+                </p>
+              )}
+              {state?.fictionalHolder && (
+                <p className="muted fixture-note">
+                  This hold was placed by the fictional sample technician (a
+                  fixture, not a real person).{" "}
+                  {state.approved
+                    ? "A different person approved it."
+                    : state.gate === "awaiting-approval" || !state.gate
+                      ? "A different person approves it; on sample data working alone, that is you."
+                      : ""}{" "}
+                  It is a walkthrough, not a real quality decision.
                 </p>
               )}
               <div className="actions">
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("holdLot", lotId)}
+                  aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
+                  onClick={() => {
+                    if (!actionsBlocked) onContainment?.("holdLot", lotId);
+                  }}
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !onContainment || !state}
-                  onClick={() => onContainment?.("draftNotice", lotId)}
+                  aria-label={`Draft notice for lot ${lotId}`}
+                  disabled={!onContainment || !state}
+                  aria-disabled={actionsBlocked || !onContainment || !state}
+                  onClick={() => {
+                    if (!actionsBlocked) onContainment?.("draftNotice", lotId);
+                  }}
                 >
                   Draft notice
                 </button>
                 {state?.held && (
                   <button
                     type="button"
-                    disabled={busy || !onContainment || !state.maySign}
-                    onClick={() => onContainment?.("signRelease", lotId)}
+                    aria-label={`Approve release for lot ${lotId}`}
+                    disabled={
+                      !onContainment || (!state.maySign && !state.approved)
+                    }
+                    aria-disabled={actionsBlocked || !onContainment || !state.maySign}
+                    aria-describedby={
+                      !state.maySign && !state.approved && state.reason
+                        ? `${reasonId}-${lotId}`
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!actionsBlocked && state.maySign)
+                        onContainment?.("signRelease", lotId);
+                    }}
                   >
                     Approve release
                   </button>
@@ -1049,23 +1218,37 @@ export function Panel({
                   <button
                     type="button"
                     className="text-button"
+                    disabled={busy}
                     onClick={() => openIssue(state.noticeIssueKey!)}
                   >
                     Open draft {state.noticeIssueKey}
                   </button>
                 )}
               </div>
+              {state?.held &&
+                !state.maySign &&
+                !state.approved &&
+                state.reason && (
+                  <p className="muted gate-reason" id={`${reasonId}-${lotId}`}>
+                    {state.reason}
+                  </p>
+                )}
+              {containmentFeedback?.lotId === lotId && containmentFeedback.content}
             </>
           );
         }}
         lotsNote={
           <p className="muted">
             Holds and notices use the saved policy, {ONSETS[data.report.policy]}
-            . Release requires second-person approval. Notices are drafts for a
-            human to send.
+            . A lot flagged in this look-back is refused at release until it
+            is held and a different person approves the current evidence. The
+            approval records who checked the evidence in Jira; the app does not
+            make the quality decision. Notices are drafts for a human to send.
           </p>
         }
       />
+      {looseFeedback}
+      {historicalNotices}
       <StoredEvidenceList
         evidence={data.evidence}
         currentHash={data.report.hash}
@@ -1078,6 +1261,11 @@ export function Panel({
         evidence={data.evidence}
         loadEvidence={loadEvidence}
         attach={attachRecord}
+        snapshotEpoch={investigation?.snapshotEpoch}
+        busy={busy}
+        {...impact}
+        // Without a fresh containment read the record cannot be exported.
+        blocked={Boolean(impact?.blocked) || !data.containment}
       />
     </>
   );

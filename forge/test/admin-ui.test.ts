@@ -48,6 +48,7 @@ async function fixture(
     creating?: boolean;
     operation?: string;
     resetting?: boolean;
+    resetRequired?: boolean;
     generation?: string;
     resetOperation?: string;
   } = {
@@ -216,16 +217,45 @@ async function fixture(
 test("Start here explains the non-contributor install/create/fail/watch journey and manual gate", async () => {
   const f = await fixture(false);
   const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
-  assert.equal(steps.length, 4);
+  assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Result to Fail/);
   assert.match(steps[3].textContent!, /Look-back\s+panel/);
+  const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
+  assert.match(text(4), /^Approve the held lot\./);
+  assert.match(text(4), /Review containment/);
+  assert.match(text(4), /fictional sample technician/);
+  assert.match(text(4), /Approve release/);
+  assert.match(text(5), /^Load the corrected export\./);
+  assert.match(text(5), /CSV import/);
+  assert.match(text(5), /Load corrected export, then Preview import/);
+  assert.match(text(6), /^Watch the gate refuse again\./);
+  assert.match(text(6), /Repair hold/);
+  assert.match(text(6), /different person/);
+  assert.match(text(7), /^Keep the impact record\./);
+  assert.match(text(7), /Print, Download or Attach to this work item/);
   assert.equal(
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
   );
   assert.equal(f.button.disabled, false);
+});
+
+test("Start here installs the release gate and shows the refusal before the approval", async () => {
+  const f = await fixture(false);
+  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+    (step) => step.textContent!.replace(/\s+/g, " ").trim(),
+  );
+  assert.match(steps[1], /Install release gate/);
+  assert.ok(
+    steps[1].indexOf("Create sample lab") < steps[1].indexOf("Install release gate"),
+    "the gate is installed after the sample exists",
+  );
+  const refused = steps[4].indexOf("release transition");
+  const approved = steps[4].indexOf("choose Approve release");
+  assert.ok(refused >= 0 && approved > refused, "Jira refuses before the approval is recorded");
+  assert.match(steps[4], /leave the lot unreleased/i);
 });
 
 test("a fresh site preselects every setup choice and the Done release status without saving", async () => {
@@ -305,7 +335,7 @@ test("Self-test renders all checks and removes stale results when settings are e
   await f.settled();
   assert.equal(f.results.hidden, false);
   assert.equal(f.results.children.length, 5);
-  assert.equal(f.document.activeElement, f.results);
+  assert.ok(f.document.activeElement === f.results);
   assert.match(f.status.textContent!, /self-test passed/);
   const project = f.document.getElementById("project")!;
   project.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
@@ -355,7 +385,7 @@ test("diagnostic messages are rendered as text rather than markup", async () => 
   f.button.click();
   await f.settled();
   assert.match(f.results.textContent!, /<img src=x/);
-  assert.equal(f.results.querySelector("img"), null);
+  assert.ok(f.results.querySelector("img") === null);
 });
 
 for (const error of ["SQL", "Jira", "types"] as const)
@@ -657,7 +687,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
       ["mass-v2", SAMPLES["mass-v2"].name],
     ],
   );
-  assert.equal(choice.closest("form"), null);
+  assert.ok(choice.closest("form") === null);
   const payloads: unknown[] = [];
   f.mutation.run = async (name, payload) => {
     assert.equal(name, "createSample");
@@ -712,7 +742,7 @@ for (const ready of [false, true])
     const choice = f.document.getElementById(
       "sample-choice",
     ) as HTMLSelectElement;
-    assert.equal(choice.querySelector('option[value="thermal"]'), null);
+    assert.ok(choice.querySelector('option[value="thermal"]') === null);
     assert.equal(choice.disabled, true);
     assert.equal(button("create").disabled, true);
     assert.equal(button("run").disabled, !ready);
@@ -744,6 +774,41 @@ for (const ready of [false, true])
     }
   });
 
+test("Self-test lists the computed reference-row agreement first", async () => {
+  const message = (matched: number) =>
+    `${matched} of 71 reference rows match. Computed now.`;
+  let matched = 71;
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "selfTest"
+      ? {
+          ok: true,
+          agentSync: "ready",
+          value: {
+            ok: matched === 71,
+            checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            reference: {
+              name: "Reference arithmetic",
+              ok: matched === 71,
+              message: message(matched),
+            },
+            optional: [],
+          },
+        }
+      : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const first = f.results.children[0];
+  assert.equal(f.results.children.length, 2);
+  assert.match(first.textContent!, /^Reference arithmetic: passed/);
+  assert.match(first.textContent!, /71 of 71 reference rows match/);
+  matched = 70;
+  f.button.click();
+  await f.settled();
+  assert.match(f.results.children[0].textContent!, /^Reference arithmetic: needs attention/);
+  assert.match(f.results.children[0].textContent!, /70 of 71 reference rows match/);
+  assert.match(f.status.textContent!, /Setup needs attention/);
+});
 test("self-test refreshes the bootstrap sync notice after reconciliation", async () => {
   let agentSync = "unverified";
   const f = await fixture(true, undefined, {}, undefined, (name) =>
@@ -933,6 +998,28 @@ test("SQL preparation reports each pending batch and retries a failed batch only
       .disabled,
     false,
   );
+});
+
+test("a deleted pre-reset sample with zero visible records allows typed confirmation", async () => {
+  const generation = "a".repeat(64);
+  const sample = { count: 0, ready: false, id: "mass-v2", generation, resetRequired: true };
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "resetSample") return undefined;
+    assert.equal(JSON.stringify(payload), JSON.stringify({ confirmation: "RESET", generation }));
+    sample.resetRequired = false;
+    return { ok: true, value: { done: true, message: "Reset completed." } };
+  });
+  assert.equal((f.document.getElementById("create") as HTMLButtonElement).disabled, true);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  assert.equal(confirmation.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  const reset = f.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(reset.disabled, false);
+  reset.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "resetSample").length, 1);
+  assert.match(f.status.textContent!, /Reset completed/);
 });
 
 test("an interrupted reset with no remaining records stays recoverable and never starts Create", async () => {

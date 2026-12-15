@@ -19,6 +19,7 @@ import {
 import type { SiteSettings } from "../src/records.ts";
 import { LabService, sampleRecords } from "../src/service.ts";
 import { SAMPLES, SELECTABLE_SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import { referenceAgreement, type ReferenceAgreement } from "../src/reference-check.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const configured: SiteSettings = {
@@ -105,6 +106,7 @@ function fixture(
   let gateInstalled = false;
   let creating = false;
   let optionalWait: Promise<void> | undefined;
+  let agreement: () => ReferenceAgreement = referenceAgreement;
   function fail(action: string) {
     const error = failures.get(action);
     if (error) throw error;
@@ -192,8 +194,12 @@ function fixture(
           : "Add the release gate in the workflow editor.",
       };
     },
+    () => agreement(),
   );
   return {
+    agree(next: () => ReferenceAgreement) {
+      agreement = next;
+    },
     records,
     issues,
     calls,
@@ -237,7 +243,7 @@ const find = (
   assert.equal(result.checks.length, 5);
   assert.equal(
     result.ok,
-    result.checks.every((check) => check.ok),
+    result.reference.ok && result.checks.every((check) => check.ok),
   );
   const check = result.checks.find((entry) => entry.name === name);
   assert.ok(check);
@@ -387,6 +393,28 @@ describe("admin setup diagnostics", () => {
         [{ action: "property", target: app.failure.issueId }],
       );
     });
+  test("Self-test recomputes the reference workbook and reports the matching rows", async () => {
+    const app = fixture();
+    const result = await app.run();
+    const { matched, total } = referenceAgreement();
+    assert.equal(result.reference.name, "Reference arithmetic");
+    assert.equal(result.reference.ok, true);
+    assert.match(result.reference.message, new RegExp(`^${total} of ${total} reference rows match`));
+    assert.equal(matched, total);
+    assert.equal(result.ok, true);
+    app.agree(() => ({ matched: 70, total: 71, mismatches: ["GP-BAL01-14"] }));
+    const failed = await app.run();
+    assert.equal(failed.reference.ok, false);
+    assert.match(failed.reference.message, /^70 of 71 reference rows match/);
+    assert.match(failed.reference.message, /GP-BAL01-14/);
+    assert.equal(failed.ok, false);
+    app.agree(() => {
+      throw new Error("private engine text");
+    });
+    const crashed = await app.run();
+    assert.equal(crashed.reference.ok, false);
+    assert.doesNotMatch(JSON.stringify(crashed), /private engine text/);
+  });
   test("unconfigured installations get all five checks and settings remediation", async () => {
     const app = fixture();
     app.noSettings();
@@ -789,9 +817,12 @@ describe("Forge SQL diagnostic round trip", () => {
     const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
     failure.delay = () => delay(250);
     const calls: string[] = [];
+    const userCalls: string[] = [];
     let active = 0;
     let peak = 0;
     let property: unknown;
+    let browse = true;
+    let hiddenIssue: string | undefined;
     const jira = new Jira(async (path, { method, body }) => {
       calls.push(`${method} ${path}`);
       peak = Math.max(peak, ++active);
@@ -818,33 +849,86 @@ describe("Forge SQL diagnostic round trip", () => {
       }
       return { status: 200, ok: true, text: async () => value === undefined ? "" : JSON.stringify(value) };
     });
+    const user = new Jira(async (path, { method }) => {
+      userCalls.push(`${method} ${path}`);
+      assert.equal(method, "GET");
+      await delay(1000);
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      if (pathname.endsWith("/mypermissions")) {
+        const permission = searchParams.get("permissions")!;
+        assert.ok(permission === "ADMINISTER" || permission === "BROWSE_PROJECTS");
+        if (permission === "BROWSE_PROJECTS")
+          assert.equal(searchParams.get("projectId"), "100");
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              permissions: { [permission]: { havePermission: permission === "ADMINISTER" || browse } },
+            }),
+        };
+      }
+      assert.match(pathname, /^\/rest\/api\/3\/issue\/\d+$/);
+      const issueId = pathname.split("/").at(-1)!;
+      if (issueId === hiddenIssue)
+        return {
+          status: 403,
+          ok: false,
+          text: async () => JSON.stringify({ errorMessages: [`Private issue ${issueId}`] }),
+        };
+      const issue = app.issues.get(issueId);
+      assert.ok(issue);
+      return { status: 200, ok: true, text: async () => JSON.stringify(issue) };
+    });
     const setup = new SetupSelfTest(db, jira, () => new Promise(() => {}));
     const resolver = createAdminResolver({
-      db, jira, user: jira, service: new LabService(db, jira),
+      db, jira, user, service: new LabService(db, jira),
       appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
       prepareStorage: async () => assert.fail("Unexpected storage preparation"),
       installGate: async () => assert.fail("Unexpected gate installation"),
       selfTest: (site) => setup.run(site),
     });
-    let elapsed: number | undefined;
-    const running = resolver({ call: { functionKey: "selfTest", payload: {} }, context: { cloudId: site } })
-      .then((result) => { elapsed = Date.now(); return result; });
-    for (let tick = 0; tick < 180 && elapsed === undefined; tick++) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      t.mock.timers.tick(250);
+    async function runSelfTest() {
+      const started = Date.now();
+      let elapsed: number | undefined;
+      const running = resolver({ call: { functionKey: "selfTest", payload: {} }, context: { cloudId: site } })
+        .then((result) => { elapsed = Date.now() - started; return result; });
+      for (let tick = 0; tick < 180 && elapsed === undefined; tick++) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        t.mock.timers.tick(250);
+      }
+      assert.ok(elapsed !== undefined && elapsed < 25_000, `Resolver took ${elapsed} simulated ms`);
+      return { response: await running, elapsed };
     }
-    assert.ok(elapsed !== undefined && elapsed < 25_000, `Resolver took ${elapsed} simulated ms`);
-    const response = await running as { ok: boolean; value: { ok: boolean } };
+    const { response, elapsed } = await runSelfTest() as {
+      response: { ok: boolean; value: { ok: boolean } };
+      elapsed: number;
+    };
     assert.equal(response.ok, true);
     assert.equal(response.value.ok, true);
     assert.equal(peak, 4);
+    assert.deepEqual(
+      new Set(userCalls.filter((call) => call.startsWith("GET /rest/api/3/issue/"))
+        .map((call) => call.split("?")[0].split("/").at(-1))),
+      new Set(app.issues.keys()),
+    );
     const ownership = `GET /rest/api/3/issue/${app.failure.issueId}?fields=project,status,labels`;
     assert.equal(calls.filter((call) => call.startsWith(ownership)).length, 2);
     const firstWrite = calls.findIndex((call) => call.startsWith("PUT "));
     assert.ok(calls[firstWrite - 1]?.startsWith(ownership));
     assert.deepEqual(property, { version: 1, probe: null });
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM asfound_leases").get()?.count, 0);
-    t.diagnostic(`Self-test took ${elapsed} simulated ms across ${calls.length} Jira requests`);
+    t.diagnostic(`Self-test took ${elapsed} simulated ms across ${calls.length} app and ${userCalls.length} user Jira requests`);
+    const previousAppCalls = calls.length;
+    const refusal = { ok: false, error: "The requested evidence is unavailable." };
+    browse = false;
+    assert.deepEqual((await runSelfTest()).response, refusal);
+    browse = true;
+    hiddenIssue = app.records[0].issueId;
+    assert.ok(hiddenIssue && hiddenIssue !== app.failure.issueId);
+    assert.deepEqual((await runSelfTest()).response, refusal);
+    assert.equal(calls.length, previousAppCalls);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM asfound_leases").get()?.count, 0);
   });
 
   test("writes and reads an isolated expiring row then verifies deletion without touching other data", async () => {

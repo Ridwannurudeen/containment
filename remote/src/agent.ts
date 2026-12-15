@@ -22,8 +22,12 @@ import {
   handoffReceipt,
   parseLargeHandoff,
 } from "../../forge/src/evidence-handoff.ts";
-import { DurableTaskStore, taskNamespace } from "./task-store.js";
-import type { Notebook, NotebookLoader } from "./notebook.js";
+import { DurableTaskStore, taskActor, taskNamespace } from "./task-store.js";
+import {
+  NotebookAccessError,
+  type Notebook,
+  type NotebookLoader,
+} from "./notebook.js";
 import { type LabRecord, parseRecord } from "../../forge/src/records.ts";
 import type { WriteBackMode } from "./config.js";
 import {
@@ -67,6 +71,15 @@ import {
   cardParts,
   isA2uiPart,
 } from "./a2ui.js";
+
+/** Jira data is read only as the person who started the task. */
+const NO_READER =
+  "This task reads Jira only as the person who started it, and Jira did not confirm that person for this request. Start it again from Jira while signed in.";
+const UNAVAILABLE = "it is not available to you";
+const NOT_PERMITTED =
+  "You do not have the Jira permission this write needs on that work item, so nothing was written.";
+
+class AccessRefusal extends Error {}
 
 const NOT_RUN =
   "Look-back not run. Correct the work item and move it again to retry.";
@@ -120,6 +133,12 @@ interface Session {
   apiBaseUrl?: string;
   userToken?: string;
   systemToken?: string;
+  /** Digest of the Forge-signed invoking account; the task belongs to it alone. */
+  actor?: string;
+  /** Account the user token must belong to. */
+  principal?: string;
+  /** The user token that `/myself` confirmed as the principal. */
+  verifiedReader?: string;
   commentFinder?: ReturnType<typeof createEvidenceCommentFinder>;
   failure?: Failure;
   /** Failures of the same item under other keys, not yet recalibrated: replace or add. */
@@ -135,8 +154,6 @@ interface Session {
   };
   /** Builds the confirm question from the lab as it stands now. */
   ask?: () => string;
-  /** Atlassian account that triggered the task. */
-  userAccountId?: string;
   /** Atlassian account that answered yes. */
   confirmedBy?: string;
   measurementInstrumentId?: string;
@@ -445,16 +462,37 @@ export class AsFoundAgent implements AgentExecutor {
     contextId: string,
     context?: ServerCallContext,
   ): string | undefined {
-    const namespace =
-      context && this.options.taskStore instanceof DurableTaskStore
-        ? taskNamespace(context)
-        : "";
+    const durable =
+      context && this.options.taskStore instanceof DurableTaskStore;
+    const namespace = durable ? taskNamespace(context) : "";
+    const actor = durable ? taskActor(context) : "";
     return (
-      this.activeByContext.get(`${namespace}:${contextId}`) ??
+      this.activeByContext.get(`${namespace}:${actor}:${contextId}`) ??
       (namespace && this.options.taskStore instanceof DurableTaskStore
-        ? this.options.taskStore.findActive(namespace, contextId)?.taskId
+        ? this.options.taskStore.findActive(namespace, contextId, actor)?.taskId
         : undefined)
     );
+  }
+
+  /** Forgets every running task of one installation: its cached notebook and context mapping. */
+  purgeInstallation(namespace: string): void {
+    for (const [taskId, session] of this.sessions) {
+      if (session.namespace !== namespace) continue;
+      session.canceled = true;
+      // An execution still running on this session must finish before its store closes.
+      const running = [...this.executions]
+        .filter(([key]) => key.endsWith(`:${taskId}`))
+        .map(([, execution]) => execution);
+      const close = () => {
+        if (session.store !== this.options.store) session.store.close();
+      };
+      if (running.length) void Promise.all(running).then(close, close);
+      else close();
+      this.sessions.delete(taskId);
+      session.finish();
+    }
+    for (const key of this.activeByContext.keys())
+      if (key.startsWith(`${namespace}:`)) this.activeByContext.delete(key);
   }
 
   async recoverTask(
@@ -468,7 +506,11 @@ export class AsFoundAgent implements AgentExecutor {
     await this.withTask(taskId, context, async () => {
       if (this.sessions.has(taskId)) return;
       const namespace = taskNamespace(context);
-      const descriptor = store.loadContinuation(namespace, taskId);
+      const descriptor = store.loadContinuation(
+        namespace,
+        taskId,
+        taskActor(context),
+      );
       const task = await store.load(taskId, context);
       if (
         !descriptor ||
@@ -477,7 +519,7 @@ export class AsFoundAgent implements AgentExecutor {
       )
         return;
       const user = context.user instanceof ForgeUser ? context.user : undefined;
-      if (!user?.systemToken) return;
+      if (!user?.userToken) return;
       const message: Message = {
         messageId: crypto.randomUUID(),
         contextId: task.contextId,
@@ -555,11 +597,14 @@ export class AsFoundAgent implements AgentExecutor {
       rc.context.user instanceof ForgeUser ? rc.context.user : undefined;
     let existing = this.sessions.get(rc.taskId);
     if (existing?.namespace && existing.namespace !== taskNamespace(rc.context))
-      throw new Error("Task installation does not match");
+      throw new Error("Task not found");
+    if (existing?.actor && existing.actor !== taskActor(rc.context))
+      throw new Error("Task not found");
     if (!existing && this.options.taskStore instanceof DurableTaskStore) {
       const descriptor = this.options.taskStore.loadContinuation(
         taskNamespace(rc.context),
         rc.taskId,
+        taskActor(rc.context),
       );
       if (descriptor) {
         await this.start(
@@ -585,9 +630,13 @@ export class AsFoundAgent implements AgentExecutor {
     }
     existing.ctx = rc.context;
     existing.a2ui = a2uiDeclared(rc);
-    if (user?.userToken) existing.userToken = user.userToken;
-    if (user?.systemToken && user.systemToken !== existing.systemToken) {
-      existing.systemToken = user.systemToken;
+    // Tokens belong to this turn: a follow-up without the person's token must not reuse the last one.
+    if (user?.userToken !== existing.userToken) {
+      existing.userToken = user?.userToken;
+      delete existing.verifiedReader;
+    }
+    if (user?.systemToken !== existing.systemToken) {
+      existing.systemToken = user?.systemToken;
       delete existing.commentFinder;
     }
 
@@ -677,8 +726,8 @@ export class AsFoundAgent implements AgentExecutor {
           );
           return;
         }
-        existing.confirmedBy =
-          invocationData(rc.userMessage)?.userAccountId ?? user?.fit.principal;
+        // Only the Forge-signed principal confirms; message data carries no identity.
+        existing.confirmedBy = existing.principal;
         await this.runStructured(bus, existing, true);
       } else {
         const context = contextEvidence(answer);
@@ -850,10 +899,7 @@ export class AsFoundAgent implements AgentExecutor {
         return;
       }
       existing.phase = "running";
-      existing.confirmedBy =
-        invocationData(rc.userMessage)?.userAccountId ??
-        user?.fit.principal ??
-        existing.userAccountId;
+      existing.confirmedBy = existing.principal;
       await this.runLookBack(bus, existing, choice === "replace");
       return;
     }
@@ -931,22 +977,21 @@ export class AsFoundAgent implements AgentExecutor {
       invocationType: data?.invocationType,
       issueKey: restoredIssue ?? data?.issue?.fields?.key,
       openFailures: [],
-      userAccountId: data?.userAccountId,
       cloudId: user?.fit.context?.cloudId ?? "",
       requestedAt: restoredAt ?? new Date().toISOString(),
       apiBaseUrl: user?.fit.app?.apiBaseUrl,
       userToken: user?.userToken,
       systemToken: user?.systemToken,
+      principal:
+        typeof user?.fit.principal === "string" ? user.fit.principal : undefined,
+      actor: this.options.taskStore instanceof DurableTaskStore ? taskActor(rc.context) : undefined,
       a2ui: a2uiDeclared(rc),
       canceled: false,
       done,
       finish,
     };
     this.sessions.set(rc.taskId, session);
-    this.activeByContext.set(
-      `${session.namespace ?? ""}:${rc.contextId}`,
-      rc.taskId,
-    );
+    this.activeByContext.set(this.contextKey(session), rc.taskId);
     const target = session.issueKey
       ? `work item ${session.issueKey}`
       : "this chat";
@@ -1083,7 +1128,11 @@ export class AsFoundAgent implements AgentExecutor {
     }
     if (this.options.loadNotebook) {
       // A sentence is a chat fallback; assigned work uses the Calibration property.
-      if (!(await this.loadLab(bus, session))) return;
+      // An unreadable assigned item is looked up by its own key, never by an unscoped
+      // search: Jira answers that search with 200 and whichever notebook the person sees.
+      const unreadable =
+        session.issueKey && request.readError ? session.issueKey : undefined;
+      if (!(await this.loadLab(bus, session, unreadable))) return;
       if (session.issueKey && session.notebook) {
         await this.publishStatus(
           bus,
@@ -1130,6 +1179,7 @@ export class AsFoundAgent implements AgentExecutor {
           session.requiredContextHash ?? digest(session.contextEvidence),
         invocationType: session.issueKey ? "assignment" : "chat",
       },
+      taskActor(session.ctx),
     );
   }
 
@@ -1189,7 +1239,7 @@ export class AsFoundAgent implements AgentExecutor {
       "Declared fictional screening spec: assigned load 100000 mg; indication expanded U 0.1 mg, k 2, including display resolution; combine independent reference U/k at reading time; total expanded U must not exceed 0.5 mg (the error-limit halfwidth); error limits -0.5 to +0.5 mg; point 100000 mg.",
       "Reply virtual for a deterministic fictional simulation (the default instrument), or paste the signed bench-bridge envelope from a stable recorded line. Reply no to stop.",
       `Challenge: ${session.bench.challenge}.`,
-      "The reading produces an unsaved preview and a proposal only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
+      "A recorded reading produces an unsaved preview and a proposal only; a virtual reading is a preview only. A person with Edit permission must accept it in Forge. computed evidence; disposition by a qualified person",
     ].join("\n");
   }
 
@@ -1382,7 +1432,10 @@ export class AsFoundAgent implements AgentExecutor {
         );
       let posting =
         "No proposal written (write-back disabled by settings or Space Instructions).";
-      if (
+      if (reading.protocol === "virtual")
+        posting =
+          "Virtual reading: preview only. No proposal was written, so a simulated value can never be accepted as evidence.";
+      else if (
         session.writeBackMode === "system" &&
         !/(?:do not|don't|never)\s+(?:post|comment|write)|read[- ]only|no\s+(?:comments|write.?back)/i.test(
           session.contextEvidence,
@@ -1393,6 +1446,8 @@ export class AsFoundAgent implements AgentExecutor {
           throw new Error(
             "Verified instrument mapping and a fresh system token are required to propose a check.",
           );
+        const readerToken = await this.reader(session);
+        await this.requirePermission(session, ["EDIT_ISSUES"], { issueId });
         const jira = new Jira(async (path, options) =>
           this.options.fetchImpl(
             `${session.apiBaseUrl!.replace(/\/$/, "")}${path}`,
@@ -1400,7 +1455,7 @@ export class AsFoundAgent implements AgentExecutor {
               ...options,
               headers: {
                 ...options.headers,
-                Authorization: `Bearer ${session.systemToken}`,
+                Authorization: `Bearer ${readerToken}`,
               },
             },
           ),
@@ -1444,7 +1499,18 @@ export class AsFoundAgent implements AgentExecutor {
             `Jira proposal property returned HTTP ${response.status}.`,
           );
         if (await this.wasCanceled(session)) return;
-        await jira.addLabel(issueId, "asfound-check-proposed");
+        await new Jira(async (path, options) =>
+          this.options.fetchImpl(
+            `${session.apiBaseUrl!.replace(/\/$/, "")}${path}`,
+            {
+              ...options,
+              headers: {
+                ...options.headers,
+                Authorization: `Bearer ${session.systemToken}`,
+              },
+            },
+          ),
+        ).addLabel(issueId, "asfound-check-proposed");
         posting =
           "Check proposal written on the instrument item. A person with Edit permission must accept it in Forge; the check is not saved in the notebook.";
       }
@@ -1478,14 +1544,11 @@ export class AsFoundAgent implements AgentExecutor {
   ): Promise<boolean> {
     if (!this.options.loadNotebook) return true;
     try {
-      if (!session.systemToken || !session.apiBaseUrl)
-        throw new Error(
-          "A fresh app system token is required to read the Jira notebook.",
-        );
+      const token = await this.reader(session);
       const notebook = await this.options.loadNotebook(
         this.options.fetchImpl,
-        session.apiBaseUrl,
-        session.systemToken,
+        session.apiBaseUrl!,
+        token,
         issueKey,
         (projectId, revision) => {
           if (
@@ -1535,7 +1598,9 @@ export class AsFoundAgent implements AgentExecutor {
         bus,
         session,
         TaskState.TASK_STATE_FAILED,
-        `Cannot read the Jira lab notebook: ${error instanceof Error ? error.message : "invalid notebook"}`,
+        error instanceof AccessRefusal || error instanceof NotebookAccessError
+          ? error.message
+          : `Cannot read the Jira lab notebook: ${error instanceof Error ? error.message : "invalid notebook"}`,
       );
       return false;
     }
@@ -1610,6 +1675,9 @@ export class AsFoundAgent implements AgentExecutor {
           throw new Error(
             "A fresh system token is required to post the measurement refusal.",
           );
+        await this.requirePermission(session, ["ADD_COMMENTS"], {
+          issueKey: session.issueKey,
+        });
         const key = `${session.namespace}:${session.issueKey}`;
         const previous = this.writeBacks.get(key) ?? Promise.resolve();
         let release = () => {};
@@ -1719,6 +1787,80 @@ export class AsFoundAgent implements AgentExecutor {
     }
   }
 
+  private contextKey(session: Session): string {
+    return `${session.namespace ?? ""}:${session.actor ?? ""}:${session.task.contextId}`;
+  }
+
+  /** The person's own token, confirmed by Jira as the signed principal. Evidence is never read any other way. */
+  private async reader(session: Session): Promise<string> {
+    const token = session.userToken;
+    if (!token || !session.principal || !session.apiBaseUrl)
+      throw new AccessRefusal(NO_READER);
+    if (session.verifiedReader === token) return token;
+    interface Who {
+      accountId?: unknown;
+      accountType?: unknown;
+    }
+    let who = null as Who | null;
+    try {
+      const response = await this.options.fetchImpl(
+        `${session.apiBaseUrl.replace(/\/$/, "")}/rest/api/3/myself`,
+        {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+      if (response.ok) who = (await response.json()) as Who | null;
+    } catch {
+      who = null;
+    }
+    if (
+      !who ||
+      who.accountType === "app" ||
+      who.accountId !== session.principal
+    )
+      throw new AccessRefusal(NO_READER);
+    session.verifiedReader = token;
+    return token;
+  }
+
+  /** Writes go out as the app, so the person must hold the permission themselves. */
+  private async requirePermission(
+    session: Session,
+    permissions: string[],
+    target: { issueKey?: string; issueId?: string },
+  ): Promise<void> {
+    const token = await this.reader(session);
+    const query = new URLSearchParams({ permissions: permissions.join(",") });
+    if (target.issueId) query.set("issueId", target.issueId);
+    else if (target.issueKey) query.set("issueKey", target.issueKey);
+    else throw new AccessRefusal(NOT_PERMITTED);
+    let granted: Record<string, { havePermission?: unknown }> | undefined;
+    try {
+      const response = await this.options.fetchImpl(
+        `${session.apiBaseUrl!.replace(/\/$/, "")}/rest/api/3/mypermissions?${query}`,
+        {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+      if (response.ok)
+        granted = (
+          (await response.json()) as {
+            permissions?: Record<string, { havePermission?: unknown }>;
+          }
+        ).permissions;
+    } catch {
+      granted = undefined;
+    }
+    if (!permissions.every((name) => granted?.[name]?.havePermission === true))
+      throw new AccessRefusal(NOT_PERMITTED);
+  }
+
   private async wasCanceled(session: Session): Promise<boolean> {
     if (session.canceled) return true;
     const stored = await this.options.taskStore.load(
@@ -1730,14 +1872,8 @@ export class AsFoundAgent implements AgentExecutor {
     session.task.status = stored.status;
     if (session.store !== this.options.store) session.store.close();
     this.sessions.delete(session.task.id);
-    if (
-      this.activeByContext.get(
-        `${session.namespace ?? ""}:${session.task.contextId}`,
-      ) === session.task.id
-    )
-      this.activeByContext.delete(
-        `${session.namespace ?? ""}:${session.task.contextId}`,
-      );
+    if (this.activeByContext.get(this.contextKey(session)) === session.task.id)
+      this.activeByContext.delete(this.contextKey(session));
     session.finish();
     return true;
   }
@@ -1808,13 +1944,20 @@ export class AsFoundAgent implements AgentExecutor {
         session.apiBaseUrl &&
         session.systemToken
       ) {
-        if (await this.wasCanceled(session)) return;
         if (
           !(this.options.taskStore instanceof DurableTaskStore) ||
           !session.namespace ||
           !notebook.issueId
         )
           throw new Error("Durable verified evidence handoff is unavailable.");
+        // The permission check is a network call, so cancellation and the
+        // revision pin are checked after it, directly before the write.
+        await this.requirePermission(
+          session,
+          ["EDIT_ISSUES", "ADD_COMMENTS"],
+          { issueId: notebook.issueId },
+        );
+        if (await this.wasCanceled(session)) return;
         if (
           this.options.taskStore.getNotebookRevision(
             session.namespace,
@@ -2035,15 +2178,16 @@ export class AsFoundAgent implements AgentExecutor {
     projectId?: string;
   }> {
     if (!session.issueKey) return { text: chat };
-    const token = session.systemToken ?? session.userToken;
-    if (!session.apiBaseUrl || !token)
-      return {
-        text: chat,
-        readError: "no API token or site address came with the request",
-      };
+    let token: string;
+    try {
+      token = await this.reader(session);
+    } catch (error) {
+      if (!(error instanceof AccessRefusal)) throw error;
+      return { text: chat, readError: error.message };
+    }
     const issue = await getIssue(
       this.options.fetchImpl,
-      session.apiBaseUrl,
+      session.apiBaseUrl as string,
       token,
       session.issueKey,
     );
@@ -2056,7 +2200,9 @@ export class AsFoundAgent implements AgentExecutor {
     if (!issue.ok)
       return {
         text: chat,
-        readError: `HTTP ${issue.status}${issue.error ? `: ${issue.error}` : ""}`,
+        readError: [401, 403, 404].includes(issue.status)
+          ? UNAVAILABLE
+          : `HTTP ${issue.status}${issue.error ? `: ${issue.error}` : ""}`,
       };
     return {
       text: [issue.summary ?? "", issue.description ?? ""].join("\n"),
@@ -2205,6 +2351,22 @@ export class AsFoundAgent implements AgentExecutor {
     const results: CommentResult[] = [];
     for (const kind of kinds) {
       const token = kind === "user" ? session.userToken : session.systemToken;
+      if (kind === "system") {
+        try {
+          await this.requirePermission(session, ["ADD_COMMENTS"], {
+            issueKey: session.issueKey,
+          });
+        } catch (error) {
+          if (!(error instanceof AccessRefusal)) throw error;
+          results.push({
+            tokenKind: kind,
+            status: 403,
+            ok: false,
+            error: error.message,
+          });
+          continue;
+        }
+      }
       if (!token) {
         results.push({
           tokenKind: kind,
@@ -2369,15 +2531,8 @@ export class AsFoundAgent implements AgentExecutor {
     if (TERMINAL.includes(state)) {
       if (session.store !== this.options.store) session.store.close();
       this.sessions.delete(session.task.id);
-      if (
-        this.activeByContext.get(
-          `${session.namespace ?? ""}:${session.task.contextId}`,
-        ) === session.task.id
-      ) {
-        this.activeByContext.delete(
-          `${session.namespace ?? ""}:${session.task.contextId}`,
-        );
-      }
+      if (this.activeByContext.get(this.contextKey(session)) === session.task.id)
+        this.activeByContext.delete(this.contextKey(session));
       session.finish();
     }
   }

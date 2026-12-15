@@ -278,7 +278,7 @@ test("an empty sample notebook explains first-time setup without inviting an emp
     />,
   );
   assert(view.getByRole("heading", { name: "No sample lab is set up" }));
-  assert.equal(view.queryByRole("button", { name: "Open Record edit" }), null);
+  assert(view.queryByRole("button", { name: "Open Record edit" }) === null);
 });
 
 test("case preview shows ancestry, shipment and dated evidence and confirmation binds its digest", async () => {
@@ -290,11 +290,13 @@ test("case preview shows ancestry, shipment and dated evidence and confirmation 
   });
   fireEvent.click(view.getByRole("button", { name: "Preview case" }));
   await view.findByRole("heading", { name: "Preview Pressure review" });
+  fireEvent.click(view.getByText(/Instruments, calibrations, lots/));
   assert(
     view.getByRole("row", {
-      name: /P-ADJUST PRESS-REF PRESS-17.*Pass.*Adjusted/,
+      name: /P-ADJUST PRESS-REF PRESS-17.*Offset.*k = 2.*Pass.*Adjusted/,
     }),
   );
+  assert(view.getByText(/PRESS-REF.*nominal 100 kPa/));
   assert(view.getByRole("row", { name: /P-LOT Customer P Shipped/ }));
   assert(view.getByRole("row", { name: /P-LOT PRESS-17 99 101 0.1 2 Simple/ }));
   assert(view.getByRole("row", { name: /P-M1 PRESS-17.*100 kPa P-LOT/ }));
@@ -310,6 +312,7 @@ test("case preview shows ancestry, shipment and dated evidence and confirmation 
     { json: '{"version":1}', digest: app.preview.digest },
   );
   assert(view.getByRole("heading", { name: "Look-back: PRESS-REF" }));
+  assert(view.getByText(/Jira release checks use the sample workflow/));
 });
 
 test("case tables preserve recorded digits on either side of a release limit", async () => {
@@ -323,6 +326,7 @@ test("case tables preserve recorded digits on either side of a release limit", a
   });
   fireEvent.click(view.getByRole("button", { name: "Preview case" }));
   await view.findByRole("heading", { name: "Preview Pressure review" });
+  fireEvent.click(view.getByText(/Instruments, calibrations, lots/));
   assert(view.getByRole("cell", { name: "100.00000000001" }));
   assert(view.getByRole("cell", { name: "100.00000000002 kPa" }));
 });
@@ -374,9 +378,8 @@ test("editing the JSON invalidates confirmation and late previews cannot revive 
     target: { value: "new" },
   });
   await act(async () => finish(app.preview));
-  assert.equal(
-    view.queryByRole("button", { name: "Import Pressure review" }),
-    null,
+  assert(
+    view.queryByRole("button", { name: "Import Pressure review" }) === null,
   );
   assert.equal(
     (view.getByLabelText("Case JSON") as HTMLTextAreaElement).value,
@@ -407,9 +410,8 @@ test("precise server field errors preserve the JSON and provide no confirmation"
     (view.getByLabelText("Case JSON") as HTMLTextAreaElement).value,
     "bad source",
   );
-  assert.equal(
-    view.queryByRole("button", { name: "Import Pressure review" }),
-    null,
+  assert(
+    view.queryByRole("button", { name: "Import Pressure review" }) === null,
   );
 });
 
@@ -455,9 +457,8 @@ test("saved imported cases use a read-only CSV preview before a revision-bound a
       lot: "P-LOT",
     },
   ]);
-  assert.equal(
-    view.queryByRole("button", { name: "Save 1 case measurement" }),
-    null,
+  assert(
+    view.queryByRole("button", { name: "Save 1 case measurement" }) === null,
   );
 });
 
@@ -541,7 +542,7 @@ test("imported evidence is displayed as text", async () => {
   });
   fireEvent.click(view.getByRole("button", { name: "Preview case" }));
   assert(await view.findByText('<img src=x onerror="alert(1)">'));
-  assert.equal(view.container.querySelector("img"), null);
+  assert(view.container.querySelector("img") === null);
 });
 
 test("an obsolete case list response cannot remove a just imported case", async () => {
@@ -594,10 +595,29 @@ test("a dry run without a failure explains the result without an empty consequen
   });
   fireEvent.click(view.getByRole("button", { name: "Preview case" }));
   assert(await view.findByText("No failed calibration recorded in this case."));
-  assert.equal(
-    view.queryByRole("columnheader", { name: "Failed calibration" }),
-    null,
+  assert(
+    view.queryByRole("columnheader", { name: "Failed calibration" }) === null,
   );
+});
+
+test("a saved case with no failed calibration confirms the import without promising a look-back", async () => {
+  const app = fixture();
+  app.preview.lookBacks = [];
+  app.saved.lookBacks = [];
+  delete app.saved.report;
+  delete app.saved.calibrationId;
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.change(view.getByLabelText("Case JSON"), {
+    target: { value: "source" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  fireEvent.click(
+    await view.findByRole("button", { name: "Import Pressure review" }),
+  );
+  await view.findByRole("heading", { name: "Imported case: Pressure review" });
+  assert.equal(view.getByRole("status").textContent, "Case imported.");
+  assert(view.getByText("No failed calibration recorded in this case."));
 });
 
 test("a case CSV draft prevents a new case import from discarding it", async () => {
@@ -696,11 +716,14 @@ test("a refused amendment can reload the current revision without losing its CSV
     (await view.findByRole("alert")).textContent!,
     /The case changed/,
   );
-  assert.equal(
-    view.queryByRole("button", { name: "Save 1 case measurement" }),
-    null,
+  assert(
+    view.queryByRole("button", { name: "Save 1 case measurement" }) === null,
   );
-  app.saved.revision = "new-revision";
+  const beforeReload = app.client.request.bind(app.client);
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    name === "openCase"
+      ? Promise.resolve({ ...app.saved, revision: "new-revision" } as T)
+      : beforeReload<T>(name, payload);
   fireEvent.click(view.getByRole("button", { name: "Reload current case" }));
   await waitFor(() =>
     assert.equal((preview as HTMLButtonElement).disabled, false),
@@ -729,11 +752,10 @@ for (const existingCase of ["same-source", "different-source"] as const) {
     });
     fireEvent.click(view.getByRole("button", { name: "Preview case" }));
     await view.findByRole("heading", { name: "Preview Pressure review" });
-    assert.equal(
-      view.queryByRole("button", { name: "Import Pressure review" }),
-      null,
+    assert(
+      view.queryByRole("button", { name: "Import Pressure review" }) === null,
     );
-    assert.equal(view.queryByText(/will be created/), null);
+    assert(view.queryByText(/will be created/) === null);
     if (existingCase === "same-source")
       assert(view.getByRole("button", { name: "Open saved Pressure review" }));
     else assert(view.getByText(/Give the file a new caseId/));

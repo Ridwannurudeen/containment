@@ -2792,7 +2792,7 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
       const service = new LabService(cold, jira, remote);
       const readService = new LabService(
         new Database(adapter).readOnly(),
-        jira,
+        user,
         remote,
       );
       const resolver = createLabResolver({
@@ -2905,11 +2905,10 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
           expected,
         );
       } else {
-        assert.equal(result.ok, false);
-        assert.match(
-          result.error!,
-          access === "browse-denied" ? /Browse space permission/ : /403/,
-        );
+        assert.deepEqual(result, {
+          ok: false,
+          error: "The requested evidence is unavailable.",
+        });
         assert.equal(
           adapter.calls.some(({ statement }) =>
             statement.includes("FROM asfound_measurements"),
@@ -3077,6 +3076,9 @@ async function caseFixture() {
   const readDb = database.readOnly();
   const user = {
     issue: jira.issue.bind(jira),
+    evidenceHandoff: jira.evidenceHandoff.bind(jira),
+    evidenceComment: jira.evidenceComment.bind(jira),
+    evidenceReceipts: jira.evidenceReceipts.bind(jira),
     async requirePermission(_project: string, permission: string) {
       if (!allowed || (permission === "EDIT_ISSUES" && !editable))
         throw new Error("Permission denied");
@@ -3206,7 +3208,10 @@ test("case preview is read-only and import is one durable write across errors, r
   assert.equal((await service.resetSample(site)).done, false);
   assert.equal((await service.resetSample(site)).done, true);
   assert.deepEqual(await database.listRecords(site), []);
-  assert.deepEqual((await service.snapshot(site, true)).lab.instruments, []);
+  assert.deepEqual(
+    (await service.snapshot(site, undefined, true)).lab.instruments,
+    [],
+  );
   await assert.rejects(
     service.snapshot(site),
     /Finish creating the sample lab/,
@@ -3338,4 +3343,63 @@ test("case reads refuse a change of configured space during permission verificat
   const { database, site, invoke, onPermission } = await caseFixture();
   onPermission(() => database.saveSettings(site, { ...settings, projectId: "999" }));
   await assert.rejects(invoke("listCases"), /configured software space changed/i);
+});
+
+test("case import and amendment can complete during a sample or release operation", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  assert.equal(await database.acquireLease(site, "sample", "release", 300), true);
+  adapter.calls.length = 0;
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", {
+    json,
+    digest: preview.digest,
+  });
+  const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  const amended = await invoke<CaseView>("amendCaseMeasurements", {
+    caseId: saved.caseId,
+    revision: saved.revision,
+    rows: [{ id, instrumentId, at, value: value + 1, lot }],
+  });
+  assert.notEqual(amended.revision, saved.revision);
+  assert.deepEqual(
+    adapter.calls
+      .filter(({ statement }) => !/^SELECT\b/.test(statement))
+      .map(({ statement }) => statement.match(/^(?:INSERT INTO|UPDATE) \w+/)?.[0]),
+    ["INSERT INTO asfound_imported_cases", "UPDATE asfound_imported_cases"],
+  );
+});
+
+test("case writes atomically refuse settings changes after their final read", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  const execute = adapter.execute.bind(adapter);
+  let race: { statement: string; change: Partial<SiteSettings> } | undefined =
+    { statement: "INSERT INTO", change: { policy: "linear" } };
+  adapter.execute = async (statement, parameters) => {
+    if (race && statement.startsWith(`${race.statement} asfound_imported_cases`)) {
+      const { change } = race;
+      race = undefined;
+      await database.saveSettings(site, { ...settings, ...change });
+    }
+    return execute(statement, parameters);
+  };
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  await assert.rejects(
+    invoke("importCase", { json, digest: preview.digest }),
+    /policy changed/i,
+  );
+  assert.deepEqual(await invoke("listCases"), []);
+  await database.saveSettings(site, settings);
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  race = { statement: "UPDATE", change: { projectId: "999" } };
+  await assert.rejects(
+    invoke("amendCaseMeasurements", {
+      caseId: saved.caseId,
+      revision: saved.revision,
+      rows: [{ id, instrumentId, at, value: value + 1, lot }],
+    }),
+    /configured space changed/i,
+  );
+  await database.saveSettings(site, settings);
+  assert.deepEqual(await invoke("openCase", { caseId: saved.caseId }), saved);
 });

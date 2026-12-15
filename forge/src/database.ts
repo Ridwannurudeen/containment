@@ -289,7 +289,7 @@ const MIGRATIONS: readonly SqlMigration[] = [
   },
 ];
 
-// Version 4 could already be present before the posting-state backfill ran.
+// Version 5 installations need the independent case table.
 const SCHEMA_VERSION = 6;
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
@@ -695,18 +695,25 @@ export class Database {
 
   async getSettings(site: string): Promise<SiteSettings | undefined> {
     try {
-      const [row] = await this.rows<{ settings_json: string }>(
-        "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
-        [site],
-      );
-      return row === undefined
-        ? undefined
-        : parseSettings(JSON.parse(row.settings_json));
+      return (await this.getSettingsSnapshot(site))?.settings;
     } catch (error: unknown) {
       // An installation without the settings table cannot own a release.
       if (this.releaseIntakeView && missingTable(error)) return undefined;
       throw error;
     }
+  }
+
+  async getSettingsSnapshot(site: string) {
+    const [row] = await this.rows<{ settings_json: string }>(
+      "SELECT settings_json FROM asfound_settings WHERE site_id = ?",
+      [site],
+    );
+    return row === undefined
+      ? undefined
+      : {
+          json: row.settings_json,
+          settings: parseSettings(JSON.parse(row.settings_json)),
+        };
   }
 
   async getSampleEvents(
@@ -775,11 +782,14 @@ export class Database {
     policy: Model,
     sourceDigest: string,
     revision: string,
+    settingsJson: string,
   ): Promise<void> {
     await this.ensureSchema();
     await this.adapter.execute(
       `INSERT INTO asfound_imported_cases (site_id, project_id, case_key, case_id, title, policy, source_digest, revision, case_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )
        ON DUPLICATE KEY UPDATE revision = revision`,
       [
         site,
@@ -791,6 +801,8 @@ export class Database {
         sourceDigest,
         revision,
         JSON.stringify(document),
+        site,
+        settingsJson,
       ],
     );
   }
@@ -801,10 +813,15 @@ export class Database {
     document: CaseDocument,
     expected: string,
     revision: string,
+    settingsJson: string,
   ): Promise<boolean> {
     await this.ensureSchema();
     const { rows } = await this.adapter.execute(
-      "UPDATE asfound_imported_cases SET case_json = ?, revision = ? WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ?",
+      `UPDATE asfound_imported_cases SET case_json = ?, revision = ?
+       WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ?
+       AND EXISTS (
+         SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
+       )`,
       [
         JSON.stringify(document),
         revision,
@@ -812,6 +829,8 @@ export class Database {
         projectId,
         createHash("sha256").update(document.caseId).digest("hex"),
         expected,
+        site,
+        settingsJson,
       ],
     );
     if (
