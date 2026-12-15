@@ -356,4 +356,52 @@ describe("notebook trust anchor contract", () => {
     ])
       assert.equal((await send(body)).status, 400, JSON.stringify(body));
   });
+
+  test("accepts a larger saved-onset registration and rejects malformed or reset metadata", async () => {
+    const savedOnsets = Array.from({ length: 8 }, (_, index) => ({
+      calibrationId: `CAL-${index + 1}`,
+      onset: {
+        date: "2026-07-14T09:00:00.000Z",
+        issueId: String(10042 + index),
+        issueKey: `LAB-${42 + index}`,
+        proposedBy: "fictional-proposer",
+        approvedBy: "fictional-approver",
+      },
+    }));
+    const body = {
+      projectId: "10",
+      revision: "a".repeat(64),
+      anchorIssueId: "10042",
+      savedOnsets,
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) > 1024);
+    const registered = await send(body);
+    assert.equal(registered.status, 204);
+    assert.equal(registered.headers.get("X-AsFound-Notebook-Onsets"), "2");
+    assert.equal(await registered.text(), "");
+    for (const input of [
+      { ...body, revision: null },
+      { ...body, savedOnsets: "not a list" },
+      { ...body, savedOnsets: [savedOnsets[0], savedOnsets[0]] },
+      {
+        ...body,
+        savedOnsets: [{
+          ...savedOnsets[0],
+          onset: {
+            ...savedOnsets[0].onset,
+            approvedBy: savedOnsets[0].onset.proposedBy,
+          },
+        }],
+      },
+    ]) {
+      const response = await send(input);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: "invalid notebook saved onsets" });
+    }
+    assert.equal((await send({ ...body, revision: null, savedOnsets: [] })).status, 204);
+    assert.doesNotMatch(
+      JSON.stringify(harness.logs),
+      /fictional-(proposer|approver)|2026-07-14T09:00:00\.000Z/,
+    );
+  });
 });

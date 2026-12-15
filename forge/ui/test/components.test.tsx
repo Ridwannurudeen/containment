@@ -11,6 +11,7 @@ import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import { correctedExport } from "../src/corrected-export.ts";
+import { parseMeasurementCsv } from "../src/csv.ts";
 import { flagged } from "../../../shared/engine.ts";
 import { canonical, impactRecord } from "../src/impact-record.ts";
 import {
@@ -408,6 +409,61 @@ test("Load corrected export fills the CSV import and previews without writing", 
   const plain = render(<App mode="lab" client={other.client} />);
   fireEvent.click(await plain.findByRole("tab", { name: "CSV import" }));
   assert.ok(plain.queryByRole("button", { name: "Load corrected export" }) === null);
+});
+
+test("the saved-onset corrected export matches the documented BAL-03 pair and moves review into the held lot", () => {
+  const numbers = readFileSync(new URL("../../../../../docs/numbers.md", import.meta.url), "utf8");
+  const published = /## Saved-onset amendment[\s\S]*?```csv\n([\s\S]*?)```/.exec(numbers)![1].trim();
+  const sample = SAMPLES["mass-v3"];
+  const lab = fixture("mass-v3").snapshot().lab;
+  const failure = lab.calibrations.find((row) => row.id === sample.failureId)! as OnsetCalibration;
+  failure.savedOnset = {
+    date: "2026-07-14T09:00:00.000Z",
+    issueId: "40001",
+    issueKey: "LAB-EVT1",
+    proposedBy: "asfound-fixture-technician",
+    approvedBy: "fictional-approver",
+  };
+  assert.equal(correctedExport(lab), published);
+  const before = reportForCalibration(lab, failure, "step");
+  const rows = parseMeasurementCsv(published, sampleRecords(sample));
+  lab.measurements = lab.measurements.map((row) => rows.find((amended) => amended.id === row.id) ?? row);
+  const after = reportForCalibration(lab, failure, "step");
+  assert.deepEqual(after.counts, before.counts);
+  assert.equal(after.results.filter(flagged).length, 11);
+  for (const [lot, was, now] of [["GP-26Q3", 5, 4], ["GP-26Q4", 6, 7]] as const) {
+    assert.equal(before.results.filter((row) => row.lot === lot && flagged(row)).length, was);
+    assert.equal(after.results.filter((row) => row.lot === lot && flagged(row)).length, now);
+  }
+  assert.equal(correctedExport(lab), undefined);
+});
+
+test("Load corrected export uses BAL-03 after saving the onset and keeps focus on Preview import", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (name === "labSnapshot") {
+      const data = value as PanelData;
+      const calibration = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+      calibration.savedOnset = {
+        date: "2026-07-14T09:00:00.000Z",
+        issueId: "40001",
+        issueKey: "LAB-EVT1",
+        proposedBy: "asfound-fixture-technician",
+        approvedBy: "fictional-approver",
+      };
+    }
+    return value;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+  const contents = view.getByLabelText("CSV contents") as HTMLTextAreaElement;
+  assert.match(contents.value, /GP-BAL03-03,BAL-03/);
+  assert.match(contents.value, /GP-BAL03-06,BAL-03/);
+  assert.ok(document.activeElement === view.getByRole("button", { name: "Preview import" }));
+  assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
 });
 test("a failed work-item handoff retries the same navigation without refreshing a dirty Lab", async () => {
   const app = fixture();

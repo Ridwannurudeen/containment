@@ -258,6 +258,28 @@ test("Start here installs the release gate and shows the refusal before the appr
   assert.match(steps[4], /leave the lot unreleased/i);
 });
 
+test("Start here and the judge guide save the July onset before the BAL-03 amendment", async () => {
+  const f = await fixture(false);
+  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+    (step) => step.textContent!.replace(/\s+/g, " ").trim(),
+  );
+  assert.equal(steps.length, 8);
+  assert.match(steps[3], /Approve onset/);
+  assert.match(steps[3], /fictional sample technician/);
+  assert.match(steps[3], /16 to 11/);
+  assert.match(steps[3], /customer B clears/);
+  assert.match(steps[5], /GP-BAL03-03 and GP-BAL03-06/);
+  assert.match(steps[6], /GP-26Q3 goes from 5 to 4/);
+  assert.match(steps[6], /GP-26Q4 from 6 to 7/);
+  const guide = await readFile("../docs/release/judge-guide.md", "utf8");
+  assert.match(guide, /\*\*Approve onset\*\*/);
+  assert.match(guide, /16 to 11/);
+  assert.match(guide, /GP-BAL03-03.*GP-BAL03-06/);
+  assert.match(guide, /54.*4.*7/);
+  assert.match(guide, /Working alone/);
+  assert.doesNotMatch(guide, /The saved result does not change/);
+});
+
 test("a fresh site preselects every setup choice and the Done release status without saving", async () => {
   const f = await fixture(false);
   const value = (id: string) =>

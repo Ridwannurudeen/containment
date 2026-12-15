@@ -16,6 +16,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
+import { NOTEBOOK_ONSETS_HEADER } from "./notebook.ts";
 import { ContainmentService } from "./containment.ts";
 import { WorkflowSetup } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
@@ -971,18 +972,22 @@ const user = new Jira((path, options) =>
 const service = new LabService(
   db,
   jira,
-  async (...[, projectId, revision, anchorIssueId]) => {
+  async (...[, projectId, revision, anchorIssueId, savedOnsets]) => {
     const message =
       "The notebook transport could not be verified. Retry the action.";
     const response = await invokeRemote("asfound-remote", {
       path: "/notebook-trust",
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, revision, anchorIssueId }),
+      body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets }),
     }).catch(() => {
       throw new Error(message);
     });
-    if (!response.ok) throw new Error(message);
+    if (
+      !response.ok ||
+      (savedOnsets?.length && response.headers.get(NOTEBOOK_ONSETS_HEADER) !== "2")
+    )
+      throw new Error(message);
   },
   async (_site, issueId) => {
     const response = await invokeRemote("asfound-remote", {

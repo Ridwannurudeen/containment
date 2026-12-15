@@ -16,6 +16,11 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
+import {
+  NOTEBOOK_ONSETS_HEADER,
+  parseNotebookOnsets,
+  type NotebookSavedOnsets,
+} from "../../forge/src/notebook.ts";
 import { A2UI_EXTENSION } from "./a2ui.js";
 import { AsFoundAgent } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
@@ -449,7 +454,7 @@ export function createApp(options: AppOptions): {
         res.status(401).json({ error: "invalid Forge Invocation Token" });
       }
     },
-    express.json({ limit: "1kb" }),
+    express.json({ limit: "1mb" }),
     (req, res) => {
       const body: unknown = req.body;
       if (
@@ -470,6 +475,19 @@ export function createApp(options: AppOptions): {
         res.status(400).json({ error: "invalid notebook revision" });
         return;
       }
+      let savedOnsets: NotebookSavedOnsets | undefined;
+      if ("savedOnsets" in body) {
+        try {
+          savedOnsets = parseNotebookOnsets(body.savedOnsets);
+        } catch {
+          res.status(400).json({ error: "invalid notebook saved onsets" });
+          return;
+        }
+        if (body.revision === null && savedOnsets.length) {
+          res.status(400).json({ error: "invalid notebook saved onsets" });
+          return;
+        }
+      }
       const user = users.get(req) as ForgeUser;
       const namespace = taskNamespace({
         user,
@@ -480,9 +498,11 @@ export function createApp(options: AppOptions): {
         body.projectId,
         body.revision,
         body.anchorIssueId,
+        savedOnsets,
       );
       // A null revision is the reset signal: running tasks drop their cached notebook too.
       if (body.revision === null) agent.purgeInstallation(namespace);
+      if (savedOnsets?.length) res.set(NOTEBOOK_ONSETS_HEADER, "2");
       res.status(204).end();
     },
   );

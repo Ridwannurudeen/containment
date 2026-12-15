@@ -40,7 +40,11 @@ import {
   placeFixtureOnsetProposal,
   startFixtureHold,
 } from "./containment.ts";
-import { notebookAnchor, notebookExport } from "./notebook.ts";
+import {
+  notebookAnchor,
+  notebookExport,
+  type NotebookSavedOnsets,
+} from "./notebook.ts";
 import {
   evidenceHash,
   evidenceConfirmers,
@@ -451,6 +455,7 @@ export class LabService {
       projectId: string,
       revision: string | null,
       anchorIssueId: string | null,
+      savedOnsets?: NotebookSavedOnsets,
     ) => Promise<void>,
     private readonly remoteEvidence?: (
       site: string,
@@ -483,9 +488,14 @@ export class LabService {
   private async attemptNotebookSync(
     site: string,
     registration: NotebookRegistration,
+    savedOnsets?: NotebookSavedOnsets,
   ): Promise<void> {
     const register = this.remoteRegister;
     if (!register) return;
+    const onsets = registration.revision
+      ? savedOnsets ??
+        (await this.notebookOnsets(site, await this.db.listRecords(site)))
+      : [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const acknowledged = await Promise.race([
@@ -496,6 +506,7 @@ export class LabService {
               registration.projectId,
               registration.revision,
               registration.anchorIssueId,
+              onsets.length ? onsets : undefined,
             ),
           )
           .then(
@@ -522,6 +533,7 @@ export class LabService {
     projectId: string,
     revision: string | null,
     anchorIssueId: string | null,
+    savedOnsets?: NotebookSavedOnsets,
   ): Promise<void> {
     if (!this.remoteRegister) return;
     const registration = await this.db.queueNotebookSync(
@@ -530,7 +542,7 @@ export class LabService {
       revision,
       anchorIssueId,
     );
-    await this.attemptNotebookSync(site, registration);
+    await this.attemptNotebookSync(site, registration, savedOnsets);
   }
 
   private async retryNotebookSync(
@@ -746,6 +758,7 @@ export class LabService {
             records: existing,
             measurements: await this.db.listMeasurements(site),
             checks: await this.db.listChecks(site),
+            savedOnsets: await this.notebookOnsets(site, existing),
           }).index.revision
         : undefined;
       if (
@@ -1210,10 +1223,43 @@ export class LabService {
     return recovered;
   }
 
+  private async notebookOnsets(
+    site: string,
+    records: MappedRecord[],
+  ): Promise<NotebookSavedOnsets> {
+    const store = this.containmentStore();
+    if (!store) return [];
+    const onsets: NotebookSavedOnsets = [];
+    for (const { record, issueId } of records) {
+      if (record.kind !== "calibration" || !issueId) continue;
+      const calibrationId = record.data.id;
+      const onset = (await store.getContainment(site, onsetKey(calibrationId)))
+        ?.onset?.applied;
+      if (onset) onsets.push({ calibrationId, onset });
+    }
+    return onsets;
+  }
+
+  /** The caller holds the lab lease for the whole approval and publication. */
+  async invalidateOnsetNotebookUnderLease(site: string, snapshot: LabSnapshot) {
+    const anchor = notebookAnchor(snapshot.records);
+    await this.registerNotebook(site, snapshot.settings.projectId, null, anchor);
+    await this.jira.invalidateNotebook(anchor);
+  }
+
+  async publishOnsetNotebookUnderLease(
+    site: string,
+    { settings, records }: LabSnapshot,
+  ) {
+    // Approval already checked these records under the same lease. The onset
+    // for the export comes from the newly written containment state.
+    await this.publishNotebook(site, settings, { records });
+  }
+
   private async publishNotebook(
     site: string,
     settings: SiteSettings,
-    snapshot?: LabSnapshot,
+    snapshot?: { records: MappedRecord[]; revision?: string },
     completingSample = false,
   ): Promise<void> {
     if (!completingSample && (await this.db.isSampleCreating(site))) return;
@@ -1241,9 +1287,16 @@ export class LabService {
     )
       return;
     const anchor = notebookAnchor(records);
+    const savedOnsets = await this.notebookOnsets(site, records);
     await this.jira.publishNotebook(
       anchor,
-      { settings, records, measurements, checks },
+      {
+        settings,
+        records,
+        measurements,
+        checks,
+        savedOnsets,
+      },
       async (revision) => {
         const desired = completingSample
           ? (await this.db.pendingNotebookSync(site, true)).find(
@@ -1259,14 +1312,15 @@ export class LabService {
             settings.projectId,
             revision,
             anchor,
+            savedOnsets,
           );
         else if (
           (await this.db.pendingNotebookSync(site)).some(
             (entry) => entry.generation === desired.generation,
           )
         )
-          await this.attemptNotebookSync(site, desired);
-        if (snapshot) {
+          await this.attemptNotebookSync(site, desired, savedOnsets);
+        if (snapshot?.revision !== undefined) {
           let current: LabSnapshot;
           try {
             current = await this.readSnapshot(site);
@@ -2472,6 +2526,7 @@ export class LabService {
       records: snapshot.records,
       measurements: [...measurements.values()],
       checks: snapshot.lab.checks ?? [],
+      savedOnsets: await this.notebookOnsets(site, snapshot.records),
     });
     const anchor = notebookAnchor(snapshot.records);
     await verifySnapshot?.(snapshot);

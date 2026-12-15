@@ -10,6 +10,7 @@ import type {
 } from "@a2a-js/sdk";
 import type { TaskStore, ServerCallContext } from "@a2a-js/sdk/server";
 
+import type { NotebookSavedOnsets } from "../../forge/src/notebook.ts";
 import type { ForgeUser } from "./fit.js";
 
 export function taskNamespace(
@@ -154,6 +155,7 @@ export function openStateDatabase(file: string): DatabaseSync {
       namespace_hash TEXT NOT NULL, key_hash TEXT NOT NULL, hash TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT '',
       retain INTEGER NOT NULL DEFAULT 0,
+      notebook_onsets_json TEXT,
       PRIMARY KEY (namespace_hash, key_hash, hash)
     );
   `);
@@ -173,6 +175,7 @@ export function openStateDatabase(file: string): DatabaseSync {
   addColumn("continuations", "actor_hash", "TEXT NOT NULL DEFAULT ''");
   addColumn("lookback_hashes", "created_at", "TEXT NOT NULL DEFAULT ''");
   addColumn("lookback_hashes", "retain", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("lookback_hashes", "notebook_onsets_json", "TEXT");
   // A row from before retention may be a notebook pin or anchor, which cannot be told
   // from a receipt by its hash. Keep it rather than expire an upgraded install's pin.
   if (!hadRetain) db.exec("UPDATE lookback_hashes SET retain = 1");
@@ -504,6 +507,7 @@ export class DurableTaskStore implements TaskStore {
     projectId: string,
     revision: string | null,
     anchorIssueId?: string | null,
+    savedOnsets?: NotebookSavedOnsets,
   ): void {
     if (revision !== null && !/^[a-f0-9]{64}$/.test(revision))
       throw new Error("Invalid notebook revision hash");
@@ -513,6 +517,8 @@ export class DurableTaskStore implements TaskStore {
       !/^\d{1,20}$/.test(anchorIssueId)
     )
       throw new Error("Invalid notebook anchor issue id");
+    if (revision === null && savedOnsets?.length)
+      throw new Error("Cannot register saved onsets without a notebook revision");
     const scope = digest(namespace);
     const key = digest(`notebook:${projectId}`);
     const anchorKey = digest(`notebook-anchor:${projectId}`);
@@ -534,15 +540,20 @@ export class DurableTaskStore implements TaskStore {
       }
       this.db
         .prepare(
-          "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ?",
+          "DELETE FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ? AND (? IS NULL OR hash <> ?)",
         )
-        .run(scope, key);
+        .run(scope, key, revision, revision);
+      // Older callers can repeat a pin without sending its saved onsets.
       if (revision !== null)
         this.db
           .prepare(
-            "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash, created_at, retain) VALUES (?, ?, ?, ?, 1)",
+            `INSERT INTO lookback_hashes (namespace_hash, key_hash, hash, created_at, retain, notebook_onsets_json)
+             VALUES (?, ?, ?, ?, 1, ?)
+             ON CONFLICT(namespace_hash, key_hash, hash) DO UPDATE SET
+               created_at = excluded.created_at, retain = excluded.retain,
+               notebook_onsets_json = COALESCE(excluded.notebook_onsets_json, lookback_hashes.notebook_onsets_json)`,
           )
-          .run(scope, key, revision, now);
+          .run(scope, key, revision, now, savedOnsets ? JSON.stringify(savedOnsets) : null);
       if (anchorIssueId !== undefined)
         this.db
           .prepare(
@@ -571,6 +582,23 @@ export class DurableTaskStore implements TaskStore {
       | { hash: string }
       | undefined;
     return row?.hash ?? null;
+  }
+
+  getNotebookOnsets(
+    namespace: string,
+    projectId: string,
+    revision: string,
+  ): NotebookSavedOnsets {
+    const row = this.db
+      .prepare(
+        "SELECT notebook_onsets_json FROM lookback_hashes WHERE namespace_hash = ? AND key_hash = ? AND hash = ?",
+      )
+      .get(digest(namespace), digest(`notebook:${projectId}`), revision) as
+      | { notebook_onsets_json: string | null }
+      | undefined;
+    return row?.notebook_onsets_json
+      ? (JSON.parse(row.notebook_onsets_json) as NotebookSavedOnsets)
+      : [];
   }
 
   getNotebookAnchor(namespace: string, projectId: string): string | null {

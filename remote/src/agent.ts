@@ -1571,6 +1571,14 @@ export class AsFoundAgent implements AgentExecutor {
                 project,
               )
           : undefined,
+        this.options.taskStore instanceof DurableTaskStore && session.namespace
+          ? (project, revision) =>
+              (this.options.taskStore as DurableTaskStore).getNotebookOnsets(
+                session.namespace!,
+                project,
+                revision,
+              )
+          : undefined,
       );
       if (!notebook) return true;
       if (session.canceled) return false;

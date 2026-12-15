@@ -475,7 +475,12 @@ export class ContainmentService {
     private readonly db: Store,
     private readonly jira: Jira,
     private readonly lab: Pick<LabService, "panelUnderLease"> &
-      Partial<Pick<LabService, "onsetSource">>,
+      Partial<
+        Pick<
+          LabService,
+          "onsetSource" | "invalidateOnsetNotebookUnderLease" | "publishOnsetNotebookUnderLease"
+        >
+      >,
     private readonly releaseIntake: Pick<
       Store,
       "listRecords" | "getContainment" | "queueReleaseGuard"
@@ -1546,6 +1551,7 @@ export class ContainmentService {
         }
       }
       const previous = state.onset;
+      await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
       state.onset = {
         applied: {
           date: proposal.date,
@@ -1555,17 +1561,21 @@ export class ContainmentService {
           approvedBy: actor,
         },
       };
-      await this.db.putContainment(site, state);
-      if (proposal.by === FIXTURE_HOLDER) {
-        try {
+      try {
+        await this.db.putContainment(site, state);
+        await this.lab.publishOnsetNotebookUnderLease?.(site, snapshot);
+        if (proposal.by === FIXTURE_HOLDER)
           await this.rebindFixtureHold(site, calibrationIssueId);
-        } catch (error: unknown) {
-          // Keep the proposal so the same approval can be retried and resume
-          // the interrupted hold, instead of leaving a half-moved hold.
+      } catch (error: unknown) {
+        // Keep the proposal so the same approval can retry publication and
+        // finish any interrupted fixture hold move.
+        try {
+          await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
+        } finally {
           state.onset = previous;
           await this.db.putContainment(site, state);
-          throw error;
         }
+        throw error;
       }
       return {};
     });
