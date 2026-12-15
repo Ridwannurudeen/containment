@@ -3027,15 +3027,22 @@ test("sample event ledger migration retries after lost acknowledgement before ma
   );
 });
 
-async function caseFixture() {
+async function caseFixture(reviewJira = new Jira(async () => {
+  throw new Error("Unexpected Jira work-item request");
+})) {
   const { adapter, database } = fixture();
   const site = "case-site";
   await database.saveSettings(site, settings);
   const json = readFileSync("test/fixtures/cases/pressure.json", "utf8");
   let allowed = true;
   let editable = true;
+  let canCreate = true;
   let onPermission: (() => Promise<void>) | undefined;
-  const jira = new Jira(async () => {
+  const jira = new Jira(async (path) => {
+    if (path === `/rest/api/3/mypermissions?permissions=CREATE_ISSUES&projectId=${settings.projectId}`)
+      return { status: 200, ok: true, text: async () => JSON.stringify({
+        permissions: { CREATE_ISSUES: { havePermission: canCreate } },
+      }) };
     throw new Error("Unexpected Jira work-item request");
   });
   const service = new LabService(database, jira);
@@ -3045,9 +3052,10 @@ async function caseFixture() {
     evidenceHandoff: jira.evidenceHandoff.bind(jira),
     evidenceComment: jira.evidenceComment.bind(jira),
     evidenceReceipts: jira.evidenceReceipts.bind(jira),
-    async requirePermission(_project: string, permission: string) {
+    async requirePermission(project: string, permission: string) {
       if (!allowed || (permission === "EDIT_ISSUES" && !editable))
         throw new Error("Permission denied");
+      if (permission === "CREATE_ISSUES") await jira.requirePermission(project, permission);
       await onPermission?.();
     },
   };
@@ -3060,7 +3068,10 @@ async function caseFixture() {
     readService: new LabService(readDb, jira),
     appContext,
     containment: new ContainmentService(database, jira, service),
-    caseHandlers: createCaseHandlers({ readDb, db: database, user, appContext }),
+    caseHandlers: createCaseHandlers({
+      readDb, db: database, user, appContext, reviewJira,
+      labPath: (key: string) => `/jira/software/projects/${key}/apps/test/env`,
+    }),
   });
   async function invoke<T>(
     functionKey: string,
@@ -3098,8 +3109,334 @@ async function caseFixture() {
     denyEdit: () => {
       editable = false;
     },
+    allowCreate: (allowed: boolean) => {
+      canCreate = allowed;
+    },
   };
 }
+
+test("a definitive Jira review rejection clears only its claim across settings and case changes", async () => {
+  let posts = 0;
+  let rejectCreate: () => Promise<void>;
+  const jira = new Jira(async (path, request) => {
+    if (path === `/rest/api/3/project/${settings.projectId}`)
+      return { status: 200, ok: true, text: async () => JSON.stringify({
+        id: settings.projectId, key: "LAB", self: `https://jira.example${path}`,
+      }) };
+    assert.equal(path, "/rest/api/3/issue");
+    assert.equal(request.method, "POST");
+    if (++posts === 1) {
+      await rejectCreate();
+      return { status: 429, ok: false, text: async () => "" };
+    }
+    return { status: 200, ok: true, text: async () => JSON.stringify({ id: "321" }) };
+  });
+  const { adapter, database, site, json, invoke } = await caseFixture(jira);
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const review = {
+    caseId: saved.caseId, revision: saved.revision, calibrationId: saved.calibrationId,
+    reportHash: saved.report!.hash, acknowledged: true,
+  };
+  const otherReview = {
+    revision: saved.revision, calibrationId: saved.calibrationId!,
+    reportHash: "a".repeat(64), label: "asfound-case-review-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    issueId: "456",
+  };
+  rejectCreate = async () => {
+    await database.saveSettings(site, { ...settings, policy: "linear" });
+    adapter.beforeQuery = async (statement) => {
+      if (!statement.startsWith("UPDATE asfound_imported_cases")) return;
+      adapter.beforeQuery = undefined;
+      const current = (await database.getImportedCase(site, settings.projectId, saved.caseId))!;
+      const snapshot = (await database.getSettingsSnapshot(site))!;
+      assert.equal(await database.updateImportedCase(
+        site, settings.projectId, JSON.parse(current.json), current, current.revision,
+        snapshot.json, [...current.reviews, otherReview],
+      ), true);
+    };
+  };
+  await assert.rejects(invoke("createCaseReview", review), /rate limit \(HTTP 429\)/);
+  const remaining = await database.getImportedCase(site, settings.projectId, saved.caseId);
+  assert.deepEqual(remaining?.reviews, [otherReview]);
+  const created = await invoke<CaseView>("createCaseReview", review);
+  assert.equal(created.reviews?.find(({ reportHash }) => reportHash === review.reportHash)?.state, "current");
+  assert.equal(posts, 2);
+});
+
+for (const [mode, title] of [
+  ["ordinary", "imported case reviews require acknowledgement, bind evidence, and survive amendment as stale"],
+  ["jira", "uncertain Jira review creation is recovered without a second POST and stale labels can be retried"],
+  ["indexed", "an amendment recovers and marks an indexed pending Jira review stale"],
+  ["sql", "an interrupted SQL claim acknowledgement still permits exactly one Jira review"],
+] as const) {
+test(title, async () => {
+  const interrupted = mode === "jira" || mode === "indexed";
+  const writes: { path: string; method: string; body: Record<string, unknown> }[] = [];
+  let issueLabels: string[] = [];
+  let issueDescription: unknown;
+  let issueProperties: JiraIssue["properties"];
+  let liveIssue: "available" | "unavailable" | "changed labels" | "changed description" | "moved" = "available";
+  let allowStaleLabel = mode !== "jira";
+  let searchFindsIssue = false;
+  const jira = new Jira(async (path, request) => {
+    let response: unknown;
+    if (path === `/rest/api/3/project/${settings.projectId}`)
+      response = {
+        id: settings.projectId,
+        key: "LAB",
+        self: `https://jira.example/rest/api/3/project/${settings.projectId}`,
+      };
+    else if (path.startsWith("/rest/api/3/issue/321?")) {
+      if (liveIssue === "unavailable") return { status: 404, ok: false, text: async () => "" };
+      response = {
+        id: "321", key: "LAB-321", properties: issueProperties,
+        fields: {
+          project: { id: liveIssue === "moved" ? "999" : settings.projectId },
+          labels: liveIssue === "changed labels" ? ["asfound-case-review"] : issueLabels,
+          description: liveIssue === "changed description" ? undefined : issueDescription,
+        },
+      };
+    }
+    else if (path === "/rest/api/3/search/jql") {
+      assert.match(JSON.parse(request.body!).jql, /^project = 10000 AND labels = "asfound-case-review-[0-9a-f-]{36}"$/);
+      response = { issues: searchFindsIssue ? [{
+        id: "321", key: "LAB-321", fields: {
+          project: { id: settings.projectId }, labels: issueLabels, description: issueDescription,
+        },
+      }] : [] };
+    }
+    else if (request.method === "POST" && path === "/rest/api/3/issue") {
+      const body = JSON.parse(request.body!);
+      writes.push({ path, method: request.method, body });
+      issueLabels = body.fields.labels;
+      issueDescription = body.fields.description;
+      issueProperties = Object.fromEntries(
+        (body.properties ?? []).map(({ key, value }: { key: string; value: unknown }) => [key, value]),
+      );
+      if (interrupted) throw new Error("Jira create acknowledgement interrupted");
+      response = { id: "321", key: "LAB-321" };
+    } else if (request.method === "PUT" && path === "/rest/api/3/issue/321") {
+      const body = JSON.parse(request.body!);
+      writes.push({ path, method: request.method, body });
+      if (!allowStaleLabel) return { status: 403, ok: false, text: async () => "" };
+      issueLabels.push(body.update.labels[0].add);
+    } else throw new Error(`Unexpected Jira request ${request.method} ${path}`);
+    return { status: 200, ok: true, text: async () => response ? JSON.stringify(response) : "" };
+  });
+  const { adapter, database, site, json, invoke, denyEdit, allowCreate } = await caseFixture(jira);
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const review = {
+    caseId: saved.caseId, revision: saved.revision,
+    calibrationId: saved.calibrationId, reportHash: saved.report!.hash,
+    acknowledged: true,
+  };
+  const { acknowledged: _acknowledged, ...check } = review;
+  await assert.rejects(invoke("checkCaseReview", check), /no longer available/i);
+  await assert.rejects(invoke("createCaseReview", { ...review, acknowledged: false }), /acknowledge/i);
+  await assert.rejects(invoke("createCaseReview", { ...review, reportHash: "old" }), /changed/i);
+  allowCreate(false);
+  await assert.rejects(invoke("createCaseReview", review), {
+    message: "Create work items permission is required for this lab.",
+  });
+  allowCreate(true);
+  assert.equal(writes.length, 0);
+  if (mode === "sql") adapter.failAfterQuery = "UPDATE asfound_imported_cases";
+  const requests = await Promise.allSettled([
+    invoke<CaseView>("createCaseReview", review),
+    invoke<CaseView>("createCaseReview", review),
+  ]);
+  const [{ id, instrumentId, at, value, lot }] = saved.measurements;
+  const amendment = {
+    caseId: saved.caseId, revision: saved.revision,
+    rows: [{ id, instrumentId, at, value: value + 1, lot }],
+  };
+  if (interrupted) {
+    assert.ok(requests.every((result) => result.status === "rejected"));
+    await assert.rejects(invoke("checkCaseReview", check), /yet to confirm/i);
+    assert.equal((await invoke<CaseView>("openCase", { caseId: saved.caseId })).reviews?.[0].state, "pending");
+    if (mode === "indexed") {
+      searchFindsIssue = true;
+      for (liveIssue of ["unavailable", "changed labels", "changed description", "moved"] as const) {
+        await assert.rejects(invoke("checkCaseReview", check), /unavailable|does not match/i, liveIssue);
+        const [pending] = (await invoke<CaseView>("openCase", { caseId: saved.caseId })).reviews!;
+        assert.equal(pending.state, "pending");
+        assert.equal(pending.hasIssue, false);
+      }
+      liveIssue = "available";
+    }
+  } else {
+    assert.ok(requests.some((result) => result.status === "fulfilled"));
+    const created = await invoke<CaseView>("createCaseReview", review);
+    assert.equal(created.reviews?.[0].state, "current");
+    assert.equal(await invoke("openCaseReview", check), "LAB-321");
+  }
+  assert.equal(writes.length, 1);
+  const fields = writes[0].body.fields as {
+    project: unknown; issuetype: unknown; description: unknown;
+  };
+  assert.deepEqual(fields.project, { id: settings.projectId });
+  assert.deepEqual(fields.issuetype, { id: settings.issueTypeId });
+  assert.deepEqual(fields.description, {
+    type: "doc",
+    version: 1,
+    content: [
+      ...[
+        `Imported case: ${saved.caseId}`,
+        `Case revision: ${saved.revision}`,
+        `Failed calibration: ${saved.calibrationId}`,
+        "Saved policy: step",
+        `Assessment evidence: ${saved.report!.hash}`,
+        "Look-back verdicts: 1 still conforms, 0 not made worse, 0 not accepted at release, 0 indeterminate, 2 now fails.",
+        "Affected lots: SEAL-2605-A, SEAL-2606-B.",
+        "Affected measurements: PRS-READ-001, PRS-READ-003.",
+        "Dated evidence IDs: PRS-MAINT-0722, PRS-DEV-1019.",
+        "The requester acknowledged this saved evidence for human review. Review issues carry no release or hold authority.",
+      ].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })),
+      {
+        type: "paragraph",
+        content: [{
+          type: "text", text: "Open As-Found Lab",
+          marks: [{ type: "link", attrs: { href: "https://jira.example/jira/software/projects/LAB/apps/test/env" } }],
+        }],
+      },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(writes[0].body), /Harbor Components|asfound-sample-v1/);
+  if (mode === "indexed") searchFindsIssue = true;
+  const amended = await invoke<CaseView>("amendCaseMeasurements", amendment);
+  assert.equal(amended.reviews?.[0].state, "stale");
+  assert.equal(amended.reviews?.[0].jiraStalePending, mode === "jira");
+  assert.deepEqual(writes.map(({ method }) => method), mode === "jira" ? ["POST"] : ["POST", "PUT"]);
+  const stale = {
+    caseId: amended.caseId, revision: amended.revision, calibrationId: saved.calibrationId,
+    reviewRevision: saved.revision, reportHash: saved.report!.hash,
+  };
+  if (mode === "jira") {
+    assert.ok(!issueLabels.includes("asfound-case-review-stale"));
+    await assert.rejects(invoke("syncStaleCaseReview", stale), /yet to confirm/i);
+    searchFindsIssue = true;
+    await assert.rejects(invoke("syncStaleCaseReview", stale), /403/);
+    allowStaleLabel = true;
+    const synced = await invoke<CaseView>("syncStaleCaseReview", stale);
+    assert.equal(synced.reviews?.[0].jiraStalePending, false);
+    assert.equal(synced.reviews?.[0].state, "stale");
+    assert.deepEqual(writes.map(({ method }) => method), ["POST", "PUT", "PUT"]);
+  }
+  assert.ok(issueLabels.includes("asfound-case-review-stale"));
+  if (mode === "ordinary") {
+    issueLabels = issueLabels.filter((label) => label !== "asfound-case-review-stale");
+    await invoke("syncStaleCaseReview", stale);
+    await invoke("syncStaleCaseReview", stale);
+    assert.ok(issueLabels.includes("asfound-case-review-stale"));
+    assert.deepEqual(writes.map(({ method }) => method), ["POST", "PUT", "PUT"]);
+  }
+  await assert.rejects(invoke("createCaseReview", review), /changed/i);
+  assert.deepEqual(await database.listRecords(site), []);
+  const issue = await jira.issue("321");
+  assert.equal(Object.hasOwn(issue.properties ?? {}, "asfound"), false);
+  assert.equal(Object.hasOwn(issue.properties ?? {}, "asfound-containment"), false);
+  const containment = new ContainmentService(database, jira, new LabService(database, jira));
+  assert.equal(await containment.validateRelease(site, "321", "Released"), true);
+  assert.equal(await containment.queueReleaseGuard(site, "321", { id: "1", from: "10" }), false);
+  assert.equal(await database.getContainment(site, "321"), undefined);
+  denyEdit();
+  await assert.rejects(invoke("createCaseReview", { ...review, revision: amended.revision, reportHash: amended.report!.hash }), /Permission denied/);
+});
+}
+
+test("a create response after amendment recovery returns the confirmed stale review", async () => {
+  let issue: { id: string; key: string; fields: JiraIssue["fields"] };
+  let amendDuringCreate: () => Promise<void>;
+  const jira = new Jira(async (path, request) => {
+    let response: unknown;
+    if (path === `/rest/api/3/project/${settings.projectId}`)
+      response = { id: settings.projectId, key: "LAB", self: `https://jira.example${path}` };
+    else if (path === "/rest/api/3/issue" && request.method === "POST") {
+      issue = { id: "321", key: "LAB-321", fields: JSON.parse(request.body!).fields };
+      await amendDuringCreate();
+      response = { id: issue.id };
+    } else if (path === "/rest/api/3/search/jql") {
+      response = { issues: [issue] };
+    } else if (path.startsWith("/rest/api/3/issue/321?")) {
+      response = issue;
+    } else if (path === "/rest/api/3/issue/321" && request.method === "PUT") {
+      issue.fields.labels.push(JSON.parse(request.body!).update.labels[0].add);
+    } else throw new Error(`Unexpected Jira request ${request.method} ${path}`);
+    return { status: 200, ok: true, text: async () => response ? JSON.stringify(response) : "" };
+  });
+  const { adapter, json, invoke } = await caseFixture(jira);
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const [{ id, instrumentId, at, value, lot }] = saved.measurements;
+  amendDuringCreate = async () => {
+    const amended = await invoke<CaseView>("amendCaseMeasurements", {
+      caseId: saved.caseId, revision: saved.revision,
+      rows: [{ id, instrumentId, at, value: value + 1, lot }],
+    });
+    assert.equal(amended.reviews?.[0].jiraStalePending, false);
+    // The amendment already saved the issue reference and stale label.
+    adapter.failBeforeQuery = "UPDATE asfound_imported_cases";
+  };
+  const created = await invoke<CaseView>("createCaseReview", {
+    caseId: saved.caseId, revision: saved.revision, calibrationId: saved.calibrationId,
+    reportHash: saved.report!.hash, acknowledged: true,
+  });
+  assert.notEqual(created.revision, saved.revision);
+  assert.equal(created.reviews?.[0].state, "stale");
+  assert.equal(created.reviews?.[0].jiraStalePending, false);
+});
+
+test("pressure comparisons retain distinct measurement and shipment effects", async () => {
+  const { json, invoke } = await caseFixture();
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const [first, second] = saved.measurements;
+  const rows = [
+    { id: first.id, instrumentId: first.instrumentId, at: first.at, lot: first.lot, value: second.value },
+    { id: second.id, instrumentId: second.instrumentId, at: second.at, lot: second.lot, value: first.value },
+  ];
+  const proposed = await invoke<CaseView>("previewCaseAmendment", { caseId: saved.caseId, revision: saved.revision, rows });
+  const swap = proposed.comparison!;
+  assert.deepEqual(swap.savedFailures, ["PRS-READ-001", "PRS-READ-003"]);
+  assert.deepEqual(swap.proposedFailures, ["PRS-READ-002", "PRS-READ-003"]);
+  assert.deepEqual(swap.measurements.map(({ id }) => id), ["PRS-READ-001", "PRS-READ-002"]);
+  assert.deepEqual(swap.measurements.map(({ saved, proposed }) => [saved?.corrected, proposed?.corrected]), [
+    ["102", "100"], ["100", "102"],
+  ]);
+  const customers = [{ customer: "Harbor Components", lots: ["SEAL-2605-A"] }];
+  assert.deepEqual(swap.savedCustomers, customers);
+  assert.deepEqual(swap.proposedCustomers, customers);
+  const alternate = JSON.parse(json);
+  alternate.lots[0].shipped = false;
+  const shipment = (await invoke<CasePreview>("previewCase", { json: JSON.stringify(alternate) })).comparison!;
+  assert.deepEqual(shipment.savedFailures, ["PRS-READ-001", "PRS-READ-003"]);
+  assert.deepEqual(shipment.proposedFailures, ["PRS-READ-001", "PRS-READ-003"]);
+  assert.deepEqual(shipment.savedCustomers, customers);
+  assert.deepEqual(shipment.proposedCustomers, []);
+  assert.deepEqual(shipment.measurements.map(({ id }) => id), ["PRS-READ-001", "PRS-READ-002"]);
+  assert.deepEqual(shipment.measurements.map(({ saved, proposed }) => [
+    saved?.corrected, proposed?.corrected, saved?.shipped, proposed?.shipped,
+  ]), [
+    ["102", "102", true, false], ["100", "100", true, false],
+  ]);
+  assert.deepEqual(await invoke("openCase", { caseId: saved.caseId }), saved);
+});
+
+test("pressure comparison shows both customer assignments after a customer-only edit", async () => {
+  const { json, invoke } = await caseFixture();
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  await invoke<CaseView>("importCase", { json, digest: preview.digest });
+  const alternate = JSON.parse(json);
+  alternate.lots[1].customer = "Ridge Assemblies";
+  const comparison = (await invoke<CasePreview>("previewCase", { json: JSON.stringify(alternate) })).comparison!;
+  assert.deepEqual(comparison.savedCustomers, comparison.proposedCustomers);
+  assert.deepEqual(comparison.measurements.map(({ id }) => id), ["PRS-READ-003"]);
+  const [{ saved, proposed }] = comparison.measurements;
+  assert.deepEqual(saved, { ...proposed, customer: "Valley Assemblies" });
+  assert.deepEqual(proposed, { ...saved, customer: "Ridge Assemblies" });
+});
 
 test("the configured lab resolver opens before sample creation and verifies the case principal", async () => {
   const { invoke, json, site } = await caseFixture();

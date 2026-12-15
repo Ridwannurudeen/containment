@@ -1,21 +1,25 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Request } from "@forge/resolver";
-import { guardBandFits } from "../../shared/decimal.ts";
+import { decimalSumText, guardBandFits } from "../../shared/decimal.ts";
 import {
   calibrationComparisonLoad,
   canonical,
+  flagged,
   lookBack,
   validateCalibrations,
   type Calibration,
   type Instrument,
   type Lab,
   type LookBackReport,
+  type MeasurementResult,
   type Model,
 } from "../../shared/engine.ts";
 import { convert } from "../../shared/units.ts";
 import { StoragePendingError, type Database } from "./database.ts";
-import type { Jira } from "./jira.ts";
-import { trustedSite, type InstallationContext } from "./read-auth.ts";
+import { assertValidEvidenceBody, type AdfNode } from "./evidence-comment.ts";
+import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira } from "./jira.ts";
+import { readEvidenceIssue, trustedSite, type InstallationContext } from "./read-auth.ts";
 import {
   CASE_MAX_BYTES,
   parseBoolean,
@@ -40,6 +44,7 @@ const MAX_MEASUREMENTS = 500;
 const MAX_EVIDENCE = 256;
 const MAX_CALCULATION_WORK = 60_000;
 const MAX_CASE_RESPONSE_BYTES = 4_500_000;
+const STALE_SYNC_BUDGET_MS = 10_000;
 
 export interface CaseEvidence {
   id: string;
@@ -95,6 +100,7 @@ export interface CasePreview extends CaseSummary {
   digest: string;
   policy: Model;
   existingCase?: "same-source" | "different-source";
+  comparison?: CaseComparison;
   counts: Record<
     "instruments" | "calibrations" | "lots" | "measurements" | "evidence",
     number
@@ -115,6 +121,53 @@ export interface CaseView extends CasePreview {
   lab: Lab;
   report?: LookBackReport;
   calibrationId?: string;
+  reviews?: CaseReviewView[];
+}
+
+export interface CaseReview {
+  revision: string;
+  calibrationId: string;
+  reportHash: string;
+  label: string;
+  issueId?: string;
+  jiraStale?: true;
+}
+
+interface CaseReviewView {
+  revision: string;
+  calibrationId: string;
+  reportHash: string;
+  state: "pending" | "current" | "stale";
+  hasIssue: boolean;
+  jiraStalePending: boolean;
+}
+
+interface CaseArithmetic {
+  instrumentId: string;
+  paths: string[][];
+  reading: number;
+  unit: string;
+  lot: string;
+  customer?: string;
+  shipped: boolean;
+  at: string;
+  bias: string;
+  corrected: string;
+  uncertainty: string;
+  coverage: string;
+  limits: string;
+  rule: string;
+  verdict: string;
+  overall: string;
+}
+
+interface CaseComparison {
+  calibrationId: string;
+  savedFailures: string[];
+  proposedFailures: string[];
+  savedCustomers: LookBackReport["customers"];
+  proposedCustomers: LookBackReport["customers"];
+  measurements: { id: string; saved?: CaseArithmetic; proposed?: CaseArithmetic }[];
 }
 
 function field<T>(path: string, operation: () => T): T {
@@ -583,6 +636,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       `calibrationId: ${requested} is not a failed calibration in this case`,
     );
   let report: LookBackReport | undefined;
+  const reportHashes = new Map<string, string>();
   let largestReportBytes = 0;
   let remainingWork = MAX_CALCULATION_WORK;
   const consume = (work: number) => {
@@ -624,6 +678,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       },
     );
     if (id === calibrationId) report = result;
+    reportHashes.set(id, result.hash);
     return {
       calibrationId: id,
       counts: result.counts,
@@ -658,7 +713,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
     throw new Error(
       "The saved case report exceeds the response size budget. Split independent chains into separate cases.",
     );
-  return { preview, lab, report, calibrationId };
+  return { preview, lab, report, calibrationId, reportHashes };
 }
 
 function previewDigest(document: CaseDocument, policy: Model): string {
@@ -677,6 +732,7 @@ export function previewCase(
 function viewCase(
   evaluated: ReturnType<typeof evaluate>,
   revision: string,
+  reviews: CaseReview[] = [],
 ): CaseView {
   const { preview, lab, report, calibrationId } = evaluated;
   return {
@@ -684,7 +740,71 @@ function viewCase(
     lab,
     revision,
     ...(report ? { report, calibrationId } : {}),
+    ...(reviews.length ? {
+      reviews: reviews.slice().reverse().map(({ revision: reviewed, calibrationId, reportHash, issueId, jiraStale }) => {
+        const stale = reviewed !== revision || evaluated.reportHashes.get(calibrationId) !== reportHash;
+        return {
+          revision: reviewed, calibrationId, reportHash,
+          state: stale ? "stale" : issueId ? "current" : "pending",
+          hasIssue: !!issueId,
+          jiraStalePending: stale && !jiraStale,
+        };
+      }),
+    } : {}),
   };
+}
+
+function compareCases(
+  before: LookBackReport,
+  after: LookBackReport,
+  calibrationId: string,
+): CaseComparison {
+  const saved = new Map(before.results.map((row) => [row.measurementId, row]));
+  const proposed = new Map(after.results.map((row) => [row.measurementId, row]));
+  const failures = (report: LookBackReport) => report.results
+    .filter(({ overall }) => overall === "now fails")
+    .map(({ measurementId }) => measurementId).sort();
+  const side = (row: MeasurementResult, policy: Model): CaseArithmetic => {
+    const model = row.models[policy];
+    const range = ([low, high]: [number | string, number | string]) =>
+      low === high ? String(low) : `${low} to ${high}`;
+    const corrected = model.arithmetic === "approximate" ? model.corrected : [
+      decimalSumText(row.value, -model.bias[1]),
+      decimalSumText(row.value, -model.bias[0]),
+    ] as const;
+    return {
+      instrumentId: row.instrumentId, paths: row.paths,
+      reading: row.value, unit: row.unit, lot: row.lot, customer: row.customer, shipped: row.shipped,
+      at: row.at, bias: range(model.bias), corrected: range([...corrected]),
+      uncertainty: range(model.U), coverage: range(model.interval),
+      limits: range([row.lower, row.upper]),
+      rule: row.decisionRule.kind === "simple" ? "Simple" : `Guard band ${row.decisionRule.guardBand} ${row.unit}`,
+      verdict: model.verdict, overall: row.overall,
+    };
+  };
+  return {
+    calibrationId,
+    savedFailures: failures(before),
+    proposedFailures: failures(after),
+    savedCustomers: before.customers,
+    proposedCustomers: after.customers,
+    measurements: [...new Set([...saved.keys(), ...proposed.keys()])].sort()
+      .flatMap((id) => {
+        const left = saved.get(id);
+        const right = proposed.get(id);
+        return isDeepStrictEqual(left, right) ? [] : [{
+          id,
+          ...(left ? { saved: side(left, before.policy) } : {}),
+          ...(right ? { proposed: side(right, after.policy) } : {}),
+        }];
+      }),
+  };
+}
+
+function checkedResponse<T>(value: T): T {
+  if (Buffer.byteLength(JSON.stringify(value)) + 256 > MAX_CASE_RESPONSE_BYTES)
+    throw new Error("The comparison or case review history exceeds the response size budget. Split independent chains into separate cases.");
+  return value;
 }
 
 function amend(document: CaseDocument, input: unknown): CaseDocument {
@@ -755,6 +875,8 @@ interface CaseDependencies {
     "getImportedCase" | "insertImportedCase" | "updateImportedCase"
   >;
   user: Pick<Jira, "requirePermission">;
+  reviewJira: Pick<Jira, "caseLabUrl" | "createCaseReview" | "findCaseReview" | "issue" | "addLabel">;
+  labPath(projectKey: string): string;
   appContext(): InstallationContext;
 }
 
@@ -762,6 +884,8 @@ export function createCaseHandlers({
   readDb,
   db,
   user,
+  reviewJira,
+  labPath,
   appContext,
 }: CaseDependencies) {
   const names = [
@@ -771,6 +895,10 @@ export function createCaseHandlers({
     "openCase",
     "previewCaseAmendment",
     "amendCaseMeasurements",
+    "createCaseReview",
+    "checkCaseReview",
+    "openCaseReview",
+    "syncStaleCaseReview",
   ] as const;
   const fields: Record<(typeof names)[number], string[]> = {
     listCases: ["cursor"],
@@ -779,11 +907,16 @@ export function createCaseHandlers({
     openCase: ["caseId", "calibrationId"],
     previewCaseAmendment: ["caseId", "calibrationId", "revision", "rows"],
     amendCaseMeasurements: ["caseId", "calibrationId", "revision", "rows"],
+    createCaseReview: ["caseId", "calibrationId", "revision", "reportHash", "acknowledged"],
+    checkCaseReview: ["caseId", "calibrationId", "revision", "reportHash"],
+    openCaseReview: ["caseId", "calibrationId", "revision", "reportHash"],
+    syncStaleCaseReview: ["caseId", "calibrationId", "revision", "reviewRevision", "reportHash"],
   };
   return Object.fromEntries(
     names.map((name) => [
       name,
       async ({ context, payload }: Request<unknown>) => {
+        const startedAt = Date.now();
         try {
           const site = trustedSite(context, appContext());
           const projectId = context.extension?.project?.id;
@@ -807,7 +940,8 @@ export function createCaseHandlers({
             return current;
           };
           const write =
-            name === "importCase" || name === "amendCaseMeasurements";
+            name === "importCase" || name === "amendCaseMeasurements" ||
+            name === "createCaseReview" || name === "checkCaseReview" || name === "syncStaleCaseReview";
           await user.requirePermission(projectId, "BROWSE_PROJECTS");
           if (write) await user.requirePermission(projectId, "EDIT_ISSUES");
           const input = field("request", () =>
@@ -846,20 +980,32 @@ export function createCaseHandlers({
             } = await verifySpace();
             const sameSource = existing?.sourceDigest === sourceDigest;
             if (name === "previewCase") {
-              const preview =
-                existing && sameSource
-                  ? previewCase(parseCase(existing.json), existing.policy)
-                  : previewCase(document, policy);
+              const prior = existing ? parseCase(existing.json) : undefined;
+              if (!prior || !existing)
+                return { ok: true as const, value: previewCase(document, policy) };
+              if (sameSource)
+                return {
+                  ok: true as const,
+                  value: { ...previewCase(prior, existing.policy), existingCase: "same-source" as const },
+                };
+              const sharedFailure = prior.calibrations.find(({ id, result }) =>
+                result === "fail" && document.calibrations.some(
+                  (entry) => entry.id === id && entry.result === "fail",
+                ),
+              );
+              const proposed = evaluate(document, existing.policy, sharedFailure?.id);
+              const before = sharedFailure
+                ? evaluate(prior, existing.policy, sharedFailure.id).report
+                : undefined;
               return {
                 ok: true as const,
-                value: existing
-                  ? {
-                      ...preview,
-                      existingCase: sameSource
-                        ? ("same-source" as const)
-                        : ("different-source" as const),
-                    }
-                  : preview,
+                value: checkedResponse({
+                  ...proposed.preview,
+                  existingCase: "different-source" as const,
+                  ...(before && proposed.report && sharedFailure ? {
+                    comparison: compareCases(before, proposed.report, sharedFailure.id),
+                  } : {}),
+                }),
               };
             }
             if (existing) {
@@ -878,7 +1024,7 @@ export function createCaseHandlers({
               return {
                 ok: true as const,
                 value: {
-                  ...viewCase(saved, existing.revision),
+                  ...viewCase(saved, existing.revision, existing.reviews),
                   existingCase: "same-source" as const,
                 },
               };
@@ -926,6 +1072,7 @@ export function createCaseHandlers({
                       ...viewCase(
                         evaluate(parseCase(saved.json), saved.policy),
                         saved.revision,
+                        saved.reviews,
                       ),
                       existingCase: "same-source" as const,
                     },
@@ -937,7 +1084,7 @@ export function createCaseHandlers({
               ? undefined
               : parseRecordId(input.calibrationId, "calibrationId");
           const saved = await readDb.getImportedCase(site, projectId, caseId);
-          const { json: settingsJson } = await verifySpace();
+          const { json: settingsJson, settings: { issueTypeId } } = await verifySpace();
           if (!saved)
             throw new Error(
               `Imported case ${caseId} was not found in this space.`,
@@ -946,38 +1093,235 @@ export function createCaseHandlers({
           if (name === "openCase")
             return {
               ok: true as const,
-              value: viewCase(
+              value: checkedResponse(viewCase(
                 evaluate(document, saved.policy, calibrationId),
                 saved.revision,
-              ),
+                saved.reviews,
+              )),
             };
+          if (name === "openCaseReview") {
+            const review = saved.reviews.find((entry) =>
+              entry.revision === input.revision && entry.calibrationId === calibrationId &&
+              entry.reportHash === input.reportHash);
+            if (!review?.issueId) throw new Error("This Jira review is unavailable.");
+            const issue = await readEvidenceIssue(reviewJira, projectId, review.issueId);
+            await verifySpace();
+            return { ok: true as const, value: issue.key };
+          }
           if (input.revision !== saved.revision)
             throw new Error(
-              "The case changed. Open the saved case again before amending measurements.",
+              "The case changed. Open the saved case again before continuing.",
             );
+          const replace = async (
+            previous: typeof saved,
+            next: CaseDocument,
+            revision: string,
+            reviews: CaseReview[],
+          ) => {
+            if (!await db.updateImportedCase(site, projectId, next, previous, revision, settingsJson, reviews))
+              throw new Error("The case or configured space changed. Open the saved case again before continuing.");
+          };
+          const refreshSaved = async () => {
+            const current = await readDb.getImportedCase(site, projectId, caseId);
+            if (!current) throw new Error("The imported case is unavailable.");
+            await verifySpace();
+            return current;
+          };
+          const recoverReviewIssue = async (review: CaseReview) => {
+            const candidate = await reviewJira.findCaseReview(projectId, review.label);
+            if (!candidate) throw new Error("Jira has yet to confirm this review. Check again if the work item appears.");
+            if (typeof candidate.id !== "string" || !/^\d+$/.test(candidate.id))
+              throw new Error("The Jira review claim could not be verified.");
+            const issue = await readEvidenceIssue(reviewJira, projectId, candidate.id);
+            const description = issue.fields.description as AdfNode | undefined;
+            const lines = Array.isArray(description?.content) ? description.content.flatMap((node) =>
+              node?.type === "paragraph" && Array.isArray(node.content) &&
+              node.content.every((part) => part?.type === "text" && typeof part.text === "string")
+                ? [node.content.map(({ text }) => text).join("")]
+                : [],
+            ) : [];
+            if (![
+              `Imported case: ${caseId}`,
+              `Case revision: ${review.revision}`,
+              `Failed calibration: ${review.calibrationId}`,
+              `Assessment evidence: ${review.reportHash}`,
+            ].every((line) => lines.includes(line)) ||
+                !Array.isArray(issue.fields.labels) ||
+                !issue.fields.labels.includes("asfound-case-review") ||
+                !issue.fields.labels.includes(review.label))
+              throw new Error("The Jira work item does not match the saved review evidence.");
+            return issue;
+          };
+          const syncStale = async (review: CaseReview, current: typeof saved) => {
+            const issue = review.issueId
+              ? await readEvidenceIssue(reviewJira, projectId, review.issueId)
+              : await recoverReviewIssue(review);
+            await user.requirePermission(projectId, "EDIT_ISSUES", issue.id);
+            await verifySpace();
+            if (!issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL))
+              await reviewJira.addLabel(issue.id, CASE_REVIEW_STALE_LABEL);
+            if (review.jiraStale) return;
+            await replace(
+              current, parseCase(current.json), current.revision,
+              current.reviews.map((entry) => entry.label === review.label ? { ...entry, issueId: issue.id, jiraStale: true } : entry),
+            );
+          };
+          if (name === "syncStaleCaseReview") {
+            const review = saved.reviews.find((entry) =>
+              entry.revision === input.reviewRevision && entry.calibrationId === calibrationId &&
+              entry.reportHash === input.reportHash);
+            if (!review || (review.revision === saved.revision &&
+                evaluate(document, saved.policy, calibrationId).report?.hash === review.reportHash))
+              throw new Error("Choose a stale Jira review to sync.");
+            await syncStale(review, saved);
+            const current = await refreshSaved();
+            return { ok: true as const, value: checkedResponse(viewCase(
+              evaluate(parseCase(current.json), current.policy, calibrationId),
+              current.revision, current.reviews,
+            )) };
+          }
+          if (name === "createCaseReview" || name === "checkCaseReview") {
+            if (name === "createCaseReview" && input.acknowledged !== true)
+              throw new Error("Acknowledge this saved evidence before creating a Jira review.");
+            if (!calibrationId) throw new Error("Select the failed calibration to review.");
+            const evaluated = evaluate(document, saved.policy, calibrationId);
+            const { report } = evaluated;
+            if (!report || input.reportHash !== report.hash)
+              throw new Error("The reviewed evidence changed. Reload the case before acknowledging it.");
+            if (name === "createCaseReview") await user.requirePermission(projectId, "CREATE_ISSUES");
+            let claim = saved.reviews.find((entry) =>
+              entry.revision === saved.revision && entry.calibrationId === calibrationId &&
+              entry.reportHash === report.hash);
+            if (claim?.issueId)
+              return { ok: true as const, value: checkedResponse(viewCase(evaluated, saved.revision, saved.reviews)) };
+            if (name === "checkCaseReview" && !claim)
+              throw new Error("This review claim is no longer available. Reload the case before creating a new review.");
+            let issueId: string;
+            if (claim) {
+              ({ id: issueId } = await recoverReviewIssue(claim));
+            } else {
+              const href = await reviewJira.caseLabUrl(projectId, labPath);
+              const affected = report.results.filter(flagged);
+              const body = commentBody([
+                `Imported case: ${caseId}`,
+                `Case revision: ${saved.revision}`,
+                `Failed calibration: ${calibrationId}`,
+                `Saved policy: ${report.policy}`,
+                `Assessment evidence: ${report.hash}`,
+                `Look-back verdicts: ${Object.entries(report.counts).map(([verdict, count]) => `${count} ${verdict}`).join(", ")}.`,
+                `Affected lots: ${[...new Set(affected.map(({ lot }) => lot))].join(", ") || "none"}.`,
+                `Affected measurements: ${affected.map(({ measurementId }) => measurementId).join(", ") || "none"}.`,
+                `Dated evidence IDs: ${document.evidence.map(({ id }) => id).join(", ") || "none"}.`,
+                "The requester acknowledged this saved evidence for human review. Review issues carry no release or hold authority.",
+              ].join("\n"));
+              const description = {
+                ...body,
+                content: [...body.content, {
+                  type: "paragraph",
+                  content: [{
+                    type: "text", text: "Open As-Found Lab",
+                    marks: [{ type: "link", attrs: { href } }],
+                  }],
+                }],
+              };
+              assertValidEvidenceBody(description);
+              claim = { revision: saved.revision, calibrationId, reportHash: report.hash, label: `asfound-case-review-${randomUUID()}` };
+              const claimLabel = claim.label;
+              const reviews = [...saved.reviews, claim];
+              checkedResponse(viewCase(evaluated, saved.revision, reviews));
+              try {
+                await replace(saved, document, saved.revision, reviews);
+              } catch (error: unknown) {
+                // This invocation has not called Jira yet. Only its own claim can authorize the create.
+                const current = await refreshSaved();
+                if (!current.reviews.some((entry) => entry.label === claimLabel)) throw error;
+              }
+              const discardClaim = async () => {
+                for (let attempt = 0; attempt < 3; attempt++) {
+                  const current = await readDb.getImportedCase(site, projectId, caseId);
+                  if (!current) return;
+                  const reviews = current.reviews.filter((entry) => entry.label !== claimLabel || entry.issueId);
+                  if (reviews.length === current.reviews.length) return;
+                  const { json } = await verifySpace();
+                  if (await db.updateImportedCase(
+                    site, projectId, parseCase(current.json), current, current.revision, json, reviews,
+                  )) return;
+                }
+                throw new Error("The case kept changing after Jira rejected the review. Reload the case before retrying.");
+              };
+              try {
+                ({ id: issueId } = await reviewJira.createCaseReview(
+                  projectId, issueTypeId, `Imported case review: ${caseId}`, description, claim.label,
+                ));
+              } catch (error: unknown) {
+                if (error instanceof JiraError && [400, 401, 403, 404, 422, 429].includes(error.status))
+                  await discardClaim();
+                throw error;
+              }
+            }
+            if (typeof issueId !== "string" || !/^\d+$/.test(issueId))
+              throw new Error("Jira did not confirm the review work item. Check for the existing review before retrying.");
+            const claimLabel = claim.label;
+            let current = await refreshSaved();
+            let confirmed = current.reviews.find((entry) => entry.label === claimLabel);
+            if (!confirmed || (confirmed.issueId && confirmed.issueId !== issueId))
+              throw new Error("The saved Jira review claim changed. Reload the case before continuing.");
+            if (!confirmed.issueId) {
+              const reviews = current.reviews.map((entry) =>
+                entry.label === claimLabel ? { ...entry, issueId } : entry);
+              await replace(current, parseCase(current.json), current.revision, reviews);
+              current = await refreshSaved();
+              confirmed = current.reviews.find((entry) => entry.label === claimLabel);
+            }
+            if (confirmed && confirmed.revision !== current.revision && !confirmed.jiraStale) {
+              await syncStale(confirmed, current);
+              current = await refreshSaved();
+            }
+            return { ok: true as const, value: checkedResponse(viewCase(
+              current.revision === saved.revision ? evaluated : evaluate(parseCase(current.json), current.policy, calibrationId),
+              current.revision, current.reviews,
+            )) };
+          }
           const next = amend(document, input.rows);
           const evaluated = evaluate(next, saved.policy, calibrationId);
-          if (name === "previewCaseAmendment")
+          if (name === "previewCaseAmendment") {
+            const before = evaluate(document, saved.policy, calibrationId).report;
             return {
               ok: true as const,
-              value: viewCase(evaluated, saved.revision),
+              value: checkedResponse({
+                ...viewCase(evaluated, saved.revision, saved.reviews),
+                ...(before && evaluated.report && evaluated.calibrationId ? {
+                  comparison: compareCases(before, evaluated.report, evaluated.calibrationId),
+                } : {}),
+              }),
             };
+          }
           const revision = randomUUID();
-          if (
-            !(await db.updateImportedCase(
-              site,
-              projectId,
-              next,
-              saved.revision,
-              revision,
-              settingsJson,
-            ))
-          )
-            throw new Error(
-              "The case or configured space changed. Open the saved case again before amending measurements.",
-            );
+          checkedResponse(viewCase(evaluated, revision, saved.reviews));
+          await replace(saved, next, revision, saved.reviews);
+          let current = saved.reviews.some((entry) => entry.revision === saved.revision)
+            ? await refreshSaved()
+            : { ...saved, revision };
+          for (const { label } of saved.reviews.filter((entry) => entry.revision === saved.revision)) {
+            if (Date.now() - startedAt >= STALE_SYNC_BUDGET_MS) break;
+            const review = current.reviews.find((entry) => entry.label === label);
+            if (!review || review.jiraStale) continue;
+            try {
+              await syncStale(review, current);
+            } catch (error: unknown) {
+              // The new revision already makes the review stale. Retry remains available in Lab.
+              if (error instanceof JiraError && error.status === 429) break;
+            }
+            current = await refreshSaved();
+          }
           await verifySpace();
-          return { ok: true as const, value: viewCase(evaluated, revision) };
+          return {
+            ok: true as const,
+            value: checkedResponse(viewCase(
+              current.revision === revision ? evaluated : evaluate(parseCase(current.json), current.policy, calibrationId),
+              current.revision, current.reviews,
+            )),
+          };
         } catch (error: unknown) {
           return {
             ok: false as const,

@@ -2,7 +2,7 @@ import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
-import type { CaseCursor, CaseDocument, CasePage } from "./case-import.ts";
+import type { CaseCursor, CaseDocument, CasePage, CaseReview } from "./case-import.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import type { JiraTransport } from "./jira.ts";
 import {
@@ -891,14 +891,19 @@ export class Database {
       [site, projectId, createHash("sha256").update(caseId).digest("hex")],
       "cases",
     );
-    return row === undefined
-      ? undefined
-      : {
-          json: row.case_json,
-          policy: row.policy,
-          sourceDigest: row.source_digest,
-          revision: row.revision,
-        };
+    if (row === undefined) return undefined;
+    const stored = JSON.parse(row.case_json) as CaseDocument | {
+      document: CaseDocument;
+      reviews: CaseReview[];
+    };
+    return {
+      json: "document" in stored ? JSON.stringify(stored.document) : row.case_json,
+      reviews: "document" in stored ? stored.reviews : [],
+      storageJson: row.case_json,
+      policy: row.policy,
+      sourceDigest: row.source_digest,
+      revision: row.revision,
+    };
   }
 
   async insertImportedCase(
@@ -937,24 +942,26 @@ export class Database {
     site: string,
     projectId: string,
     document: CaseDocument,
-    expected: string,
+    expected: { revision: string; storageJson: string },
     revision: string,
     settingsJson: string,
+    reviews: CaseReview[],
   ): Promise<boolean> {
     await this.ensureSchema("cases");
     const { rows } = await this.adapter.execute(
       `UPDATE asfound_imported_cases SET case_json = ?, revision = ?
-       WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ?
+       WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ? AND case_json = ?
        AND EXISTS (
          SELECT 1 FROM asfound_settings WHERE site_id = ? AND settings_json = ?
        )`,
       [
-        JSON.stringify(document),
+        JSON.stringify(reviews.length ? { document, reviews } : document),
         revision,
         site,
         projectId,
         createHash("sha256").update(document.caseId).digest("hex"),
-        expected,
+        expected.revision,
+        expected.storageJson,
         site,
         settingsJson,
       ],
@@ -966,7 +973,7 @@ export class Database {
       typeof rows.affectedRows !== "number"
     )
       throw new Error(
-        "SQL did not confirm the case amendment. Open the saved case to verify the result.",
+        "SQL did not confirm the case update. Open the saved case to verify the result.",
       );
     return rows.affectedRows === 1;
   }

@@ -974,6 +974,8 @@ export const labHandler = createLabResolver({
     readDb: db.readOnly(),
     db,
     user,
+    reviewJira: user,
+    labPath,
     appContext: getAppContext,
   }),
   previewAmendment: createAmendmentPreview({

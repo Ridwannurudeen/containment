@@ -16,6 +16,80 @@ type AmendmentRow = Pick<
   "id" | "instrumentId" | "at" | "value" | "lot"
 >;
 
+function CaseComparison({
+  comparison,
+}: {
+  comparison: NonNullable<CasePreview["comparison"]>;
+}) {
+  const customers = (entries: typeof comparison.savedCustomers) =>
+    entries.map(({ customer, lots }) => `${customer} (${lots.join(", ")})`).join(", ") || "None";
+  type Side = NonNullable<(typeof comparison.measurements)[number]["saved"]>;
+  const arithmetic: [string, (side: Side) => string][] = [
+    ["Recorded reading", (side) => `${side.reading} ${side.unit}`],
+    ["Recorded at", (side) => side.at],
+    ["Instrument", (side) => side.instrumentId],
+    ["Calibration paths", (side) => side.paths.map((path) => path.join(" → ")).join(", ")],
+    ["Lot", (side) => side.lot],
+    ["Customer", (side) => side.customer ?? "None"],
+    ["Shipment", (side) => side.shipped ? "Shipped" : "Unshipped"],
+    ["Reporting error b", (side) => `${side.bias} ${side.unit}`],
+    ["Corrected v − b", (side) => `${side.corrected} ${side.unit}`],
+    ["Expanded uncertainty U′", (side) => `${side.uncertainty} ${side.unit}`],
+    ["Coverage interval", (side) => `${side.coverage} ${side.unit}`],
+    ["Specification", (side) => `${side.limits} ${side.unit}`],
+    ["Decision rule", (side) => side.rule],
+    ["Policy verdict", (side) => side.verdict],
+    ["Overall verdict", (side) => side.overall],
+  ];
+  return (
+    <>
+      <table className="case-table">
+        <caption>Saved and proposed outcomes for {comparison.calibrationId}</caption>
+        <thead>
+          <tr><th scope="col">Outcome</th><th scope="col">Saved</th><th scope="col">Proposed</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Failed measurements</th>
+            <td data-label="Saved">{comparison.savedFailures.join(", ") || "None"}</td>
+            <td data-label="Proposed">{comparison.proposedFailures.join(", ") || "None"}</td>
+          </tr>
+          <tr>
+            <th scope="row">Shipped customers requiring review</th>
+            <td data-label="Saved">{customers(comparison.savedCustomers)}</td>
+            <td data-label="Proposed">{customers(comparison.proposedCustomers)}</td>
+          </tr>
+        </tbody>
+      </table>
+      {comparison.measurements.length ? (
+        <>
+          <h4>Changed measurement evidence</h4>
+          {comparison.measurements.map(({ id, saved, proposed }) => (
+            <details key={id}>
+              <summary>{id}</summary>
+              <table className="case-table">
+                <caption>{id} arithmetic</caption>
+                <thead>
+                  <tr><th scope="col">Evidence</th><th scope="col">Saved</th><th scope="col">Proposed</th></tr>
+                </thead>
+                <tbody>
+                  {arithmetic.map(([label, format]) => (
+                    <tr key={label}>
+                      <th scope="row">{label}</th>
+                      <td data-label="Saved">{saved ? format(saved) : "Outside look-back"}</td>
+                      <td data-label="Proposed">{proposed ? format(proposed) : "Outside look-back"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          ))}
+        </>
+      ) : <p>No measurement evidence changed in this look-back.</p>}
+    </>
+  );
+}
+
 function Consequences({
   preview,
   saved,
@@ -318,6 +392,7 @@ export function CaseImport({
 }) {
   const ids = useId();
   const [expanded, setExpanded] = useState(false);
+  const [acknowledged, setAcknowledged] = useState<CaseView>();
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [nextCursor, setNextCursor] = useState<CasePage["nextCursor"]>();
   const [listingCases, setListingCases] = useState(false);
@@ -401,7 +476,7 @@ export function CaseImport({
     name: string,
     payload: Record<string, unknown>,
     message: string,
-    apply: (value: T) => void,
+    apply: (value: T) => void | Promise<void>,
     fail = setError,
   ) {
     const current = ++sequence.current;
@@ -410,16 +485,47 @@ export function CaseImport({
     setStatus("");
     try {
       const value = await client.request<T>(name, payload);
-      if (current === sequence.current) apply(value);
+      if (current === sequence.current) await apply(value);
     } catch (problem: unknown) {
-      if (current === sequence.current)
+      if (current === sequence.current) {
         fail(
           problem instanceof Error
             ? problem.message
             : "The case request failed. Retry after checking the fields.",
         );
+        if (name === "createCaseReview") {
+          try {
+            const value = await client.request<CaseView>("openCase", {
+              caseId: payload.caseId,
+              calibrationId: payload.calibrationId,
+            });
+            if (current === sequence.current) applyReview(value);
+          } catch (refreshProblem: unknown) {
+            if (current === sequence.current)
+              setRefreshError(refreshProblem instanceof Error
+                ? refreshProblem.message
+                : "The saved case could not be refreshed.");
+          }
+        }
+      }
     } finally {
       if (current === sequence.current) setBusy("");
+    }
+  }
+
+  function applyReview(value: CaseView) {
+    if (saved && value.calibrationId !== saved.calibrationId) {
+      selectCase(saved.caseId, saved.calibrationId, true);
+      return;
+    }
+    setSaved(value);
+    setAcknowledged(undefined);
+    setRefreshError("");
+    if (saved?.revision !== value.revision) {
+      setPreview((current) =>
+        current?.caseId === value.caseId ? undefined : current,
+      );
+      setAmendment(undefined);
     }
   }
 
@@ -463,6 +569,7 @@ export function CaseImport({
     keepDraft = false,
   ) {
     setPreview(undefined);
+    setAcknowledged(undefined);
     setAmendment(undefined);
     setAmendmentError("");
     if (!keepDraft) {
@@ -650,6 +757,7 @@ export function CaseImport({
               {preview.existingCase ? "." : " will be created."}
             </p>
             <Consequences preview={preview} />
+            {preview.comparison && <CaseComparison comparison={preview.comparison} />}
             <CaseRecords preview={preview} />
             {preview.existingCase === "same-source" ? (
               <>
@@ -811,6 +919,118 @@ export function CaseImport({
             ) : (
               <p>No failed calibration recorded in this case.</p>
             )}
+            {saved.report && saved.calibrationId && (
+              <section aria-labelledby={`${ids}-jira-review`}>
+                <h3 id={`${ids}-jira-review`}>Jira review</h3>
+                {saved.reviews?.length ? (
+                  <ul>
+                    {saved.reviews.map((review) => (
+                      <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}`}>
+                        <p>
+                          {review.calibrationId}, revision {review.revision}, assessment {review.reportHash.slice(0, 12)}
+                          {" · "}{review.state === "stale" ? "Stale" : review.state === "current" ? "Current" : "Awaiting Jira confirmation"}
+                          {review.jiraStalePending && (review.hasIssue
+                            ? " · Jira stale label pending"
+                            : " · Awaiting Jira confirmation")}
+                        </p>
+                        <div className="actions">
+                          {review.hasIssue && (
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => void request<string>(
+                                "openCaseReview",
+                                { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                "Opening Jira review…",
+                                (key) => client.openIssue(key),
+                              )}
+                            >
+                              Open {review.state} Jira review
+                            </button>
+                          )}
+                          {review.state === "stale" && (
+                            <button
+                              type="button"
+                              disabled={!!busy || !!refreshError}
+                              onClick={() => void request<CaseView>(
+                                "syncStaleCaseReview",
+                                { caseId: saved.caseId, revision: saved.revision, reviewRevision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                "Updating stale review in Jira…",
+                                applyReview,
+                              )}
+                            >
+                              {review.hasIssue
+                                ? review.jiraStalePending ? "Retry Jira stale label" : "Check Jira stale label"
+                                : "Check stale Jira review"}
+                            </button>
+                          )}
+                          {review.state === "pending" && (
+                            <button
+                              type="button"
+                              disabled={!!busy || !!refreshError}
+                              onClick={() => void request<CaseView>(
+                                "checkCaseReview",
+                                { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                "Checking Jira review…",
+                                applyReview,
+                              )}
+                            >
+                              Check Jira review
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {!saved.reviews?.some((review) => review.state !== "stale" && review.calibrationId === saved.calibrationId) && (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={acknowledged === saved}
+                        disabled={!!busy || !!refreshError || !!csv}
+                        onChange={(event) => setAcknowledged(event.target.checked ? saved : undefined)}
+                      />
+                      I acknowledge this saved evidence and its summary being shared in Jira for human review.
+                    </label>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        disabled={!!busy || !!refreshError || !!csv || acknowledged !== saved}
+                        onClick={() => {
+                          setAcknowledged(undefined);
+                          void request<CaseView>(
+                            "createCaseReview",
+                            {
+                              caseId: saved.caseId,
+                              revision: saved.revision,
+                              calibrationId: saved.calibrationId,
+                              reportHash: saved.report?.hash,
+                              acknowledged: true,
+                            },
+                            "Confirming Jira review…",
+                            (value) => {
+                              applyReview(value);
+                              const stale = value.reviews?.some((review) =>
+                                review.revision === saved.revision &&
+                                review.calibrationId === saved.calibrationId &&
+                                review.reportHash === saved.report?.hash &&
+                                review.state === "stale");
+                              setStatus(stale
+                                ? "Jira review confirmed as stale because the case changed."
+                                : "Jira review confirmed.");
+                            },
+                          );
+                        }}
+                      >
+                        Create Jira review
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
             <CaseRecords preview={saved} />
             <div className="case-amendment">
               <h3>Amend case measurements</h3>
@@ -886,6 +1106,7 @@ export function CaseImport({
                 <div className="case-preview">
                   <h3>Measurement amendment preview</h3>
                   <Consequences preview={amendment.view} saved={saved} />
+                  {amendment.view.comparison && <CaseComparison comparison={amendment.view.comparison} />}
                   <table className="case-table">
                     <caption>Proposed measurement values</caption>
                     <thead>
@@ -931,8 +1152,7 @@ export function CaseImport({
                           setSaved(value);
                           if (saved.revision !== value.revision) {
                             setPreview((current) =>
-                              current?.existingCase === "same-source" &&
-                              current.caseId === value.caseId
+                              current?.caseId === value.caseId
                                 ? undefined
                                 : current,
                             );

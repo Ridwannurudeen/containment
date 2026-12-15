@@ -95,11 +95,17 @@ Evidence = {
 
 Preview uses the space's saved look-back policy for a new file. Import revalidates the file and checks that the preview matches. It stores the complete case and its policy together in Forge SQL. Previewing the original document again shows the saved case, including later CSV amendments. You can preview different content under the same ID. To save it as a separate investigation, set a new `caseId`.
 
-Use **Amend case measurements** on a saved case for CSV amendments. The five columns are `id,instrumentId,at,value,lot`. The preview compares the current and recomputed outcomes. Save checks the case revision, and the original lot and instrument of an existing measurement stay fixed. If the revision changes, **Reload current case** retains the CSV for another preview. New readings require a recorded lot specification. Shipment status, limits and calibration changes belong in a new case document.
+Use **Amend case measurements** on a saved case for CSV amendments. The five columns are `id,instrumentId,at,value,lot`. The preview compares the current and recomputed outcomes. Expand a changed measurement ID to see the saved and proposed readings, customer assignment, shipment status, reporting error, corrected values, uncertainty, coverage intervals and verdicts. Save checks the case revision, and the original lot and instrument of an existing measurement stay fixed. If the revision changes, **Reload current case** retains the CSV for another preview. New readings require a recorded lot specification. Shipment status, limits and calibration changes belong in a new case document. Preview an edited file with the same case ID to compare it against the saved evidence for the first shared failed calibration. Use a new case ID to save that file separately.
 
 **Reload cases** and Lab **Refresh** retrieve the open case and its selected calibration. Use **Load more cases** to continue through the saved case list.
 
-Imported cases are scoped to the configured Jira space. Browse permission gates reads and Edit permission gates writes. The saved case lives in Lab and produces computed evidence for qualified review. Jira holds, notices, releases and agent registration remain separate actions outside this import workflow. **Reset sample lab** applies only to the sample.
+## Review in Jira
+
+Open the saved case, choose the failed calibration, acknowledge sharing the saved evidence, and select **Create Jira review**. Browse, Edit and Create permissions apply in the configured space. Jira creates one work item per case revision, calibration and assessment hash as the requesting user. Its description links back to Lab and records the case ID, revision, calibration ID, policy, verdict counts, affected lot and measurement IDs, dated evidence IDs and assessment hash. Customer names and original evidence notes stay in Lab.
+
+An amendment makes earlier reviews stale in Lab. Jira keeps the review issue and its description, and Lab adds the `asfound-case-review-stale` label. Lab also looks for an existing Jira issue when a review is still awaiting confirmation. An authorized issue editor can select **Retry Jira stale label** after a failed label update or **Check Jira stale label** to restore a removed label. If Jira's create acknowledgement was interrupted, use **Check Jira review** or **Check stale Jira review** to locate the existing work item. A check verifies the current issue and never creates a second one. A claim Jira never received can stay unconfirmed. Amendments and reviews for newer revisions remain available.
+
+The review is a record for human follow-up. Release validation, holds, notices and agent registration use their existing sample workflow. **Reset sample lab** applies only to the sample.
 
 ## Reproduce the file-only review
 
@@ -115,3 +121,17 @@ On a copy of the pressure fixture, edit one input at a time and preview again.
 | Set each specification's `upper` to `103` | Three conform and none fail, with no shipped customer flagged. |
 
 The expected results are asserted in [case-format.test.ts](../forge/test/case-format.test.ts). Import and reset isolation are exercised through the resolver and SQL adapter in [database.test.ts](../forge/test/database.test.ts).
+
+### Compare the pressure decisions in Lab
+
+Import the untouched pressure fixture under Step. Preview this CSV through **Amend case measurements**.
+
+```csv
+id,instrumentId,at,value,lot
+PRS-READ-001,PRS-GAUGE-42,2026-05-04T10:00:00.000Z,98,SEAL-2605-A
+PRS-READ-002,PRS-GAUGE-42,2026-05-04T10:15:00.000Z,100,SEAL-2605-A
+```
+
+Failures move from `PRS-READ-001` and `PRS-READ-003` to `PRS-READ-002` and `PRS-READ-003`. **Harbor Components** stays on the shipped-customer list. Expand `PRS-READ-001` to see its corrected value move from 102 to 100 kPa, and `PRS-READ-002` for the reverse.
+
+Discard the CSV and preview a copy of the original JSON with `SEAL-2605-A.shipped` set to `false`. The two original failures and their arithmetic remain as recorded. **Harbor Components** leaves the shipped-customer list. In the changed rows for `PRS-READ-001` and `PRS-READ-002`, shipment changes from Shipped to Unshipped.
