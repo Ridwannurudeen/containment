@@ -16,8 +16,8 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
-import { ContainmentService } from "./containment.ts";
-import { WorkflowSetup } from "./workflow.ts";
+import { ContainmentService, RELEASE_APPROVAL_REQUIRED } from "./containment.ts";
+import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
 import { SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
   LEGACY_RELEASE_STATUS,
@@ -71,6 +71,9 @@ interface AdminDependencies {
   selectable: readonly SampleId[];
   prepareStorage(): Promise<void>;
   installGate(site: string): Promise<{ message: string }>;
+  verifyGate?(site: string, access: Awaited<ReturnType<typeof authorizeLabRead>> & {
+    settings: SiteSettings;
+  }): Promise<{ verified: boolean; message: string }>;
   selfTest(site: string): Promise<SetupResult>;
   resetItemRetired?(id: string): Promise<boolean>;
 }
@@ -134,6 +137,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         return [
           "projectDetails",
           "installReleaseGate",
+          "verifyReleaseGate",
           "prepareStorage",
         ].includes(name)
           ? { ok: true, value }
@@ -358,6 +362,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await configuredAccess(site);
     return dependencies.installGate(site);
   });
+  define("verifyReleaseGate", async (site) => {
+    const access = await configuredAccess(site);
+    if (!dependencies.verifyGate)
+      throw new Error("Release verification is unavailable.");
+    return dependencies.verifyGate(site, access);
+  });
   define(
     "selfTest",
     async (site) => {
@@ -431,7 +441,7 @@ interface LabDependencies {
   containment: Pick<
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
-  >;
+  > & Partial<Pick<ContainmentService, "workflowProtection">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
 }
 
@@ -751,6 +761,10 @@ export function createLabResolver(dependencies: LabDependencies) {
               ? await dependencies.service.snapshot(site, access)
               : await dependencies.service.panel(site, panelIssueId!, evidence);
           await verifySnapshot(value);
+          const protection = name === "panelSnapshot" && "report" in value &&
+            (value.report || ("lotContext" in value && value.lotContext))
+            ? await dependencies.containment.workflowProtection?.(site, settings, value.records)
+            : undefined;
           if (
             name === "panelSnapshot" &&
             "report" in value &&
@@ -772,14 +786,14 @@ export function createLabResolver(dependencies: LabDependencies) {
               await readIssue(hold.noticeIssueId);
             }
             return await withAgentSync(
-              { ...value, containment },
+              { ...value, containment, ...(protection ? { protection } : {}) },
               site,
               dependencies.service,
               settings.projectId,
             );
           }
           return await withAgentSync(
-            name === "labSnapshot" ? labView(value) : value,
+            name === "labSnapshot" ? labView(value) : protection ? { ...value, protection } : value,
             site,
             dependencies.service,
             settings.projectId,
@@ -940,17 +954,24 @@ const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
-const setup = new SetupSelfTest(db, jira, (settings) => {
+function workflowInput(settings: SiteSettings): WorkflowSetupInput {
   const runtime = getAppContext();
-  return workflows.inspect({
+  return {
     projectId: settings.projectId,
     issueTypeId: settings.issueTypeId,
     releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
     appId: runtime.appAri.appId,
     environmentId: runtime.environmentAri.environmentId,
     moduleKey: "asfound-release-gate",
-  });
-});
+  };
+}
+
+const setup = new SetupSelfTest(
+  db, jira,
+  (settings) => workflows.inspect(workflowInput(settings)),
+  undefined,
+  (site, settings, records) => containment.workflowProtection(site, settings, records),
+);
 
 export const handler = createAdminResolver({
   db,
@@ -963,6 +984,16 @@ export const handler = createAdminResolver({
   selectable: SELECTABLE_SAMPLES,
   prepareStorage: () => storagePreparation.ensureSchema(),
   selfTest: (site) => setup.run(site),
+  async verifyGate(site, access) {
+    const input = workflowInput(access.settings);
+    return containment.verifyWorkflowProtection(
+      site, access.settings, access,
+      () => workflows.inspect(input),
+      (issueId, coverage) => workflows.observeReleaseRefusal(
+        input, issueId, coverage, RELEASE_APPROVAL_REQUIRED,
+      ),
+    );
+  },
   async resetItemRetired(id) {
     try {
       await jira.issue(id);
@@ -978,15 +1009,7 @@ export const handler = createAdminResolver({
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       const settings = await service.settings(site);
-      const runtime = getAppContext();
-      return await workflows.install({
-        projectId: settings.projectId,
-        issueTypeId: settings.issueTypeId,
-        releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
-        appId: runtime.appAri.appId,
-        environmentId: runtime.environmentAri.environmentId,
-        moduleKey: "asfound-release-gate",
-      });
+      return await workflows.install(workflowInput(settings));
     } finally {
       await db.releaseLease(site, "sample", owner);
     }
@@ -1069,9 +1092,7 @@ export function createReleaseValidator(dependencies: {
         ? { result: true }
         : {
             result: false,
-            errorMessage:
-              staleReason ??
-              "This lot is held. Release needs second-person approval: a different person must approve its current evidence. Open the source calibration Look-back panel.",
+            errorMessage: staleReason ?? RELEASE_APPROVAL_REQUIRED,
           };
     } catch {
       return {

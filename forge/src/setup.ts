@@ -8,6 +8,7 @@ import {
 } from "./reference-check.ts";
 import { sampleOf, sampleRecords } from "./service.ts";
 import type { WorkflowSetupResult } from "./workflow.ts";
+import type { WorkflowProtection } from "./containment.ts";
 
 export interface SetupCheck {
   name: string;
@@ -65,6 +66,9 @@ export class SetupSelfTest {
       settings: SiteSettings,
     ) => Promise<WorkflowSetupResult>,
     private readonly agreement: () => ReferenceAgreement = referenceAgreement,
+    private readonly readProtection?: (
+      site: string, settings: SiteSettings, records: MappedRecord[],
+    ) => Promise<WorkflowProtection | undefined>,
   ) {}
 
   /** Recomputes the fictional reference workbook; needs no site access. */
@@ -106,10 +110,10 @@ export class SetupSelfTest {
           "Save settings and finish sample creation to check the stored agent registration. Native Forge investigation remains available.",
       },
       {
-        name: "Release validator",
+        name: "Workflow protection",
         ok: false,
         message:
-          "Save settings, then check the release gate on the configured workflow. Native investigation remains available before workflow protection is installed.",
+          "Workflow protection is unverified. Save settings and check the configured release transitions. Investigation can run independently.",
       },
       {
         name: "Teamwork Graph",
@@ -501,18 +505,25 @@ export class SetupSelfTest {
       ),
       probe(
         {
-          name: "Release validator",
+          name: "Workflow protection",
           ok: false,
           message:
-            "The release validator was not confirmed. Retry this check or inspect every release transition in the workflow editor before relying on release protection.",
+            "Workflow protection is unverified. Retry this check or inspect every release transition in the workflow editor.",
         },
         async () => {
           if (!inspectGate) return optional[1];
           const inspected = await inspectGate(configured);
+          const receipt = inspected.installed && inspected.coverage && this.readProtection
+            ? await this.readProtection(site, configured, await this.db.listRecords(site))
+            : undefined;
+          const verified = receipt && inspected.coverage?.id === receipt.coverageId &&
+            inspected.coverage.transitions.some(({ id }) => id === receipt.transitionId);
           return {
-            name: "Release validator",
-            ok: inspected.installed,
-            message: inspected.message,
+            name: "Workflow protection",
+            ok: Boolean(verified),
+            message: receipt && verified
+              ? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" and the fictional lot stayed "${receipt.status}". Coverage checked on all ${inspected.transitionCount} configured release transitions.`
+              : `Workflow protection is unverified. ${inspected.message}`,
           };
         },
       ),

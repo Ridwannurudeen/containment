@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonical, type LookBackReport } from "../../shared/engine.ts";
+import { canonical, flagged, type LookBackReport } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
-import type { Database } from "./database.ts";
+import type { Database, MappedRecord } from "./database.ts";
 import {
   Jira,
   JiraError,
@@ -15,7 +15,9 @@ import {
   parseCheck,
   parseMeasurement,
   parseRecord,
+  type SiteSettings,
 } from "./records.ts";
+import type { ReleaseObservation, WorkflowSetupResult } from "./workflow.ts";
 import {
   sampleRecords,
   type LabService,
@@ -34,13 +36,15 @@ const SUPERSEDED_NOTICE_LABEL = "asfound-notice-superseded";
  */
 export const FIXTURE_HOLDER = "asfound-fixture-technician";
 export const FIXTURE_HOLD_LOT = "GP-26Q4";
+export const RELEASE_APPROVAL_REQUIRED =
+  "Open the source calibration Look-back panel. This held lot needs second-person approval of the current evidence by a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
 
 /** Exact sample content, independent of the order returned by storage. */
 const sampleContent = (rows: readonly unknown[]) =>
   canonical(rows.map(canonical).sort());
 
-function matchesFixtureEvidence(
+export function matchesFixtureEvidence(
   snapshot: PanelSnapshot,
   calibrationIssueId: string,
 ): boolean {
@@ -137,8 +141,36 @@ function staleApproval(
   const next = snapshot.report
     ? "Reload the source Look-back and confirm a current hold before second-person approval."
     : "Review the source calibration and the held lot before attempting release again.";
-  return `${changedEvidence(reviewed, calibrationIssueId, snapshot)} ${next} The gate binds approval to evidence identity and does not judge materiality.`;
+  return `${next} The gate binds approval to evidence identity and does not judge materiality. ${changedEvidence(reviewed, calibrationIssueId, snapshot)}`;
 }
+
+type Coverage = NonNullable<WorkflowSetupResult["coverage"]>;
+
+export interface WorkflowProtection extends ReleaseObservation {
+  coverageId: string;
+  releaseStatus: string;
+}
+
+export function approvedLotEvidence(snapshot: PanelSnapshot, lotId: string) {
+  return {
+    sources: createHash("sha256").update(canonical(
+      snapshot.records.map(({ issueId, record }) =>
+        canonical([issueId ?? null, record.kind, record.data.id]),
+      ).sort(),
+    )).digest("hex"),
+    rows: (snapshot.report?.results ?? []).filter((row) => row.lot === lotId).map((row) => ({
+      id: row.measurementId,
+      requiresReview: flagged(row),
+      fingerprint: createHash("sha256").update(canonical(row)).digest("hex"),
+    })),
+  };
+}
+
+const releaseStatusOf = (settings: SiteSettings) =>
+  (settings.releaseStatus ?? LEGACY_RELEASE_STATUS).trim().toLowerCase();
+
+const protectionScope = (settings: SiteSettings) =>
+  canonical([settings.projectId, settings.issueTypeId, releaseStatusOf(settings)]);
 
 export interface ContainmentRecord {
   version: 1;
@@ -149,8 +181,10 @@ export interface ContainmentRecord {
     by: string;
     signer?: string;
     ready: boolean;
+    reviewedLot?: ReturnType<typeof approvedLotEvidence>;
   };
   notice?: NoticeDraft;
+  workflowProtection?: { scope: string; receipt: WorkflowProtection };
 }
 
 function noticeProperty(state: ContainmentRecord, notice: NoticeIdentity) {
@@ -449,7 +483,7 @@ export class ContainmentService {
       };
       if (!matchesEvidence(displayed, calibrationIssueId, snapshot))
         throw new Error(
-          `${changedEvidence(displayed, calibrationIssueId, snapshot)} Refresh the Look-back panel.`,
+          `Refresh the Look-back panel. ${changedEvidence(displayed, calibrationIssueId, snapshot)}`,
         );
     }
     if (expectedHash !== undefined && expectedHash !== snapshot.report.hash)
@@ -799,6 +833,7 @@ export class ContainmentService {
           "The held state changed. Repair the hold before approving.",
         );
       hold.signer = actor;
+      hold.reviewedLot = approvedLotEvidence(snapshot, lotId);
       hold.ready = false;
       await this.db.putContainment(site, state);
       await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
@@ -1074,6 +1109,106 @@ export class ContainmentService {
       await this.jira.link(issue, predecessor.id, settings.linkTypeId);
       if (!predecessor.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
         await this.jira.addLabel(predecessor.id, SUPERSEDED_NOTICE_LABEL);
+    }
+  }
+
+  async workflowProtection(
+    site: string,
+    settings: SiteSettings,
+    records: MappedRecord[],
+  ): Promise<WorkflowProtection | undefined> {
+    const fixture = records.find(({ record }) =>
+      record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT,
+    );
+    if (!fixture?.ready || !fixture.issueId) return;
+    const recorded = (await this.db.getContainment(site, fixture.issueId))?.workflowProtection;
+    if (recorded?.scope === protectionScope(settings)) return recorded.receipt;
+  }
+
+  async verifyWorkflowProtection(
+    site: string,
+    settings: SiteSettings,
+    access: EvidenceAccess,
+    inspect: () => Promise<WorkflowSetupResult>,
+    observe: (issueId: string, coverage: Coverage) => Promise<ReleaseObservation | string>,
+  ): Promise<{ verified: boolean; message: string }> {
+    const unverified = (reason: string) => ({
+      verified: false,
+      message: `Workflow protection is unverified. ${reason}`,
+    });
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "workflow-proof", owner, 300)))
+      return unverified("A release verification is already running.");
+    try {
+      const inspection = await inspect();
+      const coverage = inspection.coverage;
+      if (!inspection.installed || !coverage) return unverified(inspection.message);
+      const candidate = await this.locked(site, async () => {
+        const records = await this.db.listRecords(site);
+        const mapped = records.find(({ record }) =>
+          record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT,
+        );
+        if (!mapped?.ready || !mapped.issueId) return;
+        const state = await this.db.getContainment(site, mapped.issueId);
+        if (!state?.hold?.ready || state.hold.signer || state.hold.by !== FIXTURE_HOLDER)
+          return;
+        const { hold } = state;
+        const { snapshot, evidenceLink } = await this.current(
+          site, hold.calibrationIssueId, FIXTURE_HOLD_LOT, undefined, false, undefined, access,
+        );
+        const issue = await access.readIssue(mapped.issueId);
+        if (
+          !snapshot.failures.some(({ id, issueId }) =>
+            id === SAMPLES["mass-v3"].failureId && issueId === hold.calibrationIssueId,
+          ) ||
+          !matchesEvidence(hold, hold.calibrationIssueId, snapshot) ||
+          protectionScope(snapshot.settings) !== protectionScope(settings) ||
+          !issue.fields.labels.includes(HELD_LABEL) ||
+          !matchesLotIssue(issue, settings.projectId, FIXTURE_HOLD_LOT) ||
+          canonical(issue.properties?.["asfound-containment"]) !== canonical(mirror(state, evidenceLink)) ||
+          !await this.keepsFixtureHolder(hold, issue, snapshot, FIXTURE_HOLD_LOT, hold.calibrationIssueId)
+        ) return;
+        if (state.workflowProtection) {
+          delete state.workflowProtection;
+          await this.db.putContainment(site, state);
+        }
+        return { issueId: issue.id, generation: hold.generation };
+      });
+      if (!candidate)
+        return unverified("Open the fictional mass-v3 lot and repair its current, unapproved sample hold before testing release.");
+
+      // Jira invokes the validator during this POST. Do not hold the sample lease.
+      const observation = await observe(candidate.issueId, coverage);
+      if (typeof observation === "string") return unverified(observation);
+      const currentWorkflow = await inspect();
+      if (!currentWorkflow.installed || currentWorkflow.coverage?.id !== coverage.id)
+        return unverified("The workflow changed during the check. Inspect the current configuration before retrying.");
+      return await this.locked(site, async () => {
+        const [currentSettings, state] = await Promise.all([
+          this.db.getSettings(site),
+          this.db.getContainment(site, candidate.issueId),
+        ]);
+        if (
+          !currentSettings || protectionScope(currentSettings) !== protectionScope(settings) ||
+          !state?.hold?.ready || state.hold.signer || state.hold.generation !== candidate.generation
+        )
+          return unverified("The lab or sample hold changed during the check. Refresh setup before retrying.");
+        state.workflowProtection = {
+          scope: protectionScope(settings),
+          receipt: {
+            ...observation,
+            coverageId: coverage.id,
+            releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+          },
+        };
+        await this.db.putContainment(site, state);
+        return {
+          verified: true,
+          message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" on the fictional lot, and its status stayed "${observation.status}". Validator coverage checked on all ${coverage.transitions.length} configured release transitions.`,
+        };
+      });
+    } finally {
+      await this.db.releaseLease(site, "workflow-proof", owner);
     }
   }
 
@@ -1374,7 +1509,7 @@ export class ContainmentService {
 }
 
 function unapprovedFlagged(lotId: string): string {
-  return `Lot ${lotId} is flagged in the current saved look-back and has no current second-person approval. Release needs a hold and the approval of a different person. Open the source calibration Look-back panel.`;
+  return `Open the source calibration Look-back panel. Hold the lot and ask a different person to approve the current evidence. Lot ${lotId} is flagged in the current saved look-back and has no current second-person approval.`;
 }
 
 /** The comment of a hold placed by the fictional sample technician. */

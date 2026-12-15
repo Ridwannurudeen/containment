@@ -1,5 +1,5 @@
 import type { LookBackReport } from "../../../shared/engine.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
 import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import type { EvidenceLoader } from "./Panel.tsx";
@@ -31,6 +31,7 @@ export interface ImpactRecordData {
   unit: string;
   holds: RecordHold[];
   evidence: CompleteEvidence[];
+  protection?: WorkflowProtection;
 }
 
 /**
@@ -98,11 +99,13 @@ export function impactRecord(
   unit: string,
   holds: (RecordHold | LotContainmentView)[],
   evidence: CompleteEvidence[],
+  protection?: WorkflowProtection,
 ): ImpactRecordData {
   return {
     format: RECORD_FORMAT,
     report,
     unit,
+    ...(protection ? { protection } : {}),
     holds: holds
       .map(({ lotId, held, approved, gate, fictionalHolder }) => ({
         lotId,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
+import type { WorkflowProtection } from "../src/containment.ts";
 import {
   Database,
   type MappedRecord,
@@ -104,6 +105,7 @@ function fixture(
   const registrations: NotebookRegistration[] = [];
   const pending: NotebookRegistration[] = [];
   let gateInstalled = false;
+  let receipt: WorkflowProtection | undefined;
   let creating = false;
   let optionalWait: Promise<void> | undefined;
   let agreement: () => ReferenceAgreement = referenceAgreement;
@@ -189,12 +191,16 @@ function fixture(
       return {
         installed: gateInstalled,
         transitionCount: gateInstalled ? 2 : 0,
+        coverage: gateInstalled
+          ? { id: "current-workflow", transitions: [{ id: "31", statusId: "9" }, { id: "32", statusId: "9" }] }
+          : undefined,
         message: gateInstalled
-          ? "Release gate verified on 2 release transitions."
+          ? "Validator configured on all 2 release transitions."
           : "Add the release gate in the workflow editor.",
       };
     },
     () => agreement(),
+    async () => receipt,
   );
   return {
     agree(next: () => ReferenceAgreement) {
@@ -210,6 +216,16 @@ function fixture(
     pending,
     installGate() {
       gateInstalled = true;
+    },
+    recordRefusal(coverageId: string, transitionId = "31") {
+      receipt = {
+        coverageId,
+        releaseStatus: "Done",
+        transitionId,
+        transition: "Release",
+        status: "Held",
+        checkedAt: "2026-12-15T00:00:00.000Z",
+      };
     },
     creating() {
       creating = true;
@@ -276,7 +292,7 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.optional[1].ok, false);
     assert.equal(result.agentSync, "unverified");
     assert.match(result.optional[0].message, /not confirmed.*retry/i);
-    assert.match(result.optional[1].message, /not confirmed.*retry/i);
+    assert.match(result.optional[1].message, /unverified.*retry/i);
     const before = structuredClone(result);
     resume();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -303,7 +319,7 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.checks.length, 5);
     assert.deepEqual(
       result.optional.map((check) => check.name),
-      ["Remote agent", "Release validator", "Teamwork Graph", "MCP"],
+      ["Remote agent", "Workflow protection", "Teamwork Graph", "MCP"],
     );
     assert(result.optional.every((check) => !check.ok));
     assert.equal(result.optional[2].checked, false);
@@ -330,11 +346,28 @@ describe("admin setup diagnostics", () => {
       result.optional[0].message,
       /acknowledged.*availability.*not checked/i,
     );
-    assert.equal(result.optional[1].ok, true);
-    assert.match(result.optional[1].message, /verified on 2/);
+    assert.equal(result.optional[1].ok, false);
+    assert.match(result.optional[1].message, /workflow protection.*unverified/i);
     assert.equal(result.optional[2].ok, false);
     assert.equal(result.optional[3].ok, false);
   });
+  for (const [coverage, transition, verified] of [
+    ["current-workflow", "31", true],
+    ["previous-workflow", "31", false],
+    ["current-workflow", "99", false],
+  ] as const)
+    test(`Self-test matches recorded refusal ${coverage}/${transition} to current coverage`, async () => {
+      const app = fixture();
+      app.installGate();
+      app.recordRefusal(coverage, transition);
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      assert.equal(result.optional[1].ok, verified);
+      assert.match(
+        result.optional[1].message,
+        verified ? /verified in Jira.*refused.*stayed "Held"/i : /workflow protection is unverified/i,
+      );
+    });
   for (const state of ["pending", "revoked", "other project"] as const)
     test(`${state} remote registration cannot report agent readiness`, async () => {
       const app = fixture();

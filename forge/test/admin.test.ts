@@ -192,6 +192,10 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
     },
+    async verifyGate(site) {
+      calls.push({ name: "verify-gate", site });
+      return { verified: false, message: "Workflow protection is unverified." };
+    },
     async selfTest(site) {
       calls.push({ name: "self-test", site });
       return {
@@ -321,6 +325,7 @@ describe("admin invocation boundary", () => {
       "resetSample",
       "runLookBack",
       "installReleaseGate",
+      "verifyReleaseGate",
       "selfTest",
     ]) {
       app.revoke();
@@ -336,7 +341,7 @@ describe("admin invocation boundary", () => {
       });
       assert.equal(app.calls.length, 0);
     }
-    assert.equal(app.checks(), 9);
+    assert.equal(app.checks(), 10);
   });
   test("an unavailable agent status does not hide a successful native write", async () => {
     const app = fixture();
@@ -442,6 +447,7 @@ describe("admin invocation boundary", () => {
       ["projectDetails", { projectId: "999" }],
       ["saveSettings", settings],
       ["installReleaseGate", {}],
+      ["verifyReleaseGate", {}],
       ["runLookBack", {}],
       ["createSample", { sample: "mass-v2", projectId: "100" }],
       ["createSample", { operation: app.operation }],

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { JiraError, type JiraTransport } from "./jira.ts";
 
@@ -18,7 +18,21 @@ export interface WorkflowSetupResult {
   transitionCount: number;
   message: string;
   workflowId?: string;
+  coverage?: {
+    id: string;
+    transitions: { id: string; statusId: string }[];
+  };
 }
+
+export interface ReleaseObservation {
+  transitionId: string;
+  transition: string;
+  status: string;
+  checkedAt: string;
+}
+
+const configuredMessage = (count: number) =>
+  `Validator configured on all ${count} release transition${count === 1 ? "" : "s"}. A recorded Jira refusal is required to verify workflow protection.`;
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -176,13 +190,109 @@ export class WorkflowSetup {
     const installed =
       targets.length > 0 &&
       targets.every((transition) => gatePresent(transition, extension));
+    const result = { installed, transitionCount: targets.length, workflowId };
+    if (!installed) {
+      if (!targets.length)
+        return { ...result, message: "No transition reaches the configured release status. Choose the actual release status and check again." };
+      const coverageMessage = `Checked all ${targets.length} release transitions. At least one is missing this installation's enabled release validator.`;
+      if (workflow.isEditable !== true)
+        return { ...result, message: `${coverageMessage} Use the workflow editor to add the validator manually.` };
+      const exclusive = await this.exclusiveProject(workflowId, input.projectId);
+      return {
+        ...result,
+        message: exclusive
+          ? `${coverageMessage} Install the validator or add it to every release transition in the workflow editor.`
+          : `${coverageMessage} This workflow is shared or its exclusive use could not be established. A Jira administrator must copy it for this space or review and configure the shared workflow manually.`,
+      };
+    }
+    const statuses = objects(read.statuses);
+    const version = workflow.version === undefined ? undefined : object(workflow.version);
+    const transitions = targets.map((transition) => ({
+      id: text(transition.id),
+      statusId: text(statuses.find(({ statusReference }) =>
+        statusReference === transition.toStatusReference,
+      )?.id),
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    if (
+      typeof version?.id !== "string" || !version.id ||
+      !Number.isSafeInteger(version.versionNumber) || Number(version.versionNumber) < 0 ||
+      new Set(transitions.map(({ id }) => id)).size !== transitions.length
+    )
+      return {
+        ...result,
+        message: `${configuredMessage(targets.length)} Jira did not return a unique, versioned transition inventory for a proof check.`,
+      };
     return {
-      installed,
-      transitionCount: targets.length,
-      workflowId,
-      message: installed
-        ? `Release gate verified on ${targets.length} release transition${targets.length === 1 ? "" : "s"}.`
-        : "The release gate was not verified on every configured release transition. Open the workflow editor and add this installation's release validator to every release transition, then check again.",
+      ...result,
+      message: configuredMessage(targets.length),
+      coverage: {
+        id: createHash("sha256").update(JSON.stringify([
+          input.projectId, input.issueTypeId, input.releaseStatus.trim().toLowerCase(),
+          extension, workflowId, version.id, version.versionNumber, transitions,
+        ])).digest("hex"),
+        transitions,
+      },
+    };
+  }
+
+  async observeReleaseRefusal(
+    input: WorkflowSetupInput,
+    lotIssueId: string,
+    coverage: NonNullable<WorkflowSetupResult["coverage"]>,
+    expectedRefusal: string,
+  ): Promise<ReleaseObservation | string> {
+    const issueSegment = encodeURIComponent(lotIssueId);
+    const readStatus = async () => {
+      const item = object(await this.json(
+        `/rest/api/3/issue/${issueSegment}?fields=project,issuetype,status`, "GET",
+      ));
+      const fields = object(item.fields);
+      if (
+        item.id !== lotIssueId ||
+        object(fields.project).id !== input.projectId ||
+        object(fields.issuetype).id !== input.issueTypeId
+      )
+        throw new Error("The fictional lot no longer uses the configured space and work-item type.");
+      const status = object(fields.status);
+      return { id: text(status.id), name: text(status.name) };
+    };
+    const before = await readStatus();
+    if (before.name.trim().toLowerCase() === input.releaseStatus.trim().toLowerCase())
+      return "The fictional lot is already in the release status. Put it back on hold before checking protection.";
+    const available = object(await this.json(`/rest/api/3/issue/${issueSegment}/transitions`, "GET"));
+    const transition = objects(available.transitions).find(({ id, to }) =>
+      coverage.transitions.some((entry) => entry.id === id && entry.statusId === object(to).id),
+    );
+    if (!transition)
+      return "Jira offers no covered release transition from the fictional lot's current status. Check the workflow and your transition permission.";
+    const transitionId = text(transition.id);
+    const transitionName = text(transition.name);
+    const response = await this.request(`/rest/api/3/issue/${issueSegment}/transitions`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ transition: { id: transitionId } }),
+    });
+    const after = await readStatus();
+    if (after.id !== before.id || after.name !== before.name)
+      return "The fictional lot's status changed. Inspect the work item's history and repair the release workflow before retrying.";
+    if (response.ok)
+      return "Jira accepted the fictional release transition. Inspect the work item's history and repair the release workflow before retrying.";
+    if (response.status !== 400)
+      return `Jira returned HTTP ${response.status}. The status is unchanged, but Jira did not confirm an As-Found validator refusal.`;
+    const content = await response.text();
+    let failure: JsonObject;
+    try {
+      failure = object(JSON.parse(content));
+    } catch {
+      return "The status is unchanged, but Jira did not return a readable validator refusal.";
+    }
+    if (!Array.isArray(failure.errorMessages) || !failure.errorMessages.includes(expectedRefusal))
+      return "The status is unchanged, but Jira did not confirm an As-Found validator refusal.";
+    return {
+      transitionId,
+      transition: transitionName,
+      status: after.name,
+      checkedAt: new Date().toISOString(),
     };
   }
 
@@ -325,7 +435,7 @@ export class WorkflowSetup {
         installed: true,
         transitionCount: targets.length,
         workflowId,
-        message: `Release gate verified on ${targets.length} release transition${targets.length === 1 ? "" : "s"}.`,
+        message: configuredMessage(targets.length),
       };
 
     const sharedMessage =
@@ -441,7 +551,7 @@ export class WorkflowSetup {
       installed: true,
       transitionCount: targets.length,
       workflowId,
-      message: `Release gate verified on ${targets.length} release transition${targets.length === 1 ? "" : "s"}.`,
+      message: configuredMessage(targets.length),
     };
   }
 }

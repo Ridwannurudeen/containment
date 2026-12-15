@@ -9,6 +9,7 @@ import type {
 } from "../../shared/engine.ts";
 import {
   canonical,
+  flagged,
   rankChecks,
   validateCalibrations,
 } from "../../shared/engine.ts";
@@ -38,6 +39,11 @@ import {
   FIXTURE_HOLDER,
   finishFixtureHold,
   startFixtureHold,
+  HELD_LABEL,
+  approvedLotEvidence,
+  mirror,
+  matchesFixtureEvidence,
+  matchesLotIssue,
 } from "./containment.ts";
 import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
@@ -246,7 +252,26 @@ export interface EvidencePage {
   evidenceCursor?: string;
 }
 
-export interface PanelView extends PanelSnapshot, EvidencePage {}
+export interface LotContext {
+  lotId: string;
+  status: string;
+  held: boolean;
+  approval: "none" | "awaiting" | "current" | "stale" | "repair";
+  fictionalHolder: boolean;
+  changes: string[];
+  sources: {
+    issueId: string;
+    issueKey: string;
+    calibrationId: string;
+    readings: LookBackReport["results"];
+    heldSource: boolean;
+    approvedSource: boolean;
+  }[];
+}
+
+export interface PanelView extends PanelSnapshot, EvidencePage {
+  lotContext?: LotContext;
+}
 
 export interface EvidenceVisibility {
   issues: ReadonlyMap<string, JiraIssue>;
@@ -1440,6 +1465,187 @@ export class LabService {
       : await this.snapshot(site, access);
     await access?.verifySnapshot(snapshot);
     const view = this.panelSnapshot(snapshot, issueId);
+    const lot = snapshot.records.find(
+      (entry) => entry.issueId === issueId && entry.record.kind === "lot",
+    );
+    if (lot?.record.kind === "lot") {
+      const lotId = lot.record.data.id;
+      const state = await this.db.getContainment?.(site, issueId);
+      if (state && (state.lotId !== lotId || state.lotIssueId !== issueId))
+        throw new EvidenceUnavailable();
+      const issue = access
+        ? await access.readIssue(issueId)
+        : await this.jira.issue(issueId);
+      if (
+        issue.id !== issueId ||
+        issue.fields.project.id !== snapshot.settings.projectId
+      )
+        throw new EvidenceUnavailable();
+      const hold = state?.hold;
+      const sources: LotContext["sources"] = [];
+      const sourceReports = new Map<string, LookBackReport>();
+      const sourceIssues = new Map<string, JiraIssue>();
+      for (const failure of snapshot.failures) {
+        const calibration = snapshot.lab.calibrations.find(
+          ({ id }) => id === failure.id,
+        );
+        if (!calibration) continue;
+        const report = reportForCalibration(
+          snapshot.lab,
+          calibration,
+          snapshot.settings.policy,
+        );
+        sourceReports.set(failure.issueId, report);
+        const readings = report.results.filter(
+          (row) => row.lot === lotId && flagged(row),
+        );
+        if (!readings.length && hold?.calibrationIssueId !== failure.issueId)
+          continue;
+        const source = access
+          ? await access.readIssue(failure.issueId)
+          : await this.jira.issue(failure.issueId);
+        if (
+          source.id !== failure.issueId ||
+          source.fields.project.id !== snapshot.settings.projectId
+        )
+          throw new EvidenceUnavailable();
+        sourceIssues.set(source.id, source);
+        sources.push({
+          issueId: source.id,
+          issueKey: source.key,
+          calibrationId: calibration.id,
+          readings,
+          heldSource: hold?.calibrationIssueId === source.id,
+          approvedSource: !!(
+            hold?.calibrationIssueId === source.id &&
+            hold.ready &&
+            hold.signer &&
+            hold.by !== hold.signer &&
+            hold.hash === report.hash &&
+            hold.revision === snapshot.revision
+          ),
+        });
+      }
+      if (
+        hold &&
+        !sources.some((source) => source.issueId === hold.calibrationIssueId)
+      ) {
+        const source = access
+          ? await access.readIssue(hold.calibrationIssueId)
+          : await this.jira.issue(hold.calibrationIssueId);
+        const record = parseRecord(source.properties?.asfound);
+        if (
+          source.id !== hold.calibrationIssueId ||
+          source.fields.project.id !== snapshot.settings.projectId ||
+          record.kind !== "calibration"
+        )
+          throw new EvidenceUnavailable();
+        sources.push({
+          issueId: source.id,
+          issueKey: source.key,
+          calibrationId: record.data.id,
+          readings: [],
+          heldSource: true,
+          approvedSource: false,
+        });
+      }
+      const heldSource = sources.find((source) => source.heldSource);
+      const heldReport = hold && sourceReports.get(hold.calibrationIssueId);
+      const current =
+        !!hold &&
+        !!heldReport &&
+        hold.revision === snapshot.revision &&
+        heldReport.hash === hold.hash;
+      const hasMarker =
+        issue.fields.labels.includes(HELD_LABEL) ||
+        Object.hasOwn(issue.properties ?? {}, "asfound-containment");
+      let validLot = false;
+      if (hold && issue.properties?.asfound !== undefined) {
+        try {
+          validLot = matchesLotIssue(issue, snapshot.settings.projectId, lotId);
+        } catch {
+          // A malformed Jira lot marker cannot support approval.
+          validLot = false;
+        }
+      }
+      const marker =
+        !!hold &&
+        !!heldSource &&
+        validLot &&
+        issue.fields.labels.includes(HELD_LABEL) &&
+        canonical(issue.properties?.["asfound-containment"]) ===
+          canonical(
+            mirror(
+              state!,
+              `/browse/${encodeURIComponent(heldSource.issueKey)}`,
+            ),
+          );
+      const fixture =
+        !hold ||
+        hold.by !== FIXTURE_HOLDER ||
+        (lotId === FIXTURE_HOLD_LOT &&
+          sourceIssues
+            .get(hold.calibrationIssueId)
+            ?.fields.labels.includes(SAMPLE_LABEL) === true &&
+          matchesFixtureEvidence(
+            { ...view, report: heldReport ?? null },
+            hold.calibrationIssueId,
+          ));
+      const approval: LotContext["approval"] = !hold
+        ? hasMarker
+          ? "repair"
+          : "none"
+        : !current
+          ? "stale"
+          : !hold.ready || !marker || !fixture
+            ? "repair"
+            : hold.signer && hold.signer !== hold.by
+              ? "current"
+              : "awaiting";
+      if (approval !== "current")
+        for (const source of sources) source.approvedSource = false;
+      const changes: string[] = [];
+      if (hold?.signer) {
+        if (!heldReport)
+          changes.push("The source is no longer a failed calibration.");
+        else if (hold.hash !== heldReport.hash)
+          changes.push("The saved-policy look-back changed.");
+        if (hold.revision !== snapshot.revision)
+          changes.push("The notebook records or settings changed.");
+        if (hold.ready && hold.reviewedLot && heldReport && hold.hash !== heldReport.hash) {
+          const evidence = approvedLotEvidence({ ...view, report: heldReport }, lotId);
+          if (hold.reviewedLot.sources === evidence.sources) {
+            const reviewed = new Map(hold.reviewedLot.rows.map((row) => [row.id, row]));
+            const current = new Map(evidence.rows.map((row) => [row.id, row]));
+            for (const { id, requiresReview, fingerprint } of evidence.rows) {
+              const prior = reviewed.get(id);
+              if (requiresReview && !prior?.requiresReview)
+                changes.push(`${id} now requires review.`);
+              else if (!requiresReview && prior?.requiresReview)
+                changes.push(`${id} no longer requires review under this calibration.`);
+              else if (requiresReview && prior?.fingerprint !== fingerprint)
+                changes.push(`${id} still requires review and its saved result changed.`);
+            }
+            for (const row of snapshot.lab.measurements)
+              if (row.lot === lotId && reviewed.get(row.id)?.requiresReview && !current.has(row.id))
+                changes.push(`${row.id} is now outside this calibration's look-back.`);
+          }
+        }
+      }
+      return {
+        ...view,
+        evidence: [],
+        lotContext: {
+          lotId,
+          status: issue.fields.status.name,
+          held: !!hold,
+          approval,
+          fictionalHolder: hold?.by === FIXTURE_HOLDER,
+          changes,
+          sources,
+        },
+      };
+    }
     return {
       ...view,
       ...(await this.storedEvidence(site, issueId, view, access, cursor)),

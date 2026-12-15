@@ -8,10 +8,12 @@ import {
   HELD_LABEL,
   mirror,
   placeFixtureHold,
+  RELEASE_APPROVAL_REQUIRED,
   UNAPPROVED_LABEL,
 } from "../src/containment.ts";
 import {
   Jira,
+  JiraError,
   SAMPLE_LABEL,
   type JiraIssue,
   type JiraTransport,
@@ -29,11 +31,13 @@ import type {
 } from "../src/database.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
+import { WorkflowSetup } from "../src/workflow.ts";
 import {
   LabService,
   sampleRecords,
   type LabSnapshot,
   type PanelSnapshot,
+  type PanelView,
 } from "../src/service.ts";
 import type { ContainmentRecord } from "../src/containment.ts";
 import { EvidenceUnavailable } from "../src/read-auth.ts";
@@ -107,7 +111,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     ]),
   );
   const states = new Map<string, ContainmentRecord>();
-  let lease: string | undefined;
+  const leases = new Map<string, string>();
   let leaseRequests = 0;
   const guards = new Map<
     string,
@@ -126,14 +130,14 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     async putContainment(_site: string, state: ContainmentRecord) {
       states.set(state.lotIssueId, structuredClone(state));
     },
-    async acquireLease(_site: string, _name: string, owner: string) {
+    async acquireLease(_site: string, name: string, owner: string) {
       leaseRequests++;
-      if (lease && lease !== owner) return false;
-      lease = owner;
+      if (leases.has(name) && leases.get(name) !== owner) return false;
+      leases.set(name, owner);
       return true;
     },
-    async releaseLease(_site: string, _name: string, owner: string) {
-      if (lease === owner) lease = undefined;
+    async releaseLease(_site: string, name: string, owner: string) {
+      if (leases.get(name) === owner) leases.delete(name);
     },
     async queueReleaseGuard(
       _site: string,
@@ -174,6 +178,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     rejectCreate: 0,
   };
   let creates = 0;
+  let releaseValidator: ((id: string) => Promise<{ result: boolean; errorMessage?: string }>) | undefined;
   const back: { id: string; name: string; to: { id: string; name: string } }[] =
     [];
   const transport: JiraTransport = async (path, options) => {
@@ -255,7 +260,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
         issue.fields.status.name === "Done"
           ? back
           : issue.fields.status.name === "Held"
-            ? []
+            ? releaseValidator ? [{ id: "32", name: "Release", to: { id: "42", name: "Done" } }] : []
             : [{ id: "31", name: "Hold", to: { id: "41", name: "Held" } }];
       if (options.method === "GET") return response({ transitions: available });
       const chosen = available.find(
@@ -268,7 +273,11 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
           { errorMessages: ["A required field is missing."] },
           400,
         );
-      issue.fields.status = { name: chosen.to.name };
+      if (chosen.id === "32" && releaseValidator) {
+        const verdict = await releaseValidator(issue.id);
+        if (!verdict.result) return response({ errorMessages: [verdict.errorMessage] }, 400);
+      }
+      issue.fields.status = chosen.to;
       if (faults.transition) {
         faults.transition = false;
         throw new Error("Transition acknowledgement interrupted");
@@ -317,6 +326,10 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
   return {
     service,
     jira,
+    transport,
+    enableRelease(validator: NonNullable<typeof releaseValidator>) {
+      releaseValidator = validator;
+    },
     db,
     panel,
     report,
@@ -468,10 +481,10 @@ function massV3() {
     jira: f.jira,
     containment,
   });
-  const release = () =>
+  const release = (id = lot.issueId) =>
     validate({
       context: { cloudId: SITE },
-      issue: { id: lot.issueId },
+      issue: { id },
       transition: { to: { id: "42" } },
     });
   return {
@@ -557,8 +570,14 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
       undefined,
       panel.revision,
     );
+  f.enableRelease(f.release);
+  const releaseLot = () => f.jira.transition(f.lot.issueId!, "32");
+  const requireRefusal = async () => {
+    await assert.rejects(releaseLot(), (error) => error instanceof JiraError && error.status === 400);
+    assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
+  };
   const first = await hold(old.hash);
-  assert.equal((await f.release()).result, false);
+  await requireRefusal();
   await assert.rejects(approve(start, HOLDER), /different person/);
   assert.equal((await f.release()).result, false);
   await approve(start, SIGNER);
@@ -602,8 +621,14 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   );
   await f.lab.saveMeasurements(SITE, start.revision, corrected);
   const revised = await f.panelNow();
+  await requireRefusal();
+  const lotContext = (await f.lab.panel(SITE, f.lot.issueId!)).lotContext;
+  assert(lotContext?.changes.includes("GP-BAL01-20 now requires review."));
+  assert(lotContext?.changes.every((change) => !change.includes("GP-BAL01-03")));
+  assert.doesNotMatch(JSON.stringify(lotContext), /reviewedLot|fingerprint/);
   const refusal = await f.release();
   assert.equal(refusal.result, false);
+  assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
   for (const identity of [
     old.hash,
     revised.report!.hash,
@@ -634,8 +659,8 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert.notEqual(renewed.generation, first.generation);
   assert.equal((await f.release()).result, false);
   await approve(revised, SIGNER);
-  assert.equal((await f.release()).result, true);
-  assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
+  await releaseLot();
+  assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Done");
   assert.equal(await f.lab.agentSync(SITE), "pending");
   assert(f.remoteAttempts > 0);
   assert.equal(f.evidenceAttempts, 2);
@@ -645,6 +670,87 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert(JSON.stringify(evidenceHistory[0].body).includes(old.hash));
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
+
+for (const outcome of ["refused", "unrelated error", "changed status", "changed workflow", "partial coverage"] as const)
+  test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
+    const f = massV3();
+    const start = await f.panelNow();
+    const { settings } = start;
+    const deps = { db: f.db, jira: f.jira };
+    assert.equal(await placeFixtureHold(deps, SITE, start, f.failure.issueId, SAMPLES["mass-v3"].failureId), true);
+    const item = f.issues.get(f.lot.issueId!)!;
+    Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
+    assert.equal(item.fields.status.name, "Held");
+    f.enableRelease(async (id) => {
+      if (outcome === "unrelated error")
+        return { result: false, errorMessage: "Fill in a required field." };
+      if (outcome === "changed status") {
+        const moved = { id: "43", name: "In Review" };
+        item.fields.status = moved;
+      }
+      return f.release(id);
+    });
+    const input = {
+      projectId: settings.projectId,
+      issueTypeId: settings.issueTypeId,
+      releaseStatus: "Done",
+      appId: "fictional-app",
+      environmentId: "fictional-environment",
+      moduleKey: "asfound-release-gate",
+    };
+    const validator = {
+      ruleKey: "forge:expression-validator",
+      parameters: { key: "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate" },
+    };
+    let reads = 0;
+    const workflow = new WorkflowSetup(async (path, options) => {
+      if (path === "/rest/api/3/workflows") {
+        reads++;
+        return {
+          ok: true, status: 200, text: async () => JSON.stringify({
+            statuses: [{ id: "42", statusReference: "release", name: "Done" }],
+            workflows: [{
+              id: "fictional-workflow",
+              version: { id: "workflow-version", versionNumber: outcome === "changed workflow" ? reads : 1 },
+              statuses: [{ statusReference: "release" }],
+              transitions: [
+                { id: "32", toStatusReference: "release", validators: [validator] },
+                { id: "33", toStatusReference: "release", validators: outcome === "partial coverage" ? [] : [validator] },
+              ],
+            }],
+          }),
+        };
+      }
+      return f.transport(path, options);
+    });
+    const result = await f.containment.verifyWorkflowProtection(
+      SITE, settings,
+      { verifySnapshot: async () => {}, readIssue: (id) => f.jira.issue(id) },
+      () => workflow.inspect(input),
+      (issueId, coverage) => workflow.observeReleaseRefusal(input, issueId, coverage, RELEASE_APPROVAL_REQUIRED),
+    );
+    assert.equal(result.verified, outcome === "refused");
+    const posts = f.calls.filter(({ path, method, body }) =>
+      path.endsWith("/transitions") && method === "POST" &&
+      JSON.stringify(body) === JSON.stringify({ transition: { id: "32" } }),
+    );
+    assert.equal(posts.length, outcome === "partial coverage" ? 0 : 1);
+    const proof = await f.containment.workflowProtection(SITE, settings, start.records);
+    if (outcome === "refused") {
+      assert.equal(proof?.status, "Held");
+      assert.equal(proof?.transitionId, "32");
+      assert.match(result.message, /all 2 configured release transitions/);
+      const changed = { ...settings, releaseStatus: "Another release status" };
+      assert.equal(await f.containment.workflowProtection(SITE, changed, start.records), undefined);
+      await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+      await f.jira.transition(f.lot.issueId!, "32");
+      assert.equal(item.fields.status.name, "Done");
+      assert.equal(item.properties?.["asfound-containment"] !== undefined, true);
+    } else {
+      assert.equal(proof, undefined);
+      assert.match(result.message, /workflow protection is unverified/i);
+    }
+  });
 
 test("mass-v3 approval sequence: a principal without project access is refused identically and never sees evidence identities", async () => {
   const f = massV3();
@@ -754,6 +860,45 @@ test("the Jira validator explains why approval expires when its calibration is c
   assert(refusal.errorMessage.includes(current.revision));
   assert.match(refusal.errorMessage, /binds approval to evidence identity/);
   assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
+});
+
+test("the native lot panel resolves its decision using trusted Jira context and caller visibility", async () => {
+  const f = massV3();
+  let denySource = false;
+  const resolver = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: f.containment,
+    user: {
+      async issue(id) {
+        if (denySource && id === f.failure.issueId)
+          throw new JiraError(403, "Private calibration");
+        return f.jira.issue(id);
+      },
+      async requirePermission() {},
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  const read = () => resolver({
+    call: { functionKey: "panelSnapshot", payload: {} },
+    context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
+  }, { principal: { accountId: HOLDER } });
+  const reply = await read() as { ok: boolean; value: PanelView };
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.value.report, null);
+  assert.equal(reply.value.lotContext?.lotId, f.lot.id);
+  assert.equal(reply.value.lotContext?.sources[0].issueKey, f.failure.issueKey);
+  assert.equal(reply.value.lotContext?.sources[0].readings.length, 7);
+  denySource = true;
+  assert.deepEqual(await read(), {
+    ok: false,
+    error: "The requested evidence is unavailable.",
+  });
 });
 
 test("the panel resolver completes original notice history when the source has no current failure", async () => {

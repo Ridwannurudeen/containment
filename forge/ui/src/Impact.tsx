@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Lab, LookBackReport } from "../../../shared/engine.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import {
   canonical,
@@ -27,17 +27,19 @@ type Hashed =
     }
   | { status: "failed"; source: string };
 
-/**
- * The containment state of a lot in the record, in the release gate's terms:
- * a flagged lot without a hold is refused at release; an unflagged one needs none.
- */
+export function protectionText(protection?: WorkflowProtection): string {
+  return protection
+    ? `Workflow protection was verified in a sample check on ${protection.checkedAt.slice(0, 10)}. Jira refused “${protection.transition}” and the fictional lot stayed “${protection.status}”. Check current workflow coverage in Setup.`
+    : "Workflow protection is unverified. Setup can record a Jira refusal and confirm the held sample lot's status stays unchanged.";
+}
+
 function approval(
   hold: RecordHold | undefined,
   flaggedLot: boolean,
 ) {
   if (!hold?.held)
     return flaggedLot
-      ? "No hold placed · release refused while this lot is flagged"
+      ? "No hold placed · hold and approval required"
       : "No hold needed · not flagged in this look-back";
   const held = hold.fictionalHolder ? "Held by the fictional sample technician" : "Held";
   if (hold.approved)
@@ -73,6 +75,7 @@ export function ImpactRecord({
   report,
   lab,
   holds,
+  protection,
   evidence,
   loadEvidence,
   attach,
@@ -85,6 +88,7 @@ export function ImpactRecord({
   report: LookBackReport;
   lab: Lab;
   holds: LotContainmentView[];
+  protection?: WorkflowProtection;
   evidence: StoredEvidence[];
   loadEvidence?: EvidenceLoader;
   /** Attaches the record file to this work item; absent where that is not possible. */
@@ -118,6 +122,7 @@ export function ImpactRecord({
       (item) => item.id === report.failure.instrumentId,
     )?.unit,
     holds,
+    protection,
     evidence,
   });
   const failed = !blocked && hashed.status === "failed" && hashed.source === source;
@@ -143,6 +148,7 @@ export function ImpactRecord({
           )!.unit,
           holds,
           await completeEvidence(evidence, loader.current),
+          protection,
         );
         const hash = await recordHash(record);
         if (current)
@@ -335,7 +341,7 @@ export function ImpactRecord({
 
 /** The record's content, rendered only from the hashed data. */
 function RecordBody({
-  record: { report, unit, holds, evidence },
+  record: { report, unit, holds, evidence, protection },
   hash,
 }: {
   record: ImpactRecordData;
@@ -363,6 +369,8 @@ function RecordBody({
         </dd>
         <dt>Saved onset model</dt>
         <dd>{model}</dd>
+        <dt>Workflow protection</dt>
+        <dd>{protectionText(protection)}</dd>
         {report.pinnedOnset && (
           <>
             <dt>Pinned onset</dt>
