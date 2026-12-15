@@ -11,7 +11,11 @@ import {
 } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
+  FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   HELD_LABEL,
+  matchesFixtureCalibration,
+  matchesFixtureEvidence,
   matchesLotIssue,
   mirror,
   type ContainmentRecord,
@@ -295,7 +299,8 @@ export function compareAmendment(
     lab: proposedLab,
     settings: snapshot.settings,
   });
-  const proposedRevision = snapshotRevision({ ...snapshot, lab: proposedLab });
+  const proposedSnapshot = { ...snapshot, lab: proposedLab };
+  const proposedRevision = snapshotRevision(proposedSnapshot);
   const lots = new Map(
     snapshot.records.flatMap(({ record, issueId }) =>
       record.kind === "lot"
@@ -458,6 +463,12 @@ export function compareAmendment(
           issues.get(issueId),
           sourceKey,
         );
+      const fictional = hold.by === FIXTURE_HOLDER;
+      const source = issues?.get(failure.issueId);
+      const eligible = mirrored && (
+        !fictional || (lotId === FIXTURE_HOLD_LOT && !!source &&
+          matchesFixtureCalibration(source, snapshot.settings.projectId, failure.issueId))
+      );
       add(
         "approval",
         approvalLabel(lotId, hold.signer),
@@ -465,13 +476,15 @@ export function compareAmendment(
           hold,
           before.hash,
           snapshot.revision,
-          mirrored && before.lots.some((lot) => lot.lot === lotId),
+          eligible && before.lots.some((lot) => lot.lot === lotId) &&
+            (!fictional || matchesFixtureEvidence(snapshot, failure.issueId)),
         ),
         approval(
           hold,
           after.hash,
           proposedRevision,
-          mirrored && after.lots.some((lot) => lot.lot === lotId),
+          eligible && after.lots.some((lot) => lot.lot === lotId) &&
+            (!fictional || matchesFixtureEvidence(proposedSnapshot, failure.issueId)),
         ),
       );
     }

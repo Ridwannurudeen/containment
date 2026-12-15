@@ -10,7 +10,7 @@ import {
   type LookBackReport,
   type Model,
 } from "../../shared/engine.ts";
-import { SAMPLES } from "../../shared/sample-lab.ts";
+import { MASS_V3_JULY_ONSET, SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import {
   evidenceLinkOf,
@@ -26,6 +26,7 @@ import {
 } from "../src/database.ts";
 import { Jira, PRIVATE_LOT_CUSTOMER, SAMPLE_LABEL, type JiraIssue } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import type { InstallationContext } from "../src/read-auth.ts";
 import type { AcceptedCheck, SiteSettings } from "../src/records.ts";
 import { LabService, sampleRecords } from "../src/service.ts";
@@ -1245,6 +1246,7 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
     issueKey: string;
     revision: string;
     comparisonBasis?: string;
+    changedReadings: Awaited<ReturnType<typeof run>>["changedReadings"];
     release: { approvalState: string; issueKey: string; fictionalHolder: boolean };
   }>(await agentExplainVerdict({
     ...input, hash: evidence.continuationHash, lotId,
@@ -1307,6 +1309,7 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
   const expired = await explain(corrected);
   assert.equal(expired.release.approvalState, "expired");
   assert.equal(expired.comparisonBasis, corrected.comparisonBasis);
+  assert.deepEqual(expired.changedReadings, corrected.changedReadings);
 
   const renewed = approve(corrected, "renewed");
   const sameEvidence = await run();
@@ -1362,6 +1365,77 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
       ok: false,
       error: "The requested evidence is unavailable.",
     });
+});
+
+test("RI both registered actions show the amended BAL-03 readings after the saved July onset", async (context) => {
+  const app = fixture("step", "jira", "mass-v3");
+  const { runtime } = registerTestRuntime(context, app);
+  const caller = { ...CONTEXT, principal: { accountId: runtime.aaid } };
+  const input = { issueId: app.failure.issueKey };
+  const source: JiraIssue = {
+    id: "40001",
+    key: "LAB-100",
+    fields: {
+      project: { id: app.settings.projectId },
+      status: { name: "Done" },
+      labels: [],
+      issuelinks: [],
+    },
+    properties: { "asfound-event": { at: MASS_V3_JULY_ONSET } },
+  };
+  app.items.set(source.id, source);
+  const key = onsetKey(SAMPLES["mass-v3"].failureId);
+  app.holds.set(key, {
+    version: 1,
+    lotId: "onset",
+    lotIssueId: key,
+    onset: {
+      applied: {
+        date: MASS_V3_JULY_ONSET,
+        issueId: source.id,
+        issueKey: source.key,
+        proposedBy: "private-proposer",
+        approvedBy: "private-signer",
+      },
+      approval: { generation: "july", baseRevision: "a".repeat(64), phase: "complete" },
+    },
+  });
+  type Comparison = { changedReadings: unknown[]; comparisonBasis?: string };
+  const run = async () => success<Comparison & {
+    report: LookBackReport;
+    continuationHash: string;
+  }>(await agentRunLookback(input, caller));
+
+  const baseline = await run();
+  assert.equal(baseline.report.pinnedOnset, MASS_V3_JULY_ONSET);
+  assert.deepEqual(baseline.changedReadings, []);
+  const first = app.measurements.find((row) => row.id === "GP-BAL03-03")!;
+  const second = app.measurements.find((row) => row.id === "GP-BAL03-06")!;
+  [first.value, second.value] = [second.value, first.value];
+  const amended = await run();
+  assert.deepEqual(amended.report.counts, baseline.report.counts);
+  assert.deepEqual(amended.report.counts, {
+    "still conforms": 54,
+    "not made worse": 0,
+    "not accepted at release": 0,
+    indeterminate: 7,
+    "now fails": 4,
+  });
+  const comparisonBasis = "original fictional mass-v3 sample";
+  const changedReadings = [
+    { measurementId: first.id, lot: "GP-26Q3", before: 100055, after: 99964, unit: "mg" },
+    { measurementId: second.id, lot: "GP-26Q4", before: 99964, after: 100055, unit: "mg" },
+  ];
+  const explanation = success<Comparison>(await agentExplainVerdict({
+    ...input, hash: amended.continuationHash, lotId: "GP-26Q4",
+  }, caller));
+  assert.deepEqual([
+    { changedReadings: amended.changedReadings, comparisonBasis: amended.comparisonBasis },
+    { changedReadings: explanation.changedReadings, comparisonBasis: explanation.comparisonBasis },
+  ], [
+    { changedReadings, comparisonBasis },
+    { changedReadings, comparisonBasis },
+  ]);
 });
 
 test("w2-r only a live, unique failed Calibration Jira key resolves", async () => {

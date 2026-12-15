@@ -62,7 +62,7 @@ const sampleContent = (rows: readonly unknown[]) =>
   canonical(rows.map(canonical).sort());
 
 export function matchesFixtureEvidence(
-  snapshot: PanelSnapshot,
+  snapshot: LabSnapshot,
   calibrationIssueId: string,
 ): boolean {
   const failure = snapshot.failures.find(
@@ -591,6 +591,16 @@ export function matchesLotIssue(
   );
 }
 
+export function matchesFixtureCalibration(
+  issue: JiraIssue,
+  projectId: string,
+  calibrationIssueId: string,
+): boolean {
+  return issue.id === calibrationIssueId &&
+    issue.fields.project.id === projectId &&
+    issue.fields.labels.includes(SAMPLE_LABEL);
+}
+
 async function view(
   state: ContainmentRecord | undefined,
   lotId: string,
@@ -841,7 +851,26 @@ export class ContainmentService {
           );
           if (state?.hold && lot.issueId) {
             const { hold } = state;
-            const issue = await this.jira.issue(lot.issueId);
+            const issue = await this.jira.issue(lot.issueId).catch((error: unknown) => {
+              if (error instanceof JiraError && error.status === 404) return undefined;
+              throw error;
+            });
+            let validLot: boolean;
+            try {
+              validLot = !!issue && issue.id === lot.issueId &&
+                state.lotIssueId === lot.issueId && state.lotId === lot.id &&
+                matchesLotIssue(issue, snapshot.settings.projectId, lot.id);
+            } catch {
+              // A malformed Jira lot record cannot support approval.
+              validLot = false;
+            }
+            if (!issue || !validLot) {
+              value.approved = false;
+              value.maySign = false;
+              value.gate = "repair";
+              value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
+              return { value, historicalLot };
+            }
             const calibration = snapshot.records.find(
               (entry) => entry.issueId === hold.calibrationIssueId,
             );
@@ -921,10 +950,7 @@ export class ContainmentService {
     )
       return false;
     const calibration = await this.jira.issue(calibrationIssueId);
-    return (
-      calibration.fields.project.id === projectId &&
-      calibration.fields.labels.includes(SAMPLE_LABEL)
-    );
+    return matchesFixtureCalibration(calibration, projectId, calibrationIssueId);
   }
 
   async hold(
@@ -1271,7 +1297,8 @@ export class ContainmentService {
         };
       }
       const notice = state.notice!;
-      await this.writeNotice(site, state, notice, snapshot, authorize);
+      const readyPredecessor = prior?.ready && prior.issueId && prior !== notice ? prior : undefined;
+      await this.writeNotice(site, state, notice, snapshot, authorize, false, readyPredecessor);
       await confirmCurrent();
       notice.ready = true;
       notice.pending = false;
@@ -1446,6 +1473,7 @@ export class ContainmentService {
     { settings }: PanelSnapshot,
     authorize?: Authorize,
     allowEditedText = false,
+    readyPredecessor?: NoticeDraft,
   ): Promise<void> {
     const previous = notice.supersedes;
     if (previous) {
@@ -1485,6 +1513,7 @@ export class ContainmentService {
             [400, 401, 403, 422, 429].includes(error.status)
           ) {
             notice.pending = false;
+            if (readyPredecessor) state.notice = readyPredecessor;
             await this.db.putContainment(site, state);
           }
           throw error;
@@ -1962,6 +1991,16 @@ export class ContainmentService {
     );
   }
 
+  private async eligibleFixtureOnset(
+    snapshot: PanelSnapshot,
+    calibrationIssueId: string,
+    access?: EvidenceAccess,
+  ): Promise<boolean> {
+    if (!matchesFixtureEvidence(snapshot, calibrationIssueId)) return false;
+    const issue = await (access ? access.readIssue(calibrationIssueId) : this.jira.issue(calibrationIssueId));
+    return matchesFixtureCalibration(issue, snapshot.settings.projectId, calibrationIssueId);
+  }
+
   private async onsetView(
     site: string,
     snapshot: PanelSnapshot,
@@ -1982,6 +2021,9 @@ export class ContainmentService {
     if (resuming) {
       if (!(await visibleTo(access, proposal.issueId))) return undefined;
     } else {
+      if (proposal.by === FIXTURE_HOLDER &&
+          !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
+        return undefined;
       const source = await this.lab.onsetSource?.(
         site,
         calibrationIssueId,
@@ -2082,7 +2124,9 @@ export class ContainmentService {
         proposal?.issueId === source.issueId &&
         proposal.issueKey === source.issueKey &&
         proposal.date === source.date &&
-        proposal.summary === source.summary
+        proposal.summary === source.summary &&
+        (proposal.by !== FIXTURE_HOLDER ||
+          await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access))
       )
         return (await this.onsetView(site, snapshot, calibrationIssueId, actor, access)) ?? {};
       state.onset = {
@@ -2139,8 +2183,9 @@ export class ContainmentService {
         if (expectedRevision !== undefined && expectedRevision !== approval.baseRevision && expectedRevision !== snapshot.revision)
           throw new Error("The Lab revision changed. Refresh the Look-back panel before approving the onset.");
         if (approval.phase === "complete") return {};
-        if (snapshot.revision === approval.fixtureRevision) {
-          await this.authorizeFixtureRebind(site, snapshot, authorize, access);
+        if (snapshot.revision === approval.fixtureRevision &&
+            await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access) &&
+            await this.authorizeFixtureRebind(site, snapshot, authorize, access)) {
           await this.rebindFixtureHold(site, calibrationIssueId, snapshot);
         }
         approval.phase = "complete";
@@ -2186,6 +2231,9 @@ export class ContainmentService {
         snapshot.settings.policy,
         { pinnedOnset: proposal.date },
       );
+      if (proposal.by === FIXTURE_HOLDER &&
+          !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
+        throw new Error("A person must propose this onset on the current evidence.");
       // The sample hold moves with the onset, so the approver needs the
       // permissions that move needs, and only when such a hold exists.
       const fixture = proposal.by === FIXTURE_HOLDER &&
@@ -2230,8 +2278,10 @@ export class ContainmentService {
     const lot = snapshot.lots.find((entry) => entry.id === FIXTURE_HOLD_LOT);
     const hold = lot?.issueId ? (await this.db.getContainment(site, lot.issueId))?.hold : undefined;
     if (!lot?.issueId || hold?.by !== FIXTURE_HOLDER) return false;
+    const issue = await access.readIssue(lot.issueId);
+    if (!matchesLotIssue(issue, snapshot.settings.projectId, lot.id)) return false;
     await authorize?.(lot.issueId, "edit");
-    const status = (await access.readIssue(lot.issueId)).fields.status.name;
+    const status = issue.fields.status.name;
     if (!["held", "hold"].includes(status.trim().toLowerCase()))
       await authorize?.(lot.issueId, "transition");
     return true;

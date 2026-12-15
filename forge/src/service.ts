@@ -1563,10 +1563,7 @@ export class LabService {
           sourceIssues
             .get(hold.calibrationIssueId)
             ?.fields.labels.includes(SAMPLE_LABEL) === true &&
-          matchesFixtureEvidence(
-            { ...view, report: heldReport ?? null },
-            hold.calibrationIssueId,
-          ));
+          matchesFixtureEvidence(snapshot, hold.calibrationIssueId));
       let approval: LotContext["approval"] = hasMarker ? "repair" : "none";
       if (hold) {
         const secondPerson = hold.signer && hold.signer !== hold.by;

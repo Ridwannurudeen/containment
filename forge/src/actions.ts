@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonical, type LookBackReport } from "../../shared/engine.ts";
-import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
   calculationUpgradeReason,
   evidenceLinkOf,
@@ -279,7 +279,6 @@ export function createAgentActions(dependencies: ActionDependencies) {
       };
     }
     const sample = SAMPLES["mass-v3"];
-    const panelEvidence = { ...snapshot, report: evidence, reports: null, lots: [] };
     const isMassV3 = snapshot.failures.some(
       (failure) =>
         failure.issueId === calibrationItem.id && failure.id === sample.failureId,
@@ -288,22 +287,15 @@ export function createAgentActions(dependencies: ActionDependencies) {
     const verifiedMassV3 =
       isMassV3 &&
       hasSampleLabel &&
-      matchesFixtureEvidence(panelEvidence, calibrationItem.id);
-    const originalReadings = verifiedMassV3 ? sample.lab().measurements : [];
-    const changedReadings = originalReadings.length
-      ? MASS_V3_CORRECTIONS.flatMap(([id, corrected]) => {
-          const current = evidence.results.find(
-            (row) => row.measurementId === id && row.value === corrected,
-          );
-          const original = originalReadings.find((row) => row.id === id);
-          return current && original && current.value !== original.value
-            ? [{
-                measurementId: id,
-                lot: current.lot,
-                before: original.value,
-                after: current.value,
-                unit: current.unit,
-              }]
+      matchesFixtureEvidence(snapshot, calibrationItem.id);
+    const originalReadings = new Map(
+      verifiedMassV3 ? sample.lab().measurements.map(({ id, value }) => [id, value] as const) : [],
+    );
+    const changedReadings = originalReadings.size
+      ? evidence.results.flatMap(({ measurementId, lot, value, unit }) => {
+          const before = originalReadings.get(measurementId);
+          return before !== undefined && value !== before
+            ? [{ measurementId, lot, before, after: value, unit }]
             : [];
         })
       : [];
@@ -409,7 +401,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
               hasSampleLabel &&
               (isMassV3
                 ? verifiedMassV3
-                : matchesFixtureEvidence(panelEvidence, calibrationItem.id)));
+                : matchesFixtureEvidence(snapshot, calibrationItem.id)));
           if (!hold.ready || (hold.signer && hold.signer === hold.by)) {
             approvalState = "repair";
             requirement += " A completed, different-person approval is missing.";

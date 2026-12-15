@@ -13,6 +13,8 @@ import {
 } from "../src/amend.ts";
 import {
   ContainmentService,
+  FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   HELD_LABEL,
   mirror,
   type ContainmentRecord,
@@ -690,11 +692,11 @@ test("a proposal must keep each measurement's lot, instrument and the lot's reco
   );
 });
 
-function resolverFixture(snapshot = v3Snapshot()) {
+function resolverFixture(snapshot = v3Snapshot(), holds = approvedQ4(snapshot)) {
   const calls: string[] = [];
-  const holds = approvedQ4(snapshot);
   let browse = true;
   const labels = new Set(["asfound-held", "asfound-sample-v1"]);
+  const sourceLabels = new Set([SAMPLE_LABEL]);
   let lotProperty = snapshot.records.find(
     (entry) => entry.record.data.id === "GP-26Q4",
   )!.record as unknown;
@@ -741,7 +743,11 @@ function resolverFixture(snapshot = v3Snapshot()) {
           key: snapshot.records.find((entry) => entry.issueId === id)?.issueKey,
           fields: {
             project: { id: SETTINGS.projectId },
-            labels: hold ? [...labels] : [],
+            labels: hold
+              ? [...labels]
+              : snapshot.failures.some((failure) => failure.issueId === id)
+                ? [...sourceLabels]
+                : [],
           },
           properties: hold && calibration && {
             asfound: lotProperty,
@@ -780,6 +786,9 @@ function resolverFixture(snapshot = v3Snapshot()) {
     invoke,
     removeLabel: (label: string) => {
       labels.delete(label);
+    },
+    removeSourceLabel: () => {
+      sourceLabels.delete(SAMPLE_LABEL);
     },
     removeLotProperty: () => {
       lotProperty = undefined;
@@ -1062,6 +1071,52 @@ test("the stored approval requires renewed review when Jira's lot identity is in
       "Requires renewed review",
     );
   }
+});
+
+for (const mode of ["import", "exchange"] as const) {
+  test(`a fictional approval requires its Jira source sample label in the ${mode} preview`, async () => {
+    const snapshot = v3Snapshot();
+    const holds = approvedQ4(snapshot);
+    holds.get(lotIssue(snapshot, FIXTURE_HOLD_LOT))!.hold!.by = FIXTURE_HOLDER;
+    const app = resolverFixture(snapshot, holds);
+    const payload = {
+      revision: snapshot.revision,
+      ...(mode === "import"
+        ? { rows: [snapshot.lab.measurements[0]] }
+        : { exchange: ["GP-BAL01-03", "GP-BAL01-20"] }),
+    };
+    const initial = await app.invoke(payload);
+    assert(initial.ok);
+    assert.equal(
+      row(failuresOf(initial.value)[0], "Existing GP-26Q4 approval").saved,
+      "Current",
+    );
+    app.removeSourceLabel();
+    const reply = await app.invoke(payload);
+    assert(reply.ok);
+    const [failure] = failuresOf(reply.value);
+    const approval = row(failure, "Existing GP-26Q4 approval");
+    assert.equal(approval.saved, "Requires renewed review");
+    assert.equal(approval.proposed, "Requires renewed review");
+    assert.equal(failure.renewal, false);
+  });
+}
+
+test("matching the signed revision cannot make non-fixture proposed evidence fictionally approved", async () => {
+  const snapshot = v3Snapshot();
+  const amended = structuredClone(snapshot);
+  const changed = amended.lab.measurements.find((entry) => entry.id === "GP-BAL01-03")!;
+  changed.value += 1;
+  amended.revision = snapshotRevision(amended);
+  const holds = approvedQ4(amended);
+  const hold = holds.get(lotIssue(amended, FIXTURE_HOLD_LOT))!.hold!;
+  hold.by = FIXTURE_HOLDER;
+  const app = resolverFixture(snapshot, holds);
+  const reply = await app.invoke({ revision: snapshot.revision, rows: [changed] });
+  assert(reply.ok);
+  const [failure] = failuresOf(reply.value);
+  assert.equal(failure.proposedHash, hold.hash);
+  assert.equal(row(failure, "Existing GP-26Q4 approval").proposed, "Requires renewed review");
 });
 
 test("the Lab resolver registers previewAmendment when it is supplied", async () => {

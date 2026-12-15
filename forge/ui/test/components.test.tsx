@@ -2631,7 +2631,15 @@ const PROPOSAL = {
 function onsetApprovalFixture() {
   const app = fixture("mass-v3");
   const request = app.client.request.bind(app.client);
-  const control = { approved: false, saved: true, pending: 0, interrupted: false, mayResume: true };
+  const control = {
+    approved: false,
+    saved: true,
+    pending: 0,
+    interrupted: false,
+    mayResume: true,
+    previous: undefined as OnsetCalibration["savedOnset"],
+    replacement: undefined as OnsetCalibration["savedOnset"],
+  };
   app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
     if (name === "approveOnset") {
       app.calls.push({ name, payload });
@@ -2653,14 +2661,15 @@ function onsetApprovalFixture() {
               },
             }
           : { proposal: PROPOSAL };
-      if ((control.approved || control.interrupted) && control.saved) {
+      const newOnset = control.approved || control.interrupted;
+      if (newOnset ? control.saved : control.previous) {
         const failure = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
-        failure.savedOnset = {
+        failure.savedOnset = (newOnset ? control.replacement : control.previous) ?? {
           date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
           proposedBy: "asfound-fixture-technician", approvedBy: "fictional-approver",
         };
         data.report = reportForCalibration(data.lab, failure, data.settings.policy);
-        data.revision = "2".repeat(64);
+        if (newOnset) data.revision = "2".repeat(64);
       }
     }
     return value;
@@ -2714,8 +2723,12 @@ for (const failure of ["missing saved onset", "failed notification and reload"])
     await view.findByRole("alert");
     assert.doesNotMatch(view.container.textContent!, /Onset saved\.|Saved\. Live updates/);
     assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
-    control.saved = true;
+    control.saved = false;
     app.flags.failRead = false;
+    await act(async () => fireEvent.click(view.getByRole("button", { name: "Retry" })));
+    assert.match(view.getByRole("alert").textContent!, /has not confirmed the approved onset/);
+    assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+    control.saved = true;
     fireEvent.click(view.getByRole("button", { name: "Retry" }));
     await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
     assert.equal(app.calls.filter((call) => call.name === "approveOnset").length, 1);
@@ -2743,6 +2756,37 @@ test("a live refresh confirms an onset after the approval reread failed", async 
   await act(async () => app.externalChange());
   await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
 });
+
+for (const readoptsPrior of [false, true])
+  test(`an explicit refresh reconciles a superseding approved onset ${readoptsPrior ? "readopting the prior source" : "from a different source on the same date"}`, async () => {
+    const { app, control } = onsetApprovalFixture();
+    control.replacement = {
+      date: PROPOSAL.date,
+      issueKey: "LAB-EVT2",
+      issueId: "40002",
+      proposedBy: "another-proposer",
+      approvedBy: "another-approver",
+    };
+    if (readoptsPrior) control.previous = control.replacement;
+    const view = render(<App mode="panel" client={app.client} />);
+    const approve = await view.findByRole("button", { name: "Approve onset" });
+    await act(async () => fireEvent.click(approve));
+    const initialWarning = view.getByRole("alert").textContent!;
+    const print = () => view.getByRole("button", { name: "Print" });
+    const hold = () => view.getByRole("button", { name: "Hold lot GP-26Q4" });
+    assert.match(view.container.querySelector(".saved-onset")!.textContent!, /LAB-EVT2/);
+    assert(print().hasAttribute("disabled"));
+    assert.equal(hold().getAttribute("aria-disabled"), "true");
+    assert.doesNotMatch(view.container.textContent!, /Onset saved\. Holds/);
+
+    await act(async () => fireEvent.click(view.getByRole("button", { name: "Refresh" })));
+    assert.equal(print().hasAttribute("disabled"), false, "the fresh approval must unblock exports");
+    assert.equal(hold().getAttribute("aria-disabled"), "false");
+    assert.match(initialWarning, /The active onset changed/);
+    assert(!view.queryByRole("alert"));
+    assert.equal(app.calls.filter(({ name }) => name === "approveOnset").length, 1);
+    assert.equal(app.calls.filter(({ name }) => name === "panelSnapshot").length, 3);
+  });
 
 test("a fresh unchanged look-back restores exports after approval is refused", async () => {
   const { app } = onsetApprovalFixture();
@@ -2924,7 +2968,7 @@ test("proposing an onset sends the displayed revision and reloads as the human p
         proposedByYou: true,
         maySign: false,
       };
-      return {} as T;
+      return { proposal } as T;
     }
     const value = await request<T>(name, payload);
     if (name === "panelSnapshot" && proposal)
@@ -2952,6 +2996,46 @@ test("proposing an onset sends the displayed revision and reloads as the human p
   fireEvent.click(approve);
   assert.equal(app.calls.some((call) => call.name === "approveOnset"), false);
 });
+
+for (const [mismatch, response, reloaded, pending] of [
+  ["missing resolver proposal", {}, PROPOSAL],
+  ["missing refreshed proposal", { proposal: PROPOSAL }, undefined],
+  ["different generation", { proposal: PROPOSAL }, { ...PROPOSAL, generation: "22222222-2222-4222-8222-222222222222" }],
+  ["different ticket", { proposal: PROPOSAL }, { ...PROPOSAL, issueKey: "LAB-EVT2" }],
+  ["different date", { proposal: PROPOSAL }, { ...PROPOSAL, date: "2026-07-15T09:00:00.000Z" }],
+  ["proposal already under approval", { proposal: PROPOSAL }, PROPOSAL, true],
+] as const)
+  test(`proposing an onset requires confirmation after a successful reload with a ${mismatch}`, async () => {
+    const app = fixture();
+    const request = app.client.request.bind(app.client);
+    const candidate = {
+      issueKey: PROPOSAL.issueKey,
+      date: PROPOSAL.date,
+      summary: PROPOSAL.summary,
+      dateSource: "asfound-event",
+      source: "jira-link",
+    };
+    let submitted = false;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [candidate], checkProposals: [] } as T;
+      if (name === "proposeOnset") {
+        submitted = true;
+        return response as T;
+      }
+      const value = await request<T>(name, payload);
+      if (name === "panelSnapshot" && submitted && reloaded)
+        (value as PanelData).containment!.onset = { proposal: reloaded, pending };
+      return value;
+    };
+    const view = render(<App mode="panel" client={app.client} />);
+    const propose = await view.findByRole("button", { name: "Propose LAB-EVT1 as the saved onset" });
+    await act(async () => fireEvent.click(propose));
+    assert.doesNotMatch(view.container.textContent!, /Onset proposed\. It applies only/);
+    assert.match(view.getByRole("alert").textContent!, /The onset proposal could not be confirmed/);
+    assert.equal(app.calls.filter(({ name }) => name === "panelSnapshot").length, 2);
+  });
+
 test("a proposal names who proposed it: you, another person or the fictional technician, with its summary closed by a full stop", () => {
   const show = (proposal: Record<string, unknown>) => {
     const data = onsetData();
