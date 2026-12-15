@@ -1265,7 +1265,11 @@ export class ContainmentService {
         );
       if (!notice.ready) {
         if (notice.issueId) await access?.readIssue(notice.issueId);
-        await this.writeNotice(site, state, notice, snapshot, authorize);
+        const shipmentCleared = snapshot.report !== null &&
+          notice.flaggedCustomer !== undefined &&
+          !matchesEvidence(notice, calibrationIssueId, snapshot) &&
+          !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer);
+        await this.writeNotice(site, state, notice, snapshot, authorize, shipmentCleared);
         // Post-write verification: the evidence must still be readable and unchanged.
         const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
         await access?.verifySnapshot(fresh);
@@ -1298,6 +1302,7 @@ export class ContainmentService {
     notice: NoticeDraft,
     { settings }: PanelSnapshot,
     authorize?: Authorize,
+    allowEditedText = false,
   ): Promise<void> {
     const previous = notice.supersedes;
     if (previous) {
@@ -1305,13 +1310,14 @@ export class ContainmentService {
       await authorize?.(previous.issueId, "link");
       await this.noticeIssue(state, previous, settings.projectId);
     }
-    if (!notice.issueId) {
+    let issueId = notice.issueId;
+    if (!issueId) {
       const found = await this.jira.findSample(
         settings.projectId,
         notice.label,
       );
       if (found) {
-        notice.issueId = found.id;
+        issueId = found.id;
       } else {
         if (notice.pending)
           throw new Error(
@@ -1328,7 +1334,8 @@ export class ContainmentService {
             notice.text,
             noticeProperty(state, notice),
           );
-          notice.issueId = created.id;
+          issueId = created.id;
+          notice.issueId = issueId;
         } catch (error: unknown) {
           if (
             error instanceof JiraError &&
@@ -1339,10 +1346,9 @@ export class ContainmentService {
           }
           throw error;
         }
+        await this.db.putContainment(site, state);
       }
-      await this.db.putContainment(site, state);
     }
-    const issueId = notice.issueId;
     await authorize?.(issueId, "edit");
     await authorize?.(issueId, "link");
     const issue = await this.noticeIssue(
@@ -1356,12 +1362,17 @@ export class ContainmentService {
       );
     if (
       !notice.ready &&
+      !allowEditedText &&
       canonical(issue.fields.description) !==
         canonical(commentBody(notice.text))
     )
       throw new Error(
         "The recovered notice text differs from the engine draft. Review and repair it before retrying.",
       );
+    if (!notice.issueId) {
+      notice.issueId = issueId;
+      await this.db.putContainment(site, state);
+    }
     await this.jira.link(issue, state.lotIssueId, settings.linkTypeId);
     if (previous) {
       const predecessor = await this.noticeIssue(

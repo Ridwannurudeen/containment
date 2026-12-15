@@ -3,6 +3,7 @@ import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import {
+  attachmentRecord,
   canonical,
   completeEvidence,
   impactRecord,
@@ -15,16 +16,17 @@ import {
 } from "./impact-record.ts";
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 
+type HashedRecord = { record: ImpactRecordData; hash: string };
+
 type Hashed =
   | { status: "idle" | "loading" }
-  | {
+  | (HashedRecord & {
       status: "ready";
-      record: ImpactRecordData;
-      hash: string;
+      attachment?: HashedRecord;
       /** The panel inputs the record was made from. */
       source: string;
       containmentGeneration: number;
-    }
+    })
   | { status: "failed"; source: string };
 
 /**
@@ -96,6 +98,7 @@ export function ImpactRecord({
   refresh?(button: HTMLButtonElement): void;
 }) {
   const article = useRef<HTMLElement>(null);
+  const attachmentArticle = useRef<HTMLElement>(null);
   const summary = useRef<HTMLElement>(null);
   const loader = useRef(loadEvidence);
   loader.current = loadEvidence;
@@ -144,9 +147,11 @@ export function ImpactRecord({
           holds,
           await completeEvidence(evidence, loader.current),
         );
+        const projected = attachmentRecord(record);
         const hash = await recordHash(record);
+        const attachment = projected && { record: projected, hash: await recordHash(projected) };
         if (current)
-          setHashed({ status: "ready", record, hash, source, containmentGeneration });
+          setHashed({ status: "ready", record, hash, attachment, source, containmentGeneration });
       } catch {
         if (current) {
           setPending(undefined);
@@ -166,11 +171,14 @@ export function ImpactRecord({
       setPending(undefined);
       return;
     }
-    if (!ready || !article.current) return;
+    const attachment = pending.action === "attach" ? ready?.attachment : undefined;
+    const output = attachment ?? ready;
+    const document = attachment ? attachmentArticle.current : article.current;
+    if (!output || !document) return;
     setPending(undefined);
     if (pending.action === "print") window.print();
-    else if (pending.action === "download") download();
-    else void attachFile();
+    else if (pending.action === "download") download(recordFile(output, document));
+    else void attachFile(recordFile(output, document), output.hash);
   });
 
   function queue(action: "print" | "download" | "attach") {
@@ -179,18 +187,15 @@ export function ImpactRecord({
     setPending({ action, containmentGeneration });
   }
 
-  function recordFile() {
-    if (!ready || !article.current) return;
+  function recordFile({ record, hash }: HashedRecord, document: HTMLElement) {
     return new File(
-      [recordDocument(article.current.outerHTML, ready.record)],
-      `impact-record-${ready.record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${ready.hash}.html`,
+      [recordDocument(document.outerHTML, record)],
+      `impact-record-${record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hash}.html`,
       { type: "text/html;charset=utf-8" },
     );
   }
 
-  function download() {
-    const file = recordFile();
-    if (!file) return;
+  function download(file: File) {
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
@@ -199,10 +204,8 @@ export function ImpactRecord({
     URL.revokeObjectURL(url);
   }
 
-  async function attachFile() {
-    const file = recordFile();
-    if (!file || !attach || !ready) return;
-    const { hash } = ready;
+  async function attachFile(file: File, hash: string) {
+    if (!attach) return;
     setAttached({ status: "busy" });
     try {
       await attach(file);
@@ -221,7 +224,7 @@ export function ImpactRecord({
   // Only this record counts as attached; a changed record may be attached too.
   const attachedNow =
     attached?.status === "done" &&
-    attached.hash === ready?.hash;
+    attached.hash === (ready?.attachment ?? ready)?.hash;
   return (
     <section
       className="impact-record"
@@ -329,6 +332,13 @@ export function ImpactRecord({
           </article>
         )}
       </details>
+      {pending?.action === "attach" && ready?.attachment && (
+        <div hidden>
+          <article ref={attachmentArticle} className="impact-document">
+            <RecordBody {...ready.attachment} />
+          </article>
+        </div>
+      )}
     </section>
   );
 }
@@ -486,18 +496,20 @@ function RecordBody({
       {withdrawals && (
         <section>
           <h3>Withdrawn customer drafts</h3>
-          {withdrawals.map(({ lotId, issueKey, issueId, customer, original, superseding }) => (
-            <div key={issueId}>
-              <p>{customer} · {lotId} · {issueKey}</p>
+          {withdrawals.map((withdrawal, index) => (
+            <div key={"issueId" in withdrawal ? withdrawal.issueId : index}>
+              {"issueId" in withdrawal && (
+                <p>{withdrawal.customer} · {withdrawal.lotId} · {withdrawal.issueKey}</p>
+              )}
               <dl>
                 <dt>Original Lab revision</dt>
-                <dd className="hash">{original.revision}</dd>
+                <dd className="hash">{withdrawal.original.revision}</dd>
                 <dt>Original look-back hash</dt>
-                <dd className="hash">{original.hash}</dd>
+                <dd className="hash">{withdrawal.original.hash}</dd>
                 <dt>Superseding Lab revision</dt>
-                <dd className="hash">{superseding.revision}</dd>
+                <dd className="hash">{withdrawal.superseding.revision}</dd>
                 <dt>Superseding look-back hash</dt>
-                <dd className="hash">{superseding.hash}</dd>
+                <dd className="hash">{withdrawal.superseding.hash}</dd>
               </dl>
             </div>
           ))}

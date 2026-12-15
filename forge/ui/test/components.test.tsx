@@ -6,7 +6,7 @@ import type { Measurement, Model } from "../../../shared/engine.ts";
 import { SAMPLES, type SampleId } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
-import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
+import { parseWhatIf, type LabRecord, type OnsetCalibration } from "../../src/records.ts";
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
@@ -233,7 +233,7 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const initialReport = initial.report!;
   const journey = within(view.getByRole("navigation", { name: "Investigation" }));
   fireEvent.click(journey.getByRole("button", { name: "Edit lab" }));
-  assert.equal(app.calls.at(-1)?.name, "openLab");
+  assert.deepEqual(app.calls.filter(({ name }) => name === "openLab"), [{ name: "openLab" }]);
   view.unmount();
 
   view = render(<App mode="lab" client={app.client} />);
@@ -268,10 +268,10 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
   assert.ok(document.activeElement === returnButton);
   fireEvent.click(returnButton);
-  assert.deepEqual(app.calls.at(-1), {
+  assert.deepEqual(app.calls.filter(({ name }) => name === "openIssue"), [{
     name: "openIssue",
     payload: { key: initial.failures[0].issueKey },
-  });
+  }]);
   assert.deepEqual(app.snapshot().report!.counts, initialReport.counts);
   assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
   view.unmount();
@@ -1635,8 +1635,10 @@ test("the timeline previews July on corrected mass evidence and Clear preview ma
     if (name === "whatIf") {
       app.calls.push({ name, payload });
       const data = app.snapshot();
+      const { revision, ...options } = payload ?? {};
+      assert.equal(revision, data.revision);
       const calibration = data.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId)!;
-      const report = reportForCalibration(data.lab, calibration, "step", { pinnedOnset: july.date });
+      const report = reportForCalibration(data.lab, calibration, data.settings.policy, parseWhatIf(options));
       return { saved: false, ranking: [], report } as T;
     }
     return request<T>(name, payload);
@@ -1656,7 +1658,9 @@ test("the timeline previews July on corrected mass evidence and Clear preview ma
   assert(!view.queryByRole("button", { name: "Clear preview" }));
   assert.doesNotMatch(view.container.textContent!, /Applied onset: 2026-07-14T09:00:00.000Z/);
   assert.doesNotMatch(view.container.textContent!, /Requiring review: 16 to 11/);
-  assert.equal(app.calls.filter(({ name }) => name === "whatIf").length, 1);
+  assert.deepEqual(app.calls.filter(({ name }) => name === "whatIf"), [{
+    name: "whatIf", payload: { revision: app.snapshot().revision, pinnedOnset: july.date },
+  }]);
   assert(!app.calls.some(({ name }) => ["saveMeasurements", "proposeOnset", "approveOnset"].includes(name)));
 });
 

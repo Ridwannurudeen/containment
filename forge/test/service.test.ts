@@ -7558,7 +7558,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   assert.equal(fixtureComments(fake, fresh.lot.issueId!).length, 1);
 });
 
-test("a lost draft acknowledgement can be recovered after its shipment clears while the lot remains in the report", async () => {
+test("a lost draft acknowledgement can be recovered after a human edit and shipment clearance", async () => {
   const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   const jira = new Jira(fake.transport);
   const containment = new ContainmentService(db, jira, service);
@@ -7570,6 +7570,10 @@ test("a lost draft acknowledgement can be recovered after its shipment clears wh
     containment.draftNotice(SITE, issueId, "GP-26Q2", before.report!.hash, judge, undefined, before.revision, access),
     /response interrupted/,
   );
+  const issue = [...fake.issues.values()].find((item) => item.properties?.["asfound-notice"]);
+  assert.ok(issue?.properties);
+  const description = commentBody("Quality manager's independently edited draft.");
+  issue.fields.description = description;
   const csv = correctedExport(before.lab)!;
   await service.saveMeasurements(SITE, before.revision, parseMeasurementCsv(csv, before.records.map(({ record }) => record)));
   const corrected = await service.panelUnderLease(SITE, issueId);
@@ -7577,17 +7581,40 @@ test("a lost draft acknowledgement can be recovered after its shipment clears wh
   const creates = fake.creates;
   const view = await containment.snapshot(SITE, issueId, judge, corrected.revision, access);
   assert.deepEqual(view.historicalNoticeLots, ["GP-26Q2"]);
-  await containment.recoverNotice(SITE, issueId, "GP-26Q2", corrected.revision, async () => {}, access);
+  const authorized: string[] = [];
+  const recover = () => containment.recoverNotice(SITE, issueId, "GP-26Q2", corrected.revision, async (id, operation) => {
+    authorized.push(`${id}:${operation}`);
+  }, access);
+  await assert.rejects(containment.recoverNotice(SITE, issueId, "GP-26Q2", corrected.revision, async (id) => {
+    if (id === issue.id) throw new Error("Draft edit denied");
+  }, access), /Draft edit denied/);
+  const marker = issue.properties["asfound-notice"];
+  issue.properties["asfound-notice"] = { draft: true, hash: "incorrect evidence" };
+  await assert.rejects(recover(), /no longer identifies this engine draft/);
+  const lot = corrected.records.find(({ record }) => record.kind === "lot" && record.data.id === "GP-26Q2")!;
+  assert.equal((await db.getContainment(SITE, lot.issueId!))?.notice?.issueId, undefined);
+  issue.properties["asfound-notice"] = marker;
+  await recover();
+  assert(authorized.includes(`${issue.id}:edit`));
   const recovered = await containment.snapshot(SITE, issueId, judge, corrected.revision, access);
   assert.equal(recovered.historicalNoticeLots, undefined);
   const draft = recovered.holds.find(({ lotId }) => lotId === "GP-26Q2")?.obsoleteNotice;
   assert(draft?.mayWithdraw);
-  await containment.withdrawNotice(
+  assert.equal(draft.issueId, issue.id);
+  const withdraw = () => containment.withdrawNotice(
     SITE, issueId, "GP-26Q2", draft.issueId, corrected.report!.hash, corrected.revision,
     async () => {}, access,
   );
+  await withdraw();
+  await withdraw();
   assert.equal(fake.creates, creates);
-  assert(fake.issues.get(draft.issueId)?.fields.labels.includes("asfound-notice-withdrawn"));
+  assert.equal(issue.fields.labels.filter((label) => label === "asfound-notice-withdrawn").length, 1);
+  assert.deepEqual(issue.fields.description, description);
+  assert.deepEqual(issue.properties["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, hash: before.report!.hash, revision: before.revision },
+    superseding: { calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision },
+  });
 });
 
 for (const restore of ["one reading", "both readings"] as const)
@@ -7937,6 +7964,26 @@ test("Create proposes the 14 July ticket as the onset as the fictional technicia
   assert.equal(after.report!.pinnedOnset, "2026-07-14T09:00:00.000Z");
   assert.equal(after.report!.results.filter(flagged).length, 11);
   assert.deepEqual(after.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  const check = {
+    id: "july-ranking",
+    instrumentId: "BAL-03",
+    referenceId: "REF-B",
+    at: "2026-11-18T00:00:00.000Z",
+    value: 0,
+    U: 0.2,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100000,
+  };
+  const implicit = await service.whatIf(SITE, failure.issueId!, { check });
+  const explicit = await service.whatIf(SITE, failure.issueId!, { check, pinnedOnset: proposal.date });
+  assert.deepEqual(implicit.report, explicit.report);
+  assert.deepEqual(implicit.ranking, explicit.ranking);
+  assert.equal(Object.values(implicit.ranking[0].reviewed).reduce((sum, count) => sum + count, 0), 11);
+  const earlier = await service.whatIf(SITE, failure.issueId!, { check, pinnedOnset: SAMPLE_V3_EVENTS[0].at });
+  assert.equal(earlier.report.pinnedOnset, SAMPLE_V3_EVENTS[0].at);
+  assert.equal(Object.values(earlier.ranking[0].reviewed).reduce((sum, count) => sum + count, 0), 16);
   // The fixture hold follows the new evidence; the judge is still the second person.
   const { lot, state } = await fixtureHoldState(db);
   assert.equal(state?.hold?.by, FIXTURE_HOLDER);
@@ -8083,6 +8130,27 @@ for (const mode of ["jira", "forge-storage"] as const)
     assert.notEqual(savedExport.revision, initial);
     assert.equal(savedExport.version, 2, "an old reader must refuse editions with private onset metadata");
     await assertRemote(saved, 5);
+    const mapped = saved.records.find((entry) => entry.issueId === issueId)!;
+    const record = mapped.record;
+    assert.equal(record.kind, "calibration");
+    const earlierDate = "2026-07-13T09:00:00.000Z";
+    async function assertRejectsEarlierFailure(panel: PanelView) {
+      const savedRecords = await db.listRecords(SITE);
+      const savedProperties = structuredClone(fake.notebookProperties);
+      const savedIssue = structuredClone(fake.issues.get(issueId));
+      const savedRegistration = trusted;
+      const requestStart = fake.requests.length;
+      await assert.rejects(publishing.saveRecord(SITE, panel.revision, {
+        ...record, data: { ...record.data, at: earlierDate },
+      }), /pinned onset: choose a timestamp inside the suspect window/);
+      assert.deepEqual(fake.issues.get(issueId), savedIssue);
+      assert.deepEqual(await db.listRecords(SITE), savedRecords);
+      assert.deepEqual(fake.notebookProperties, savedProperties);
+      assert.equal(trusted, savedRegistration);
+      assert.ok(fake.requests.slice(requestStart).every(({ method }) => method === "GET"));
+      assert.deepEqual(await publishing.panel(SITE, issueId), panel);
+    }
+    await assertRejectsEarlierFailure(saved);
     await assert.rejects(remote(source.id), NotebookAccessError);
     await assert.rejects(remote("", source.id), NotebookAccessError);
     const exported = canonical(exportedNotebook(fake).payload);
@@ -8127,4 +8195,44 @@ for (const mode of ["jira", "forge-storage"] as const)
     assert.equal(report.pinnedOnset, SAMPLE_V3_EVENTS[2].at);
     assert.deepEqual(report, (await publishing.panel(SITE, issueId)).report);
     await assert.rejects(remote(alternate.id), NotebookAccessError);
+
+    fake.issues.get(issueId)!.fields.status.name = "To Do";
+    const active = await publishing.panel(SITE, issueId);
+    await publishing.saveRecord(SITE, active.revision, {
+      ...record, data: { ...record.data, result: "pass" },
+    });
+    const dormant = await publishing.panel(SITE, issueId);
+    assert.equal(dormant.report, null);
+    const sourceReads: string[] = [];
+    const restricted = await authorizeLabRead(db, {
+      async requirePermission(project, permission) {
+        assert.equal(project, SETTINGS.projectId);
+        assert.equal(permission, "BROWSE_PROJECTS");
+      },
+      async issue(id) {
+        if (id === alternate.id) {
+          sourceReads.push(id);
+          throw new JiraError(404, "Hidden source event");
+        }
+        return jira.issue(id);
+      },
+    }, SITE, SETTINGS, issueId, true);
+    const requestStart = fake.requests.length;
+    for (const at of [earlierDate, record.data.at])
+      await assert.rejects(publishing.saveRecord(SITE, dormant.revision, {
+        ...record, data: { ...record.data, at },
+      }, undefined, restricted.verifySnapshot), {
+        message: "The requested evidence is unavailable.",
+      });
+    assert.deepEqual(sourceReads, [alternate.id, alternate.id]);
+    assert.ok(fake.requests.slice(requestStart).every(({ method }) => method === "GET"));
+    await assertRejectsEarlierFailure(dormant);
+    const reactivated = await publishing.saveRecord(SITE, dormant.revision, record);
+    assert.equal(reactivated.failures.find(({ id }) => id === record.data.id)?.issueId, issueId);
+    assert.equal((await publishing.panel(SITE, issueId)).report?.pinnedOnset, SAMPLE_V3_EVENTS[2].at);
+    const passed = await publishing.saveRecord(SITE, reactivated.revision, {
+      ...record, data: { ...record.data, result: "pass", at: earlierDate },
+    });
+    assert(!passed.failures.some(({ id }) => id === record.data.id));
+    assert.equal((await publishing.panel(SITE, issueId)).report, null);
   });

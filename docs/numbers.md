@@ -83,7 +83,7 @@ alone is the second person.
 
 ## Saved-onset amendment
 
-With the onset saved, every BAL-01 reading conforms, so the exchange of `GP-BAL01-03` and `GP-BAL01-20` no
+With the onset saved, every in-scope BAL-01 reading conforms, so the exchange of `GP-BAL01-03` and `GP-BAL01-20` no
 longer changes any review set. The amendment pair for the saved onset exchanges the recorded values of two
 BAL-03 weighings, both after 14 July, in lots GP-26Q3 and GP-26Q4. Verdict totals stay 54, 4 and 7. One
 flagged result moves from GP-26Q3 into the held lot GP-26Q4.

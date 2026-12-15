@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { canonical } from "../../shared/engine.ts";
 import { tokenAccount } from "./helpers.js";
 import { SAMPLES } from "../../shared/sample-lab.ts";
+import type { JiraIssue } from "../../forge/src/jira.ts";
 import { sampleRecords } from "../../forge/src/service.ts";
 import type { SiteSettings } from "../../forge/src/records.ts";
 import {
@@ -62,8 +63,9 @@ export function notebookFixture(
   const hiddenFrom = new Set<string>();
   /** Permissions an account lacks, as `${accountId}:${PERMISSION}`. */
   const lacking = new Set<string>();
-  /** "accountId:ISSUE-KEY" pairs whose own work item is hidden while the rest stays readable. */
+  /** "accountId:issueIdOrKey" pairs for hiding individual work items. */
   const hiddenIssues = new Set<string>();
+  const linkedIssues = new Map<string, JiraIssue>();
   const issues = new Map(
     records.map((entry) => {
       const record = entry.record;
@@ -193,7 +195,8 @@ export function notebookFixture(
     if (!match) return new Response("", { status: 404 });
     const issue =
       issues.get(match[1]) ??
-      [...issues.values()].find((entry) => entry.key === match[1]);
+      linkedIssues.get(match[1]) ??
+      [...issues.values(), ...linkedIssues.values()].find((entry) => entry.key === match[1]);
     if (!issue) return new Response("", { status: 404 });
     if (match[2] && init?.method === "PUT") {
       properties.set(match[2], JSON.parse(String(init.body)));
@@ -270,6 +273,7 @@ export function notebookFixture(
     records,
     failure,
     issues,
+    linkedIssues,
     properties,
     comments,
     requests,

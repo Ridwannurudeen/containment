@@ -330,7 +330,7 @@ test("the saved-onset amendment pair keeps the verdict totals and moves a flagge
   assert.notDeepEqual(after.flagged, saved.flagged, "the review set moves");
   assert.deepEqual([saved.byLot["GP-26Q3"], saved.byLot["GP-26Q4"]], [5, 6]);
   assert.deepEqual([after.byLot["GP-26Q3"], after.byLot["GP-26Q4"]], [4, 7]);
-  // The first pair no longer reaches any review set: every BAL-01 reading conforms.
+  // The first pair changes no review set: every in-scope BAL-01 reading conforms.
   const firstPair = (results as unknown as Record<string, ReferenceReport>).onsetFirstPair;
   assert.deepEqual(firstPair.flagged, saved.flagged);
 });

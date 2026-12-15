@@ -297,7 +297,7 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
  * (lot GP-26Q4) reads 99964 mg and conforms. The exchange moves the failure
  * into the held lot, so the totals match and the review set changes. The BAL-01
  * exchange of 03 and 20 changes nothing once the onset is saved: BAL-01 was
- * adjusted before the label, so every one of its readings conforms.
+ * adjusted before the label, so every in-scope BAL-01 reading conforms.
  */
 export const MASS_V3_ONSET_CORRECTIONS = [
   ["GP-BAL03-03", 99964],

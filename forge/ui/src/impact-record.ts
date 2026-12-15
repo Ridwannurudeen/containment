@@ -24,6 +24,8 @@ export interface RecordHold {
   gate?: "stale" | "repair";
 }
 
+type RecordWithdrawal = Pick<NoticeWithdrawal, "original" | "superseding">;
+
 export interface ImpactRecordData {
   format: typeof RECORD_FORMAT;
   report: LookBackReport;
@@ -31,7 +33,7 @@ export interface ImpactRecordData {
   unit: string;
   holds: RecordHold[];
   evidence: CompleteEvidence[];
-  withdrawals?: (NoticeWithdrawal & { lotId: string })[];
+  withdrawals?: (RecordWithdrawal | (NoticeWithdrawal & { lotId: string }))[];
 }
 
 /**
@@ -132,6 +134,17 @@ export function impactRecord(
       })),
     ),
     ...(withdrawals.length ? { withdrawals: byCanonical(withdrawals) } : {}),
+  };
+}
+
+/** The shared Jira attachment carries withdrawal evidence without draft metadata. */
+export function attachmentRecord(record: ImpactRecordData): ImpactRecordData | undefined {
+  if (!record.withdrawals?.length) return;
+  return {
+    ...record,
+    withdrawals: byCanonical(record.withdrawals.map(({ original, superseding }) => ({
+      original, superseding,
+    }))),
   };
 }
 

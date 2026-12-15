@@ -1,6 +1,6 @@
 # Comparison with the application
 
-The answer table was committed as `cc89553` before the application was run against it. [The Forge test](../../forge/test/v3-reference.test.ts) checks both exports through the product CSV parser and compares the saved, July preview, amended and saved-onset amended Step assessments (the last takes its July onset from the saved calibration, the path the product uses). Across the four runs it matches 284 row positions, including 24 out-of-scope positions, plus every flagged ID, lot count and shipped-customer and lot association. Step error and corrected mass and the two Bounded corrected endpoints agree within 0.00000001 mg.
+The first three reference runs were frozen in `cc89553` before the application comparison. The saved-onset amendment was added in `231fe30`. [The Forge test](../../forge/test/v3-reference.test.ts) checks both exports through the product CSV parser and compares the saved, July preview, amended and saved-onset amended Step assessments (the last takes its July onset from the saved calibration, the path the product uses). Across the four runs it matches 284 row positions, including 24 out-of-scope positions, plus every flagged ID, lot count and shipped-customer and lot association. Step error and corrected mass and the two Bounded corrected endpoints agree within 0.00000001 mg.
 
 ## Expanded uncertainty
 

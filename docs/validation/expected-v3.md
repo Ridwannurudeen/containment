@@ -1,6 +1,7 @@
 # Frozen mass-v3 reference answers
 
-Computed from the transcribed inputs and the published rules before the comparison to the application.
+The first three runs were computed from the transcribed inputs and published rules and frozen in
+`cc89553` before the application comparison. The saved-onset amendment was added in `231fe30`.
 All four runs use Step. The July 14 run assumes a hypothetical onset, and the corrected run starts
 again from the unpinned policy with two values exchanged. The last run saves the July 14 onset (the
 date of a linked ticket, approved by a second person) and then exchanges the values of two weighings
@@ -26,10 +27,11 @@ taken after it. See the [recheck guide](README.md) for the arithmetic and the
 The six out-of-scope readings were taken after the REF-B adjustment and before the June
 REF-100G adjustment. They have no verdict within this look-back.
 
-With the July 14 onset saved, the first exchange (GP-BAL01-03 and GP-BAL01-20) changes nothing: every BAL-01 reading
-conforms, because the June adjustment came before the label. The saved-onset run therefore exchanges
-GP-BAL03-03 and GP-BAL03-06, two BAL-03 weighings after the label in different lots, which keeps the totals
-and moves one flagged result from lot GP-26Q3 into the held lot GP-26Q4.
+With the July 14 onset saved, the first exchange (GP-BAL01-03 and GP-BAL01-20) changes nothing:
+every in-scope BAL-01 reading conforms because the June adjustment came before the label.
+The saved-onset run exchanges GP-BAL03-03 and GP-BAL03-06, two BAL-03 weighings after the label
+in different lots. This keeps the totals and moves one flagged result from lot GP-26Q3 into
+the held lot GP-26Q4.
 
 | Figure | July 14 saved, first exchange | July 14 saved, amended export |
 | --- | ---: | ---: |

@@ -1955,6 +1955,7 @@ export class LabService {
           calibration,
           {
             ...options,
+            pinnedOnset: baseline.pinnedOnset,
             ...(savedStability && options.checkStability === undefined
               ? { checkStability: "since-calibration" as const }
               : {}),
@@ -2779,10 +2780,25 @@ export class LabService {
         snapshot.lab.instruments = snapshot.lab.instruments.map((entry) =>
           entry.id === record.data.id ? record.data : entry,
         );
-      else
-        snapshot.lab.calibrations = snapshot.lab.calibrations.map((entry) =>
-          entry.id === record.data.id ? record.data : entry,
+      else {
+        const calibrationId = record.data.id;
+        const index = snapshot.lab.calibrations.findIndex(
+          (entry) => entry.id === calibrationId,
         );
+        const prior = snapshot.lab.calibrations[index] as OnsetCalibration;
+        snapshot.lab.calibrations[index] = record.data;
+        if (
+          record.data.result === "fail" ||
+          (prior.savedOnset && mapped.issueId &&
+            (await this.jira.issue(mapped.issueId)).fields.status.name.toLowerCase() === "failed")
+        ) {
+          await this.attachSavedOnsets(site, snapshot.lab, [{ id: calibrationId }]);
+          const candidate = snapshot.lab.calibrations[index] as OnsetCalibration;
+          // A dormant onset was absent from the caller's original snapshot.
+          if (!prior.savedOnset && candidate.savedOnset)
+            await verifySnapshot?.(snapshot);
+        }
+      }
       validateLabEdit(snapshot);
       return await this.persistEdit(
         site,

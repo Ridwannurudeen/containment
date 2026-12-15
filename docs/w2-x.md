@@ -17,3 +17,14 @@
   the real resolvers and service with local Jira and storage adapters.
 - Update Start here and the judge guide in that order. Retain existing styling
   and motion. Verify the native workflow separately in an authorized Jira site.
+
+## Review fixes
+
+- Validate calibration edits with the approved onset before persistence and
+  use the effective preview onset for both the report and check ranking.
+- Resume an edited historical draft through the existing action after
+  checking its Jira identity. Keep withdrawal explicit and retryable.
+- Attach only the original and superseding evidence identities for each
+  withdrawal. Keep draft details in the authorized view and local export.
+- Exercise the independent remote source read, Jira edit refusal, and actual
+  July preview payload. Align the install instructions and reference notes.

@@ -219,6 +219,8 @@ test("Start here explains the non-contributor install, solo decision reversal an
   const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
+  assert.match(steps[0].textContent!, /Ask an organization administrator/);
+  assert.match(steps[0].textContent!, /Configure[\s\S]*requires\s+Administer Jira/);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Look-back\s+panel/);
   const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();

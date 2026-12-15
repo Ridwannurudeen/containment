@@ -1534,12 +1534,26 @@ test("onset resolvers check the caller's access and edit permission, forward the
   }
   assert.equal(((await app.invoke("approveOnset", { generation: "x" })) as { ok: boolean }).ok, false);
   assert.equal(app.calls.filter(({ name }) => name.endsWith("-onset")).length, 2);
-  // No project access: the same neutral refusal, and nothing reaches the service.
   const denied = fixture();
   denied.showFailedPanel();
+  const requests = [
+    ["proposeOnset", { issueKey: "LAB-77", revision: denied.snapshot.revision }],
+    ["approveOnset", { generation, revision: denied.snapshot.revision }],
+  ] as const;
+  denied.itemEdit(false);
+  for (const [name, payload] of requests)
+    assert.deepEqual(await denied.invoke(name, payload), { ok: false, error: "Edit denied" });
+  assert.deepEqual(
+    denied.calls.filter(({ name }) => name === "EDIT_ISSUES").map(({ issueId }) => issueId),
+    [denied.failure.issueId, denied.failure.issueId],
+  );
+  assert(!denied.calls.some(({ name }) => name.endsWith("-onset")));
+
+  // Without project access, both valid requests receive the same neutral refusal.
+  denied.itemEdit(true);
   denied.browse(false);
-  for (const name of ["proposeOnset", "approveOnset"])
-    assert.deepEqual(await denied.invoke(name, { issueKey: "LAB-77", generation }), {
+  for (const [name, payload] of requests)
+    assert.deepEqual(await denied.invoke(name, payload), {
       ok: false,
       error: "The requested evidence is unavailable.",
     });

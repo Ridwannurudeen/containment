@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { reportForCalibration } from "../../forge/src/core.ts";
 import { parseHandoff } from "../../forge/src/evidence-handoff.ts";
+import type { JiraIssue } from "../../forge/src/jira.ts";
 import type { NotebookSavedOnsets } from "../../forge/src/notebook.ts";
 import {
   parseCheck,
@@ -12,9 +13,11 @@ import {
   type OnsetCalibration,
 } from "../../forge/src/records.ts";
 import { flagged } from "../../shared/engine.ts";
+import { MASS_V3_JULY_ONSET } from "../../shared/sample-lab.ts";
 import { adfText } from "../src/jira.js";
 import {
   assignmentRequest,
+  PRINCIPAL,
   signFit,
   startHarness,
   type Harness,
@@ -36,14 +39,30 @@ async function register(harness: Harness, body: object) {
 function approvedFixture() {
   const fixture = notebookFixture("step", "mass-v3");
   assert.equal(fixture.failure.record.kind, "calibration");
-  const source = fixture.records.find((row) => row.record.kind === "instrument")!;
+  const source: JiraIssue = {
+    id: "999",
+    key: "LAB-999",
+    fields: {
+      project: { id: fixture.settings.projectId },
+      status: { name: "To Do" },
+      labels: [],
+      issuelinks: [],
+    },
+    properties: { "asfound-event": { at: MASS_V3_JULY_ONSET } },
+  };
+  assert(!fixture.records.some(({ issueId }) => issueId === source.id));
+  fixture.linkedIssues.set(source.id, source);
+  fixture.issues.get(fixture.failure.issueId)!.fields.issuelinks.push({
+    type: { id: fixture.settings.linkTypeId },
+    outwardIssue: { id: source.id },
+  });
   const savedOnsets: NotebookSavedOnsets = [
     {
       calibrationId: fixture.failure.record.data.id,
       onset: {
-        date: "2026-07-14T09:00:00.000Z",
-        issueId: source.issueId,
-        issueKey: source.issueKey,
+        date: MASS_V3_JULY_ONSET,
+        issueId: source.id,
+        issueKey: source.key,
         proposedBy: "private-proposer-sentinel",
         approvedBy: "private-approver-sentinel",
       },
@@ -254,20 +273,25 @@ test("authenticated durable onset registration reaches the production agent with
     const shared = JSON.stringify(payload);
     for (const privateValue of [
       savedOnsets[0].onset.date,
-      source.issueKey,
+      source.key,
       "private-proposer-sentinel",
       "private-approver-sentinel",
     ])
       assert.equal(shared.includes(privateValue), false, privateValue);
     assert.match(adfText(payload.body), /saved onset.*access|authorized.*onset/i);
     assert.match(adfText(payload.body), new RegExp(`look-back ${report.hash}`));
-    fixture.hiddenIssues.add(`22222:${source.issueId}`);
+    fixture.hiddenIssues.add(`${PRINCIPAL}:${source.id}`);
+    const requestStart = fixture.requests.length;
     const denied = (await (
       await harness.rpc(
         assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", fixture.failure.issueKey),
       )
     ).json()) as JsonRpcEnvelope;
     assert.equal(denied.result?.task.status.state, "TASK_STATE_FAILED");
+    const sourcePath = `/rest/api/3/issue/${source.id}`;
+    assert.deepEqual(fixture.requests.slice(requestStart).filter(({ path }) => path === sourcePath), [
+      { path: sourcePath, method: "GET", token: "Bearer user-token-for-test" },
+    ]);
     assert.match(
       String(denied.result?.task.status.message.parts[0].text),
       /No Jira lab notebook is available/,
