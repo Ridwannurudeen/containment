@@ -14,7 +14,7 @@ import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
 import { SAMPLE_LABEL, type Jira } from "./jira.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "./read-auth.ts";
-import { LEGACY_RELEASE_STATUS, parseWhatIf } from "./records.ts";
+import { LEGACY_RELEASE_STATUS, parseRecord, parseWhatIf } from "./records.ts";
 import type { LabService, LabSnapshot } from "./service.ts";
 
 export type AgentTool =
@@ -31,6 +31,7 @@ export interface ActionDependencies {
 }
 
 const evidenceNote = "computed evidence; disposition by a qualified person";
+const evidenceChanged = "The evidence changed. Run run_lookback again before continuing.";
 
 function identifier(input: unknown, name: string): string {
   if (
@@ -254,9 +255,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
       value.hash !== continuationHash &&
       (!numericTarget || value.hash !== evidence.hash)
     )
-      throw new Error(
-        "The evidence changed. Run run_lookback again before continuing.",
-      );
+      throw new Error(evidenceChanged);
     if (tool === "list_suspect_results") {
       const results = evidence.results.filter((entry) =>
         ["now fails", "indeterminate", "not accepted at release"].includes(
@@ -328,6 +327,8 @@ export function createAgentActions(dependencies: ActionDependencies) {
       | {
           issueKey: string;
           held: boolean;
+          sqlHoldRecorded: boolean;
+          jiraHoldMarkerPresent: boolean;
           fictionalHolder: boolean;
           approvalState:
             | "none"
@@ -349,6 +350,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
       if (!mapped?.issueId)
         throw new Error("Choose a mapped lot from this lab.");
       const item = await access.readIssue(mapped.issueId);
+      if (
+        snapshot.settings.recordsMode === "jira" &&
+        canonical(parseRecord(item.properties?.asfound)) !== canonical(mapped.record)
+      )
+        throw new Error(evidenceChanged);
       const state = await dependencies.db.getContainment(site, mapped.issueId);
       const hold = state?.hold;
       if (hold && !access.issues.has(hold.calibrationIssueId))
@@ -424,6 +430,8 @@ export function createAgentActions(dependencies: ActionDependencies) {
       release = {
         issueKey: item.key,
         held: marked || !!hold,
+        sqlHoldRecorded: !!hold,
+        jiraHoldMarkerPresent: marked,
         fictionalHolder: hold?.by === FIXTURE_HOLDER,
         approvalState,
         requirement,

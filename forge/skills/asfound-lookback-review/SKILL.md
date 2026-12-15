@@ -16,13 +16,13 @@ The result is evidence for a qualified person to act on. It is not a release dec
 4. State the total, then the first page. Group by lot when asked about lots or customers.
 
 ## Why one result or lot has its verdict
-1. Call `explain_verdict` with `issueId`, `hash` and exactly one of `measurementId` or `lotId`.
+1. Call `explain_verdict` with `issueId`, the fresh `continuationHash` in `hash`, and exactly one of `measurementId` or `lotId`.
 2. Explain the recorded verdict, the policy and the assumptions the tool returned.
-3. If a follow-up returns a different Jira key or revision, discard the mixed results. If the revision or hash changed, call `run_lookback` again once and say the earlier answer is out of date. Stop if evidence still disagrees.
+3. If a follow-up returns a different Jira key or revision, or says "The evidence changed", discard the mixed results. For changed evidence or a stale hash, call `run_lookback` again once and say the earlier answer is out of date. Stop if evidence still disagrees.
 
 ## Containment question about a lot
-1. A lot has no verdict of its own. Get the Jira key of the failed Calibration that put the lot in question. Never use the lot's Jira key as the Calibration. If you do not have the Calibration key, ask.
-2. Call `run_lookback` with that key in `issueId`, then call `explain_verdict` with `issueId`, the fresh `continuationHash` in `hash`, and `lotId`. Use `release.held` for the recorded Jira hold. `report.held` lists unshipped lots flagged for review.
+1. Use `report.lots` for the lot's most severe measurement verdict. Keep that computed verdict separate from the recorded approval state and the human release decision. Get the Jira key of the failed Calibration that put the lot in question. Never use the lot's Jira key as the Calibration. If you do not have the Calibration key, ask.
+2. Call `run_lookback` with that key in `issueId`, then call `explain_verdict` with `issueId`, the fresh `continuationHash` in `hash`, and `lotId`. Use `release.held` as the conservative hold flag. Use `release.sqlHoldRecorded` for the SQL hold and `release.jiraHoldMarkerPresent` for Jira label or property presence. If `release.sqlHoldRecorded` is true and `release.jiraHoldMarkerPresent` is false, report a SQL hold without a Jira hold marker. `report.held` lists unshipped lots flagged for review.
 3. Report that requirement as recorded. A hold needs second-person approval of the current evidence by someone other than the person who placed it. Label the holder as fictional if `release.fictionalHolder` is true.
 4. You cannot place a hold, approve or release. Point the person to the Look-back panel and the Jira workflow for the action.
 

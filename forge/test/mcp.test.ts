@@ -1016,10 +1016,13 @@ test("R11 fit check handles current Jira-only failures, expiry and missing histo
 
 test("R11 lot explanation sees Jira-only hold markers and SQL approval never authorizes release", async () => {
   for (const condition of [
+    "none",
     "label",
     "property",
+    "sql-only",
     "unsigned",
     "stale",
+    "unsigned-stale",
     "same-person",
     "mirror",
     "current",
@@ -1035,10 +1038,13 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
         entry.record.data.id === run.report.results[0].lot,
     )!;
     const item = app.items.get(lot.issueId!)!;
-    item.fields.labels.push("asfound-held");
-    item.properties!["asfound-containment"] = { held: true };
-    if (condition === "property") item.fields.labels = [];
-    if (condition !== "label" && condition !== "property") {
+    const jiraHoldMarkerPresent = condition !== "none" && condition !== "sql-only";
+    const sqlHoldRecorded = condition !== "none" && condition !== "label" && condition !== "property";
+    if (jiraHoldMarkerPresent && condition !== "property")
+      item.fields.labels.push("asfound-held");
+    if (condition === "property" || condition === "mirror")
+      item.properties!["asfound-containment"] = { held: true };
+    if (sqlHoldRecorded) {
       const state: ContainmentRecord = {
         version: 1,
         lotId: lot.record.data.id,
@@ -1050,7 +1056,7 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
           generation: "generation",
           by: "private-holder",
           ready: true,
-          ...(condition === "unsigned"
+          ...(condition === "unsigned" || condition === "unsigned-stale"
             ? {}
             : {
                 signer:
@@ -1060,15 +1066,22 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
               }),
         },
       };
-      if (condition === "stale") state.hold!.revision = "b".repeat(64);
+      if (condition === "stale" || condition === "unsigned-stale")
+        state.hold!.revision = "b".repeat(64);
       app.holds.set(lot.issueId!, state);
-      if (condition === "current" || condition === "unsigned" || condition === "stale")
+      if (jiraHoldMarkerPresent && condition !== "mirror")
         item.properties!["asfound-containment"] = mirror(
           state, evidenceLinkOf(app.failure.issueKey!),
         );
     }
     const explanation = success<{
-      release: { held: boolean; requirement: string };
+      release: {
+        held: boolean;
+        sqlHoldRecorded: boolean;
+        jiraHoldMarkerPresent: boolean;
+        approvalState: string;
+        requirement: string;
+      };
       results: LookBackReport["results"];
     }>(
       await app.invoke("explain_verdict", {
@@ -1077,21 +1090,89 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
         lotId: lot.record.data.id,
       }),
     );
-    assert(explanation.release.held);
-    assert.match(explanation.release.requirement, /second-person approval/);
+    assert.equal(explanation.release.held, sqlHoldRecorded || jiraHoldMarkerPresent, condition);
+    assert.equal(explanation.release.sqlHoldRecorded, sqlHoldRecorded, condition);
+    assert.equal(explanation.release.jiraHoldMarkerPresent, jiraHoldMarkerPresent, condition);
+    if (condition !== "none")
+      assert.match(explanation.release.requirement, /second-person approval/);
     assert(!JSON.stringify(explanation).includes("private-"));
     assert(!("approved" in explanation.release));
-    const expected = {
-      label: /no authoritative SQL/,
-      property: /no authoritative SQL/,
-      unsigned: /approval is missing/,
-      stale: /stale evidence/,
-      "same-person": /approval is missing/,
-      mirror: /marker differs/,
-      current: /workflow gate must still check/,
-    }[condition];
-    assert.match(explanation.release.requirement, expected);
+    const [approvalState, requirement] = ({
+      none: ["none", /no hold recorded/i],
+      label: ["repair", /no authoritative SQL/],
+      property: ["repair", /no authoritative SQL/],
+      "sql-only": ["repair", /marker differs/],
+      unsigned: ["awaiting", /approval is missing/],
+      stale: ["expired", /stale evidence/],
+      "unsigned-stale": ["stale-hold", /stale evidence/],
+      "same-person": ["repair", /approval is missing/],
+      mirror: ["repair", /marker differs/],
+      current: ["current", /workflow gate must still check/],
+    } as const)[condition];
+    assert.equal(explanation.release.approvalState, approvalState, condition);
+    assert.match(explanation.release.requirement, requirement, condition);
   }
+});
+
+test("w2-r refuses lot approval when Jira shipment changes on the second read", async (context) => {
+  const app = fixture("step", "jira", "mass-v3");
+  const { runtime } = registerTestRuntime(context, app);
+  const caller = { ...CONTEXT, principal: { accountId: runtime.aaid } };
+  const input = { issueId: app.failure.issueKey };
+  const lotId = "GP-26Q4";
+  const lot = app.records.find((row) => row.record.data.id === lotId)!;
+  const item = app.items.get(lot.issueId!)!;
+  const run = async () => success<{
+    report: LookBackReport; revision: string; continuationHash: string;
+  }>(await agentRunLookback(input, caller));
+  const baseline = await run();
+  const state: ContainmentRecord = {
+    version: 1,
+    lotId,
+    lotIssueId: item.id,
+    hold: {
+      calibrationIssueId: app.failure.issueId!,
+      hash: baseline.report.hash,
+      revision: baseline.revision,
+      generation: "original",
+      by: "private-holder",
+      signer: "private-signer",
+      ready: true,
+    },
+  };
+  app.holds.set(item.id, state);
+  item.fields.labels.push("asfound-held");
+  item.properties!["asfound-containment"] = mirror(
+    state, evidenceLinkOf(app.failure.issueKey!),
+  );
+  const explain = (hash: string) => agentExplainVerdict({ ...input, hash, lotId }, caller);
+  assert.equal(success<{ release: { approvalState: string } }>(
+    await explain(baseline.continuationHash),
+  ).release.approvalState, "current");
+
+  const record = structuredClone(lot.record);
+  assert.equal(record.kind, "lot");
+  assert.equal(record.data.shipped, false);
+  let lotReads = 0;
+  const request = app.request;
+  context.mock.method(app, "request", (path: string, options: Parameters<typeof request>[1]) => {
+    if (path.startsWith(`/rest/api/3/issue/${item.id}?`) && ++lotReads === 2) {
+      record.data.shipped = true;
+      item.properties!.asfound = record;
+    }
+    return request(path, options);
+  });
+  const raced = await explain(baseline.continuationHash);
+  assert.equal(lotReads, 2);
+  assert.deepEqual(raced, {
+    ok: false,
+    error: "The evidence changed. Run run_lookback again before continuing.",
+  });
+  const refreshed = await run();
+  assert.notEqual(refreshed.revision, baseline.revision);
+  assert.equal(success<{ release: { approvalState: string } }>(
+    await explain(refreshed.continuationHash),
+  ).release.approvalState, "expired");
 });
 
 test("w2-r a Jira key follows amended evidence and renewed approval independently", async (context) => {
@@ -1111,6 +1192,7 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
     revision: string;
     continuationHash: string;
     report: LookBackReport;
+    comparisonBasis?: string;
     changedReadings: {
       measurementId: string; lot: string; before: number; after: number; unit: string;
     }[];
@@ -1118,6 +1200,7 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
   const explain = async (evidence: Awaited<ReturnType<typeof run>>) => success<{
     issueKey: string;
     revision: string;
+    comparisonBasis?: string;
     release: { approvalState: string; issueKey: string; fictionalHolder: boolean };
   }>(await agentExplainVerdict({
     ...input, hash: evidence.continuationHash, lotId,
@@ -1147,6 +1230,7 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
   const baseline = await run();
   assert.equal(baseline.issueKey, issueKey);
   assert.deepEqual(baseline.changedReadings, []);
+  assert.equal(baseline.comparisonBasis, undefined);
   approve(baseline, "original");
   const original = await explain(baseline);
   assert.equal(original.issueKey, issueKey);
@@ -1171,10 +1255,13 @@ test("w2-r a Jira key follows amended evidence and renewed approval independentl
     { measurementId: "GP-BAL01-03", lot: "GP-26Q2", before: 100034, after: 100015, unit: "mg" },
     { measurementId: "GP-BAL01-20", lot: lotId, before: 100015, after: 100034, unit: "mg" },
   ]);
+  assert.equal(corrected.comparisonBasis, "original fictional mass-v3 sample");
   assert.match((await agentExplainVerdict({
     ...input, hash: baseline.report.hash, lotId,
   }, caller)).error!, /evidence changed/);
-  assert.equal((await explain(corrected)).release.approvalState, "expired");
+  const expired = await explain(corrected);
+  assert.equal(expired.release.approvalState, "expired");
+  assert.equal(expired.comparisonBasis, corrected.comparisonBasis);
 
   const renewed = approve(corrected, "renewed");
   const sameEvidence = await run();

@@ -10,6 +10,11 @@
   Bind native follow-up reads to that revision and report hash. Give lot
   explanations a structured approval state distinct from the revision
   and check the SQL hold against the Jira marker before reporting current approval.
+- In Jira records mode, require the lot on the containment reread to match the
+  parsed snapshot record. Ask for a fresh look-back if the evidence changed.
+- Report the SQL hold and Jira marker presence separately. Preserve the
+  conservative hold flag and describe the computed lot verdict from the
+  look-back separately from approval and disposition.
 - Cite recorded values by measurement ID and unit. Return the exact comparison
   to the original fictional mass-v3 readings when the saved sample matches the
   corrected export. Compare revision and approval state across fresh replies.

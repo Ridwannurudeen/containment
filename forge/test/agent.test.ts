@@ -216,6 +216,7 @@ test("w2-r prompt and skill require fresh evidence, citations and separate appro
       /cite[^.]*Jira key/i,
       /cite[^.]*changed reading/i,
       /revision[^.]*release\.approvalState/i,
+      /"The evidence changed"/,
       /contradict/i,
       /stop[^.]*hidden|hidden[^.]*stop/i,
     ]) assert.match(text, rule, file);
@@ -223,6 +224,34 @@ test("w2-r prompt and skill require fresh evidence, citations and separate appro
   for (const key of ["run_lookback", "list_suspect_results", "explain_verdict"]) {
     const action = manifest.modules.action.find((entry: { key: string }) => entry.key === key);
     assert.match(action.inputs.issueId.description, /Jira key/i);
+  }
+});
+
+test("w2-r both playbooks distinguish a SQL hold from a Jira marker", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
+    assert.match(text, /release\.sqlHoldRecorded is true and release\.jiraHoldMarkerPresent is false[^.]*SQL hold without a Jira hold marker/i, file);
+    assert.doesNotMatch(text, /use release\.held for the (recorded )?Jira hold/i, file);
+  }
+});
+
+test("w2-r the skill describes the computed lot verdict separately from approval and disposition", () => {
+  const text = read(`${skill.source.dir}/SKILL.md`).replace(/`/g, "").replace(/\s+/g, " ");
+  assert.match(text, /report\.lots[^.]*most severe measurement verdict/i);
+  assert.match(text, /computed verdict[^.]*recorded approval state[^.]*human release decision/i);
+  assert.doesNotMatch(text, /a lot has no verdict/i);
+});
+
+test("w2-r playbooks and action inputs pass the continuation hash to follow-ups", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
+    assert.match(text, /pass the (?:fresh|full 64-character) continuationHash[^.]*in the hash input/i, file);
+    assert.doesNotMatch(text, /pass[^.]*report\.hash[^.]*\b(?:in|as|to) (?:the )?hash\b/i, file);
+  }
+  for (const key of ["list_suspect_results", "explain_verdict"]) {
+    const action = manifest.modules.action.find((entry: { key: string }) => entry.key === key);
+    assert.match(action.inputs.hash.description, /\bcontinuationHash\b[^.]*\brun_lookback\b/, key);
+    assert.doesNotMatch(action.inputs.hash.description, /report\.hash/, key);
   }
 });
 
