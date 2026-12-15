@@ -74,6 +74,7 @@ export interface Project {
 
 export const SAMPLE_LABEL = "asfound-sample-v1";
 export const CHECK_PROPOSAL_LABEL = "asfound-check-proposal";
+export const CASE_REVIEW_STALE_LABEL = "asfound-case-review-stale";
 const segment = (id: string) => encodeURIComponent(id);
 
 interface EventSetupEntry {
@@ -736,6 +737,57 @@ export class Jira {
       },
       properties: [{ key: "asfound", value: record }],
     });
+  }
+
+  async caseLabUrl(projectId: string, labPath: (projectKey: string) => string) {
+    const project = await this.json<Pick<Project, "id" | "key"> & { self: string }>(
+      `/rest/api/3/project/${segment(projectId)}`,
+    );
+    const origin = new URL(project.self);
+    if (origin.protocol !== "https:" || origin.username || origin.password ||
+      project.id !== projectId || typeof project.key !== "string" || !project.key.trim())
+      throw new Error("The Jira space link could not be verified.");
+    return new URL(labPath(project.key), origin.origin).href;
+  }
+
+  createCaseReview(
+    projectId: string,
+    issueTypeId: string,
+    summary: string,
+    description: AdfNode,
+    claimLabel: string,
+  ): Promise<{ id: string }> {
+    return this.json("/rest/api/3/issue", "POST", {
+      fields: {
+        project: { id: projectId },
+        issuetype: { id: issueTypeId },
+        summary,
+        description,
+        labels: ["asfound-case-review", claimLabel],
+      },
+    });
+  }
+
+  async findCaseReview(projectId: string, claimLabel: string) {
+    if (!/^\d+$/.test(projectId) || !/^asfound-case-review-[0-9a-f-]{36}$/.test(claimLabel))
+      throw new Error("The Jira review claim could not be verified.");
+    const { issues } = await this.json<{ issues: JiraIssue[] }>(
+      "/rest/api/3/search/jql",
+      "POST",
+      {
+        jql: `project = ${projectId} AND labels = "${claimLabel}"`,
+        fields: ["project", "labels", "description"],
+        maxResults: 2,
+      },
+    );
+    if (issues.length > 1)
+      throw new Error("Multiple Jira work items match this review claim.");
+    const issue = issues[0];
+    if (issue && (issue.fields.project.id !== projectId ||
+      !issue.fields.labels.includes("asfound-case-review") ||
+      !issue.fields.labels.includes(claimLabel)))
+      throw new Error("The Jira review claim could not be verified.");
+    return issue;
   }
 
   async link(from: JiraIssue, to: string, typeId: string): Promise<boolean> {

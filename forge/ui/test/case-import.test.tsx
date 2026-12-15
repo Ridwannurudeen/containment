@@ -950,6 +950,73 @@ test("measurement preview explicitly compares saved and proposed consequences", 
   );
 });
 
+test("Jira review acknowledgement binds the shown revision and opens the stored issue", async () => {
+  const app = fixture();
+  const messages: { name: string; payload?: Record<string, unknown> }[] = [];
+  const opened: string[] = [];
+  const request = app.client.request.bind(app.client);
+  app.client.openIssue = async (issue) => { opened.push(issue); };
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    messages.push({ name, payload });
+    if (name === "createCaseReview") return {
+      ...app.saved,
+      reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report?.hash, state: "current", hasIssue: true, jiraStalePending: false }],
+    } as T;
+    if (name === "openCaseReview") return "LAB-321" as T;
+    return request<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const create = await view.findByRole("button", { name: "Create Jira review" });
+  assert.equal((create as HTMLButtonElement).disabled, true);
+  fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+  fireEvent.click(create);
+  assert.deepEqual(messages.find(({ name }) => name === "createCaseReview")?.payload, {
+    caseId: app.saved.caseId,
+    calibrationId: app.saved.calibrationId,
+    revision: app.saved.revision,
+    reportHash: app.saved.report?.hash,
+    acknowledged: true,
+  });
+  fireEvent.click(await view.findByRole("button", { name: /open current jira review/i }));
+  await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
+});
+
+test("an edited shipment preview shows retained failures and unchanged arithmetic", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const measured = {
+    reading: 100, unit: "kPa", lot: "P-LOT", at: "2026-06-01T00:00:00Z",
+    instrumentId: "PRESS-17", paths: [["P-REF", "PRESS-17"]],
+    shipped: true, bias: "-2", corrected: "102", uncertainty: "0.1",
+    coverage: "101.9 to 102.1", limits: "97 to 101", rule: "Simple",
+    verdict: "fail", overall: "now fails",
+  };
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "previewCase") return {
+      ...app.preview, existingCase: "different-source",
+      comparison: {
+        calibrationId: "P-FAIL", savedFailures: ["P-M1"], proposedFailures: ["P-M1"],
+        savedCustomers: [{ customer: "Customer P", lots: ["P-LOT"] }], proposedCustomers: [],
+        measurements: [{ id: "P-M1", saved: measured, proposed: { ...measured, shipped: false } }],
+      },
+    } as T;
+    return request<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.change(view.getByLabelText("Case JSON"), { target: { value: "{}" } });
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  const comparison = await view.findByRole("table", { name: /saved and proposed outcomes/i });
+  assert.match(comparison.textContent!, /P-M1.*P-M1/);
+  assert.match(comparison.textContent!, /Customer P.*None/);
+  fireEvent.click(view.getByText("P-M1", { selector: "summary" }));
+  const arithmetic = view.getByRole("table", { name: /P-M1 arithmetic/i });
+  assert.match(arithmetic.textContent!, /ShippedUnshipped/);
+  assert.match(arithmetic.textContent!, /102 kPa102 kPa/);
+});
+
 test("saving an amendment dismisses the original JSON preview for the updated case", async () => {
   const app = fixture();
   app.preview.existingCase = "same-source";
