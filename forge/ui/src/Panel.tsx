@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
   Lab,
   LookBackReport,
   MeasurementResult,
   Model,
+  ModelResult,
   Overall,
   Verdict,
 } from "../../../shared/engine.ts";
@@ -457,17 +459,17 @@ function ControlCharts({ report }: { report: LookBackReport }) {
 function IntervalStrip({
   row,
   model,
-  band,
+  limits,
+  format,
+  correctedRange,
 }: {
   row: MeasurementResult;
   model: Model;
-  band: number;
+  limits: number[];
+  format(value: number): string;
+  correctedRange(result: ModelResult): string;
 }) {
   const caption = useId();
-  const limits =
-    band > 0
-      ? [row.lower - band, row.lower + band, row.upper - band, row.upper + band]
-      : [row.lower, row.upper];
   const ends = MODELS.flatMap((entry) => row.models[entry].interval);
   const low = Math.min(...limits, ...ends);
   const high = Math.max(...limits, ...ends);
@@ -482,8 +484,8 @@ function IntervalStrip({
     <figure className="interval-strip" aria-labelledby={caption}>
       <figcaption id={caption}>
         Coverage interval against the limits, in {row.unit}. Shaded:
-        specification {number(row.lower)} to {number(row.upper)}
-        {band > 0
+        specification {format(row.lower)} to {format(row.upper)}
+        {limits.length === 4
           ? "; dashed: acceptance and failure limits with the guard band"
           : "; dashed: the specification limits"}
         . The verdict compares the corrected value (dark ticks) with the dashed
@@ -498,9 +500,9 @@ function IntervalStrip({
           >
             <span className="strip-label">{ONSETS[entry]}</span>
             <span className="sr-only">
-              Corrected value {range(result.corrected)} {row.unit}; coverage
-              interval {number(result.interval[0])} to{" "}
-              {number(result.interval[1])} {row.unit}.
+              Corrected value {correctedRange(result)} {row.unit}; coverage interval{" "}
+              {format(result.interval[0])} to{" "}
+              {format(result.interval[1])} {row.unit}.
             </span>
             <div className="strip-track" aria-hidden="true">
               <div
@@ -533,13 +535,41 @@ function IntervalStrip({
 export function Arithmetic({
   row,
   model,
+  imported = false,
 }: {
   row: MeasurementResult;
   model: Model;
+  imported?: boolean;
 }) {
   const headingId = useId();
   const rule = row.decisionRule;
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
+  const format = imported ? String : number;
+  const limit = (value: number, offset: number) => {
+    if (!imported || row.models[model].arithmetic === "approximate") {
+      const position = value + offset;
+      return { position, label: format(position) };
+    }
+    const label = decimalSumText(value, offset);
+    return { position: Number(label), label };
+  };
+  const acceptanceLower = limit(row.lower, band);
+  const acceptanceUpper = limit(row.upper, -band);
+  const failureLower = limit(row.lower, -band);
+  const failureUpper = limit(row.upper, band);
+  const limits =
+    band > 0
+      ? [failureLower, acceptanceLower, acceptanceUpper, failureUpper].map(
+          ({ position }) => position,
+        )
+      : [row.lower, row.upper];
+  const correctedRange = (result: ModelResult) => {
+    if (!imported || result.arithmetic === "approximate")
+      return range(result.corrected, format);
+    const low = decimalSumText(row.value, -result.bias[1]);
+    const high = decimalSumText(row.value, -result.bias[0]);
+    return low === high ? low : `${low} to ${high}`;
+  };
   return (
     <section className="arithmetic" aria-labelledby={headingId}>
       <h2 id={headingId}>{row.measurementId}</h2>
@@ -550,26 +580,26 @@ export function Arithmetic({
         <div>
           <dt>Recorded v</dt>
           <dd>
-            {number(row.value)} {row.unit}
+            {format(row.value)} {row.unit}
           </dd>
         </div>
         <div>
           <dt>Measurement U</dt>
           <dd>
-            {number(row.U)} {row.unit}, k = {number(row.k)}
+            {format(row.U)} {row.unit}, k = {format(row.k)}
           </dd>
         </div>
         <div>
           <dt>Specification</dt>
           <dd>
-            {number(row.lower)} to {number(row.upper)} {row.unit}
+            {format(row.lower)} to {format(row.upper)} {row.unit}
           </dd>
         </div>
         <div>
           <dt>Agreed rule</dt>
           <dd>
             {rule.kind === "guarded"
-              ? `Guarded, band ${number(band)} ${row.unit}`
+              ? `Guarded, band ${format(band)} ${row.unit}`
               : "Simple acceptance"}
           </dd>
         </div>
@@ -580,7 +610,7 @@ export function Arithmetic({
       <table className="model-table">
         <caption>
           Engine arithmetic in {row.unit}; expanded coverage uses k ={" "}
-          {number(row.k)}; U′ to 2 significant figures.
+          {format(row.k)}; U′ to 2 significant figures.
         </caption>
         <thead>
           <tr>
@@ -604,11 +634,15 @@ export function Arithmetic({
                   {ONSETS[entry]} ({entry})
                 </th>
                 <td data-label="Correction −b">
-                  {range([-result.bias[1], -result.bias[0]])}
+                  {range([-result.bias[1], -result.bias[0]], format)}
                 </td>
-                <td data-label="Corrected v − b">{range(result.corrected)}</td>
+                <td data-label="Corrected v − b">
+                  {correctedRange(result)}
+                </td>
                 <td data-label="U′">{range(result.U, significant)}</td>
-                <td data-label="Coverage interval">{range(result.interval)}</td>
+                <td data-label="Coverage interval">
+                  {range(result.interval, format)}
+                </td>
                 <td data-label="Model verdict" className={result.verdict}>
                   {result.verdict}
                 </td>
@@ -618,13 +652,19 @@ export function Arithmetic({
         </tbody>
       </table>
       <p className="muted">
-        Acceptance limits: {number(row.lower + band)} to{" "}
-        {number(row.upper - band)} {row.unit}. Failure limits:{" "}
-        {number(row.lower - band)} to {number(row.upper + band)} {row.unit}.
+        Acceptance limits: {acceptanceLower.label} to{" "}
+        {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
+        {failureLower.label} to {failureUpper.label} {row.unit}.
         Overall verdict also considers bounded coverage and the original release
         decision.
       </p>
-      <IntervalStrip row={row} model={model} band={band} />
+      <IntervalStrip
+        row={row}
+        model={model}
+        limits={limits}
+        format={format}
+        correctedRange={correctedRange}
+      />
     </section>
   );
 }
@@ -878,6 +918,7 @@ export function LookBack({
   const instrument = lab.instruments.find(
     (item) => item.id === report.failure.instrumentId,
   )!;
+  const format = imported ? String : number;
   const tally = (verdict: Verdict) =>
     exploredReport.results.filter(
       (row) => row.models[model].verdict === verdict,
@@ -896,7 +937,7 @@ export function LookBack({
         <p className="consequence">{consequence(report)}</p>
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
-          {number(report.failure.asFound)} ± {number(report.failure.asFoundU)}{" "}
+          {format(report.failure.asFound)} ± {format(report.failure.asFoundU)}{" "}
           {instrument.unit} · k = {report.failure.k ?? 2}
         </p>
         <p className="verdict-counts">
@@ -970,7 +1011,7 @@ export function LookBack({
         />
       </div>
       {selected ? (
-        <Arithmetic row={selected} model={model} />
+        <Arithmetic row={selected} model={model} imported={imported} />
       ) : (
         <p>No measurements fall in this look-back window.</p>
       )}

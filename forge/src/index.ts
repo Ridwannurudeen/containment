@@ -176,7 +176,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   }
 
   define("bootstrap", async (site) => {
-    await dependencies.db.ensureSchema();
+    await dependencies.db.ensureSchema("cases");
     const settings = await dependencies.db.getSettings(site);
     const samples = dependencies.selectable.map((id) => ({
       id,
@@ -1230,7 +1230,7 @@ function labPath(projectKey: string): string {
 export const issueUpdated = createIssueUpdated({
   appContext: getAppContext,
   releaseIntake,
-  prepareStorage: () => storagePreparation.ensureSchema(),
+  prepareStorage: () => storagePreparation.ensureSchema("core"),
   service,
   containment,
   labPath,
@@ -1247,7 +1247,7 @@ export async function reconcile(
   } catch (error: unknown) {
     if (!(error instanceof StoragePendingError)) throw error;
     try {
-      await storagePreparation.ensureSchema();
+      await storagePreparation.ensureSchema("core");
     } catch (preparationError: unknown) {
       if (preparationError instanceof StoragePendingError)
         return { statusCode: 204 };
@@ -1258,6 +1258,16 @@ export async function reconcile(
     await containment.reconcileReleases(site, labPath);
   } finally {
     await service.reconcile(site);
+  }
+  try {
+    await db.ensureSchema("cases");
+  } catch (error: unknown) {
+    if (!(error instanceof StoragePendingError)) throw error;
+    try {
+      await storagePreparation.ensureSchema("cases");
+    } catch (preparationError: unknown) {
+      if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+    }
   }
   return { statusCode: 204 };
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, test, type TestContext } from "node:test";
@@ -13,8 +14,8 @@ import {
 import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { ContainmentService } from "../src/containment.ts";
-import { createCaseHandlers, type CasePreview, type CaseView } from "../src/case-import.ts";
-import { createLabResolver } from "../src/index.ts";
+import { createCaseHandlers, type CasePage, type CasePreview, type CaseView } from "../src/case-import.ts";
+import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
   Database,
   claimMigrationLedger,
@@ -745,6 +746,95 @@ describe("W1 cold database preparation", () => {
     await new Database(adapter).ensureSchema();
     assert.equal(await opening.getSampleChoice("site-a"), undefined);
     assert.equal(await opening.isSampleCreating("site-a"), false);
+  });
+
+  test("release validation distinguishes held and unheld lots while case migration 022 is pending", async () => {
+    const adapter = await earlierSchema(20);
+    adapter.db.exec("UPDATE asfound_schema SET version = 5");
+    const site = "site-a";
+    const configured = { ...settings, releaseStatus: "Quality released" };
+    adapter.db.prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
+      .run(site, JSON.stringify(configured));
+    const lot = sampleRecords().find((entry) => entry.kind === "lot")!;
+    adapter.db.prepare("INSERT INTO asfound_records (site_id, record_kind, record_id, record_json, issue_id, ready) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(site, lot.kind, lot.data.id, JSON.stringify(lot), "100", 1);
+    adapter.db.prepare("INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)")
+      .run(site, "101", JSON.stringify({
+        version: 1,
+        lotId: "held-lot",
+        lotIssueId: "101",
+        hold: {
+          calibrationIssueId: "300",
+          hash: report.hash,
+          revision: "saved-revision",
+          generation: "saved-generation",
+          by: "first-reviewer",
+          ready: true,
+        },
+      }));
+    const database = new Database(adapter, Date.now, { deferSchema: true });
+    const jira = new Jira(async (path) => {
+      assert.match(path, /^\/rest\/api\/3\/issue\/100\?/);
+      return Response.json({ fields: { labels: [] } });
+    });
+    const containment = new ContainmentService(database, jira, {
+      async panelUnderLease() {
+        return {
+          settings: configured,
+          lab,
+          revision: "saved-revision",
+          records: [],
+          failures: [],
+          lots: [],
+          report: null,
+          reports: null,
+        };
+      },
+    });
+    const validate = createReleaseValidator({
+      appContext: () => ({}),
+      jira: { status: async (id) => ({ name: id === "200" ? "Quality released" : "In review" }) },
+      containment,
+    });
+    const transition = (issueId: string, targetId: string) => validate({
+      context: { cloudId: site },
+      issue: { id: issueId },
+      transition: { to: { id: targetId } },
+    });
+    const unrelated = await transition("101", "201");
+    const unheld = await transition("100", "200");
+    const held = await transition("101", "200");
+    assert.deepEqual([unrelated.result, unheld.result, held.result], [true, true, false]);
+    assert.match(held.errorMessage!, /This lot is held/);
+
+    const readOnly = database.readOnly();
+    assert.deepEqual(await readOnly.getSettings(site), configured);
+    await assert.rejects(readOnly.getImportedCase(site, settings.projectId, "case-a"), StoragePendingError);
+    await assert.rejects(database.listImportedCases(site, settings.projectId), StoragePendingError);
+    assert.equal(adapter.migrationCalls, 1);
+    assert.equal(adapter.calls.some(({ statement }) => statement.includes("FROM asfound_imported_cases")), false);
+
+    await new Database(adapter).ensureSchema();
+    assert.equal(await readOnly.getImportedCase(site, settings.projectId, "case-a"), undefined);
+    assert.deepEqual(await transition("100", "200"), { result: true });
+
+    adapter.db.exec("DROP TABLE asfound_containment");
+    const missingCoreTable = await transition("100", "200");
+    assert.equal(missingCoreTable.result, false);
+    assert.match(missingCoreTable.errorMessage!, /could not verify current evidence/);
+  });
+
+  test("core preparation can finish while optional case DDL fails", async () => {
+    const adapter = await earlierSchema(20);
+    adapter.failMigration = "asfound_022_imported_cases";
+    const database = new Database(adapter, Date.now, { deferSchema: true });
+    const preparation = new Database(adapter);
+    await assert.rejects(database.getSettings("site-a"), StoragePendingError);
+    await preparation.ensureSchema("core");
+    assert.equal(await database.getSettings("site-a"), undefined);
+    await assert.rejects(preparation.ensureSchema(), /Migration acknowledgement interrupted/);
+    await assert.rejects(database.readOnly().listImportedCases("site-a", settings.projectId), StoragePendingError);
+    assert.equal(await database.readOnly().getSettings("site-a"), undefined);
   });
 
   for (const interruption of ["backfill error", "last DDL budget cutoff"]) {
@@ -2655,8 +2745,8 @@ test("read-only database views never initialize missing or old schema and can re
   assert.equal(adapter.migrationCalls, migrations);
   assert.deepEqual(adapter.calls, [
     {
-      statement: "SELECT version FROM asfound_schema WHERE version = ?",
-      parameters: [6],
+      statement: "SELECT version FROM asfound_schema WHERE version IN (?, ?)",
+      parameters: [5, 6],
     },
   ]);
 });
@@ -3144,7 +3234,82 @@ test("the configured lab resolver opens before sample creation and verifies the 
     invoke("previewCase", { json }, settings.projectId, site, false),
     /configured software space/,
   );
-  assert.deepEqual(await invoke("listCases"), []);
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
+});
+
+test("case summaries stay within the response budget and page across collated IDs", async () => {
+  const { adapter, site, invoke } = await caseFixture();
+  const table = adapter.migrationStatements.find(
+    ({ name }) => name === "asfound_022_imported_cases",
+  )!;
+  adapter.db.exec(
+    "DROP TABLE asfound_imported_cases; " +
+    table.statement.replace("case_id VARCHAR(128)", "case_id VARCHAR(128) COLLATE NOCASE"),
+  );
+  const ids = Array.from({ length: 8000 }, (_, index) =>
+    `case-${String(index).padStart(5, "0")}-${"x".repeat(117)}`,
+  );
+  ids.splice(50, 0, ids[49].toUpperCase());
+  const title = "検".repeat(200);
+  const insert = adapter.db.prepare(
+    "INSERT INTO asfound_imported_cases VALUES (?, ?, ?, ?, ?, 'step', 'digest', 'revision', '{}')",
+  );
+  for (const id of ids)
+    insert.run(site, settings.projectId, createHash("sha256").update(id).digest("hex"), id, title);
+  insert.run("other-site", settings.projectId, "other-site-key", "other-site-case", title);
+  insert.run(site, "other-space", "other-space-key", "other-space-case", title);
+  const expected = adapter.db.prepare(
+    "SELECT case_id FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? ORDER BY case_id, case_key",
+  ).all(site, settings.projectId).map(({ case_id }) => String(case_id));
+  assert.equal(expected[49].toLowerCase(), expected[50].toLowerCase());
+  assert.ok(Buffer.byteLength(JSON.stringify(expected.map((caseId) => ({
+    caseId, title, source: "imported",
+  })))) > 4_500_000);
+
+  let page = await invoke<CasePage>("listCases");
+  assert.ok(!Array.isArray(page), "The case list returned an unbounded array.");
+  assert.ok(page.nextCursor);
+  await assert.rejects(
+    invoke("listCases", { cursor: { ...page.nextCursor, caseKey: "0".repeat(64) } }),
+    /cursor: Invalid caseKey/,
+  );
+  const seen: string[] = [];
+  for (let index = 0; ; index++) {
+    assert.ok(index < Math.ceil(expected.length / 50));
+    assert.ok(page.cases.length > 0 && page.cases.length <= 50);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4_500_000);
+    assert.ok(page.cases.every((entry) => entry.title === title && entry.source === "imported"));
+    seen.push(...page.cases.map(({ caseId }) => caseId));
+    if (!page.nextCursor) break;
+    assert.equal(page.nextCursor.caseId, seen.at(-1));
+    page = await invoke<CasePage>("listCases", { cursor: page.nextCursor });
+  }
+  assert.equal(seen.length, expected.length);
+  assert.ok(seen.every((id, index) => id === expected[index]));
+});
+
+test("case preview and import reject conflicting shipment, identity and limit members", async () => {
+  const { adapter, json, invoke } = await caseFixture();
+  for (const [original, duplicate, field] of [
+    ['"shipped": true', '"shipped": true, "shipped": false', /lots\[1\]\.shipped/],
+    ['"id": "PRS-READ-001"', '"id": "PRS-CERT-JAN", "id": "PRS-READ-001"', /measurements\[1\]\.id/],
+    ['"upper": 101', '"upper": 103, "upper": 101', /lots\[1\]\.specifications\[1\]\.upper/],
+  ] as const) {
+    const corrupted = json.replace(original, duplicate);
+    assert.notEqual(corrupted, json);
+    const normalized = JSON.stringify(JSON.parse(corrupted));
+    const { digest } = await invoke<CasePreview>("previewCase", { json: normalized });
+    const calls = await Promise.allSettled([
+      invoke("previewCase", { json: corrupted }),
+      invoke("importCase", { json: corrupted, digest }),
+    ]);
+    assert.deepEqual(calls.map(({ status }) => status), ["rejected", "rejected"]);
+    for (const result of calls) {
+      assert.equal(result.status, "rejected");
+      assert.match(String(result.reason), new RegExp(`${field.source}: duplicate JSON member`));
+    }
+  }
+  assert.equal(adapter.calls.some(({ statement }) => statement.includes("INTO asfound_imported_cases")), false);
 });
 
 test("case preview is read-only and import is one durable write across errors, retry and sample reset", async () => {
@@ -3152,7 +3317,7 @@ test("case preview is read-only and import is one durable write across errors, r
   adapter.calls.length = 0;
   const preview = await invoke<CasePreview>("previewCase", { json });
   assert.equal(preview.source, "imported");
-  assert.deepEqual(await invoke("listCases"), []);
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
   assert.ok(
     adapter.calls.every(({ statement }) => /^SELECT\b/.test(statement)),
   );
@@ -3172,7 +3337,7 @@ test("case preview is read-only and import is one durable write across errors, r
     invoke("importCase", { json, digest: preview.digest }),
     /interrupted/,
   );
-  assert.deepEqual(await invoke("listCases"), []);
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
   adapter.failAfterQuery = "INTO asfound_imported_cases";
   await assert.rejects(
     invoke("importCase", { json, digest: preview.digest }),
@@ -3185,7 +3350,7 @@ test("case preview is read-only and import is one durable write across errors, r
   assert.equal(first.existingCase, "same-source");
   assert.equal(first.caseId, preview.caseId);
   assert.equal(first.report?.failure.dateSource, "Imported case calibration");
-  assert.equal((await invoke<unknown[]>("listCases")).length, 1);
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 1);
   const changedJson = JSON.stringify({
     ...JSON.parse(json),
     title: "Changed import",
@@ -3231,7 +3396,7 @@ test("case preview is read-only and import is one durable write across errors, r
   assert.deepEqual(torque.report?.customers, [
     { customer: "Northline Drives", lots: ["BOLT-2608-C"] },
   ]);
-  assert.equal((await invoke<unknown[]>("listCases")).length, 2);
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 2);
 });
 
 test("case amendments rederive release evidence and reject stale or unauthorized writes", async () => {
@@ -3323,14 +3488,14 @@ test("case amendments rederive release evidence and reject stale or unauthorized
     invoke("openCase", { caseId: saved.caseId }),
     /configured/,
   );
-  assert.deepEqual(await invoke("listCases", {}, "999"), []);
+  assert.deepEqual(await invoke("listCases", {}, "999"), { cases: [] });
   await database.saveSettings(site, settings);
   denyEdit();
   await assert.rejects(
     invoke("amendCaseMeasurements", payload),
     /Permission denied/,
   );
-  assert.equal((await invoke<unknown[]>("listCases")).length, 1);
+  assert.equal((await invoke<CasePage>("listCases")).cases.length, 1);
   denyBrowse();
   await assert.rejects(invoke("previewCase", { json }), /Permission denied/);
   await assert.rejects(
@@ -3387,7 +3552,7 @@ test("case writes atomically refuse settings changes after their final read", as
     invoke("importCase", { json, digest: preview.digest }),
     /policy changed/i,
   );
-  assert.deepEqual(await invoke("listCases"), []);
+  assert.deepEqual(await invoke("listCases"), { cases: [] });
   await database.saveSettings(site, settings);
   const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
   const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];

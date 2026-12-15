@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import { lookBack, type Lab as Laboratory } from "../../../shared/engine.ts";
-import type { CasePreview, CaseView } from "../../src/case-import.ts";
+import type { CasePage, CasePreview, CaseView } from "../../src/case-import.ts";
 import { App } from "../src/App.tsx";
 import { CaseImport } from "../src/CaseImport.tsx";
 import type { Client } from "../src/client.ts";
@@ -34,7 +34,7 @@ const { act, cleanup, fireEvent, render, waitFor } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
-function fixture() {
+function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {}) {
   const lab: Laboratory = {
     instruments: [
       { id: "PRESS-REF", kind: "standard", unit: "kPa", nominal: 100 },
@@ -72,8 +72,8 @@ function fixture() {
         at: "2026-11-01T00:00:00Z",
         link: "offset",
         result: "fail",
-        asFound: 2,
-        asFoundU: 0.1,
+        asFound,
+        asFoundU,
         k: 2,
         adjusted: false,
       },
@@ -83,9 +83,9 @@ function fixture() {
         id: "P-M1",
         instrumentId: "PRESS-17",
         at: "2026-06-01T00:00:00Z",
-        value: 100,
+        value,
         lower: 99,
-        upper: 101,
+        upper,
         U: 0.1,
         k: 2,
         decisionRule: { kind: "simple" },
@@ -111,6 +111,7 @@ function fixture() {
     },
     "step",
     failure,
+    { decisionArithmetic: "decimal" },
   );
   const preview: CasePreview = {
     caseId: "pressure-review",
@@ -147,7 +148,7 @@ function fixture() {
           {
             instrumentId: "PRESS-17",
             lower: 99,
-            upper: 101,
+            upper,
             U: 0.1,
             k: 2,
             decisionRule: { kind: "simple" },
@@ -204,13 +205,13 @@ function fixture() {
             lookBacks: [],
           } as T;
         case "listCases":
-          return [
-            {
+          return {
+            cases: [{
               caseId: preview.caseId,
               title: preview.title,
               source: "imported",
-            },
-          ] as T;
+            }],
+          } as T;
         case "previewCase":
           return preview as T;
         case "importCase":
@@ -242,13 +243,28 @@ async function open(view: ReturnType<typeof render>) {
 test("case import is available in Lab before the sample is created", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
-  const heading = await view.findByRole("heading", { name: "Lab", level: 1 });
+  assert(await view.findByRole("heading", { name: "No sample lab is set up" }));
+  const heading = view.getByRole("heading", { name: "Lab", level: 1 });
   const entry = view.getByRole("heading", { name: "Import case", level: 2 });
   assert(heading.compareDocumentPosition(entry) & 4);
-  assert(view.getByRole("heading", { name: "No sample lab is set up" }));
   await open(view);
   assert(view.getByLabelText("Case JSON"));
   assert.equal(app.calls.filter((call) => call.name === "listCases").length, 1);
+});
+
+test("a refused sample snapshot leaves independent cases available in Lab", async () => {
+  const app = fixture();
+  const original = app.client.request.bind(app.client);
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    name === "labSnapshot"
+      ? Promise.reject(new Error("A mapped sample issue is not visible."))
+      : original<T>(name, payload);
+  const view = render(<App mode="lab" client={app.client} />);
+  assert.match((await view.findByRole("alert")).textContent!, /sample issue/);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  assert(await view.findByRole("heading", { name: "Imported case: Pressure review" }));
+  assert.equal(view.queryByRole("tab", { name: "Record edit" }) === null, true);
 });
 
 test("an empty sample notebook explains first-time setup without inviting an empty record edit", () => {
@@ -329,6 +345,36 @@ test("case tables preserve recorded digits on either side of a release limit", a
   fireEvent.click(view.getByText(/Instruments, calibrations, lots/));
   assert(view.getByRole("cell", { name: "100.00000000001" }));
   assert(view.getByRole("cell", { name: "100.00000000002 kPa" }));
+});
+
+test("saved case arithmetic distinguishes a corrected value from a nearby acceptance limit", async () => {
+  const app = fixture({ upper: 101.99999999999 });
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const arithmetic = await view.findByRole("region", { name: "P-M1" });
+  assert.match(arithmetic.textContent!, /Acceptance limits: 99 to 101\.99999999999 kPa/);
+  assert.match(arithmetic.textContent!, /Step change \(step\)2102.*fails/);
+});
+
+test("saved case arithmetic shows a verdict-critical correction smaller than a number's spacing", async () => {
+  const app = fixture({ upper: 100, asFound: 1e-17 });
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const arithmetic = await view.findByRole("region", { name: "P-M1" });
+  assert.equal(app.saved.report?.results[0].models.step.verdict, "fails");
+  assert.match(arithmetic.textContent!, /Acceptance limits: 99 to 100 kPa/);
+  assert.match(arithmetic.textContent!, /Corrected value 100\.00000000000000001 kPa/);
+});
+
+test("the saved case header preserves the recorded as-found value and uncertainty", async () => {
+  const app = fixture({ asFound: 2.000000000001, asFoundU: 0.1000000000001 });
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("heading", { name: "Look-back: PRESS-REF" });
+  assert(view.getByText(/as-found 2\.000000000001 ± 0\.1000000000001 kPa/));
 });
 
 test("sample and imported Look-backs label their own regions when both are mounted", async () => {
@@ -497,7 +543,7 @@ test("oversize files are rejected before reading and failed file reads can retry
   await open(view);
   const large = {
     size: 262145,
-    text: async () => {
+    arrayBuffer: async () => {
       throw new Error("must not read");
     },
   };
@@ -510,7 +556,7 @@ test("oversize files are rejected before reading and failed file reads can retry
       files: [
         {
           size: 1,
-          text: async () => {
+          arrayBuffer: async () => {
             throw new Error("disk");
           },
         },
@@ -522,7 +568,7 @@ test("oversize files are rejected before reading and failed file reads can retry
     /Case file could not be read/,
   );
   fireEvent.change(view.getByLabelText("Case file"), {
-    target: { files: [{ size: 1, text: async () => "replacement" }] },
+    target: { files: [new File(["replacement"], "replacement.json")] },
   });
   await waitFor(() =>
     assert.equal(
@@ -530,6 +576,30 @@ test("oversize files are rejected before reading and failed file reads can retry
       "replacement",
     ),
   );
+});
+
+test("case file decoding rejects malformed UTF-8 in a customer identifier", async () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  const previous = '{"customer":"Harbor Components"}';
+  fireEvent.change(view.getByLabelText("Case file"), {
+    target: { files: [new File([previous], "original-case.json")] },
+  });
+  const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  await waitFor(() => assert.equal(json.value, previous));
+  const file = new File(
+    ['{"customer":"', Uint8Array.of(0xff), 'arbor Components"}'],
+    "invalid-case.json",
+  );
+  assert.match(await file.text(), /\uFFFDarbor Components/);
+  fireEvent.change(view.getByLabelText("Case file"), {
+    target: { files: [file] },
+  });
+  assert.match((await view.findByRole("alert")).textContent!, /valid UTF-8/);
+  assert.equal(json.value, "");
+  assert.equal((view.getByRole("button", { name: "Preview case" }) as HTMLButtonElement).disabled, true);
+  assert.equal(app.calls.some((call) => call.name === "previewCase"), false);
 });
 
 test("imported evidence is displayed as text", async () => {
@@ -548,7 +618,7 @@ test("imported evidence is displayed as text", async () => {
 test("an obsolete case list response cannot remove a just imported case", async () => {
   const app = fixture();
   const original = app.client.request.bind(app.client);
-  let finish!: (value: []) => void;
+  let finish!: (value: CasePage) => void;
   app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
     name === "listCases"
       ? new Promise<T>((resolve) => {
@@ -565,7 +635,7 @@ test("an obsolete case list response cannot remove a just imported case", async 
     await view.findByRole("button", { name: "Import Pressure review" }),
   );
   await view.findByRole("heading", { name: "Imported case: Pressure review" });
-  await act(async () => finish([]));
+  await act(async () => finish({ cases: [] }));
   assert(view.getByRole("button", { name: "Open Pressure review" }));
 });
 
@@ -686,6 +756,69 @@ test("a failed case list refresh leaves the CSV draft available to save or disca
     ).disabled,
     false,
   );
+});
+
+for (const refresh of ["Reload cases", "Refresh"]) {
+  test(`${refresh} reloads the selected calibration and clears outdated previews while retaining the drafts`, async () => {
+    const app = fixture();
+    app.preview.existingCase = "same-source";
+    const view = render(<App mode="lab" client={app.client} />);
+    await view.findByRole("heading", { name: "No sample lab is set up" });
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    const json = await view.findByLabelText("Case JSON") as HTMLTextAreaElement;
+    const csv = await view.findByLabelText("Case measurement CSV") as HTMLTextAreaElement;
+    fireEvent.change(json, { target: { value: "source" } });
+    fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+    await view.findByRole("heading", { name: "Preview Pressure review" });
+    const draft = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,99.2,P-LOT";
+    fireEvent.change(csv, { target: { value: draft } });
+    fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+    await view.findByRole("heading", { name: "Measurement amendment preview" });
+
+    const changed = fixture({ value: 100.7 }).saved;
+    changed.revision = "new-revision";
+    const original = app.client.request.bind(app.client);
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "openCase") {
+        assert.deepEqual(payload, { caseId: "pressure-review", calibrationId: "P-FAIL" });
+        return changed as T;
+      }
+      return original<T>(name, payload);
+    };
+    fireEvent.click(view.getByRole("button", { name: refresh }));
+    await waitFor(() => assert.match(view.getByRole("region", { name: "P-M1" }).textContent!, /Recorded v100\.7 kPa/));
+    assert.equal(json.value, "source");
+    assert.equal(csv.value, draft);
+    assert.equal(view.queryByRole("heading", { name: "Preview Pressure review" }) === null, true);
+    assert.equal(view.queryByRole("heading", { name: "Measurement amendment preview" }) === null, true);
+  });
+}
+
+test("a failed reload marks last-loaded case evidence and prevents preview until a successful retry", async () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const csv = await view.findByLabelText("Case measurement CSV") as HTMLTextAreaElement;
+  const draft = "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,99.2,P-LOT";
+  fireEvent.change(csv, { target: { value: draft } });
+  const original = app.client.request.bind(app.client);
+  let refuse = true;
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    refuse && name === "openCase"
+      ? Promise.reject(new Error("Case unavailable"))
+      : original<T>(name, payload);
+  const reload = view.getByRole("button", { name: "Reload cases" });
+  fireEvent.click(reload);
+  assert.match((await view.findByRole("alert")).textContent!, /last loaded evidence.*Case unavailable/i);
+  assert.equal(csv.value, draft);
+  const preview = view.getByRole("button", { name: "Preview measurement amendment" }) as HTMLButtonElement;
+  assert.equal(preview.disabled, true);
+  refuse = false;
+  fireEvent.click(reload);
+  await waitFor(() => assert.equal(preview.disabled, false));
+  assert.equal(view.queryByRole("alert") === null, true);
 });
 
 test("a refused amendment can reload the current revision without losing its CSV draft", async () => {
@@ -815,4 +948,52 @@ test("measurement preview explicitly compares saved and proposed consequences", 
     table.textContent!,
     /Saved Customer P \(P-LOT\)Proposed Customer P \(P-LOT-2\)/,
   );
+});
+
+test("saving an amendment dismisses the original JSON preview for the updated case", async () => {
+  const app = fixture();
+  app.preview.existingCase = "same-source";
+  const updated = fixture({ value: 101 }).saved;
+  updated.revision = "new-revision";
+  const original = app.client.request.bind(app.client);
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    name === "amendCaseMeasurements"
+      ? Promise.resolve(updated as T)
+      : original<T>(name, payload);
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const json = await view.findByLabelText("Case JSON") as HTMLTextAreaElement;
+  fireEvent.change(json, { target: { value: "source" } });
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: "Preview Pressure review" });
+  fireEvent.change(view.getByLabelText("Case measurement CSV"), {
+    target: { value: "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,101,P-LOT" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
+  fireEvent.click(await view.findByRole("button", { name: "Save 1 case measurement" }));
+  await view.findByText(/Case measurements saved/);
+  assert.match(view.getByRole("region", { name: "P-M1" }).textContent!, /Recorded v101 kPa/);
+  assert.equal(view.queryByRole("heading", { name: "Preview Pressure review" }) === null, true);
+  assert.equal(json.value, "source");
+});
+
+test("loading another case page retains previous cases and passes the exact cursor", async () => {
+  const app = fixture();
+  const cursor = { caseId: app.preview.caseId, caseKey: "a".repeat(64) };
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name !== "listCases") return original<T>(name, payload);
+    if (payload?.cursor) {
+      assert.deepEqual(payload.cursor, cursor);
+      return { cases: [{ caseId: "torque-review", title: "Torque review", source: "imported" }] } as T;
+    }
+    return { cases: [{ caseId: app.preview.caseId, title: app.preview.title, source: "imported" }], nextCursor: cursor } as T;
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Load more cases" }));
+  await view.findByRole("button", { name: "Open Torque review" });
+  assert.equal(view.getAllByRole("button", { name: "Open Pressure review" }).length, 1);
+  assert.equal(view.queryByRole("button", { name: "Load more cases" }) === null, true);
 });

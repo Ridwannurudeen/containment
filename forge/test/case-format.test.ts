@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { parseCase, previewCase } from "../src/case-import.ts";
+import { parseCase, previewCase, type CaseDocument } from "../src/case-import.ts";
 
 function fixture(name = "pressure") {
   return JSON.parse(
@@ -15,7 +15,143 @@ function fixture(name = "pressure") {
   );
 }
 
+function decimalCase(value: number, asFound: number): CaseDocument {
+  const instrumentId = "DMM-X";
+  const unit = "V";
+  const lot = "CELL-Y";
+  const calibration = {
+    instrumentId,
+    unit,
+    link: "offset" as const,
+    k: 2,
+    asFoundU: 0,
+    adjusted: false,
+  };
+  return {
+    version: 1,
+    caseId: "dc-voltage-01",
+    title: "DC voltage",
+    instruments: [{ id: instrumentId, kind: "instrument", unit }],
+    calibrations: [
+      {
+        ...calibration,
+        id: "JAN",
+        at: "2026-01-01T00:00:00Z",
+        result: "pass",
+        asFound: 0,
+      },
+      {
+        ...calibration,
+        id: "MAR",
+        at: "2026-03-01T00:00:00Z",
+        result: "fail",
+        asFound,
+      },
+    ],
+    lots: [
+      {
+        id: lot,
+        customer: "Cell test",
+        shipped: true,
+        specifications: [
+          {
+            instrumentId,
+            unit,
+            lower: 0,
+            upper: 0.3,
+            U: 0,
+            k: 2,
+            decisionRule: { kind: "simple" },
+          },
+        ],
+      },
+    ],
+    measurements: [
+      { instrumentId, unit, id: "V1", lot, at: "2026-02-01T00:00:00Z", value },
+    ],
+    evidence: [],
+  };
+}
+
 describe("independent case format", () => {
+  test("a corrected decimal at the inclusive limit does not flag a shipped customer", () => {
+    const input = decimalCase(0.1, -0.2);
+    const spec = input.lots[0].specifications[0];
+    for (const upper of [0.3, 0.30000000000000004]) {
+      spec.upper = upper;
+      const result = previewCase(parseCase(JSON.stringify(input)), "step")
+        .lookBacks[0];
+      assert.equal(result.counts["now fails"], 0);
+      assert.deepEqual(result.customers, []);
+    }
+    spec.upper = 0.29999999999999993;
+    const result = previewCase(parseCase(JSON.stringify(input)), "step")
+      .lookBacks[0];
+    assert.equal(result.counts["now fails"], 1);
+    assert.deepEqual(result.customers, [
+      { customer: "Cell test", lots: ["CELL-Y"] },
+    ]);
+  });
+
+  test("accepts the exact half-width guard band but rejects a slightly wider band", () => {
+    const input = decimalCase(0.2, 0);
+    const spec = input.lots[0].specifications[0];
+    spec.lower = 0.1;
+    spec.decisionRule = { kind: "guarded", guardBand: 0.1 };
+    const result = previewCase(parseCase(JSON.stringify(input)), "step")
+      .lookBacks[0];
+    assert.equal(result.counts["still conforms"], 1);
+    spec.decisionRule.guardBand = 0.10000000000000002;
+    assert.throws(
+      () => parseCase(JSON.stringify(input)),
+      /lots\[1\]\.specifications\[1\]\.decisionRule\.guardBand: exceeds half/,
+    );
+  });
+
+  const duplicateMembers = [
+    [
+      '"shipped":true',
+      '"shipped":true,"\\u0073hipped":false',
+      /lots\[1\]\.shipped/,
+    ],
+    [
+      '"id":"PRS-READ-001"',
+      '"id":"PRS-CERT-JAN","id":"PRS-READ-001"',
+      /measurements\[1\]\.id/,
+    ],
+    [
+      '"upper":101',
+      '"upper":101,"upper":103',
+      /lots\[1\]\.specifications\[1\]\.upper/,
+    ],
+    [
+      '"guardBand":0.1',
+      '"guardBand":0.2,"guardBand":0.1',
+      /lots\[2\]\.specifications\[1\]\.decisionRule\.guardBand/,
+    ],
+    ['"version":1', '"version":2,"version":1', /version/],
+  ] as const;
+
+  for (const [from, to, path] of duplicateMembers) {
+    test(`rejects duplicate JSON member ${path.source}`, () => {
+      const json = JSON.stringify(fixture());
+      const duplicate = json.replace(from, to);
+      assert.notEqual(duplicate, json);
+      assert.throws(
+        () => parseCase(duplicate),
+        new RegExp(`${path.source}: duplicate JSON member`),
+      );
+    });
+  }
+
+  test("accepts escaped quotes and JSON punctuation inside customer identifiers", () => {
+    const input = fixture();
+    const customer = 'Harbor "Components": \\ [1,2] {"shipped":false}';
+    input.lots[0].customer = customer;
+    const parsed = parseCase(`\uFEFF\n${JSON.stringify(input, null, 2)}`);
+    assert.equal(parsed.lots[0].customer, customer);
+  });
+
   test("previews an unseen pressure chain with recorded release and shipment evidence", () => {
     const input = fixture();
     const before = structuredClone(input);

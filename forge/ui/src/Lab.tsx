@@ -90,6 +90,44 @@ function NumericField({
 
 export function Lab({
   data,
+  loading,
+  caseRefreshVersion,
+  ...props
+}: Omit<Props, "data"> & {
+  data?: LabView;
+  loading?: boolean;
+  caseRefreshVersion?: number;
+}) {
+  return (
+    <>
+      <header>
+        <h1>Lab</h1>
+        {data && (
+          <p className="muted">
+            {data.lab.instruments.length} instruments ·{" "}
+            {data.lab.calibrations.length} calibrations ·{" "}
+            {data.lab.measurements.length} measurements
+          </p>
+        )}
+      </header>
+      {props.client && (
+        <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
+      )}
+      {data ? (
+        <SampleLab {...props} data={data} />
+      ) : loading ? (
+        <div className="loading-layout" aria-hidden="true">
+          <div />
+          <div />
+          <div />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function SampleLab({
+  data,
   busy,
   epoch,
   onDirty,
@@ -294,15 +332,6 @@ export function Lab({
 
   return (
     <>
-      <header>
-        <h1>Lab</h1>
-        <p className="muted">
-          {data.lab.instruments.length} instruments ·{" "}
-          {data.lab.calibrations.length} calibrations ·{" "}
-          {data.lab.measurements.length} measurements
-        </p>
-      </header>
-      {client && <CaseImport client={client} />}
       <div className="actions failure-links">
         {data.failures.map((failure) => (
           <button

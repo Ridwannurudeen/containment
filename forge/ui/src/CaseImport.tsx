@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
 import type {
+  CasePage,
   CasePreview,
   CaseSummary,
   CaseView,
@@ -308,10 +309,18 @@ function CaseRecords({ preview }: { preview: CasePreview }) {
   );
 }
 
-export function CaseImport({ client }: { client: Client }) {
+export function CaseImport({
+  client,
+  refreshVersion = 0,
+}: {
+  client: Client;
+  refreshVersion?: number;
+}) {
   const ids = useId();
   const [expanded, setExpanded] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
+  const [nextCursor, setNextCursor] = useState<CasePage["nextCursor"]>();
+  const [listingCases, setListingCases] = useState(false);
   const [json, setJson] = useState("");
   const [preview, setPreview] = useState<CasePreview>();
   const [saved, setSaved] = useState<CaseView>();
@@ -324,13 +333,17 @@ export function CaseImport({ client }: { client: Client }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
   const [amendmentError, setAmendmentError] = useState("");
   const [status, setStatus] = useState("");
   const sequence = useRef(0);
   const listing = useRef(0);
+  const lastRefresh = useRef(refreshVersion);
   useLayoutEffect(() => {
     setExpanded(false);
     setCases([]);
+    setNextCursor(undefined);
+    setListingCases(false);
     setJson("");
     setPreview(undefined);
     setSaved(undefined);
@@ -339,6 +352,7 @@ export function CaseImport({ client }: { client: Client }) {
     setBusy("");
     setError("");
     setListError("");
+    setRefreshError("");
     setAmendmentError("");
     setStatus("");
     return () => {
@@ -347,12 +361,27 @@ export function CaseImport({ client }: { client: Client }) {
     };
   }, [client]);
 
-  async function listCases() {
+  async function listCases(cursor?: CasePage["nextCursor"]) {
     const request = ++listing.current;
+    setListingCases(true);
     try {
-      const value = await client.request<CaseSummary[]>("listCases");
+      const page = await client.request<CasePage>(
+        "listCases",
+        cursor ? { cursor } : undefined,
+      );
       if (request === listing.current) {
-        setCases(value);
+        setCases((current) =>
+          cursor
+            ? [
+                ...current,
+                ...page.cases.filter(
+                  (entry) =>
+                    !current.some(({ caseId }) => caseId === entry.caseId),
+                ),
+              ]
+            : page.cases,
+        );
+        setNextCursor(page.nextCursor);
         setListError("");
       }
     } catch (problem: unknown) {
@@ -363,6 +392,8 @@ export function CaseImport({ client }: { client: Client }) {
             : "Saved cases could not be loaded. Retry loading cases.",
         );
       }
+    } finally {
+      if (request === listing.current) setListingCases(false);
     }
   }
 
@@ -403,7 +434,7 @@ export function CaseImport({ client }: { client: Client }) {
 
   async function readFile(file: File | undefined) {
     if (!file) return;
-    editJson(json);
+    editJson("");
     if (file.size > CASE_MAX_BYTES) {
       setError("Case JSON must be no larger than 256 KiB (UTF-8).");
       return;
@@ -411,11 +442,12 @@ export function CaseImport({ client }: { client: Client }) {
     const current = ++sequence.current;
     setBusy("Reading case file…");
     try {
-      const value = await file.text();
-      if (current === sequence.current) {
-        if (new TextEncoder().encode(value).length > CASE_MAX_BYTES)
-          setError("Case JSON must be no larger than 256 KiB (UTF-8).");
-        else setJson(value);
+      const bytes = await file.arrayBuffer();
+      if (current !== sequence.current) return;
+      try {
+        setJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      } catch {
+        setError("Case file must be valid UTF-8. Choose a UTF-8 JSON file.");
       }
     } catch {
       if (current === sequence.current)
@@ -440,10 +472,26 @@ export function CaseImport({ client }: { client: Client }) {
       "openCase",
       { caseId, ...(calibrationId ? { calibrationId } : {}) },
       "Opening case…",
-      setSaved,
-      keepDraft ? setAmendmentError : setError,
+      (value) => {
+        setSaved(value);
+        setRefreshError("");
+      },
+      keepDraft ? setRefreshError : setError,
     );
   }
+
+  function refreshCases() {
+    void listCases();
+    if (saved) selectCase(saved.caseId, saved.calibrationId, true);
+    else setPreview(undefined);
+  }
+
+  useLayoutEffect(() => {
+    if (lastRefresh.current === refreshVersion || busy) return;
+    lastRefresh.current = refreshVersion;
+    if (expanded || saved) refreshCases();
+    else setPreview(undefined);
+  }, [refreshVersion, busy]);
 
   function previewMeasurements() {
     if (!saved) return;
@@ -636,8 +684,10 @@ export function CaseImport({ client }: { client: Client }) {
                       setCsv("");
                       setAmendment(undefined);
                       setAmendmentError("");
+                      setRefreshError("");
                       setListError("");
                       listing.current++;
+                      setListingCases(false);
                       setCases((current) => [
                         ...current.filter(
                           (entry) => entry.caseId !== value.caseId,
@@ -694,13 +744,24 @@ export function CaseImport({ client }: { client: Client }) {
           ) : (
             <p>No imported cases loaded.</p>
           )}
-          <button
-            type="button"
-            disabled={!!busy}
-            onClick={() => void listCases()}
-          >
-            Reload cases
-          </button>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={refreshCases}
+            >
+              Reload cases
+            </button>
+            {nextCursor && (
+              <button
+                type="button"
+                disabled={!!busy || listingCases}
+                onClick={() => void listCases(nextCursor)}
+              >
+                Load more cases
+              </button>
+            )}
+          </div>
         </div>
         {saved && (
           <div className="case-saved">
@@ -709,6 +770,12 @@ export function CaseImport({ client }: { client: Client }) {
               {saved.caseId}. Sample reset preserves imported cases. Jira
               release checks use the sample workflow.
             </p>
+            {refreshError && (
+              <p className="problem" role="alert">
+                Reload this case before relying on the last loaded evidence. {" "}
+                {refreshError}
+              </p>
+            )}
             {saved.lookBacks.length > 1 && (
               <label>
                 Case failed calibration
@@ -785,7 +852,7 @@ export function CaseImport({ client }: { client: Client }) {
               <div className="actions">
                 <button
                   type="button"
-                  disabled={!!busy || !csv.trim()}
+                  disabled={!!busy || !!refreshError || !csv.trim()}
                   onClick={previewMeasurements}
                 >
                   Preview measurement amendment
@@ -862,6 +929,14 @@ export function CaseImport({ client }: { client: Client }) {
                         "Saving case measurements…",
                         (value) => {
                           setSaved(value);
+                          if (saved.revision !== value.revision) {
+                            setPreview((current) =>
+                              current?.existingCase === "same-source" &&
+                              current.caseId === value.caseId
+                                ? undefined
+                                : current,
+                            );
+                          }
                           setCsv("");
                           setAmendment(undefined);
                           setStatus(value.report

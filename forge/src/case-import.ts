@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Request } from "@forge/resolver";
+import { guardBandFits } from "../../shared/decimal.ts";
 import {
   calibrationComparisonLoad,
   canonical,
@@ -78,6 +79,16 @@ export interface CaseSummary {
   caseId: string;
   title: string;
   source: "imported";
+}
+
+export interface CaseCursor {
+  caseId: string;
+  caseKey: string;
+}
+
+export interface CasePage {
+  cases: CaseSummary[];
+  nextCursor?: CaseCursor;
 }
 
 export interface CasePreview extends CaseSummary {
@@ -377,7 +388,7 @@ function parseDocument(input: unknown): CaseDocument {
         );
         if (
           decisionRule.kind === "guarded" &&
-          decisionRule.guardBand * 2 > limits.upper - limits.lower
+          !guardBandFits(limits.lower, limits.upper, decisionRule.guardBand)
         )
           throw new Error(
             `${path}.decisionRule.guardBand: exceeds half the specification width`,
@@ -483,13 +494,54 @@ function parseDocument(input: unknown): CaseDocument {
   return document;
 }
 
+function rejectDuplicateMembers(json: string) {
+  const containers: (
+    | { kind: "object"; names: Set<string>; member: string }
+    | { kind: "array"; row: number }
+  )[] = [];
+  // JSON.parse checks the grammar. Scan the original tokens because the parsed
+  // object retains only the last occurrence of each decoded member name.
+  const tokens = /("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|[{}\[\],]/g;
+  const memberPath = (name: string) =>
+    /^[A-Za-z_$][\w$]*$/.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
+  for (const [token, quoted, colon] of json.matchAll(tokens)) {
+    const current = containers.at(-1);
+    if (token === "{") {
+      containers.push({ kind: "object", names: new Set(), member: "" });
+    } else if (token === "[") {
+      containers.push({ kind: "array", row: 1 });
+    } else if (token === "}" || token === "]") {
+      containers.pop();
+    } else if (token === "," && current?.kind === "array") {
+      current.row++;
+    } else if (colon && current?.kind === "object") {
+      const name = JSON.parse(quoted) as string;
+      if (current.names.has(name)) {
+        const path = containers
+          .slice(0, -1)
+          .map((parent) =>
+            parent.kind === "array"
+              ? `[${parent.row}]`
+              : memberPath(parent.member),
+          )
+          .concat(memberPath(name))
+          .join("")
+          .replace(/^\./, "");
+        throw new Error(`${path}: duplicate JSON member`);
+      }
+      current.names.add(name);
+      current.member = name;
+    }
+  }
+}
+
 export function parseCase(json: unknown): CaseDocument {
   if (typeof json !== "string") throw new Error("Choose a case JSON file.");
   if (Buffer.byteLength(json) > CASE_MAX_BYTES)
     throw new Error("Case file must be no larger than 256 KiB (UTF-8).");
-  const input: unknown = field("Invalid case JSON", () =>
-    JSON.parse(json.replace(/^\uFEFF/, "")),
-  );
+  const source = json.replace(/^\uFEFF/, "");
+  const input: unknown = field("Invalid case JSON", () => JSON.parse(source));
+  rejectDuplicateMembers(source);
   return parseDocument(input);
 }
 
@@ -520,7 +572,8 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       };
     }),
   };
-  field("calibrations", () => validateCalibrations(lab));
+  const options = { decisionArithmetic: "decimal" } as const;
+  field("calibrations", () => validateCalibrations(lab, options));
   const failures = calibrations.filter(
     (calibration) => calibration.result === "fail",
   );
@@ -557,7 +610,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
           },
           policy,
           calibration,
-          {},
+          options,
           consume,
         );
         assertFiniteEvidence(result);
@@ -720,7 +773,7 @@ export function createCaseHandlers({
     "amendCaseMeasurements",
   ] as const;
   const fields: Record<(typeof names)[number], string[]> = {
-    listCases: [],
+    listCases: ["cursor"],
     previewCase: ["json"],
     importCase: ["json", "digest"],
     openCase: ["caseId", "calibrationId"],
@@ -761,11 +814,20 @@ export function createCaseHandlers({
             parseObject(payload, fields[name]),
           );
           if (name === "listCases") {
-            const cases = await readDb.listImportedCases(site, projectId);
+            const cursor = input.cursor === undefined
+              ? undefined
+              : field("cursor", () => {
+                  const parsed = parseObject(input.cursor, ["caseId", "caseKey"]);
+                  const caseId = parseRecordId(parsed.caseId, "caseId");
+                  const caseKey = createHash("sha256").update(caseId).digest("hex");
+                  if (parsed.caseKey !== caseKey) throw new Error("Invalid caseKey");
+                  return { caseId, caseKey };
+                });
+            const page = await readDb.listImportedCases(site, projectId, cursor);
             await verifySpace();
             return {
               ok: true as const,
-              value: cases,
+              value: page,
             };
           }
           if (name === "previewCase" || name === "importCase") {
