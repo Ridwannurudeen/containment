@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { decimalSumText } from "../../../shared/decimal.ts";
 import type { Measurement, Model } from "../../../shared/engine.ts";
 import { SAMPLES, type SampleId } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
@@ -9,6 +10,7 @@ import { reportForCalibration } from "../../src/core.ts";
 import type { LabRecord } from "../../src/records.ts";
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
+import { Lab } from "../src/Lab.tsx";
 import type { Client } from "../src/client.ts";
 import { correctedExport } from "../src/corrected-export.ts";
 import { flagged } from "../../../shared/engine.ts";
@@ -795,7 +797,7 @@ test("measurement drill-down displays the exact engine arithmetic and retained r
   )!;
   const original = structuredClone(row);
   const view = render(<Arithmetic row={row} model="step" />);
-  assert(view.getByText("50,030 mg"));
+  assert(view.getByText("50030 mg"));
   assert(view.getByText("Guarded, band 15 mg"));
   for (const model of MODELS) {
     const tr = view
@@ -810,11 +812,14 @@ test("measurement drill-down displays the exact engine arithmetic and retained r
       format(values[0]) === format(values[1])
         ? format(values[0])
         : `${format(values[0])} to ${format(values[1])}`;
+    const corrected = result.arithmetic === "approximate"
+      ? result.corrected.map(number)
+      : [decimalSumText(row.value, -result.bias[1]), decimalSumText(row.value, -result.bias[0])];
     assert.deepEqual(
       cells.map((cell) => cell.textContent),
       [
-        textRange([-result.bias[1], -result.bias[0]]),
-        `${result.arithmetic === "approximate" ? "≈" : ""}${textRange(result.corrected)}`,
+        `${result.arithmetic === "approximate" ? "≈" : ""}${textRange([-result.bias[1], -result.bias[0]], String)}`,
+        `${result.arithmetic === "approximate" ? "≈" : ""}${corrected[0] === corrected[1] ? corrected[0] : corrected.join(" to ")}`,
         textRange(result.U, (value) =>
           value.toLocaleString("en-GB", { maximumSignificantDigits: 2 }),
         ),
@@ -826,7 +831,7 @@ test("measurement drill-down displays the exact engine arithmetic and retained r
   assert.deepEqual(row, original);
   assert.match(
     view.getByText(/^Acceptance limits:/).textContent!,
-    /49,965 to 50,035 mg.*49,935 to 50,065 mg/,
+    /49965 to 50035 mg.*49935 to 50065 mg/,
   );
 });
 
@@ -838,6 +843,7 @@ test("U′ is displayed to two significant figures while stored values keep full
   row.models.step.U = [0.0812345, 0.0812999];
   row.models.linear.U = [12.3456, 12.9876];
   row.models.step.corrected = [50_000.123456, 50_000.123456];
+  row.models.step.bias = [29.876544, 29.876544];
   const original = structuredClone(row);
   const view = render(<Arithmetic row={row} model="step" />);
   const cell = (model: "step" | "linear", label: string) =>
@@ -852,7 +858,7 @@ test("U′ is displayed to two significant figures while stored values keep full
     ].textContent;
   assert.equal(cell("step", "U′"), "0.081");
   assert.equal(cell("linear", "U′"), "12 to 13");
-  assert.equal(cell("step", "Corrected v − b"), "50,000.123456");
+  assert.equal(cell("step", "Corrected v − b"), "50000.123456");
   assert.match(
     view.getByRole("table").querySelector("caption")!.textContent!,
     /U′ to 2 significant figures/,
@@ -905,10 +911,10 @@ test("each result shows its coverage interval against the limits for every onset
   );
   MODELS.forEach((model, index) => {
     const result = row.models[model];
-    const corrected =
-      number(result.corrected[0]) === number(result.corrected[1])
-        ? number(result.corrected[0])
-        : `${number(result.corrected[0])} to ${number(result.corrected[1])}`;
+    const ends = result.arithmetic === "approximate"
+      ? result.corrected.map(number)
+      : [decimalSumText(row.value, -result.bias[1]), decimalSumText(row.value, -result.bias[0])];
+    const corrected = ends[0] === ends[1] ? ends[0] : ends.join(" to ");
     assert.equal(
       rows[index].querySelector(".sr-only")!.textContent,
       `Corrected value ${result.arithmetic === "approximate" ? "≈" : ""}${corrected} ${row.unit}; coverage interval ${number(result.interval[0])} to ${number(result.interval[1])} ${row.unit}.`,
@@ -2032,6 +2038,60 @@ test("record edits and CSV drafts cannot silently discard each other", async () 
     view.getByLabelText("Recorded value").closest("fieldset")!.disabled,
     false,
   );
+});
+
+test("the Lab identifies a legacy guard band and explicitly repairs its lot specification", async () => {
+  const app = fixture();
+  const data = app.snapshot();
+  const mapped = data.records.find((entry) => entry.record.kind === "lot")!;
+  if (mapped.record.kind !== "lot") throw new Error("fixture lot missing");
+  const lot = mapped.record.data;
+  Object.assign(lot.specifications[0], {
+    lower: 0.1,
+    upper: 0.4,
+    decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+  });
+  lot.specifications.push({ ...lot.specifications[0], instrumentId: "BAL-RECOVERY" });
+  lot.instrumentIds.push("BAL-RECOVERY");
+  const repairs = [lot.specifications[0], lot.specifications.at(-1)!].map((specification) => ({
+    lotId: lot.id,
+    instrumentId: specification.instrumentId,
+  }));
+  const saved: LabRecord[] = [];
+  const props = {
+    busy: false,
+    epoch: 0,
+    onDirty() {},
+    openIssue() {},
+    async saveMeasurements() {},
+    async saveRecord(record: LabRecord) { saved.push(record); },
+  };
+  const view = render(<Lab {...props} data={{ ...data, guardBandRepairs: repairs, lookBacks: [{ failureId: SAMPLE_FAILURE_ID, error: "The agreed guard band exceeds half the recorded limits." }] }} />);
+  assert.ok(view.getAllByRole("alert").some((alert) =>
+    alert.textContent!.includes(lot.id) && alert.textContent!.includes(repairs[0].instrumentId),
+  ));
+  assert.equal(view.getAllByRole("button", { name: `Repair lot ${lot.id}` }).length, 1);
+  fireEvent.click(view.getByRole("button", { name: `Repair lot ${lot.id}` }));
+  assert.deepEqual(within(view.getByLabelText("Record")).getAllByRole("option").map((option) => option.textContent), [lot.id]);
+  const band = view.getByLabelText(`Guard band for ${repairs[0].instrumentId}`) as HTMLInputElement;
+  assert.equal(band.value, "0.15000000000000002");
+  assert.ok(document.activeElement === band);
+  view.getByRole("tab", { name: "Look-back" }).focus();
+  fireEvent.click(view.getByRole("tab", { name: "Look-back" }));
+  fireEvent.click(view.getByRole("button", { name: `Repair lot ${lot.id}` }));
+  assert.ok(document.activeElement === band);
+  assert.match(view.getByRole("tabpanel", { name: "Record edit" }).textContent!, /matching measurement.*renewed review/i);
+  fireEvent.change(band, { target: { value: "0.15" } });
+  fireEvent.change(view.getByLabelText("Guard band for BAL-RECOVERY"), { target: { value: "0.15" } });
+  fireEvent.click(view.getByRole("button", { name: "Save corrected guard band" }));
+  await waitFor(() => assert.equal(saved.length, 1));
+  const expected = structuredClone(mapped.record);
+  expected.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+  expected.data.specifications.at(-1)!.decisionRule = { kind: "guarded", guardBand: 0.15 };
+  assert.deepEqual(saved[0], expected);
+  view.rerender(<Lab {...props} data={{ ...data, lookBacks: [] }} />);
+  assert.ok(view.queryByRole("button", { name: "Save corrected guard band" }) === null);
+  assert.ok(view.getByLabelText("Recorded value"));
 });
 
 test("a pending fallback mirror can be selected and resumed after a fresh Lab load", async () => {

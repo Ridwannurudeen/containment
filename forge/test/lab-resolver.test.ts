@@ -1173,6 +1173,17 @@ test("CSV batches require edit permission on every mapped lot and cannot invoke 
   await assert.rejects(app.invoke("resetSample", { confirmation: "RESET" }));
 });
 
+test("guard-band repair uses the existing record save authorization on its mapped lot", async () => {
+  const app = fixture();
+  const lot = app.records.find((entry) => entry.record.kind === "lot")!;
+  const input = { revision: app.snapshot.revision, record: lot.record };
+  const project = { project: { id: SETTINGS.projectId } };
+  assert.equal(((await app.invoke("saveRecord", input, project)) as { ok: boolean }).ok, true);
+  assert.ok(app.calls.some((call) => call.name === "EDIT_ISSUES" && call.issueId === lot.issueId));
+  app.itemEdit(false);
+  assert.match(((await app.invoke("saveRecord", input, project)) as { error: string }).error, /Edit denied/);
+});
+
 test("new fallback failure mirrors require the invoking user's create permission", async () => {
   const app = fixture("forge-storage");
   const entry = app.records.find(

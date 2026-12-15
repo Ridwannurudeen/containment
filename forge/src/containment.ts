@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { decimalSumText } from "../../shared/decimal.ts";
 import {
   CALCULATION_SEMANTICS_VERSION,
   canonical,
@@ -312,7 +313,14 @@ export function draftNoticeText(
     `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
     ...rows.map((row) => {
       const model = row.models[report.policy];
-      return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction [${-model.bias[1]}, ${-model.bias[0]}]; corrected [${model.corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
+      const approximate = model.arithmetic === "approximate" ? "≈" : "";
+      const corrected = approximate
+        ? model.corrected.map(String)
+        : [
+            decimalSumText(row.value, -model.bias[1]),
+            decimalSumText(row.value, -model.bias[0]),
+          ];
+      return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction ${approximate}[${-model.bias[1]}, ${-model.bias[0]}]; corrected ${approximate}[${corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
     }),
     ...report.assumptions,
     `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
@@ -1130,7 +1138,7 @@ export class ContainmentService {
     )
       return true;
     return this.locked(site, () =>
-      this.releaseAllowed(site, lotIssueId, targetStatus, onStale),
+      this.releaseAllowed(site, lotIssueId, targetStatus, { onStale }),
     );
   }
 
@@ -1247,14 +1255,22 @@ export class ContainmentService {
       return;
     // A check that keeps failing is handled below as unverified (fail closed).
     let verified: boolean | undefined;
-    for (let attempt = 0; attempt < 3 && verified === undefined; attempt++)
+    let approvalReason: string | undefined;
+    for (let attempt = 0; attempt < 3 && verified === undefined; attempt++) {
+      approvalReason = undefined;
       verified = await this.releaseAllowed(
         site,
         lotIssueId,
         issue.fields.status.name,
+        {
+          onCalculationUpgrade: (reason) => {
+            approvalReason = reason;
+          },
+        },
       ).catch(() => undefined);
+    }
     if (verified) return;
-    const reason = `Release needs second-person approval of the current evidence. Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
+    const reason = `Release needs second-person approval of the current evidence. ${approvalReason ? `${approvalReason} ` : ""}Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
     const flag = async (cause: string) => {
       const text = `Lot ${issue.key} ${cause} Label ${UNAPPROVED_LABEL} added. ${reason}`;
       if (!(await this.jira.findComment(lotIssueId, text)))
@@ -1267,7 +1283,7 @@ export class ContainmentService {
         "is in the release status, but As-Found could not verify current second-person approval of its evidence, so it was left in place.",
       );
     let cause =
-      "was released without second-person approval and could not be moved back: no transition leads to its previous status.";
+      "is in the release status without approval of its current evidence and could not be moved back: no transition leads to its previous status.";
     let back: { id: string; to: { name: string } } | undefined;
     let moved = false;
     try {
@@ -1281,8 +1297,8 @@ export class ContainmentService {
     } catch {
       // Refused or unreadable: fail closed with the label below.
       cause = back
-        ? `was released without second-person approval and could not be moved back: Jira refused the move back to ${back.to.name}.`
-        : "was released without second-person approval and could not be moved back: its transitions could not be read.";
+        ? `is in the release status without approval of its current evidence and could not be moved back: Jira refused the move back to ${back.to.name}.`
+        : "is in the release status without approval of its current evidence and could not be moved back: its transitions could not be read.";
     }
     if (!moved || !back) return flag(cause);
     const text = `Lot ${issue.key} moved back to ${back.to.name} by As-Found. ${reason}`;
@@ -1294,7 +1310,13 @@ export class ContainmentService {
     site: string,
     lotIssueId: string,
     targetStatus: string,
-    onStale?: (reason: string) => void,
+    {
+      onStale,
+      onCalculationUpgrade,
+    }: {
+      onStale?: (reason: string) => void;
+      onCalculationUpgrade?: (reason: string) => void;
+    } = {},
   ): Promise<boolean> {
     const settings = await this.db.getSettings(site);
     const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
@@ -1330,6 +1352,8 @@ export class ContainmentService {
       )
     )
       return false;
+    const upgradeReason = calculationUpgradeReason(hold);
+    if (upgradeReason) onCalculationUpgrade?.(upgradeReason.trim());
     const current = await this.current(
       site,
       hold.calibrationIssueId,
@@ -1343,7 +1367,7 @@ export class ContainmentService {
           hold,
           hold.calibrationIssueId,
           error.snapshot,
-          calculationUpgradeReason(hold),
+          upgradeReason,
         ),
       );
     });
@@ -1355,7 +1379,7 @@ export class ContainmentService {
           hold,
           hold.calibrationIssueId,
           snapshot,
-          calculationUpgradeReason(hold),
+          upgradeReason,
         ),
       );
       return false;
@@ -1447,8 +1471,8 @@ const evidenceLinkOf = (issueKey: string) =>
 /**
  * Step one of the sample lot hold: bind it to the current evidence in saved
  * state, with no Jira write. Returns the unfinished fixture state, or
- * undefined when there is nothing to do (no flagged sample lot, a hold that is
- * already ready, or a hold placed by a person, which is never replaced).
+ * undefined when there is nothing to do. Only an unfinished, unsigned
+ * fixture hold for this sample may be rebound after a calculation upgrade.
  */
 export async function startFixtureHold(
   db: Pick<Store, "getContainment" | "putContainment">,
@@ -1480,11 +1504,16 @@ export async function startFixtureHold(
     lotId: FIXTURE_HOLD_LOT,
     lotIssueId: mapped.issueId,
   };
-  if (state.hold) {
-    if (state.hold.by !== FIXTURE_HOLDER || state.hold.ready) return undefined;
-    return matchesHoldEvidence(state.hold, calibrationIssueId, snapshot)
-      ? state
-      : undefined;
+  const hold = state.hold;
+  if (hold) {
+    if (hold.by !== FIXTURE_HOLDER || hold.ready) return undefined;
+    if (matchesHoldEvidence(hold, calibrationIssueId, snapshot)) return state;
+    if (
+      hold.signer ||
+      (hold.calculationSemanticsVersion ?? 1) >= CALCULATION_SEMANTICS_VERSION ||
+      hold.calibrationIssueId !== calibrationIssueId ||
+      state.lotId !== FIXTURE_HOLD_LOT
+    ) return undefined;
   }
   state.hold = {
     calibrationIssueId,

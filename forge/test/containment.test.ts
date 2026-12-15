@@ -2106,6 +2106,44 @@ async function releasedApproved(f: ReturnType<typeof fixture>) {
   return issue;
 }
 
+for (const canReturn of [false, true])
+  test(`revert guard explains an expired calculation approval with return transition ${canReturn}`, async () => {
+    const f = fixture();
+    const issue = await releasedApproved(f);
+    const state = f.states.get(issue.id)!;
+    delete state.hold!.calculationSemanticsVersion;
+    issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+    if (canReturn)
+      f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+    for (let attempt = 0; attempt < 2; attempt++)
+      await f.service.revertRelease(SITE, issue.id, { id: "9019", from: "41" }, labPath);
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+    assert.match(posted[0], /Review the recalculated evidence/);
+    assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+    assert.doesNotMatch(posted[0], new RegExp(f.report.hash));
+    assert.doesNotMatch(posted[0], /was released without second-person approval/);
+    assert.equal(issue.fields.status.name, canReturn ? "Held" : "Done");
+    assert.equal(issue.fields.labels.includes(UNAPPROVED_LABEL), !canReturn);
+  });
+
+test("revert guard reports a legacy calculation approval safely when the current failure is unavailable", async () => {
+  const f = fixture();
+  const issue = await releasedApproved(f);
+  delete f.states.get(issue.id)!.hold!.calculationSemanticsVersion;
+  f.panel.report = null;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  await f.service.revertRelease(SITE, issue.id, { id: "9020", from: "41" }, labPath);
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /could not verify/);
+  assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+  assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+  assert.equal(issue.fields.status.name, "Done");
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+});
+
 for (const [name, drift] of [
   [
     "the calibration is no longer failed",

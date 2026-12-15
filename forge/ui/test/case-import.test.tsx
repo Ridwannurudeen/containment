@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import { lookBack, type Lab as Laboratory } from "../../../shared/engine.ts";
+import { draftNoticeText } from "../../src/containment.ts";
 import type { CasePage, CasePreview, CaseView } from "../../src/case-import.ts";
 import { App } from "../src/App.tsx";
 import { CaseImport } from "../src/CaseImport.tsx";
@@ -367,6 +368,55 @@ test("saved case arithmetic shows a verdict-critical correction smaller than a n
   assert.match(arithmetic.textContent!, /Corrected value 100\.00000000000000001 kPa/);
 });
 
+test("native and imported arithmetic preserve the same exact failing endpoint", () => {
+  const report = fixture({ upper: 100, asFound: 1e-17 }).saved.report!;
+  const row = report.results[0];
+  assert.equal(row.models.step.verdict, "fails");
+  assert.equal(row.models.step.arithmetic, undefined);
+  const view = render(<Arithmetic row={row} model="step" />);
+  for (const imported of [false, true]) {
+    view.rerender(<Arithmetic row={row} model="step" imported={imported} />);
+    const text = view.getByRole("region", { name: "P-M1" }).textContent!;
+    assert.match(text, /Corrected value 100\.00000000000000001 kPa/);
+    assert.match(text, /Acceptance limits: 99 to 100 kPa/);
+  }
+});
+
+test("the customer notice preserves an engine-generated failing endpoint beyond binary64 spacing", () => {
+  const report = fixture({ upper: 100, asFound: 1e-17 }).saved.report!;
+  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+  assert.match(text, /corrected \[100\.00000000000000001, 100\.00000000000000001\]/);
+  assert.match(text, /; fails;/);
+});
+
+test("native worked arithmetic preserves the recorded value, correction and agreed band", () => {
+  const row = fixture({ value: 100.00000000001, upper: 103, asFound: 2.000000000001 }).saved.report!.results[0];
+  row.decisionRule = { kind: "guarded", guardBand: 0.1000000000001 };
+  const view = render(<Arithmetic row={row} model="step" />);
+  const text = view.getByRole("region", { name: "P-M1" }).textContent!;
+  assert.match(text, /Recorded v100\.00000000001 kPa/);
+  assert.match(text, /Guarded, band 0\.1000000000001 kPa/);
+  assert.equal(view.container.querySelector('td[data-label="Correction −b"]')!.textContent, "2.000000000001");
+});
+
+test("the customer notice marks a rounded engine ratio", () => {
+  const lab = fixture().saved.lab;
+  lab.calibrations[1].link = "relative";
+  lab.calibrations[1].point = 3;
+  const failure = lab.calibrations[2];
+  failure.asFound = 1;
+  const report = lookBack(
+    { ...lab, calibrations: lab.calibrations.slice(0, 2) },
+    { ...failure, dateSource: "Imported case" },
+    "step",
+    failure,
+  );
+  assert.equal(report.results[0].models.step.arithmetic, "approximate");
+  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+  assert.match(text, /correction ≈\[/);
+  assert.match(text, /corrected ≈\[/);
+});
+
 test("rounded corrections are marked without rounding the printed decision limits", () => {
   const row = fixture().saved.report!.results[0];
   row.lower = 0.1;
@@ -381,7 +431,9 @@ test("rounded corrections are marked without rounding the printed decision limit
   assert.match(text, /Corrected value ≈1\.3333333333333333 kPa/);
   view.rerender(<Arithmetic row={row} model="step" />);
   const nativeText = view.getByRole("region", { name: "P-M1" }).textContent!;
-  assert.match(nativeText, /Acceptance limits: 0\.3 to 0\.933333333333 kPa/);
+  assert.match(nativeText, /Specification0\.1 to 1\.1333333333333333 kPa/);
+  assert.match(nativeText, /Shaded: specification 0\.1 to 1\.1333333333333333/);
+  assert.match(nativeText, /Acceptance limits: 0\.3 to 0\.9333333333333333 kPa/);
   assert.match(nativeText, /Corrected value ≈1\.33333333333 kPa/);
 });
 
@@ -480,6 +532,14 @@ test("precise server field errors preserve the JSON and provide no confirmation"
 
 test("saved imported cases use a read-only CSV preview before a revision-bound amendment", async () => {
   const app = fixture();
+  const reviewedDigest = "e".repeat(64);
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const result = await request<T>(name, payload);
+    return name === "previewCaseAmendment"
+      ? { ...app.saved, digest: reviewedDigest } as T
+      : result;
+  };
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
@@ -511,6 +571,7 @@ test("saved imported cases use a read-only CSV preview before a revision-bound a
     (call) => call.name === "amendCaseMeasurements",
   )!.payload!;
   assert.equal(payload.revision, app.saved.revision);
+  assert.equal(payload.digest, reviewedDigest);
   assert.deepEqual(payload.rows, [
     {
       id: "P-M1",

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { guardBandFits } from "../../shared/decimal.ts";
 import type {
   Lab,
   LookBackReport,
@@ -8,6 +9,7 @@ import type {
   LookBackOptions,
 } from "../../shared/engine.ts";
 import {
+  CALCULATION_SEMANTICS_VERSION,
   canonical,
   rankChecks,
   validateCalibrations,
@@ -34,6 +36,7 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import {
+  calculationUpgradeReason,
   FIXTURE_HOLD_LOT,
   FIXTURE_HOLDER,
   finishFixtureHold,
@@ -115,7 +118,22 @@ export interface LabSnapshot {
   records: MappedRecord[];
   lab: Lab;
   failures: { id: string; issueId: string; issueKey?: string }[];
+  guardBandRepairs?: { lotId: string; instrumentId: string }[];
 }
+
+function invalidGuardBand(
+  value: Pick<Measurement, "lower" | "upper" | "decisionRule">,
+): boolean {
+  return (
+    value.decisionRule.kind === "guarded" &&
+    Number.isFinite(value.decisionRule.guardBand) &&
+    value.decisionRule.guardBand >= 0 &&
+    !guardBandFits(value.lower, value.upper, value.decisionRule.guardBand)
+  );
+}
+
+const GUARD_BAND_REPAIR =
+  "The agreed guard band exceeds half the recorded limits. Open Record edit to correct the lot specification and its matching measurements before running or approving evidence.";
 
 export function snapshotRevision({
   settings,
@@ -124,7 +142,15 @@ export function snapshotRevision({
   failures,
 }: Omit<LabSnapshot, "revision">): string {
   return createHash("sha256")
-    .update(canonical({ settings, lab, records, failures }))
+    .update(
+      canonical({
+        settings,
+        lab,
+        records,
+        failures,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      }),
+    )
     .digest("hex");
 }
 
@@ -149,6 +175,8 @@ export function labView(snapshot: LabSnapshot): LabView {
     ...snapshot,
     lookBacks: ready
       ? snapshot.failures.flatMap<LabView["lookBacks"][number]>((failure) => {
+          if (snapshot.guardBandRepairs?.length)
+            return [{ failureId: failure.id, error: GUARD_BAND_REPAIR }];
           const calibration = snapshot.lab.calibrations.find(
             (entry) => entry.id === failure.id,
           );
@@ -286,7 +314,17 @@ export function assertFiniteEvidence(value: unknown): void {
 export function validateLabEdit({
   lab,
   settings,
-}: Pick<LabSnapshot, "lab" | "settings">): Map<string, LookBackReport> {
+  records = [],
+}: Pick<LabSnapshot, "lab" | "settings"> &
+  Partial<Pick<LabSnapshot, "records">>): Map<string, LookBackReport> {
+  if (
+    records.some(
+      ({ record }) =>
+        record.kind === "lot" &&
+        record.data.specifications.some(invalidGuardBand),
+    )
+  )
+    throw new Error(GUARD_BAND_REPAIR);
   validateCalibrations(lab);
   const reports = new Map<string, LookBackReport>();
   for (const calibration of lab.calibrations) {
@@ -960,7 +998,12 @@ export class LabService {
       if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
         const saved = await store.getContainment(site, fixtureLot.issueId);
         const deps = { db: store, jira: this.jira };
-        if (!saved?.hold) {
+        const hold = saved?.hold;
+        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+        const upgradeReason = unfinishedFixture
+          ? calculationUpgradeReason(hold)
+          : "";
+        if (!hold || upgradeReason) {
           if (
             await startFixtureHold(
               store,
@@ -975,22 +1018,27 @@ export class LabService {
               message: `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`,
               operation: operationId,
             };
-        } else if (
-          saved.hold.by === FIXTURE_HOLDER &&
-          !saved.hold.ready &&
-          (await finishFixtureHold(
-            deps,
-            site,
-            saved,
-            failure.issueKey,
-            settings.projectId,
-          ))
-        )
+        }
+        if (saved && unfinishedFixture) {
+          if (
+            upgradeReason ||
+            !(await finishFixtureHold(
+              deps,
+              site,
+              saved,
+              failure.issueKey,
+              settings.projectId,
+            ))
+          )
+            throw new Error(
+              `${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`,
+            );
           return {
             done: false,
             message: `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`,
             operation: operationId,
           };
+        }
       }
       await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);
@@ -1177,6 +1225,14 @@ export class LabService {
     const held = sampleOf(records, this.sample);
     const sample = held.lab();
     if (
+      records.some(
+        ({ record }) =>
+          record.kind === "lot" &&
+          record.data.specifications.some(invalidGuardBand),
+      ) || measurements.some(invalidGuardBand)
+    )
+      return;
+    if (
       records.some((entry) => !entry.ready) ||
       sampleRecords(held).some(
         (expected) =>
@@ -1348,7 +1404,12 @@ export class LabService {
         specification.upper !== row.upper ||
         specification.U !== row.U ||
         specification.k !== (row.k ?? 2) ||
-        canonical(specification.decisionRule) !== canonical(row.decisionRule)
+        (canonical(specification.decisionRule) !== canonical(row.decisionRule) &&
+          !(
+            specification.decisionRule.kind === "guarded" &&
+            row.decisionRule.kind === "guarded" &&
+            (invalidGuardBand(specification) || invalidGuardBand(row))
+          ))
       )
         throw new Error(
           `Lot ${row.lot} specification conflicts with recorded release evidence. Repair the lot specification or its measurement records before running.`,
@@ -1412,7 +1473,34 @@ export class LabService {
       readIssue,
       allowEmpty,
     );
-    validateCalibrations(notebook.lab);
+    const guardBandRepairs = notebook.records.flatMap(({ record }) =>
+      record.kind === "lot"
+        ? record.data.specifications.flatMap((specification) =>
+            invalidGuardBand(specification) ||
+            notebook.lab.measurements.some(
+              (row) =>
+                row.lot === record.data.id &&
+                row.instrumentId === specification.instrumentId &&
+                invalidGuardBand(row),
+            )
+              ? [{
+                  lotId: record.data.id,
+                  instrumentId: specification.instrumentId,
+                }]
+              : [],
+          )
+        : [],
+    );
+    validateCalibrations(
+      guardBandRepairs.length
+        ? {
+            ...notebook.lab,
+            measurements: notebook.lab.measurements.filter(
+              (row) => !invalidGuardBand(row),
+            ),
+          }
+        : notebook.lab,
+    );
     notebook.records.sort((a, b) =>
       identity(a.record).localeCompare(identity(b.record)),
     );
@@ -1421,6 +1509,7 @@ export class LabService {
     return {
       ...value,
       revision: snapshotRevision(value),
+      ...(guardBandRepairs.length ? { guardBandRepairs } : {}),
     };
   }
 
@@ -1645,6 +1734,7 @@ export class LabService {
     const options = parseWhatIf(input);
     const snapshot = await this.readSnapshot(site);
     await verifySnapshot?.(snapshot);
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     const failure = snapshot.failures.find(
       (entry) => entry.issueId === issueId,
     );
@@ -2194,6 +2284,7 @@ export class LabService {
   }
 
   private panelSnapshot(snapshot: LabSnapshot, issueId: string): PanelSnapshot {
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error(
         "Finish saving the pending failed calibration on the Lab page before opening its look-back.",
@@ -2397,7 +2488,8 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
-      validateLabEdit(fresh);
+      if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
+        validateLabEdit(fresh);
       for (const entry of fresh.records)
         await this.db.putRecord(
           site,
@@ -2406,6 +2498,7 @@ export class LabService {
           entry.issueKey,
           entry.ready,
         );
+      if (record?.kind === "lot" && fresh.guardBandRepairs?.length) return fresh;
     } catch (error: unknown) {
       for (const check of checks ?? [])
         await this.db.deleteCheck(site, check.id);
@@ -2462,8 +2555,6 @@ export class LabService {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
       const record = parseRecord(input);
-      if (record.kind === "lot")
-        throw new Error("Edit an instrument or calibration on the Lab page.");
       const mapped = snapshot.records.find(
         (entry) => identity(entry.record) === identity(record),
       );
@@ -2471,6 +2562,70 @@ export class LabService {
         throw new Error(
           "Choose an existing lab record; its identity cannot change.",
         );
+      if (record.kind === "lot") {
+        if (revision !== snapshot.revision)
+          throw new Error("The lab changed. Reload before saving your edit.");
+        if (
+          mapped.record.kind !== "lot" ||
+          !snapshot.guardBandRepairs?.some(
+            (repair) => repair.lotId === record.data.id,
+          )
+        )
+          throw new Error("Edit an instrument or calibration on the Lab page.");
+        const permitted = structuredClone(mapped.record);
+        for (const specification of permitted.data.specifications) {
+          if (
+            !snapshot.guardBandRepairs.some(
+              (repair) =>
+                repair.lotId === record.data.id &&
+                repair.instrumentId === specification.instrumentId,
+            )
+          ) continue;
+          const proposed = record.data.specifications.find(
+            (entry) => entry.instrumentId === specification.instrumentId,
+          );
+          if (proposed?.decisionRule.kind !== "guarded")
+            throw new Error(
+              "Repair the affected guard band while retaining the recorded limits and guarded decision rule.",
+            );
+          specification.decisionRule = proposed.decisionRule;
+        }
+        if (canonical(permitted) !== canonical(record))
+          throw new Error(
+            "Repair only the affected guard band. Retain the lot identity, shipment, customer, instruments and other release specifications.",
+          );
+        const rows = snapshot.lab.measurements
+          .filter((row) => row.lot === record.data.id)
+          .map((row) => ({
+            ...row,
+            decisionRule: record.data.specifications.find(
+              (specification) => specification.instrumentId === row.instrumentId,
+            )!.decisionRule,
+          }));
+        const replacements = new Map(rows.map((row) => [row.id, row]));
+        mapped.record = record;
+        snapshot.lab.measurements = snapshot.lab.measurements.map(
+          (row) => replacements.get(row.id) ?? row,
+        );
+        validateLabEdit({
+          ...snapshot,
+          records: snapshot.records.filter(
+            (entry) =>
+              entry.record.kind !== "lot" ||
+              entry.record.data.id === record.data.id,
+          ),
+          lab: {
+            ...snapshot.lab,
+            measurements: snapshot.lab.measurements.filter(
+              (row) => row.lot === record.data.id || !invalidGuardBand(row),
+            ),
+          },
+        });
+        return await this.persistEdit(
+          site, snapshot, verifySnapshot, record, rows, authorizeMirror,
+        );
+      }
+      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
       if (pendingMirror(mapped, snapshot.settings)) {
         if (canonical(record) !== canonical(mapped.record))
           throw new Error(
@@ -2543,6 +2698,7 @@ export class LabService {
     try {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
+      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
       if (revision !== snapshot.revision)
         throw new Error("The lab changed. Reload before saving your edit.");
       if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
@@ -2659,6 +2815,14 @@ export class LabService {
       return undefined;
     }
     const notebook = await this.notebook(site, settings);
+    if (
+      notebook.records.some(
+        ({ record }) =>
+          record.kind === "lot" &&
+          record.data.specifications.some(invalidGuardBand),
+      ) || notebook.lab.measurements.some(invalidGuardBand)
+    )
+      throw new Error(GUARD_BAND_REPAIR);
     if (verifySnapshot) {
       const snapshot = { settings, ...notebook };
       await verifySnapshot({

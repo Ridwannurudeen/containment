@@ -800,10 +800,6 @@ export function createLabResolver(dependencies: LabDependencies) {
         let editedIssues: string[];
         if (name === "saveRecord") {
           const record = parseRecord(input.record);
-          if (record.kind === "lot")
-            throw new Error(
-              "Edit an instrument or calibration on the Lab page.",
-            );
           if (
             settings.recordsMode === "forge-storage" &&
             record.kind === "calibration" &&

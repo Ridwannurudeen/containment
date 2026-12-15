@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, test, type TestContext } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
-import { lookBack, rankChecks, type Lab } from "../../shared/engine.ts";
+import { canonical, lookBack, rankChecks, type Lab } from "../../shared/engine.ts";
 import {
   sampleLab,
   SAMPLE_FAILURE,
@@ -3478,6 +3478,60 @@ test("opening a legacy imported case recalculates its evidence without changing 
   assert.ok(adapter.calls.every(({ statement }) => /^SELECT\b/.test(statement)));
 });
 
+test("a case CSV amendment preview expires across a calculation upgrade with unchanged saved inputs", async () => {
+  const { adapter, database, site, json, invoke } = await caseFixture();
+  const preview = await invoke<CasePreview>("previewCase", { json });
+  const saved = await invoke<CaseView>("importCase", {
+    json,
+    digest: preview.digest,
+  });
+  const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  const row = { id, instrumentId, at, value: value + 1, lot };
+  const payload = { caseId: saved.caseId, revision: saved.revision, rows: [row] };
+  const stored = await database.getImportedCase(
+    site,
+    settings.projectId,
+    saved.caseId,
+  );
+  assert.ok(stored);
+  const document = parseCase(stored.json);
+  document.measurements.find((entry) => entry.id === row.id)!.value = row.value;
+  const legacyDigest = createHash("sha256")
+    .update(canonical({ document, policy: saved.policy }))
+    .digest("hex");
+  const previousVersionDigest = createHash("sha256")
+    .update(canonical({
+      document,
+      policy: saved.policy,
+      calculationSemanticsVersion: 1,
+    }))
+    .digest("hex");
+  adapter.calls.length = 0;
+  for (const digest of [undefined, legacyDigest, previousVersionDigest])
+    await assert.rejects(
+      invoke("amendCaseMeasurements", {
+        ...payload,
+        ...(digest === undefined ? {} : { digest }),
+      }),
+      /calculation semantics changed.*preview/i,
+    );
+  assert.ok(adapter.calls.every(({ statement }) => /^SELECT\b/.test(statement)));
+  assert.deepEqual(
+    await database.getImportedCase(site, settings.projectId, saved.caseId),
+    stored,
+  );
+  const reviewed = await invoke<CaseView>("previewCaseAmendment", payload);
+  assert.equal(reviewed.revision, saved.revision);
+  assert.notEqual(reviewed.digest, legacyDigest);
+  assert.notEqual(reviewed.digest, previousVersionDigest);
+  const amended = await invoke<CaseView>("amendCaseMeasurements", {
+    ...payload,
+    digest: reviewed.digest,
+  });
+  assert.notEqual(amended.revision, saved.revision);
+  assert.equal(amended.digest, reviewed.digest);
+});
+
 test("case amendments rederive release evidence and reject stale or unauthorized writes", async () => {
   const { adapter, database, site, json, invoke, denyEdit, denyBrowse } =
     await caseFixture();
@@ -3518,11 +3572,26 @@ test("case amendments rederive release evidence and reject stale or unauthorized
     }),
     /rows\[1\]\.id/,
   );
+  const otherPayload = {
+    ...payload,
+    rows: [{ ...row, value: value + 2 }],
+  };
+  const otherPreview = await invoke<CaseView>(
+    "previewCaseAmendment",
+    otherPayload,
+  );
+  await assert.rejects(
+    invoke("amendCaseMeasurements", { ...otherPayload, digest: proposed.digest }),
+    /amendment.*changed.*preview/i,
+  );
   const updates = await Promise.allSettled([
-    invoke<CaseView>("amendCaseMeasurements", payload),
     invoke<CaseView>("amendCaseMeasurements", {
       ...payload,
-      rows: [{ ...row, value: value + 2 }],
+      digest: proposed.digest,
+    }),
+    invoke<CaseView>("amendCaseMeasurements", {
+      ...otherPayload,
+      digest: otherPreview.digest,
     }),
   ]);
   assert.equal(
@@ -3599,10 +3668,15 @@ test("case import and amendment can complete during a sample or release operatio
     digest: preview.digest,
   });
   const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
-  const amended = await invoke<CaseView>("amendCaseMeasurements", {
+  const payload = {
     caseId: saved.caseId,
     revision: saved.revision,
     rows: [{ id, instrumentId, at, value: value + 1, lot }],
+  };
+  const reviewed = await invoke<CaseView>("previewCaseAmendment", payload);
+  const amended = await invoke<CaseView>("amendCaseMeasurements", {
+    ...payload,
+    digest: reviewed.digest,
   });
   assert.notEqual(amended.revision, saved.revision);
   assert.deepEqual(
@@ -3635,12 +3709,17 @@ test("case writes atomically refuse settings changes after their final read", as
   await database.saveSettings(site, settings);
   const saved = await invoke<CaseView>("importCase", { json, digest: preview.digest });
   const { id, instrumentId, at, value, lot } = saved.lab.measurements[0];
+  const payload = {
+    caseId: saved.caseId,
+    revision: saved.revision,
+    rows: [{ id, instrumentId, at, value: value + 1, lot }],
+  };
+  const reviewed = await invoke<CaseView>("previewCaseAmendment", payload);
   race = { statement: "UPDATE", change: { projectId: "999" } };
   await assert.rejects(
     invoke("amendCaseMeasurements", {
-      caseId: saved.caseId,
-      revision: saved.revision,
-      rows: [{ id, instrumentId, at, value: value + 1, lot }],
+      ...payload,
+      digest: reviewed.digest,
     }),
     /configured space changed/i,
   );

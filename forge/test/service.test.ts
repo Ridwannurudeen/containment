@@ -7,7 +7,7 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { canonical } from "../../shared/engine.ts";
+import { CALCULATION_SEMANTICS_VERSION, canonical } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
@@ -63,6 +63,7 @@ import type {
 } from "../src/records.ts";
 import {
   eventIssueId,
+  labView,
   LabService,
   sampleOf,
   sampleRecords as seedRecords,
@@ -3128,6 +3129,71 @@ test("record edits publish live Jira and SQL snapshots and reject stale editors 
   );
   assert.equal(registrations.length, 2);
 });
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`legacy guard-band recovery preserves source data and repairs matching measurements in ${mode}`, async () => {
+    const { db, fake, service, issueId } = await fixture(mode);
+    const original = await service.snapshot(SITE);
+    const mapped = original.records.find((entry) => entry.record.kind === "lot")!;
+    const record = structuredClone(mapped.record);
+    if (record.kind !== "lot") throw new Error("fixture lot missing");
+    const specification = record.data.specifications[0];
+    Object.assign(specification, {
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+    });
+    await db.putRecord(SITE, record, mapped.issueId, mapped.issueKey, true);
+    fake.issues.get(mapped.issueId!)!.properties = { asfound: record };
+    const secondMapped = original.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id !== record.data.id)!;
+    const secondRecord = structuredClone(secondMapped.record);
+    if (secondRecord.kind !== "lot") throw new Error("second fixture lot missing");
+    Object.assign(secondRecord.data.specifications[0], specification);
+    await db.putRecord(SITE, secondRecord, secondMapped.issueId, secondMapped.issueKey, true);
+    fake.issues.get(secondMapped.issueId!)!.properties = { asfound: secondRecord };
+    const rows = (await db.listMeasurements(SITE)).map((row) =>
+      [record.data.id, secondRecord.data.id].includes(row.lot) && row.instrumentId === specification.instrumentId
+        ? { ...row, lower: specification.lower, upper: specification.upper, decisionRule: specification.decisionRule }
+        : row,
+    );
+    await db.putMeasurements(SITE, rows.map((row) => ({ lotIssueId: mapped.issueId!, row })));
+    const snapshot = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(snapshot, "guardBandRepairs"), [record.data.id, secondRecord.data.id].sort().map((lotId) => ({ lotId, instrumentId: specification.instrumentId })));
+    assert.equal(snapshot.lab.measurements.find((row) => row.lot === record.data.id && row.instrumentId === specification.instrumentId)!.decisionRule.kind, "guarded");
+    assert.match(JSON.stringify(labView(snapshot).lookBacks), /guard band.*Record edit/i);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    await assert.rejects(service.run(SITE, issueId), /guard band/i);
+    const requests = fake.requests.length;
+    const invalidRepair = structuredClone(record);
+    invalidRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.2 };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, invalidRepair), /guard band|decision rule/i);
+    assert.equal(fake.requests.slice(requests).filter((request) => request.method !== "GET").length, 0);
+    const repaired = structuredClone(record);
+    repaired.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const putMeasurements = db.putMeasurements.bind(db);
+    db.putMeasurements = async () => { throw new Error("repair measurement write interrupted"); };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, repaired), /write interrupted/);
+    db.putMeasurements = putMeasurements;
+    const interrupted = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(interrupted, "guardBandRepairs"), Reflect.get(snapshot, "guardBandRepairs"));
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    const saved = await service.saveRecord(SITE, interrupted.revision, repaired);
+    assert.deepEqual(Reflect.get(saved, "guardBandRepairs"), [{ lotId: secondRecord.data.id, instrumentId: specification.instrumentId }]);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    assert.equal(fake.notebookProperties.get(`${notebookAnchor(saved.records)}:asfound-notebook`) && (fake.notebookProperties.get(`${notebookAnchor(saved.records)}:asfound-notebook`) as { ready: boolean }).ready, false);
+    assert.equal(saved.lab.measurements.length, rows.length);
+    for (const row of saved.lab.measurements) {
+      const previous = rows.find((entry) => entry.id === row.id)!;
+      assert.deepEqual(row, row.lot === record.data.id && row.instrumentId === specification.instrumentId
+        ? { ...previous, decisionRule: { kind: "guarded", guardBand: 0.15 } }
+        : previous);
+    }
+    const secondRepair = structuredClone(secondRecord);
+    secondRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const complete = await service.saveRecord(SITE, saved.revision, secondRepair);
+    assert.equal(Reflect.get(complete, "guardBandRepairs"), undefined);
+    assert.ok((await service.panel(SITE, issueId)).report);
+  });
 
 test("record edit validates shape, fixed identities and traceability before invalidating trust", async () => {
   const { db, fake } = await fixture();
@@ -7392,6 +7458,89 @@ test("an interrupted fixture hold write is resumed by Create without a second ho
   assert.equal(resumed.state?.hold?.generation, state!.hold!.generation);
   assert.equal(resumed.state?.hold?.ready, true);
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+});
+
+test("Create rebinds an unfinished legacy fixture hold before publishing the sample", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  const previous = state.hold.generation;
+  delete state.hold.calculationSemanticsVersion;
+  state.hold.hash = "8".repeat(64);
+  await db.putContainment(SITE, state);
+
+  const resumed = new LabService(db, jira);
+  const operation = progress.operation;
+  const rebound = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(rebound.done, false);
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  const reboundHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(reboundHold?.calculationSemanticsVersion, CALCULATION_SEMANTICS_VERSION);
+  assert.notEqual(reboundHold?.generation, previous);
+  assert.equal(reboundHold?.ready, false);
+  assert.equal(reboundHold?.signer, undefined);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const placed = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(placed.done, false);
+  const readyHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(readyHold?.generation, reboundHold?.generation);
+  assert.equal(readyHold?.ready, true);
+  assert.equal(readyHold?.signer, undefined);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), true);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 1);
+  assert.equal(
+    await new ContainmentService(db, jira, resumed).validateRelease(SITE, lot.issueId, "Released"),
+    false,
+  );
+  assert.equal((await resumed.createSample(SITE, undefined, { operation })).done, true);
+});
+
+test("Create requires explicit repair when an unfinished legacy hold has changed sample evidence", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  delete state.hold.calculationSemanticsVersion;
+  await db.putContainment(SITE, state);
+  const row = (await db.listMeasurements(SITE)).find((entry) => entry.lot === "GP-26Q4");
+  assert.ok(row);
+  await db.putMeasurements(SITE, [{ lotIssueId: lot.issueId, row: { ...row, value: row.value + 1 } }]);
+
+  const operation = progress.operation;
+  await assert.rejects(
+    service.createSample(SITE, undefined, { operation }),
+    /Calculation semantics changed.*Repair hold.*resume/i,
+  );
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  assert.deepEqual((await fixtureHoldState(db)).state, state);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), false);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const panel = await service.panel(SITE, state.hold.calibrationIssueId);
+  assert.ok(panel.report);
+  const containment = new ContainmentService(db, new Jira(fake.transport), service);
+  const repaired = await containment.hold(
+    SITE, state.hold.calibrationIssueId, state.lotId, panel.report.hash,
+    "fictional-setup-owner", undefined, panel.revision,
+  );
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, false);
+  assert.equal((await service.createSample(SITE, undefined, { operation })).done, true);
 });
 
 test("measurement import never places a fixture hold, and a sample without GP-26Q4 gets none", async () => {

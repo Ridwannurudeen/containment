@@ -15,7 +15,7 @@ import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack, number } from "./Panel.tsx";
 
-type Kind = "instrument" | "calibration" | "measurement";
+type Kind = "instrument" | "calibration" | "measurement" | "lot";
 type Tab = "lookback" | "edit" | "csv";
 const TABS: [Tab, string][] = [
   ["lookback", "Look-back"],
@@ -153,6 +153,8 @@ function SampleLab({
   const [readingFile, setReadingFile] = useState(false);
   const fileRequest = useRef(0);
   const previewButton = useRef<HTMLButtonElement>(null);
+  const editForm = useRef<HTMLFormElement>(null);
+  const focusRepair = useRef(false);
   const corrected = correctedExport(data.lab);
   const [focusPreview, setFocusPreview] = useState(0);
   useEffect(() => {
@@ -178,9 +180,27 @@ function SampleLab({
     kind === "measurement"
       ? data.lab.measurements
       : data.records
-          .filter((entry) => entry.record.kind === kind)
+          .filter(
+            (entry) =>
+              entry.record.kind === kind &&
+              (kind !== "lot" || data.guardBandRepairs?.some(
+                (repair) => repair.lotId === entry.record.data.id,
+              )),
+          )
           .map((entry) => entry.record.data);
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0];
+  useEffect(() => {
+    if (kind === "lot" && !data.guardBandRepairs?.length) {
+      setKind("measurement");
+      setSelectedId("");
+    }
+  }, [kind, data.guardBandRepairs]);
+  useLayoutEffect(() => {
+    if (focusRepair.current) {
+      editForm.current?.querySelector("input")?.focus();
+      focusRepair.current = false;
+    }
+  }, [kind, selected?.id, tab]);
   const mapped = data.records.find(
     (entry) =>
       entry.record.kind === kind && entry.record.data.id === selected?.id,
@@ -257,6 +277,32 @@ function SampleLab({
               asLeft,
               asLeftU,
               validUntil: validUntil || undefined,
+            },
+          }),
+        );
+      } else if (record?.kind === "lot") {
+        await saveRecord(
+          parseRecord({
+            ...record,
+            data: {
+              ...record.data,
+              specifications: record.data.specifications.map((specification) =>
+                data.guardBandRepairs?.some(
+                  (repair) =>
+                    repair.lotId === record.data.id &&
+                    repair.instrumentId === specification.instrumentId,
+                )
+                  ? {
+                      ...specification,
+                      decisionRule: {
+                        kind: "guarded",
+                        guardBand: numeric(
+                          form, `guardBand-${specification.instrumentId}`,
+                        ),
+                      },
+                    }
+                  : specification,
+              ),
             },
           }),
         );
@@ -369,6 +415,32 @@ function SampleLab({
             </button>
           </div>
         ))}
+      {data.records.filter(
+        (entry) =>
+          entry.record.kind === "lot" && data.guardBandRepairs?.some(
+            (repair) => repair.lotId === entry.record.data.id,
+          ),
+      ).map(({ record }) => (
+        <div className="problem" key={record.data.id}>
+          <p role="alert">
+            Correct the agreed guard band for {data.guardBandRepairs!
+              .filter((repair) => repair.lotId === record.data.id)
+              .map((repair) => repair.instrumentId).join(", ")} in lot{" "}
+            {record.data.id} before running or approving evidence.
+          </p>
+          <button
+            type="button"
+            disabled={busy || recordDirty || csvDirty}
+            onClick={() => {
+              focusRepair.current = true;
+              choose("lot", record.data.id);
+              setTab("edit");
+            }}
+          >
+            Repair lot {record.data.id}
+          </button>
+        </div>
+      ))}
       {error && (
         <p className="problem" role="alert">
           {error}
@@ -521,6 +593,7 @@ function SampleLab({
         )}
         {selected ? (
           <form
+            ref={editForm}
             key={`${kind}:${selected.id}:${epoch}:${formVersion}`}
             onSubmit={(event) => void submit(event)}
             onChange={() => {
@@ -639,6 +712,39 @@ function SampleLab({
                   />
                 </>
               )}
+              {record?.kind === "lot" && (
+                <>
+                  <p className="field-note">
+                    Saving corrects this source specification and every matching
+                    measurement. Evidence requires renewed review and
+                    second-person approval.
+                  </p>
+                  {record.data.specifications
+                    .filter((specification) =>
+                      data.guardBandRepairs?.some(
+                        (repair) =>
+                          repair.lotId === record.data.id &&
+                          repair.instrumentId === specification.instrumentId,
+                      ),
+                    )
+                    .map((specification) => (
+                      <div key={specification.instrumentId}>
+                        <p>
+                          Recorded limits {String(specification.lower)} to{" "}
+                          {String(specification.upper)}
+                        </p>
+                        <NumericField
+                          name={`guardBand-${specification.instrumentId}`}
+                          label={`Guard band for ${specification.instrumentId}`}
+                          value={specification.decisionRule.kind === "guarded"
+                            ? specification.decisionRule.guardBand
+                            : undefined}
+                          min={0}
+                        />
+                      </div>
+                    ))}
+                </>
+              )}
               {measurement && (
                 <>
                   <p className="field-note">
@@ -666,7 +772,7 @@ function SampleLab({
               )}
               <div className="actions field-note">
                 <button type="submit" className="primary">
-                  Save changes
+                  {record?.kind === "lot" ? "Save corrected guard band" : "Save changes"}
                 </button>
                 {recordDirty && (
                   <button

@@ -26,3 +26,13 @@ Keep the saved case source digest stable for idempotent import.
 Verify both entry points at the inner and outer limits using mass, pressure,
 and voltage. Check the published baseline, July preview and corrected export
 against their per-measurement reference verdicts and record their hash changes.
+
+## Review corrections
+
+Render exact corrected endpoints and limits in both arithmetic views and
+customer notices. Mark rounded corrections explicitly. Keep the calculation
+identity in both CSV amendment save preconditions. Explain expired approval
+in both Jira fallback outcomes. Rebind an unfinished legacy fixture after
+validating its sample evidence, or require repair before completion. Open
+legacy native labs for inspection and rule repair while invalid guard bands
+block calculation and approval. Preserve the stored rule until an explicit edit.

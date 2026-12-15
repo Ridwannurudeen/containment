@@ -772,7 +772,13 @@ export function createCaseHandlers({
     importCase: ["json", "digest"],
     openCase: ["caseId", "calibrationId"],
     previewCaseAmendment: ["caseId", "calibrationId", "revision", "rows"],
-    amendCaseMeasurements: ["caseId", "calibrationId", "revision", "rows"],
+    amendCaseMeasurements: [
+      "caseId",
+      "calibrationId",
+      "revision",
+      "rows",
+      "digest",
+    ],
   };
   return Object.fromEntries(
     names.map((name) => [
@@ -956,6 +962,10 @@ export function createCaseHandlers({
               ok: true as const,
               value: viewCase(evaluated, saved.revision),
             };
+          if (input.digest !== evaluated.preview.digest)
+            throw new Error(
+              "The amendment or calculation semantics changed. Preview the measurements again before saving.",
+            );
           const revision = randomUUID();
           if (
             !(await db.updateImportedCase(
