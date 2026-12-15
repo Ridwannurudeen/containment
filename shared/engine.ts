@@ -224,6 +224,7 @@ interface Evaluation {
   options: LookBackOptions;
   stableChecks: Set<string>;
   rootUses?: string[];
+  consume?: (work: number) => void;
 }
 
 export const NO_CUSTOMER = "customer not recorded";
@@ -368,6 +369,19 @@ function comparisonFor(
   };
 }
 
+export function calibrationComparisonLoad(
+  lab: Lab,
+  calibration: Calibration,
+): number | undefined {
+  if (!calibration.standardId) return calibration.point;
+  return comparisonFor(
+    lab,
+    calibration,
+    instrumentFor(lab, calibration.standardId),
+    instrumentFor(lab, calibration.instrumentId),
+  ).point;
+}
+
 /**
  * The item's error at a recorded as-found. An as-found taken at a failed
  * recalibration was measured against that parent, so the parent's own error
@@ -483,6 +497,7 @@ function stateAt(
   expanding: Set<string> = new Set(),
   evaluation?: Evaluation,
 ): End[] {
+  evaluation?.consume?.(1);
   if (id === evaluation?.failure.instrumentId) evaluation.rootUses?.push(t);
   const item = instrumentFor(lab, id);
   const ends: End[] = [];
@@ -615,6 +630,7 @@ function intervalState(
   if (model === "step" || (!start && j === 0 && !pinnedBase))
     return knots[j].ends;
   const f = (ms(t) - ms(prev.at)) / (ms(knots[j].at) - ms(prev.at));
+  evaluation?.consume?.(prev.ends.length * knots[j].ends.length);
   return unique(
     prev.ends.flatMap((e1) => knots[j].ends.map((e2) => mix(e1, e2, f))),
   );
@@ -654,6 +670,7 @@ function scopesFrom(
   lab: Lab,
   failure: Failure,
   observationId: string,
+  consume?: (work: number) => void,
 ): Scope[] {
   const start = lastResetBefore(lab, failure.instrumentId, failure.at);
   const end =
@@ -696,6 +713,7 @@ function scopesFrom(
       )
       .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id));
     for (const cal of children) {
+      consume?.(parentScope.path.length);
       const next = nextReset(lab, cal.instrumentId, cal.at);
       const scope: Scope = {
         instrumentId: cal.instrumentId,
@@ -1031,6 +1049,7 @@ export function lookBack(
   /** Original observation, removed from lab before this call. */
   calibration?: Calibration,
   options: LookBackOptions = {},
+  consume?: (work: number) => void,
 ): LookBackReport {
   validateCalibrations(
     calibration
@@ -1107,12 +1126,13 @@ export function lookBack(
         "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
       );
   }
-  const scopes = scopesFrom(withFailure, failure, observation.id);
+  const scopes = scopesFrom(withFailure, failure, observation.id, consume);
   const evaluation: Evaluation = {
     failure,
     scopes,
     options,
     stableChecks: new Set(),
+    consume,
   };
   const hits = new Map<
     string,
@@ -1124,6 +1144,7 @@ export function lookBack(
       (m) => m.instrumentId === scope.instrumentId && inside(scope, m.at),
     );
     for (const m of found) {
+      consume?.(scope.path.length);
       const hit = hits.get(m.id) ?? { m, paths: [], rootUses: [] };
       hit.paths.push(scope.path);
       hit.rootUses.push(

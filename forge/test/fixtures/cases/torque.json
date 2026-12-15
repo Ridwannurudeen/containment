@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "caseId": "torque-fastener-2026",
+  "title": "Torque fastener bench investigation",
+  "instruments": [
+    {
+      "id": "TRQ-REFERENCE-100",
+      "kind": "standard",
+      "nominal": 100,
+      "unit": "Nm",
+      "resolution": 0.001
+    },
+    {
+      "id": "TRQ-TRANSDUCER-19",
+      "kind": "instrument",
+      "unit": "Nm",
+      "resolution": 0.01
+    },
+    {
+      "id": "TRQ-WRENCH-88",
+      "kind": "instrument",
+      "unit": "Nm",
+      "resolution": 0.1
+    }
+  ],
+  "calibrations": [
+    {
+      "id": "TRQ-CERT-FEB",
+      "instrumentId": "TRQ-REFERENCE-100",
+      "at": "2026-02-02T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "offset",
+      "result": "pass",
+      "asFound": 0,
+      "asFoundU": 0.01,
+      "k": 2,
+      "adjusted": false
+    },
+    {
+      "id": "TRQ-TRANSDUCER-MAR",
+      "instrumentId": "TRQ-TRANSDUCER-19",
+      "standardId": "TRQ-REFERENCE-100",
+      "at": "2026-03-09T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "relative",
+      "point": 100,
+      "result": "pass",
+      "asFound": 0.15,
+      "asFoundU": 0.03,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.02
+    },
+    {
+      "id": "TRQ-WRENCH-APR",
+      "instrumentId": "TRQ-WRENCH-88",
+      "standardId": "TRQ-TRANSDUCER-19",
+      "at": "2026-04-13T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "relative",
+      "point": 50,
+      "result": "pass",
+      "asFound": -0.2,
+      "asFoundU": 0.04,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.02
+    },
+    {
+      "id": "TRQ-FAILED-NOV",
+      "instrumentId": "TRQ-REFERENCE-100",
+      "at": "2026-11-09T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "offset",
+      "result": "fail",
+      "asFound": 2,
+      "asFoundU": 0.02,
+      "k": 2,
+      "adjusted": false
+    }
+  ],
+  "lots": [
+    {
+      "id": "BOLT-2608-C",
+      "customer": "Northline Drives",
+      "shipped": true,
+      "specifications": [
+        {
+          "instrumentId": "TRQ-WRENCH-88",
+          "unit": "Nm",
+          "lower": 48,
+          "upper": 50.5,
+          "U": 0.08,
+          "k": 2,
+          "decisionRule": { "kind": "guarded", "guardBand": 0.1 }
+        }
+      ]
+    },
+    {
+      "id": "BOLT-2609-D",
+      "customer": "Southbank Motors",
+      "shipped": false,
+      "specifications": [
+        {
+          "instrumentId": "TRQ-WRENCH-88",
+          "unit": "Nm",
+          "lower": 48,
+          "upper": 50.5,
+          "U": 0.08,
+          "k": 2,
+          "decisionRule": { "kind": "simple" }
+        }
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "id": "TRQ-READ-001",
+      "instrumentId": "TRQ-WRENCH-88",
+      "at": "2026-08-03T10:00:00.000Z",
+      "unit": "Nm",
+      "value": 50,
+      "lot": "BOLT-2608-C"
+    },
+    {
+      "id": "TRQ-READ-002",
+      "instrumentId": "TRQ-WRENCH-88",
+      "at": "2026-09-07T10:00:00.000Z",
+      "unit": "Nm",
+      "value": 49,
+      "lot": "BOLT-2609-D"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "TRQ-MAINT-0615",
+      "instrumentId": "TRQ-WRENCH-88",
+      "at": "2026-06-15T12:00:00.000Z",
+      "kind": "maintenance",
+      "reference": "CMMS/WO-8123",
+      "summary": "Ratchet head serviced. Adjustment settings were recorded as unchanged."
+    },
+    {
+      "id": "TRQ-DEV-1109",
+      "instrumentId": "TRQ-REFERENCE-100",
+      "at": "2026-11-09T12:00:00.000Z",
+      "kind": "deviation",
+      "reference": "QMS/DEV-319",
+      "summary": "Reference standard failed verification. Historical fastener results require review."
+    }
+  ]
+}

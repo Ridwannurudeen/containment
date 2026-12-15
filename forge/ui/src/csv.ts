@@ -1,6 +1,13 @@
 import type { Measurement } from "../../../shared/engine.ts";
 import { parseMeasurement, type LabRecord } from "../../src/records.ts";
 
+type CsvRecord = {
+  [K in LabRecord["kind"]]: Pick<
+    Extract<LabRecord, { kind: K }>,
+    "kind" | "data"
+  >;
+}[LabRecord["kind"]];
+
 export const CSV_HEADER = "id,instrumentId,at,value,lot";
 const COLUMNS = CSV_HEADER.split(",");
 const MAX_BYTES = 256 * 1024;
@@ -77,7 +84,7 @@ function csvRows(text: string): { cells: string[]; row: number }[] {
 
 export function parseMeasurementCsv(
   text: string,
-  records: LabRecord[],
+  records: readonly CsvRecord[],
 ): Measurement[] {
   if (
     text.length > MAX_BYTES ||

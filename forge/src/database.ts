@@ -1,7 +1,8 @@
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { createHash, randomUUID } from "node:crypto";
-import type { LookBackReport, Measurement } from "../../shared/engine.ts";
+import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
+import type { CaseDocument, CaseSummary } from "./case-import.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import type { JiraTransport } from "./jira.ts";
 import {
@@ -271,10 +272,25 @@ const MIGRATIONS: readonly SqlMigration[] = [
     name: "asfound_021_sample_operation",
     statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_operation VARCHAR(36) NULL`,
   },
+  {
+    name: "asfound_022_imported_cases",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_imported_cases (
+      site_id VARCHAR(128) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      case_key CHAR(64) NOT NULL,
+      case_id VARCHAR(128) NOT NULL,
+      title VARCHAR(200) NOT NULL,
+      policy VARCHAR(16) NOT NULL,
+      source_digest CHAR(64) NOT NULL,
+      revision CHAR(36) NOT NULL,
+      case_json LONGTEXT NOT NULL,
+      PRIMARY KEY (site_id, project_id, case_key)
+    )`,
+  },
 ];
 
 // Version 4 could already be present before the posting-state backfill ran.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
 const SCHEMA_STEP_STATEMENTS = 8;
@@ -715,6 +731,99 @@ export class Database {
        ON DUPLICATE KEY UPDATE setup_json = VALUES(setup_json)`,
       [site, standardIssueId, JSON.stringify(setup)],
     );
+  }
+
+  async listImportedCases(
+    site: string,
+    projectId: string,
+  ): Promise<CaseSummary[]> {
+    const rows = await this.rows<{ case_id: string; title: string }>(
+      "SELECT case_id, title FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? ORDER BY case_id, case_key",
+      [site, projectId],
+    );
+    return rows.map(({ case_id, title }) => ({
+      caseId: case_id,
+      title,
+      source: "imported",
+    }));
+  }
+
+  async getImportedCase(site: string, projectId: string, caseId: string) {
+    const [row] = await this.rows<{
+      case_json: string;
+      policy: Model;
+      source_digest: string;
+      revision: string;
+    }>(
+      "SELECT case_json, policy, source_digest, revision FROM asfound_imported_cases WHERE site_id = ? AND project_id = ? AND case_key = ?",
+      [site, projectId, createHash("sha256").update(caseId).digest("hex")],
+    );
+    return row === undefined
+      ? undefined
+      : {
+          json: row.case_json,
+          policy: row.policy,
+          sourceDigest: row.source_digest,
+          revision: row.revision,
+        };
+  }
+
+  async insertImportedCase(
+    site: string,
+    projectId: string,
+    document: CaseDocument,
+    policy: Model,
+    sourceDigest: string,
+    revision: string,
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_imported_cases (site_id, project_id, case_key, case_id, title, policy, source_digest, revision, case_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE revision = revision`,
+      [
+        site,
+        projectId,
+        createHash("sha256").update(document.caseId).digest("hex"),
+        document.caseId,
+        document.title,
+        policy,
+        sourceDigest,
+        revision,
+        JSON.stringify(document),
+      ],
+    );
+  }
+
+  async updateImportedCase(
+    site: string,
+    projectId: string,
+    document: CaseDocument,
+    expected: string,
+    revision: string,
+  ): Promise<boolean> {
+    await this.ensureSchema();
+    const { rows } = await this.adapter.execute(
+      "UPDATE asfound_imported_cases SET case_json = ?, revision = ? WHERE site_id = ? AND project_id = ? AND case_key = ? AND revision = ?",
+      [
+        JSON.stringify(document),
+        revision,
+        site,
+        projectId,
+        createHash("sha256").update(document.caseId).digest("hex"),
+        expected,
+      ],
+    );
+    if (
+      !rows ||
+      typeof rows !== "object" ||
+      !("affectedRows" in rows) ||
+      typeof rows.affectedRows !== "number"
+    )
+      throw new Error(
+        "SQL did not confirm the case amendment. Open the saved case to verify the result.",
+      );
+    return rows.affectedRows === 1;
   }
 
   async getContainment(

@@ -1,0 +1,870 @@
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import type { Measurement } from "../../../shared/engine.ts";
+import type {
+  CasePreview,
+  CaseSummary,
+  CaseView,
+} from "../../src/case-import.ts";
+import { CASE_MAX_BYTES } from "../../src/records.ts";
+import type { Client } from "./client.ts";
+import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
+import { LookBack, number } from "./Panel.tsx";
+
+type AmendmentRow = Pick<
+  Measurement,
+  "id" | "instrumentId" | "at" | "value" | "lot"
+>;
+
+function Consequences({
+  preview,
+  saved,
+}: {
+  preview: CasePreview;
+  saved?: CasePreview;
+}) {
+  if (!preview.lookBacks.length)
+    return <p>No failed calibration recorded in this case.</p>;
+  const all = [...preview.lookBacks, ...(saved?.lookBacks ?? [])];
+  const madeWorse = all.some((entry) => entry.counts["not made worse"] > 0);
+  const rejected = all.some(
+    (entry) => entry.counts["not accepted at release"] > 0,
+  );
+  const held = all.some((entry) => entry.held.length > 0);
+  const value = (before: string | number, after: string | number) =>
+    saved ? (
+      <span>
+        <span className="case-comparison-value">Saved {before}</span>
+        <span className="case-comparison-value">Proposed {after}</span>
+      </span>
+    ) : (
+      after
+    );
+  return (
+    <table className="case-table">
+      <caption>
+        {saved
+          ? "Saved evidence against proposed measurement amendment"
+          : "Calculated consequences"}{" "}
+        under the saved {preview.policy} policy
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Failed calibration</th>
+          <th scope="col">Still conforms</th>
+          <th scope="col">Now fails</th>
+          <th scope="col">Indeterminate</th>
+          {madeWorse && <th scope="col">Not made worse</th>}
+          {rejected && <th scope="col">Not accepted at release</th>}
+          <th scope="col">Shipped customers requiring review</th>
+          {held && <th scope="col">Unshipped lots requiring review</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {preview.lookBacks.map((entry) => {
+          const before = saved?.lookBacks.find(
+            (row) => row.calibrationId === entry.calibrationId,
+          );
+          return (
+            <tr key={entry.calibrationId}>
+              <th scope="row">{entry.calibrationId}</th>
+              <td data-label="Still conforms">
+                {value(
+                  before?.counts["still conforms"] ?? 0,
+                  entry.counts["still conforms"],
+                )}
+              </td>
+              <td data-label="Now fails">
+                {value(
+                  before?.counts["now fails"] ?? 0,
+                  entry.counts["now fails"],
+                )}
+              </td>
+              <td data-label="Indeterminate">
+                {value(
+                  before?.counts.indeterminate ?? 0,
+                  entry.counts.indeterminate,
+                )}
+              </td>
+              {madeWorse && (
+                <td data-label="Not made worse">
+                  {value(
+                    before?.counts["not made worse"] ?? 0,
+                    entry.counts["not made worse"],
+                  )}
+                </td>
+              )}
+              {rejected && (
+                <td data-label="Not accepted at release">
+                  {value(
+                    before?.counts["not accepted at release"] ?? 0,
+                    entry.counts["not accepted at release"],
+                  )}
+                </td>
+              )}
+              <td data-label="Shipped customers requiring review">
+                {value(
+                  before?.customers
+                    .map(
+                      ({ customer, lots }) =>
+                        `${customer} (${lots.join(", ")})`,
+                    )
+                    .join(", ") || "None",
+                  entry.customers
+                    .map(
+                      ({ customer, lots }) =>
+                        `${customer} (${lots.join(", ")})`,
+                    )
+                    .join(", ") || "None",
+                )}
+              </td>
+              {held && (
+                <td data-label="Unshipped lots requiring review">
+                  {value(
+                    before?.held.join(", ") || "None",
+                    entry.held.join(", ") || "None",
+                  )}
+                </td>
+              )}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function CaseRecords({ preview }: { preview: CasePreview }) {
+  return (
+    <details className="case-records">
+      <summary>
+        Instruments, calibrations, lots, measurements and dated evidence
+      </summary>
+      <h3>Instruments</h3>
+      <ul>
+        {preview.instruments.map((instrument) => (
+          <li key={instrument.id}>
+            {instrument.id} — {instrument.kind}, {instrument.unit}
+          </li>
+        ))}
+      </ul>
+      <table className="case-table">
+        <caption>Calibration ancestry and recorded adjustments</caption>
+        <thead>
+          <tr>
+            <th scope="col">Calibration</th>
+            <th scope="col">Parent</th>
+            <th scope="col">Instrument</th>
+            <th scope="col">Recorded at</th>
+            <th scope="col">As-found</th>
+            <th scope="col">As-left</th>
+            <th scope="col">Result</th>
+            <th scope="col">Adjustment</th>
+          </tr>
+        </thead>
+        <tbody>
+          {preview.calibrations.map((calibration) => (
+            <tr key={calibration.id}>
+              <th scope="row">{calibration.id}</th>
+              <td data-label="Parent">
+                {calibration.standardId ?? "Unlinked"}
+              </td>
+              <td data-label="Instrument">{calibration.instrumentId}</td>
+              <td data-label="Recorded at">{calibration.at}</td>
+              <td data-label="As-found">
+                {number(calibration.asFound)} ± {number(calibration.asFoundU)}
+              </td>
+              <td data-label="As-left">
+                {calibration.asLeft === undefined
+                  ? "Not recorded"
+                  : `${number(calibration.asLeft)} ± ${number(calibration.asLeftU!)}`}
+              </td>
+              <td data-label="Result">
+                {calibration.result === "pass" ? "Pass" : "Fail"}
+              </td>
+              <td data-label="Adjustment">
+                {calibration.adjusted ? "Adjusted" : "No adjustment"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="case-table">
+        <caption>Lots and recorded shipment status</caption>
+        <thead>
+          <tr>
+            <th scope="col">Lot</th>
+            <th scope="col">Customer</th>
+            <th scope="col">Shipment</th>
+          </tr>
+        </thead>
+        <tbody>
+          {preview.lots.map((lot) => (
+            <tr key={lot.id}>
+              <th scope="row">{lot.id}</th>
+              <td data-label="Customer">{lot.customer}</td>
+              <td data-label="Shipment">
+                {lot.shipped ? "Shipped" : "Not recorded as shipped"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="case-table">
+        <caption>Recorded release specifications</caption>
+        <thead>
+          <tr>
+            <th scope="col">Lot</th>
+            <th scope="col">Instrument</th>
+            <th scope="col">Lower</th>
+            <th scope="col">Upper</th>
+            <th scope="col">U</th>
+            <th scope="col">k</th>
+            <th scope="col">Decision rule</th>
+          </tr>
+        </thead>
+        <tbody>
+          {preview.lots.flatMap((lot) =>
+            lot.specifications.map((spec) => (
+              <tr key={`${lot.id}/${spec.instrumentId}`}>
+                <th scope="row">{lot.id}</th>
+                <td data-label="Instrument">{spec.instrumentId}</td>
+                <td data-label="Lower">{number(spec.lower)}</td>
+                <td data-label="Upper">{number(spec.upper)}</td>
+                <td data-label="U">{number(spec.U)}</td>
+                <td data-label="k">{number(spec.k)}</td>
+                <td data-label="Decision rule">
+                  {spec.decisionRule.kind === "simple"
+                    ? "Simple"
+                    : `Guarded, band ${number(spec.decisionRule.guardBand)}`}
+                </td>
+              </tr>
+            )),
+          )}
+        </tbody>
+      </table>
+      {preview.measurements.length > 0 && (
+        <table className="case-table">
+          <caption>Historical measurements</caption>
+          <thead>
+            <tr>
+              <th scope="col">Measurement</th>
+              <th scope="col">Instrument</th>
+              <th scope="col">Recorded at</th>
+              <th scope="col">Value</th>
+              <th scope="col">Lot</th>
+            </tr>
+          </thead>
+          <tbody>
+            {preview.measurements.map((row) => (
+              <tr key={row.id}>
+                <th scope="row">{row.id}</th>
+                <td data-label="Instrument">{row.instrumentId}</td>
+                <td data-label="Recorded at">{row.at}</td>
+                <td data-label="Value">
+                  {number(row.value)} {row.unit}
+                </td>
+                <td data-label="Lot">{row.lot}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h3>Dated evidence</h3>
+      {preview.evidence.length ? (
+        <dl className="case-evidence">
+          {preview.evidence.map((entry) => (
+            <div key={entry.id}>
+              <dt>
+                {entry.id} — {entry.kind}
+              </dt>
+              <dd>
+                {entry.instrumentId} at {entry.at}
+              </dd>
+              <dd>{entry.reference}</dd>
+              <dd>{entry.summary}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p>No maintenance or deviation evidence recorded.</p>
+      )}
+    </details>
+  );
+}
+
+export function CaseImport({ client }: { client: Client }) {
+  const ids = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [cases, setCases] = useState<CaseSummary[]>([]);
+  const [json, setJson] = useState("");
+  const [preview, setPreview] = useState<CasePreview>();
+  const [saved, setSaved] = useState<CaseView>();
+  const [csv, setCsv] = useState("");
+  const [amendment, setAmendment] = useState<{
+    view: CaseView;
+    rows: AmendmentRow[];
+    revision: string;
+  }>();
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
+  const [amendmentError, setAmendmentError] = useState("");
+  const [status, setStatus] = useState("");
+  const sequence = useRef(0);
+  const listing = useRef(0);
+  useLayoutEffect(() => {
+    setExpanded(false);
+    setCases([]);
+    setJson("");
+    setPreview(undefined);
+    setSaved(undefined);
+    setCsv("");
+    setAmendment(undefined);
+    setBusy("");
+    setError("");
+    setListError("");
+    setAmendmentError("");
+    setStatus("");
+    return () => {
+      sequence.current++;
+      listing.current++;
+    };
+  }, [client]);
+
+  async function listCases() {
+    const request = ++listing.current;
+    try {
+      const value = await client.request<CaseSummary[]>("listCases");
+      if (request === listing.current) {
+        setCases(value);
+        setListError("");
+      }
+    } catch (problem: unknown) {
+      if (request === listing.current) {
+        setListError(
+          problem instanceof Error
+            ? problem.message
+            : "Saved cases could not be loaded. Retry loading cases.",
+        );
+      }
+    }
+  }
+
+  async function request<T>(
+    name: string,
+    payload: Record<string, unknown>,
+    message: string,
+    apply: (value: T) => void,
+    fail = setError,
+  ) {
+    const current = ++sequence.current;
+    setBusy(message);
+    setError("");
+    setStatus("");
+    try {
+      const value = await client.request<T>(name, payload);
+      if (current === sequence.current) apply(value);
+    } catch (problem: unknown) {
+      if (current === sequence.current)
+        fail(
+          problem instanceof Error
+            ? problem.message
+            : "The case request failed. Retry after checking the fields.",
+        );
+    } finally {
+      if (current === sequence.current) setBusy("");
+    }
+  }
+
+  function editJson(value: string) {
+    sequence.current++;
+    setBusy("");
+    setJson(value);
+    setPreview(undefined);
+    setError("");
+    setStatus("");
+  }
+
+  async function readFile(file: File | undefined) {
+    if (!file) return;
+    editJson(json);
+    if (file.size > CASE_MAX_BYTES) {
+      setError("Case JSON must be no larger than 256 KiB (UTF-8).");
+      return;
+    }
+    const current = ++sequence.current;
+    setBusy("Reading case file…");
+    try {
+      const value = await file.text();
+      if (current === sequence.current) {
+        if (new TextEncoder().encode(value).length > CASE_MAX_BYTES)
+          setError("Case JSON must be no larger than 256 KiB (UTF-8).");
+        else setJson(value);
+      }
+    } catch {
+      if (current === sequence.current)
+        setError("Case file could not be read. Choose it again.");
+    } finally {
+      if (current === sequence.current) setBusy("");
+    }
+  }
+
+  function selectCase(
+    caseId: string,
+    calibrationId?: string,
+    keepDraft = false,
+  ) {
+    setPreview(undefined);
+    setAmendment(undefined);
+    setAmendmentError("");
+    if (!keepDraft) {
+      setCsv("");
+    }
+    void request<CaseView>(
+      "openCase",
+      { caseId, ...(calibrationId ? { calibrationId } : {}) },
+      "Opening case…",
+      setSaved,
+      keepDraft ? setAmendmentError : setError,
+    );
+  }
+
+  function previewMeasurements() {
+    if (!saved) return;
+    setAmendment(undefined);
+    setAmendmentError("");
+    try {
+      const records = [
+        ...saved.instruments.map((data) => ({
+          kind: "instrument" as const,
+          data,
+        })),
+        ...saved.lots.map((data) => ({ kind: "lot" as const, data })),
+      ];
+      const rows = parseMeasurementCsv(csv, records).map(
+        ({ id, instrumentId, at, value, lot }) => ({
+          id,
+          instrumentId,
+          at,
+          value,
+          lot,
+        }),
+      );
+      const revision = saved.revision;
+      void request<CaseView>(
+        "previewCaseAmendment",
+        {
+          caseId: saved.caseId,
+          revision,
+          rows,
+          ...(saved.calibrationId
+            ? { calibrationId: saved.calibrationId }
+            : {}),
+        },
+        "Previewing measurement amendment…",
+        (view) => setAmendment({ view, rows, revision }),
+        setAmendmentError,
+      );
+    } catch (problem: unknown) {
+      setAmendmentError(
+        problem instanceof Error
+          ? problem.message
+          : "The CSV could not be read.",
+      );
+    }
+  }
+
+  return (
+    <section
+      className="case-import"
+      aria-labelledby={`${ids}-heading`}
+      aria-busy={!!busy}
+    >
+      <h2 id={`${ids}-heading`}>
+        <button
+          type="button"
+          className="case-toggle"
+          aria-expanded={expanded}
+          aria-controls={`${ids}-body`}
+          onClick={() => {
+            setExpanded(!expanded);
+            if (!expanded) void listCases();
+          }}
+        >
+          Import case
+        </button>
+      </h2>
+      <div id={`${ids}-body`} hidden={!expanded}>
+        <p>
+          Import a version 1 laboratory case JSON file. Preview the full case
+          before saving.
+        </p>
+        <details>
+          <summary>Case format version 1</summary>
+          <p>
+            Required fields are version, caseId, title, instruments,
+            calibrations, lots, measurements and evidence. Record units with
+            calibrations, release specifications and measurements. Dates use
+            full ISO timestamps with a timezone.
+          </p>
+        </details>
+        {error && (
+          <p className="problem" role="alert">
+            {error}
+          </p>
+        )}
+        {(busy || status) && (
+          <p role="status" aria-live="polite">
+            {busy || status}
+          </p>
+        )}
+        <div className="case-inputs">
+          <label>
+            Case file
+            <input
+              type="file"
+              accept=".json,application/json"
+              disabled={!!busy}
+              onChange={(event) => {
+                void readFile(event.currentTarget.files?.[0]);
+                event.currentTarget.value = "";
+              }}
+            />
+          </label>
+          <label>
+            Case JSON
+            <textarea
+              rows={8}
+              spellCheck={false}
+              value={json}
+              disabled={!!busy && busy !== "Previewing case…"}
+              onChange={(event) => editJson(event.target.value)}
+            />
+          </label>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={!!busy || !json.trim()}
+              onClick={() => {
+                setPreview(undefined);
+                if (new TextEncoder().encode(json).length > CASE_MAX_BYTES) {
+                  setError("Case JSON must be no larger than 256 KiB (UTF-8).");
+                  return;
+                }
+                if (
+                  new TextEncoder().encode(JSON.stringify({ json })).length >
+                  480_000
+                ) {
+                  setError(
+                    "The case request is too large after JSON escaping. Reduce the file and preview again.",
+                  );
+                  return;
+                }
+                void request<CasePreview>(
+                  "previewCase",
+                  { json },
+                  "Previewing case…",
+                  setPreview,
+                );
+              }}
+            >
+              Preview case
+            </button>
+          </div>
+        </div>
+        {preview && (
+          <div className="case-preview">
+            <h3>Preview {preview.title}</h3>
+            <p>
+              <code>{preview.caseId}</code>
+            </p>
+            <p>
+              {preview.counts.instruments} instruments,{" "}
+              {preview.counts.calibrations} calibrations, {preview.counts.lots}{" "}
+              lots, {preview.counts.measurements} measurements and{" "}
+              {preview.counts.evidence} dated evidence records
+              {preview.existingCase ? "." : " will be created."}
+            </p>
+            <Consequences preview={preview} />
+            <CaseRecords preview={preview} />
+            {preview.existingCase === "same-source" ? (
+              <>
+                <p>This case was already imported. Open its saved evidence.</p>
+                <button
+                  type="button"
+                  disabled={!!busy || !!csv}
+                  onClick={() => selectCase(preview.caseId)}
+                >
+                  Open saved {preview.title}
+                </button>
+              </>
+            ) : preview.existingCase === "different-source" ? (
+              <p>
+                This caseId already exists with different source data. Give the
+                file a new caseId to import it separately.
+              </p>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={!!busy || !!csv}
+                onClick={() =>
+                  void request<CaseView>(
+                    "importCase",
+                    { json, digest: preview.digest },
+                    "Importing case…",
+                    (value) => {
+                      setSaved(value);
+                      setPreview(undefined);
+                      setJson("");
+                      setCsv("");
+                      setAmendment(undefined);
+                      setAmendmentError("");
+                      setListError("");
+                      listing.current++;
+                      setCases((current) => [
+                        ...current.filter(
+                          (entry) => entry.caseId !== value.caseId,
+                        ),
+                        {
+                          caseId: value.caseId,
+                          title: value.title,
+                          source: "imported",
+                        },
+                      ]);
+                      setStatus(
+                        value.existingCase === "same-source"
+                          ? "Existing case loaded. The saved Look-back is shown below."
+                          : "Case imported. The saved Look-back is shown below.",
+                      );
+                    },
+                  )
+                }
+              >
+                Import {preview.title}
+              </button>
+            )}
+            {csv && (
+              <p className="muted">
+                Save or discard the case CSV before importing another case.
+              </p>
+            )}
+          </div>
+        )}
+        <div className="case-library">
+          <h3>Imported cases</h3>
+          {listError && (
+            <p className="problem" role="alert">
+              {listError}
+            </p>
+          )}
+          {cases.length ? (
+            <ul className="case-list">
+              {cases.map((entry) => (
+                <li key={entry.caseId}>
+                  <button
+                    type="button"
+                    disabled={!!busy || !!csv}
+                    aria-pressed={saved?.caseId === entry.caseId}
+                    onClick={() => selectCase(entry.caseId)}
+                  >
+                    Open {entry.title}
+                  </button>
+                  <code>{entry.caseId}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No imported cases loaded.</p>
+          )}
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => void listCases()}
+          >
+            Reload cases
+          </button>
+        </div>
+        {saved && (
+          <div className="case-saved">
+            <h2>Imported case: {saved.title}</h2>
+            <p className="muted">
+              {saved.caseId}. Imported case data is retained when the fictional
+              sample lab is reset.
+            </p>
+            {saved.lookBacks.length > 1 && (
+              <label>
+                Case failed calibration
+                <select
+                  disabled={!!busy || !!csv}
+                  value={saved.calibrationId ?? ""}
+                  onChange={(event) =>
+                    selectCase(saved.caseId, event.target.value)
+                  }
+                >
+                  {saved.lookBacks.map((entry) => (
+                    <option
+                      key={entry.calibrationId}
+                      value={entry.calibrationId}
+                    >
+                      {entry.calibrationId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {saved.report ? (
+              <LookBack
+                key={saved.report.hash}
+                report={saved.report}
+                lab={saved.lab}
+                records={[]}
+                heading="h2"
+                openIssue={() => {}}
+                lotsNote={null}
+              />
+            ) : (
+              <p>No failed calibration recorded in this case.</p>
+            )}
+            <CaseRecords preview={saved} />
+            <div className="case-amendment">
+              <h3>Amend case measurements</h3>
+              <p>
+                Use the measurement CSV header <code>{CSV_HEADER}</code>.
+                Recorded lot specifications and shipment information apply.
+              </p>
+              <label>
+                Case measurement CSV
+                <textarea
+                  rows={5}
+                  spellCheck={false}
+                  value={csv}
+                  aria-describedby={
+                    amendmentError ? `${ids}-amendment-error` : undefined
+                  }
+                  disabled={
+                    !!busy && busy !== "Previewing measurement amendment…"
+                  }
+                  onChange={(event) => {
+                    sequence.current++;
+                    setBusy("");
+                    setCsv(event.target.value);
+                    setAmendment(undefined);
+                    setAmendmentError("");
+                    setStatus("");
+                  }}
+                />
+              </label>
+              {amendmentError && (
+                <p
+                  className="problem"
+                  id={`${ids}-amendment-error`}
+                  role="alert"
+                >
+                  {amendmentError}
+                </p>
+              )}
+              <div className="actions">
+                <button
+                  type="button"
+                  disabled={!!busy || !csv.trim()}
+                  onClick={previewMeasurements}
+                >
+                  Preview measurement amendment
+                </button>
+                {csv && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={() => {
+                        setCsv("");
+                        setAmendment(undefined);
+                        setAmendmentError("");
+                      }}
+                    >
+                      Discard case CSV
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        selectCase(saved.caseId, saved.calibrationId, true)
+                      }
+                    >
+                      Reload current case
+                    </button>
+                  </>
+                )}
+              </div>
+              {amendment && (
+                <div className="case-preview">
+                  <h3>Measurement amendment preview</h3>
+                  <Consequences preview={amendment.view} saved={saved} />
+                  <table className="case-table">
+                    <caption>Proposed measurement values</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Measurement</th>
+                        <th scope="col">Instrument</th>
+                        <th scope="col">Recorded at</th>
+                        <th scope="col">Value</th>
+                        <th scope="col">Lot</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {amendment.rows.map((row) => (
+                        <tr key={row.id}>
+                          <th scope="row">{row.id}</th>
+                          <td data-label="Instrument">{row.instrumentId}</td>
+                          <td data-label="Recorded at">{row.at}</td>
+                          <td data-label="Value">{number(row.value)}</td>
+                          <td data-label="Lot">{row.lot}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={!!busy || saved.revision !== amendment.revision}
+                    onClick={() => {
+                      setAmendment(undefined);
+                      setAmendmentError("");
+                      void request<CaseView>(
+                        "amendCaseMeasurements",
+                        {
+                          caseId: saved.caseId,
+                          revision: amendment.revision,
+                          rows: amendment.rows,
+                          ...(saved.calibrationId
+                            ? { calibrationId: saved.calibrationId }
+                            : {}),
+                        },
+                        "Saving case measurements…",
+                        (value) => {
+                          setSaved(value);
+                          setCsv("");
+                          setAmendment(undefined);
+                          setStatus(
+                            "Case measurements saved. The Look-back shows the updated evidence.",
+                          );
+                        },
+                        setAmendmentError,
+                      );
+                    }}
+                  >
+                    Save {amendment.rows.length} case{" "}
+                    {amendment.rows.length === 1
+                      ? "measurement"
+                      : "measurements"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

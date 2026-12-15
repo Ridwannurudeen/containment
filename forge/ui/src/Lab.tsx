@@ -9,6 +9,7 @@ import {
 import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
 import { Amendment } from "./Amendment.tsx";
+import { CaseImport } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack, number } from "./Panel.tsx";
@@ -293,6 +294,7 @@ export function Lab({
           {data.lab.measurements.length} measurements
         </p>
       </header>
+      {client && <CaseImport client={client} />}
       <div className="actions failure-links">
         {data.failures.map((failure) => (
           <button
@@ -359,7 +361,15 @@ export function Lab({
         aria-labelledby={`${ids}-lookback-tab`}
         hidden={tab !== "lookback"}
       >
-        {data.failures.length === 0 ? (
+        {data.lab.instruments.length === 0 ? (
+          <div className="empty">
+            <h2>No sample lab is set up</h2>
+            <p>
+              Use Import case for your laboratory records, or create a fictional
+              sample lab in configuration.
+            </p>
+          </div>
+        ) : data.failures.length === 0 ? (
           <div className="empty">
             <h2>No failed calibration in this lab</h2>
             <p>

@@ -7,6 +7,7 @@ import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
 import { createAmendmentPreview } from "./amend.ts";
+import { createCaseHandlers } from "./case-import.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
 import {
   DEFAULT_SAMPLE_ID,
@@ -350,6 +351,7 @@ interface LabDependencies {
     "snapshot" | "hold" | "draftNotice" | "sign"
   >;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
+  caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
 
 function contextId(value: unknown): string | undefined {
@@ -658,7 +660,7 @@ export function createLabResolver(dependencies: LabDependencies) {
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const value =
             name === "labSnapshot"
-              ? await dependencies.service.snapshot(site)
+              ? await dependencies.service.snapshot(site, true)
               : await dependencies.service.panel(site, panelIssueId!);
           await verifySnapshot(value);
           if (name === "panelSnapshot" && "report" in value && value.report) {
@@ -792,6 +794,7 @@ export function createLabResolver(dependencies: LabDependencies) {
   }
   if (dependencies.previewAmendment)
     handlers.previewAmendment = dependencies.previewAmendment;
+  Object.assign(handlers, dependencies.caseHandlers);
   return makeResolver(handlers);
 }
 
@@ -902,6 +905,12 @@ export const labHandler = createLabResolver({
   service,
   appContext: getAppContext,
   containment,
+  caseHandlers: createCaseHandlers({
+    readDb: db.readOnly(),
+    db,
+    user,
+    appContext: getAppContext,
+  }),
   previewAmendment: createAmendmentPreview({
     readDb: db.readOnly(),
     readService: new LabService(db.readOnly(), jira),
