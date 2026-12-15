@@ -565,7 +565,8 @@ describe("admin invocation boundary", () => {
 
   test("bootstrap resumes the persisted v3 sample before records, through the shared prefix, and after rows are written", async () => {
     const app = fixture(["mass-v2", "mass-v3"]);
-    for (const prefix of [0, 4, sampleRecords(SAMPLES["mass-v3"]).length]) {
+    const completeRecordCount = sampleRecords(SAMPLES["mass-v3"]).length;
+    for (const prefix of [0, 4, completeRecordCount]) {
       app.creating("mass-v3", prefix);
       const { value } = (await app.invoke("bootstrap")) as {
         value: { sample: unknown };
@@ -574,6 +575,7 @@ describe("admin invocation boundary", () => {
         count: prefix,
         id: "mass-v3",
         ready: false,
+        ...(prefix === completeRecordCount ? { evidenceReady: true } : {}),
         creating: true,
         operation: app.operation,
         generation: app.operation,

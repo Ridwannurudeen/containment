@@ -340,9 +340,10 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.checks.length, 5);
     assert.deepEqual(
       result.optional.map((check) => check.name),
-      ["Workflow protection", "Teamwork Graph", "MCP"],
+      ["Workflow protection", "Teamwork Graph", "MCP", "Rovo agent", "Summary comments", "Workflow transitions"],
     );
-    assert(result.optional.every((check) => !check.ok));
+    assert(result.optional.slice(0, 4).every((check) => !check.ok));
+    assert(result.optional.slice(4).every((check) => check.ok && check.checked));
     assert.equal(result.optional[1].checked, false);
     assert.equal(result.optional[2].checked, false);
     assert.match(result.optional[0].message, /workflow editor/);
@@ -373,7 +374,7 @@ describe("admin setup diagnostics", () => {
       assert.equal(result.optional[0].ok, verified);
       assert.match(
         result.optional[0].message,
-        verified ? /verified in Jira.*refused.*stayed "Held"/i : /workflow protection is unverified/i,
+        verified ? /verified in Jira.*refused "Release" \(Jira transition ID 31\).*stayed "Held".*coverage inspected separately on all 2/i : /workflow protection is unverified/i,
       );
     });
   test("a validator diagnostic failure preserves core readiness and sanitizes its response", async () => {
@@ -492,8 +493,6 @@ describe("admin setup diagnostics", () => {
     ["CREATE_ISSUES", "Create work items"],
     ["EDIT_ISSUES", "Edit work items"],
     ["LINK_ISSUES", "Link work items"],
-    ["ADD_COMMENTS", "Add comments"],
-    ["TRANSITION_ISSUES", "Transition work items"],
   ]) {
     test(`missing ${permission} names the permission to fix`, async () => {
       const app = fixture();
@@ -503,6 +502,32 @@ describe("admin setup diagnostics", () => {
       assert(check.message.includes(`Grant the app role ${label}`));
     });
   }
+  for (const [permission, label, name] of [
+    ["ADD_COMMENTS", "Add comments", "Summary comments"],
+    ["TRANSITION_ISSUES", "Transition work items", "Workflow transitions"],
+  ]) {
+    test(`missing optional ${permission} keeps the investigation ready`, async () => {
+      const app = fixture();
+      app.failures.set(permission, new Error(`${label} permission is required.`));
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      assert.equal(result.sampleReady, true);
+      const check = result.optional.find((entry) => entry.name === name);
+      assert.ok(check);
+      assert.equal(check.ok, false);
+      assert.equal(check.checked, true);
+      assert(check.message.includes(`Grant the app role ${label}`));
+    });
+  }
+  test("an unavailable optional permission probe does not diagnose missing access", async () => {
+    const app = fixture();
+    app.failures.set("TRANSITION_ISSUES", new JiraError(429, "private upstream details"));
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    const workflow = result.optional.find((entry) => entry.name === "Workflow transitions");
+    assert.partialDeepStrictEqual(workflow, { ok: false, checked: false });
+    assert.doesNotMatch(workflow!.message, /Grant|private upstream details/);
+  });
   for (const action of ["BROWSE_PROJECTS", "project", "linkTypes", "property"])
     for (const status of [401, 403]) {
       test(`${action} ${status} asks for installation upgrade and re-consent`, async () => {
@@ -760,6 +785,7 @@ describe("Forge SQL diagnostic round trip", () => {
     const failure: { statement?: string; after?: boolean; leaveRow?: boolean; delay?: () => Promise<void> } =
       {};
     const calls: { statement: string; parameters: SqlValue[] }[] = [];
+    const applied = new Set<string>();
     const adapter: SqlAdapter = {
       async migrate(migrations) {
         for (const migration of migrations) {
@@ -779,12 +805,15 @@ describe("Forge SQL diagnostic round trip", () => {
                 .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
                 .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
             );
+          applied.add(migration.name);
         }
         return 0;
       },
       async execute(statement, parameters) {
         await failure.delay?.();
         calls.push({ statement, parameters });
+        if (statement === "SELECT name FROM __migrations")
+          return { rows: [...applied].map((name) => ({ name })) };
         if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
           throw new Error(
             "DML endpoint accepts only SELECT, INSERT, UPDATE and DELETE",
@@ -809,7 +838,7 @@ describe("Forge SQL diagnostic round trip", () => {
         const translated = statement.replace(
           "INSERT IGNORE INTO",
           "INSERT OR IGNORE INTO",
-        );
+        ).replace(/ON DUPLICATE KEY UPDATE (\w+) = VALUES\(\1\)/g, "ON CONFLICT DO UPDATE SET $1 = excluded.$1");
         const rows = sqlite.prepare(translated).all(...parameters);
         if (shouldFail) {
           delete failure.statement;
@@ -820,6 +849,81 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
+  test("admin creation pauses with populated evidence before placing the fictional hold", async (t) => {
+    const { sqlite, db } = sqlFixture();
+    t.after(() => sqlite.close());
+    const site = "site-a";
+    const app = fixture("jira", SAMPLES["mass-v3"]);
+    await db.ensureSchema();
+    await db.saveSettings(site, { ...configured, policy: "step" });
+    const insert = sqlite.prepare(`INSERT INTO asfound_records
+      (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
+      VALUES (?, ?, ?, ?, ?, ?, TRUE)`);
+    for (const { record, issueId, issueKey } of app.records)
+      insert.run(site, record.kind, record.data.id, JSON.stringify(record), issueId!, issueKey!);
+
+    let optionalWriteAttempted = false;
+    const jira = new Jira(async (path, { method }) => {
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      if (method === "PUT" && pathname.endsWith("/properties/asfound-containment")) {
+        optionalWriteAttempted = true;
+        return { status: 403, ok: false, text: async () => "Forbidden" };
+      }
+      assert.equal(method, "GET", `Unexpected mutation ${path}`);
+      let value: unknown;
+      if (pathname.endsWith("/mypermissions")) {
+        const permission = searchParams.get("permissions")!;
+        assert.match(permission, /^(ADMINISTER|BROWSE_PROJECTS)$/);
+        value = { permissions: { [permission]: { havePermission: true } } };
+      } else {
+        value = app.issues.get(pathname.split("/").at(-1)!);
+        assert.ok(value, `Unexpected request ${path}`);
+      }
+      return { status: 200, ok: true, text: async () => JSON.stringify(value) };
+    });
+    t.mock.method(jira, "seedEvents", async () => undefined);
+    t.mock.method(jira, "projects", async () => [app.project]);
+    t.mock.method(jira, "linkTypes", async () => [{ id: "102", name: "Relates" }]);
+    const service = new LabService(db, jira);
+    const resolver = createAdminResolver({
+      db, jira, user: jira, service,
+      appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+      prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      installGate: async () => assert.fail("Unexpected gate installation"),
+      selfTest: async () => assert.fail("Unexpected setup test"),
+    });
+    function invoke(functionKey: string, payload: object = {}) {
+      return resolver({ call: { functionKey, payload }, context: { cloudId: site } });
+    }
+    const progress = await invoke("createSample", {
+      sample: "mass-v3", projectId: configured.projectId, pauseAfterEvidence: true,
+    }) as { ok: boolean; value: { operation: string } };
+    assert.partialDeepStrictEqual(progress, { ok: true, value: { done: false, evidenceReady: true } });
+    assert.equal(await db.isSampleCreating(site), true);
+    const fixtureLot = app.records.find(({ record }) => record.data.id === "GP-26Q4")!;
+    const pending = await db.getContainment(site, fixtureLot.issueId!);
+    assert.equal(pending?.hold?.ready, false);
+    assert.equal(optionalWriteAttempted, false);
+    assert.partialDeepStrictEqual(await invoke("bootstrap"), {
+      ok: true, value: { sample: { evidenceReady: true, ready: false, operation: progress.value.operation } },
+    });
+    const snapshot = await service.snapshot(site);
+    assert.equal(snapshot.lab.measurements.length, 71);
+    assert.partialDeepStrictEqual(await service.panel(site, app.failure.issueId!), {
+      report: { counts: { "still conforms": 49, "now fails": 8, indeterminate: 8 } },
+    });
+    assert.partialDeepStrictEqual(await invoke("createSample", { operation: progress.value.operation, pauseAfterEvidence: true }), {
+      ok: true, value: { done: false, evidenceReady: true, operation: progress.value.operation },
+    });
+    assert.equal(optionalWriteAttempted, false);
+    assert.deepEqual(await db.getContainment(site, fixtureLot.issueId!), pending);
+    assert.partialDeepStrictEqual(await invoke("createSample", { operation: progress.value.operation }), { ok: false });
+    assert.equal(optionalWriteAttempted, true);
+    assert.partialDeepStrictEqual(await invoke("bootstrap"), {
+      ok: true, value: { sample: { evidenceReady: true, ready: false } },
+    });
+  });
+
   test("the mass-v3 self-test resolver fits one invocation with slow Jira and SQL", async (t) => {
     const { sqlite, db, failure } = sqlFixture();
     t.after(() => sqlite.close());

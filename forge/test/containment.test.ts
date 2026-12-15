@@ -926,7 +926,8 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
     if (outcome === "refused") {
       assert.equal(proof?.status, "Held");
       assert.equal(proof?.transitionId, "32");
-      assert.match(result.message, /all 2 configured release transitions/);
+      assert.match(result.message, /refused "Release" \(Jira transition ID 32\).*stayed "Held"/);
+      assert.match(result.message, /coverage inspected separately on all 2 configured release transitions/);
       const changed = { ...settings, releaseStatus: "Another release status" };
       assert.equal(await f.containment.workflowProtection(SITE, changed, start.records), undefined);
       await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);

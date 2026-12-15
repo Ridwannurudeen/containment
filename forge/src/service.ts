@@ -132,6 +132,10 @@ export interface LabSnapshot {
   guardBandRepairs?: { lotId: string; instrumentId: string }[];
 }
 
+export interface MeasurementSavePending {
+  measurementSave: "reconciling";
+}
+
 function invalidGuardBand(
   value: Pick<Measurement, "lower" | "upper" | "decisionRule">,
 ): boolean {
@@ -2560,6 +2564,7 @@ export class LabService {
     authorizeMirror?: (issueId: string) => Promise<void>,
     checks?: AcceptedCheck[],
     beforeChecks?: () => Promise<void>,
+    onMeasurementsSaved?: () => void,
   ): Promise<LabSnapshot> {
     await verifySnapshot?.(snapshot);
     await beforeChecks?.();
@@ -2604,7 +2609,7 @@ export class LabService {
           mapped.ready,
         );
     }
-    if (rows)
+    if (rows) {
       await this.db.putMeasurements(
         site,
         rows.map((row) => {
@@ -2615,6 +2620,8 @@ export class LabService {
           return { lotIssueId: lot.issueId!, row };
         }),
       );
+      onMeasurementsSaved?.();
+    }
     let fresh: LabSnapshot;
     try {
       if (checks?.length) await this.db.putChecks(site, checks);
@@ -2883,12 +2890,14 @@ export class LabService {
     revision: string,
     input: unknown,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
-  ): Promise<LabSnapshot> {
+  ): Promise<LabSnapshot | MeasurementSavePending> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
+    let committed = false;
+    let result: LabSnapshot | MeasurementSavePending;
     try {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
@@ -2943,16 +2952,36 @@ export class LabService {
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
       validateLabEdit(snapshot);
-      return await this.persistEdit(
+      const confirmed = await this.persistEdit(
         site,
         snapshot,
         verifySnapshot,
         undefined,
         rows,
+        undefined,
+        undefined,
+        undefined,
+        () => {
+          committed = true;
+        },
       );
+      const byId = new Map(confirmed.lab.measurements.map((row) => [row.id, row]));
+      result = rows.every(({ id, at, value }) => {
+        const saved = byId.get(id);
+        return saved?.at === at && saved.value === value;
+      }) ? confirmed : { measurementSave: "reconciling" };
+    } catch (error: unknown) {
+      if (!committed) throw error;
+      result = { measurementSave: "reconciling" };
     } finally {
-      await this.db.releaseLease(site, "sample", owner);
+      try {
+        await this.db.releaseLease(site, "sample", owner);
+      } catch (error: unknown) {
+        if (!committed) throw error;
+        result = { measurementSave: "reconciling" };
+      }
     }
+    return result;
   }
 
   async run(

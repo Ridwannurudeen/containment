@@ -217,7 +217,88 @@ function savedNotebook() {
     jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
     service,
   );
-  return { site, service, containment, holds, jira, records };
+  return { site, service, containment, holds, jira, records, db };
+}
+
+test("a measurement write rejected by SQL remains a save failure", async (context) => {
+  const { site, service, db } = savedNotebook();
+  const original = await service.readSnapshot(site);
+  const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+  context.mock.method(db, "putMeasurements", async () => {
+    throw new Error("SQL write refused");
+  });
+  await assert.rejects(
+    service.saveMeasurements(site, original.revision, rows),
+    /SQL write refused/,
+  );
+  assert.equal((await service.readSnapshot(site)).revision, original.revision);
+});
+
+for (const interruption of ["read-back", "stale read-back", "lease release"] as const) {
+  test(`an acknowledged measurement save recovers by reading after ${interruption}`, async (context) => {
+    const { site, service, db, jira, containment } = savedNotebook();
+    const original = await service.readSnapshot(site);
+    const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+    const putMeasurements = db.putMeasurements;
+    let interrupted = false;
+    const write = context.mock.method(db, "putMeasurements", async (
+      ...args: Parameters<typeof putMeasurements>
+    ) => {
+      await putMeasurements(...args);
+      interrupted = true;
+    });
+    const listMeasurements = db.listMeasurements;
+    const previousRows = await listMeasurements();
+    context.mock.method(db, "listMeasurements", async () => {
+      if (interrupted && interruption === "read-back")
+        throw new Error("Read-back failed");
+      if (interrupted && interruption === "stale read-back")
+        return structuredClone(previousRows);
+      return listMeasurements();
+    });
+    context.mock.method(db, "releaseLease", async () => {
+      if (interrupted && interruption === "lease release")
+        throw new Error("Lease release failed");
+    });
+    const resolver = createLabResolver({
+      db,
+      readDb: db,
+      service,
+      readService: service,
+      user: {
+        ...jira,
+        async requirePermission() {},
+        async evidenceHandoff() { return undefined; },
+        async evidenceComment() { return undefined; },
+        async evidenceReceipts() { return []; },
+      },
+      containment,
+      appContext: () => ({}),
+    });
+    const invoke = (functionKey: string, payload: unknown) =>
+      resolver(
+        {
+          call: { functionKey, payload },
+          context: { cloudId: site, extension: { project: { id: SETTINGS.projectId } } },
+        },
+        { principal: { accountId: "ordinary-editor" } },
+      );
+    assert.deepEqual(
+      await invoke("saveMeasurements", { revision: original.revision, rows }),
+      { ok: true, value: { measurementSave: "reconciling" } },
+    );
+    interrupted = false;
+    const recovered = await invoke("labSnapshot", {}) as
+      { ok: true; value: LabSnapshot } | { ok: false; error: string };
+    assert(recovered.ok);
+    assert.notEqual(recovered.value.revision, original.revision);
+    for (const row of rows)
+      assert.equal(
+        recovered.value.lab.measurements.find(({ id }) => id === row.id)?.value,
+        row.value,
+      );
+    assert.equal(write.mock.callCount(), 1);
+  });
 }
 
 test("a native CSV preview from before the calculation upgrade requires renewed review before saving", async () => {
@@ -237,6 +318,7 @@ test("a native CSV preview from before the calculation upgrade requires renewed 
   assert.notEqual(current.revision, legacyRevision);
   const reviewed = compareAmendment(current, rows, new Map());
   const saved = await service.saveMeasurements(site, reviewed.revision, rows);
+  assert("revision" in saved);
   assert.notEqual(saved.revision, current.revision);
   assert.equal(
     saved.lab.measurements.find((row) => row.id === rows[0].id)?.value,
@@ -265,6 +347,7 @@ test("restoring the signed evidence predicts the same approval as the release ga
     original.revision,
     correction,
   );
+  assert("revision" in amended);
   assert.equal(await validate(), false);
 
   const inverse = swapped(amended, "GP-BAL01-03", "GP-BAL01-20");
@@ -278,6 +361,7 @@ test("restoring the signed evidence predicts the same approval as the release ga
     amended.revision,
     inverse,
   );
+  assert("revision" in restored);
   assert.equal(restored.revision, original.revision);
   assert.equal(await validate(), true);
   assert.equal(row(reverse, name).proposed, "Current");

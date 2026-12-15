@@ -731,10 +731,12 @@ function StoredEvidenceList({
   evidence,
   currentHash,
   loadEvidence,
+  history,
 }: {
   evidence: StoredEvidence[];
   currentHash?: string;
   loadEvidence?: EvidenceLoader;
+  history?: { incomplete: boolean; controls: ReactNode };
 }) {
   const id = useId();
   const [complete, setComplete] = useState<Record<string, FullEvidence>>({});
@@ -790,7 +792,7 @@ function StoredEvidenceList({
       </>
     );
   }
-  if (evidence.length === 0) return null;
+  if (evidence.length === 0 && !history) return null;
   return (
     <section
       className="stored-evidence"
@@ -798,8 +800,9 @@ function StoredEvidenceList({
     >
       <h2 id="stored-evidence-title">Stored evidence</h2>
       <p className="muted">
-        The evidence behind the look-back comments on this work item, with every
-        confirmer and every context and procedure citation.
+        {history?.incomplete
+          ? "More stored evidence is available for this work item."
+          : "The evidence behind the look-back comments on this work item, with every confirmer and every context and procedure citation."}
         {evidence.some(
           (entry) =>
             entry.computedShortened ||
@@ -875,6 +878,7 @@ function StoredEvidenceList({
           </details>
         );
       })}
+      {history?.controls}
     </section>
   );
 }
@@ -1254,6 +1258,7 @@ export function Panel({
   onOnset,
   containmentFeedback,
   loadEvidence,
+  evidenceHistory,
   investigation,
   attachRecord,
   impact,
@@ -1269,6 +1274,11 @@ export function Panel({
   ): void;
   containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
+  evidenceHistory?: {
+    evidence?: StoredEvidence[];
+    loadAll(): Promise<StoredEvidence[]>;
+    controls: ReactNode;
+  };
   investigation?: InvestigationProps;
   attachRecord?(file: File): Promise<void>;
   impact?: {
@@ -1485,8 +1495,12 @@ export function Panel({
         {looseFeedback}
         {historicalNotices}
         <StoredEvidenceList
-          evidence={data.evidence}
+          evidence={evidenceHistory?.evidence ?? data.evidence}
           loadEvidence={loadEvidence}
+          history={evidenceHistory && {
+            incomplete: !evidenceHistory.evidence,
+            controls: evidenceHistory.controls,
+          }}
         />
       </>
     );
@@ -1631,9 +1645,13 @@ export function Panel({
       {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList
-        evidence={data.evidence}
+        evidence={evidenceHistory?.evidence ?? data.evidence}
         currentHash={data.report.hash}
         loadEvidence={loadEvidence}
+        history={evidenceHistory && {
+          incomplete: !evidenceHistory.evidence,
+          controls: evidenceHistory.controls,
+        }}
       />
       <ImpactRecord
         report={data.report}
@@ -1642,6 +1660,10 @@ export function Panel({
         protection={data.protection}
         evidence={data.evidence}
         loadEvidence={loadEvidence}
+        evidencePages={data.evidenceCursor && evidenceHistory ? {
+          cursor: data.evidenceCursor,
+          loadAll: evidenceHistory.loadAll,
+        } : undefined}
         attach={attachRecord}
         snapshotEpoch={investigation?.snapshotEpoch}
         busy={busy}

@@ -1662,7 +1662,7 @@ export class ContainmentService {
       await this.db.putContainment(site, state);
       return {
         verified: true,
-        message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" on the fictional lot, and its status stayed "${observation.status}". Validator coverage checked on all ${coverage.transitions.length} configured release transitions.`,
+        message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" (Jira transition ID ${observation.transitionId}) on the fictional lot, and its status stayed "${observation.status}". Validator coverage inspected separately on all ${coverage.transitions.length} configured release transitions.`,
       };
     } catch (error: unknown) {
       if (!awaitingJira) throw error;

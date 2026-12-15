@@ -10,6 +10,7 @@ interface Bootstrap {
   sample: {
     count: number;
     ready: boolean;
+    evidenceReady?: boolean;
     id?: string;
     creating?: boolean;
     resetting?: boolean;
@@ -26,6 +27,7 @@ interface Progress {
   done: boolean;
   message: string;
   operation?: string;
+  evidenceReady?: boolean;
 }
 interface SelfTest {
   ok: boolean;
@@ -84,6 +86,8 @@ const status = element("status");
 const problem = element("problem");
 const errorText = element("error");
 const retry = element<HTMLButtonElement>("retry");
+const sampleLab = element("sample-lab");
+const openInvestigation = element<HTMLButtonElement>("open-investigation");
 const openFailure = element<HTMLButtonElement>("open-failure");
 const selfTest = element<HTMLButtonElement>("self-test");
 const selfTestResults = element<HTMLOListElement>("self-test-results");
@@ -94,6 +98,18 @@ let busy = false;
 let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
+
+function evidenceReady(sample: Bootstrap["sample"]): boolean {
+  return (
+    !sample.resetting && !sample.resetRequired &&
+    (sample.evidenceReady ?? sample.ready)
+  );
+}
+
+function investigationProject(): string | undefined {
+  const projectId = state?.settings?.projectId;
+  return state?.projects.find(({ id }) => id === projectId)?.key;
+}
 
 async function request<T>(
   name: string,
@@ -137,6 +153,8 @@ function controls(): void {
     confirmation.value !== "RESET";
   confirmation.disabled = busy || !sampleStarted;
   openFailure.disabled = busy || !state || !!state.sample.resetting;
+  openInvestigation.hidden = !state || !evidenceReady(state.sample) || !investigationProject();
+  openInvestigation.disabled = busy || openInvestigation.hidden;
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
   verifyGate.disabled =
@@ -199,21 +217,25 @@ async function projectDetails(selected = ""): Promise<void> {
 
 function sampleState(): void {
   if (!state) return;
+  const ready = evidenceReady(state.sample);
+  const optionalSetup = ready && state.sample.id === "mass-v3" && !!state.sample.operation;
   const progress = state.sample.resetting
     ? `${state.sample.count} sample records remain. Reset sample lab resumes deletion.`
     : state.sample.resetRequired
       ? "Use Reset sample lab to remove the incomplete sample."
       : state.sample.ready
         ? `${state.sample.count} sample records ready.`
-        : !sampleChoice.value
-          ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
-          : state.sample.count === 0 && state.sample.creating
-            ? "Sample setup was started. Create sample lab resumes setup."
-            : state.sample.count === 0
-              ? state.settings
-                ? "No sample records. Create the fictional sample lab in the saved space."
-                : "Save settings, then create the fictional sample lab."
-              : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
+        : ready && state.sample.id === "mass-v3"
+          ? `${state.sample.count} sample records ready for investigation. Finish optional sample setup for the fictional hold and onset proposal, to publish a look-back or accept a check proposal, and to change the saved policy or release status.`
+          : !sampleChoice.value
+            ? `${state.sample.count} sample records saved. Use Reset sample lab to choose an available sample.`
+            : state.sample.count === 0 && state.sample.creating
+              ? "Sample setup was started. Create sample lab resumes setup."
+              : state.sample.count === 0
+                ? state.settings
+                  ? "No sample records. Create the fictional sample lab in the saved space."
+                  : "Save settings, then create the fictional sample lab."
+                : `${state.sample.count} sample records saved. Create sample lab resumes setup.`;
   element("sample-state").textContent =
     state.sample.id === "thermal"
       ? `${THERMAL_SAMPLE_NAME}. ${progress}`
@@ -221,6 +243,10 @@ function sampleState(): void {
   openFailure.hidden = !state.failure?.key;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
+  create.textContent = optionalSetup ? "Finish optional sample setup" : "Create sample lab";
+  create.classList.toggle("primary", !ready);
+  if (ready && sampleLab.previousElementSibling === form) form.before(sampleLab);
+  if (!ready && form.previousElementSibling === sampleLab) form.after(sampleLab);
 }
 
 function clearSelfTest(): void {
@@ -317,15 +343,20 @@ async function load(preserve = false): Promise<void> {
   if (
     !preserve &&
     next.sample.operation &&
+    (next.sample.id !== "mass-v3" || !evidenceReady(next.sample)) &&
     !next.sample.resetting &&
     sampleChoice.value
   )
-    await progress("createSample", { operation: next.sample.operation })();
+    await progress("createSample", {
+      operation: next.sample.operation,
+      ...(next.sample.id === "mass-v3" ? { pauseAfterEvidence: true } : {}),
+    })();
 }
 
 async function action(
   work: () => Promise<void>,
   pending: string,
+  focus?: () => HTMLButtonElement,
 ): Promise<void> {
   if (busy) return;
   busy = true;
@@ -345,7 +376,7 @@ async function action(
         : "The action failed. Retry the action.";
     status.textContent = "";
     problem.hidden = false;
-    retryAction = () => action(work, pending);
+    retryAction = () => action(work, pending, focus);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -355,6 +386,7 @@ async function action(
     }
     busy = false;
     controls();
+    if (problem.hidden) focus?.().focus();
   }
 }
 
@@ -386,7 +418,7 @@ form.addEventListener("submit", (event) => {
     dirty = false;
     await load(true);
     status.textContent = result.message;
-  }, "Saving settings…");
+  }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation);
 });
 
 function progress(
@@ -394,6 +426,7 @@ function progress(
   payload: Record<string, string | boolean>,
 ): () => Promise<void> {
   let reloadOnRetry = false;
+  const pauseAfterEvidence = payload.pauseAfterEvidence === true;
   return async () => {
     if (reloadOnRetry) return load(true);
     clearSelfTest();
@@ -408,8 +441,9 @@ function progress(
               "Sample progress could not be verified. Reload to resume setup.",
             );
           payload = { operation: result.operation };
+          if (pauseAfterEvidence) payload.pauseAfterEvidence = true;
         }
-      } while (!result.done);
+      } while (!result.done && !result.evidenceReady);
     } catch (error: unknown) {
       // Refresh ambiguous starts and require a new confirmation after Reset errors.
       reloadOnRetry = name === "resetSample" || !payload.operation;
@@ -442,17 +476,15 @@ create.addEventListener("click", () => {
     return;
   const { operation } = state.sample;
   const sample = sampleChoice.value;
+  const payload: Record<string, string | boolean> = operation
+    ? { operation }
+    : { sample, projectId: project.value };
+  if (sample === "mass-v3" && !evidenceReady(state.sample))
+    payload.pauseAfterEvidence = true;
   void action(
-    progress(
-      "createSample",
-      operation
-        ? { operation }
-        : {
-            sample,
-            projectId: project.value,
-          },
-    ),
+    progress("createSample", payload),
     "Creating sample lab…",
+    () => openInvestigation.hidden ? openFailure : openInvestigation,
   );
 });
 confirmation.addEventListener("input", controls);
@@ -484,6 +516,14 @@ run.addEventListener("click", () => {
     output.hidden = false;
     status.textContent = "Sample look-back saved.";
   }, "Running sample look-back…");
+});
+openInvestigation.addEventListener("click", () => {
+  const projectKey = investigationProject();
+  if (projectKey)
+    void action(async () => {
+      await router.open({ target: "module", moduleKey: "asfound-lab", projectKey });
+      status.textContent = "";
+    }, "Opening investigation…");
 });
 openFailure.addEventListener("click", () => {
   const key = state?.failure?.key;
@@ -563,7 +603,9 @@ selfTest.addEventListener("click", () => {
       ? "Setup needs attention. Follow the fixes below, then run Self-test again."
       : result.sampleReady
         ? "Investigation ready. Core setup self-test passed."
-        : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
+        : state?.sample.id === "mass-v3" && state.sample.operation && evidenceReady(state.sample)
+          ? "Investigation ready to open. Finish optional sample setup for the fictional hold and onset proposal."
+          : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
   }, "Checking lab setup…");
 });
 

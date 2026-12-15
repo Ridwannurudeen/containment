@@ -1141,7 +1141,9 @@ for (const mode of ["jira", "forge-storage"] as const) {
       40,
     );
     const row = { ...snapshot.lab.measurements[0], id: "CSV-OFFLINE" };
-    snapshot = await service.saveMeasurements(SITE, snapshot.revision, [row]);
+    const saved = await service.saveMeasurements(SITE, snapshot.revision, [row]);
+    assert("revision" in saved);
+    snapshot = saved;
     assert(snapshot.lab.measurements.some((entry) => entry.id === row.id));
     const report = (await service.run(SITE, issueId))!;
     assert.equal(report.failure.asFound, 40);
@@ -2253,6 +2255,7 @@ test("measurement edits and CSV batches retain release evidence, lot ownership a
     changed,
     imported,
   ]);
+  assert("revision" in after);
   assert.equal(
     after.lab.measurements.length,
     before.lab.measurements.length + 1,
@@ -2456,7 +2459,7 @@ for (const phase of ["pre-write recheck", "record cache"] as const) {
   });
 }
 
-test("native measurement save detects an unrelated edit before confirming the final snapshot", async () => {
+test("native measurement save acknowledges the write when an unrelated edit interrupts confirmation", async () => {
   const { db, fake, service } = await fixture();
   const before = await service.snapshot(SITE);
   const instrument = [...fake.issues.values()].find(
@@ -2468,15 +2471,18 @@ test("native measurement save detects an unrelated edit before confirming the fi
     await putRecord(...args);
     property.data.resolution = 0.6;
   };
-  await assert.rejects(
-    service.saveMeasurements(SITE, before.revision, [{
-      ...before.lab.measurements[0],
-      value: before.lab.measurements[0].value + 1,
-    }]),
-    /changed.*reload/i,
+  const reading = {
+    ...before.lab.measurements[0],
+    value: before.lab.measurements[0].value + 1,
+  };
+  assert.deepEqual(
+    await service.saveMeasurements(SITE, before.revision, [reading]),
+    { measurementSave: "reconciling" },
   );
   assert.equal(db.leases.has(`${SITE}:sample`), false);
-  assert((await service.snapshot(SITE)).lab.instruments.some((entry) => entry.resolution === 0.6));
+  const recovered = await service.snapshot(SITE);
+  assert(recovered.lab.instruments.some((entry) => entry.resolution === 0.6));
+  assert.equal(recovered.lab.measurements.find((entry) => entry.id === reading.id)?.value, reading.value);
 });
 
 test("a newly failed fallback calibration creates a mapped Jira failure with a live panel", async () => {
@@ -2691,6 +2697,7 @@ test("the saved snapshot reloads authoritative edits made after the requested SQ
     value: before.lab.measurements[0].value + 1,
   };
   const after = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in after);
   assert.equal(
     after.lab.instruments.find((entry) => entry.id === property.data.id)!
       .resolution,
@@ -2757,6 +2764,7 @@ test("a native measurement import can exceed the retired export size limit witho
     id: `CSV-ADDED-${String(i).padStart(6, "0")}`,
   }));
   const imported = await service.saveMeasurements(SITE, before.revision, rows);
+  assert("revision" in imported);
   assert.equal(imported.lab.measurements.length, before.lab.measurements.length + rows.length);
   assert.equal((await db.listMeasurements(SITE)).length, imported.lab.measurements.length);
   assert.equal(
@@ -2768,6 +2776,7 @@ test("a native measurement import can exceed the retired export size limit witho
   const after = await service.saveMeasurements(SITE, imported.revision, [
     updated,
   ]);
+  assert("revision" in after);
   const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
   assert.equal(reloaded.revision, after.revision);
   assert.equal(
@@ -6291,6 +6300,7 @@ test("Reset after fixture repair and approval recreates one fresh unsigned hold"
     panel.revision,
     parseMeasurementCsv(csv, panel.records.map(({ record }) => record)),
   );
+  assert("revision" in revised);
   const updated = await service.panelUnderLease(SITE, issueId);
   const judge = "fictional-solo-judge";
   const repaired = await containment.hold(

@@ -207,8 +207,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         entry.record.data.id === sample.failureId &&
         entry.ready,
     );
-    const ready =
-      !creating &&
+    const inputsReady =
       !resetting &&
       !resetRequired &&
       sampleInputsReady(sample, records, measurements, checks);
@@ -219,7 +218,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       recordsMode: dependencies.recordsMode,
       sample: {
         count: records.length,
-        ready,
+        ready: !creating && inputsReady,
+        ...(creating && inputsReady && sample === SAMPLES["mass-v3"]
+          ? { evidenceReady: true }
+          : {}),
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
         ...(resetRequired ? { resetRequired } : {}),
@@ -279,7 +281,37 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return { message: "Settings saved." };
   });
   define("createSample", async (site, input) => {
-    const { sample, operation, projectId, repair } = payloadObject(input);
+    const { sample, operation, projectId, repair, pauseAfterEvidence } = payloadObject(input);
+    if (pauseAfterEvidence !== undefined && pauseAfterEvidence !== true)
+      throw new Error("Invalid sample setup request.");
+    async function pauseAtEvidence(operation: string, records: MappedRecord[]) {
+      const sample = SAMPLES["mass-v3"];
+      if (!pauseAfterEvidence || configuredSample(undefined, records) !== sample || records.some(({ ready }) => !ready))
+        return;
+      const [measurements, checks, current, resetting] = await Promise.all([
+        dependencies.db.listMeasurements(site),
+        dependencies.db.listChecks(site),
+        dependencies.db.getSampleOperation(site),
+        dependencies.db.isResetting(site),
+      ]);
+      if (operation === current && !resetting && sampleInputsReady(sample, records, measurements, checks))
+        return {
+          done: false as const,
+          evidenceReady: true as const,
+          message: "Investigation ready. Open it now or finish the optional sample setup.",
+          operation,
+        };
+    }
+    async function verifyProgress(
+      value: Awaited<ReturnType<LabService["createSample"]>>,
+      verifyRecords: Awaited<ReturnType<typeof configuredAccess>>["verifyRecords"],
+    ) {
+      const records = await dependencies.db.listRecords(site);
+      await verifyRecords(records);
+      // Creation persists the inputs before starting the private fixture hold.
+      // Pause before a continuation that could transition or comment in Jira.
+      return value.done ? value : (await pauseAtEvidence(value.operation, records)) ?? value;
+    }
     if (operation !== undefined) {
       if (
         sample !== undefined ||
@@ -291,10 +323,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
         );
-      const { verifyRecords } = await configuredAccess(site);
+      const { records, verifyRecords } = await configuredAccess(site);
+      const paused = await pauseAtEvidence(operation, records);
+      if (paused) return paused;
       const value = await dependencies.service.createSample(site, undefined, { operation });
-      await verifyRecords(await dependencies.db.listRecords(site));
-      return value;
+      return verifyProgress(value, verifyRecords);
     }
     if (
       typeof sample !== "string" ||
@@ -309,8 +342,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       projectId,
       repair: repair === true,
     });
-    await verifyRecords(await dependencies.db.listRecords(site));
-    return value;
+    return verifyProgress(value, verifyRecords);
   });
   define("installReleaseGate", async (site) => {
     await configuredAccess(site);
@@ -944,7 +976,10 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.rows,
                 verifySnapshot,
               );
-        return { ok: true, value: labView(value) };
+        return {
+          ok: true,
+          value: "measurementSave" in value ? value : labView(value),
+        };
       } catch (error: unknown) {
         return failureReply(error);
       }
