@@ -1143,6 +1143,7 @@ export function CaseImport({
                           caseId: saved.caseId,
                           revision: amendment.revision,
                           rows: amendment.rows,
+                          digest: amendment.view.digest,
                           ...(saved.calibrationId
                             ? { calibrationId: saved.calibrationId }
                             : {}),

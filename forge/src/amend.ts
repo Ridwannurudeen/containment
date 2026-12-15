@@ -1,5 +1,6 @@
 import type { Request } from "@forge/resolver";
 import {
+  CALCULATION_SEMANTICS_VERSION,
   canonical,
   flagged,
   type LookBackReport,
@@ -10,7 +11,11 @@ import {
 } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
+  FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   HELD_LABEL,
+  matchesFixtureCalibration,
+  matchesFixtureEvidence,
   matchesLotIssue,
   mirror,
   type ContainmentRecord,
@@ -28,6 +33,7 @@ import {
 import { parseMeasurement, type Lot } from "./records.ts";
 import {
   assertFiniteEvidence,
+  GUARD_BAND_REPAIR,
   snapshotRevision,
   validateLabEdit,
   type LabService,
@@ -38,10 +44,14 @@ import {
 export const MATERIALITY =
   "the gate binds approval to evidence identity; it does not judge materiality";
 
+const STALE_CALCULATION_APPROVAL =
+  "Requires renewed review (calculation semantics changed)";
+
 export type ApprovalState =
   | "Current"
   | "Held, awaiting approval"
   | "Requires renewed review"
+  | typeof STALE_CALCULATION_APPROVAL
   | "None recorded";
 
 export interface ComparisonRow {
@@ -212,6 +222,8 @@ function approval(
   revision: string,
   mirrored: boolean,
 ): ApprovalState {
+  if (hold.calculationSemanticsVersion !== CALCULATION_SEMANTICS_VERSION)
+    return STALE_CALCULATION_APPROVAL;
   if (
     hold.hash !== hash ||
     hold.revision !== revision ||
@@ -261,6 +273,7 @@ export function compareAmendment(
   issues?: ReadonlyMap<string, JiraIssue>,
   mode: "import" | "exchange" = "import",
 ): AmendmentComparison {
+  if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
   if (snapshot.records.some((entry) => !entry.ready))
     throw new Error(
       "Finish saving the pending record before previewing an amendment.",
@@ -286,7 +299,8 @@ export function compareAmendment(
     lab: proposedLab,
     settings: snapshot.settings,
   });
-  const proposedRevision = snapshotRevision({ ...snapshot, lab: proposedLab });
+  const proposedSnapshot = { ...snapshot, lab: proposedLab };
+  const proposedRevision = snapshotRevision(proposedSnapshot);
   const lots = new Map(
     snapshot.records.flatMap(({ record, issueId }) =>
       record.kind === "lot"
@@ -449,6 +463,12 @@ export function compareAmendment(
           issues.get(issueId),
           sourceKey,
         );
+      const fictional = hold.by === FIXTURE_HOLDER;
+      const source = issues?.get(failure.issueId);
+      const eligible = mirrored && (
+        !fictional || (lotId === FIXTURE_HOLD_LOT && !!source &&
+          matchesFixtureCalibration(source, snapshot.settings.projectId, failure.issueId))
+      );
       add(
         "approval",
         approvalLabel(lotId, hold.signer),
@@ -456,13 +476,15 @@ export function compareAmendment(
           hold,
           before.hash,
           snapshot.revision,
-          mirrored && before.lots.some((lot) => lot.lot === lotId),
+          eligible && before.lots.some((lot) => lot.lot === lotId) &&
+            (!fictional || matchesFixtureEvidence(snapshot, failure.issueId)),
         ),
         approval(
           hold,
           after.hash,
           proposedRevision,
-          mirrored && after.lots.some((lot) => lot.lot === lotId),
+          eligible && after.lots.some((lot) => lot.lot === lotId) &&
+            (!fictional || matchesFixtureEvidence(proposedSnapshot, failure.issueId)),
         ),
       );
     }
@@ -548,12 +570,16 @@ export function compareAmendment(
     const source = snapshot.records.find(
       (entry) => entry.issueId === hold.calibrationIssueId,
     );
+    const status =
+      hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION
+        ? "Requires renewed review"
+        : STALE_CALCULATION_APPROVAL;
     return [
       {
         kind: "approval",
         label: `${approvalLabel(lotId, hold.signer)} (${source?.issueKey ?? hold.calibrationIssueId})`,
-        saved: "Requires renewed review",
-        proposed: "Requires renewed review",
+        saved: status,
+        proposed: status,
         changed: false,
       },
     ];
@@ -592,7 +618,7 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
           : undefined;
       if (project !== settings.projectId)
         throw new EvidenceUnavailable();
-      const { issues, verifySnapshot } = await authorizeLabRead(
+      const { issues, readIssue, verifySnapshot } = await authorizeLabRead(
         dependencies.readDb,
         dependencies.user,
         site,
@@ -624,7 +650,12 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         throw new Error(
           "Import at least one measurement and at most 1000 rows per batch.",
         );
-      const snapshot = await dependencies.readService.readSnapshot(site, issues);
+      // The caller's read covers the ticket behind a saved onset too.
+      const snapshot = await dependencies.readService.readSnapshot(
+        site,
+        issues,
+        readIssue,
+      );
       await verifySnapshot(snapshot);
       if (snapshot.revision !== input.revision)
         throw new Error(

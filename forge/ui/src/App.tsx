@@ -6,7 +6,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
-import type { LabRecord } from "../../src/records.ts";
+import type { OnsetView } from "../../src/containment.ts";
+import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
 import type {
   CheckProposalView,
   EvidencePage,
@@ -44,6 +45,16 @@ export function App({
     issueKey?: string;
   }>();
   const [liveWarning, setLiveWarning] = useState("");
+  const [unconfirmedOnset, setUnconfirmedOnset] = useState<{
+    instrumentId: string;
+    at: string;
+    issueKey: string;
+    date: string;
+    generation: string;
+    previous?: OnsetCalibration["savedOnset"];
+    interrupted?: boolean;
+  }>();
+  const onsetToConfirm = useRef(unconfirmedOnset);
   const [dirty, setDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
   const [exchangeRefreshVersion, setExchangeRefreshVersion] = useState(0);
@@ -136,7 +147,11 @@ export function App({
     });
   }
 
-  async function load(preserveStatus = false, onLoaded?: () => void) {
+  async function load({
+    preserveStatus = false,
+    onLoaded,
+    explicitRefresh = false,
+  }: { preserveStatus?: boolean; onLoaded?: () => void; explicitRefresh?: boolean } = {}) {
     const sequence = ++requestId.current;
     // Lot evidence and containment decisions require a fresh authorized snapshot.
     if (mode === "panel") clearContainment();
@@ -169,15 +184,49 @@ export function App({
       onLoaded?.();
       setData(next);
       setError("");
+      if (!preserveStatus)
+        setStatus((previous) =>
+          previous?.savedRevision === next.revision ? previous : undefined,
+        );
+      const expectedOnset = onsetToConfirm.current;
+      if (expectedOnset) {
+        const saved = (next.lab.calibrations.find((row) =>
+          row.instrumentId === expectedOnset.instrumentId && row.at === expectedOnset.at,
+        ) as OnsetCalibration | undefined)?.savedOnset;
+        const { containment, report } = next as PanelData;
+        const onset = containment?.onset;
+        const matchesExpected = saved?.date === expectedOnset.date &&
+          saved.issueKey === expectedOnset.issueKey;
+        const confirmed = matchesExpected &&
+          onset?.proposal?.generation !== expectedOnset.generation;
+        const previous = expectedOnset.previous;
+        const unchanged = saved?.issueId === previous?.issueId &&
+          saved?.issueKey === previous?.issueKey &&
+          saved?.date === previous?.date &&
+          saved?.proposedBy === previous?.proposedBy &&
+          saved?.approvedBy === previous?.approvedBy;
+        // After an acknowledged write, the newer approval can have reused the prior source.
+        const superseded = saved && !matchesExpected && (!expectedOnset.interrupted || !unchanged);
+        const ready = containment && !onset?.pending &&
+          report?.failure.instrumentId === expectedOnset.instrumentId &&
+          report.failure.at === expectedOnset.at && report.pinnedOnset === saved?.date;
+        if (ready && (
+          confirmed || (superseded && explicitRefresh) || (unchanged && expectedOnset.interrupted)
+        )) {
+          onsetToConfirm.current = undefined;
+          setUnconfirmedOnset(undefined);
+          if (superseded)
+            setStatus({ message: "The active onset changed. Review the refreshed look-back." });
+        } else if (ready && superseded) {
+          setError("The active onset changed. Refresh to review the current approval.");
+        } else
+          setError("The refreshed look-back has not confirmed the approved onset. Refresh before relying on this assessment.");
+      }
       setContainment((previous) =>
         previous.unresolved ? { generation: previous.generation } : previous,
       );
       markDirty(false);
       setEditorVersion((value) => value + 1);
-      if (!preserveStatus)
-        setStatus((previous) =>
-          previous?.savedRevision === next.revision ? previous : undefined,
-        );
       return next;
     } catch (problem: unknown) {
       if (active.current && sequence === requestId.current) {
@@ -201,9 +250,12 @@ export function App({
   ) {
     if (busy || saving.current) return;
     // A fresh read replaces any "could not be read" warning left by a write.
-    void load(false, () => {
-      if (document.activeElement === button)
-        document.getElementById(destination)?.focus();
+    void load({
+      explicitRefresh: true,
+      onLoaded: () => {
+        if (document.activeElement === button)
+          document.getElementById(destination)?.focus();
+      },
     });
   }
 
@@ -223,7 +275,7 @@ export function App({
         message:
           "The lab changed elsewhere. Your edits are preserved; save checks for conflicts.",
       });
-    else void load(preserveStatus);
+    else void load({ preserveStatus });
   }
 
   useEffect(() => {
@@ -290,7 +342,7 @@ export function App({
       await client.notify();
     } catch {
       setLiveWarning(
-        "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        "Live updates are unavailable; refresh other panels to check the latest evidence.",
       );
     }
   }
@@ -332,7 +384,7 @@ export function App({
     }
   }
 
-  async function contain(action: ContainmentAction, lotId: string) {
+  async function contain(action: ContainmentAction, lotId: string, noticeIssueId?: string, resumeRevision?: string) {
     if (busy || saving.current || containment.unresolved) return;
     const current = panel;
     if (!current?.containment) return;
@@ -360,7 +412,9 @@ export function App({
           ? `Recording approval for ${lotId}…`
           : action === "recoverNotice"
             ? `Resuming notice for ${lotId}…`
-            : `Drafting notice for ${lotId}…`,
+            : action === "withdrawNotice"
+              ? `Withdrawing draft for ${lotId}…`
+              : `Drafting notice for ${lotId}…`,
     );
     setError("");
     setStatus(undefined);
@@ -368,11 +422,13 @@ export function App({
       await client.request(action, {
         lotId,
         ...(!recovering ? { hash: report!.hash } : {}),
+        ...(noticeIssueId ? { noticeIssueId } : {}),
+        ...(resumeRevision ? { resumeRevision } : {}),
         revision,
       });
       await publish();
       pendingInvalidation.current = false;
-      const next = (await load(true)) as PanelData | undefined;
+      const next = (await load({ preserveStatus: true })) as PanelData | undefined;
       if (!next) {
         // A newer read already replaced this one and is about to start; it reports for itself.
         if (pendingInvalidation.current) return;
@@ -401,6 +457,8 @@ export function App({
         setStatus({
           message: "Customer notice drafted for human review and sending.",
         });
+      if (action === "withdrawNotice" && lot?.withdrawals?.some(({ issueId }) => issueId === noticeIssueId))
+        setStatus({ message: "Customer notice withdrawn. The Jira draft and its edits are preserved." });
       if (
         recovering &&
         next.containment &&
@@ -430,6 +488,90 @@ export function App({
     }
   }
 
+  /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
+  async function changeOnset(
+    action: "proposeOnset" | "approveOnset",
+    input: { issueKey?: string; generation?: string },
+  ) {
+    if (!data || busy || saving.current || dirtyRef.current || containment.unresolved)
+      return;
+    saving.current = true;
+    const proposal = panel?.containment?.onset?.proposal;
+    const failure = panel?.report?.failure;
+    const expected = action === "approveOnset" && proposal && panel && failure
+      ? {
+          instrumentId: failure.instrumentId,
+          at: failure.at,
+          issueKey: proposal.issueKey,
+          date: proposal.date,
+          generation: proposal.generation,
+          previous: (panel.lab.calibrations.find((row) =>
+            row.instrumentId === failure.instrumentId && row.at === failure.at,
+          ) as OnsetCalibration | undefined)?.savedOnset,
+        }
+      : undefined;
+    if (action === "approveOnset") {
+      if (!expected) {
+        saving.current = false;
+        return;
+      }
+      setUnconfirmedOnset(expected);
+      onsetToConfirm.current = expected;
+      setContainment(({ generation }) => ({ generation: generation + 1 }));
+      clearContainment();
+    }
+    requestId.current++;
+    setLoading(false);
+    setPendingAction(
+      action === "proposeOnset" ? "Proposing onset…" : "Saving onset…",
+    );
+    setError("");
+    setStatus(undefined);
+    try {
+      let result: OnsetView;
+      do {
+        result = await client.request(action, { ...input, revision: data.revision });
+      } while (result.pending);
+      await publish();
+      // This panel reloads below; the update it just announced is not pending.
+      pendingInvalidation.current = false;
+      const reloaded = await load({ preserveStatus: true });
+      if (!reloaded) return;
+      if (expected && onsetToConfirm.current) return;
+      if (action === "proposeOnset") {
+        const returned = result.proposal;
+        const current = (reloaded as PanelData).containment?.onset;
+        const refreshed = current?.proposal;
+        if (!returned || !refreshed || current?.pending ||
+          returned.generation !== refreshed.generation ||
+          returned.issueKey !== refreshed.issueKey || returned.date !== refreshed.date) {
+          setError("The onset proposal could not be confirmed. Review the current onset before continuing.");
+          return;
+        }
+      }
+      setStatus({
+        message:
+          action === "proposeOnset"
+            ? "Onset proposed. It applies only after a different person approves it."
+            : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
+      });
+    } catch (problem: unknown) {
+      if (expected) onsetToConfirm.current = { ...expected, interrupted: true };
+      clearContainment();
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The onset could not be changed. Refresh and retry.",
+      );
+    } finally {
+      saving.current = false;
+      setPendingAction("");
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate();
+      }
+    }
+  }
   async function acceptCheck(
     issueId: string | undefined,
     proposal: CheckProposalView,
@@ -452,7 +594,7 @@ export function App({
         message:
           "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
       });
-      await load(true);
+      await load({ preserveStatus: true });
       await publish();
     } finally {
       saving.current = false;
@@ -529,7 +671,7 @@ export function App({
               onClick={() => {
                 if (saving.current) return;
                 if (mode === "lab") setCaseRefreshVersion((value) => value + 1);
-                void load();
+                void load({ explicitRefresh: true });
               }}
             >
               {dirty ? "Discard edits and refresh" : "Refresh"}
@@ -556,7 +698,7 @@ export function App({
           <div className="problem" role="alert">
             <p>{error}</p>
             {!dirty && (
-              <button type="button" disabled={busy} onClick={() => void load()}>
+              <button type="button" disabled={busy} onClick={() => void load({ explicitRefresh: true })}>
                 Retry
               </button>
             )}
@@ -628,10 +770,11 @@ export function App({
                   }
                 : undefined
             }
-            onContainment={(action, lotId) => void contain(action, lotId)}
+            onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
+            onOnset={(action, input) => void changeOnset(action, input)}
             containmentFeedback={containmentFeedback}
             impact={{
-              blocked: Boolean(unresolved),
+              blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
               containmentGeneration: containment.generation,
               refresh: (button) => refreshFrom(button, "impact-record"),
             }}

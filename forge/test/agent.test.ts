@@ -6,12 +6,13 @@ import { fileURLToPath } from "node:url";
 import { type LookBackReport } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
+import { HELD_LABEL, mirror, type ContainmentRecord } from "../src/containment.ts";
 import {
   Database,
   type MappedRecord,
   type SqlAdapter,
 } from "../src/database.ts";
-import { Jira, type JiraIssue } from "../src/jira.ts";
+import { Jira, SAMPLE_LABEL, type JiraIssue } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import type { InstallationContext } from "../src/read-auth.ts";
 import type { SiteSettings } from "../src/records.ts";
@@ -154,7 +155,7 @@ test("w2-a prompt carries the required refusals and scope limits", () => {
   assert(!claimsReadingReachesJira(prompt), "Prompt must not claim readings reach Jira");
   for (const word of [/omit/i, /null/, /64-character/])
     assert(word.test(prompt), `Prompt must tell the model about: ${word}`);
-  assert(/numeric[^.]*issue ID of the failed Calibration/i.test(prompt), "Prompt needs the numeric Calibration issue id for containment");
+  assert(/Jira key[^.]*failed Calibration/i.test(prompt), "Prompt needs the visible Calibration key for containment");
 });
 
 function claimsReadingReachesJira(text: string) {
@@ -194,8 +195,56 @@ test("w2-a skill repeats the refusals", () => {
     read(`${skill.source.dir}/SKILL.md`).replace(/\r\n/g, "\n"),
   );
   const section = (lot?.[1] ?? "").replace(/\s+/g, " ");
-  assert(/numeric[^.]*issue ?id/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs issueId and hash from run_lookback");
-  assert(/(never|not)[^.]*(lot|issue key)/i.test(section), "lot playbook must not use a lot id or key as the issue id");
+  assert(/Jira key/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs the Calibration key and hash from run_lookback");
+  assert(/(never|not)[^.]*lot.s Jira key/i.test(section), "lot playbook must not use a lot key for the Calibration");
+});
+
+test("w2-r prompt and skill require fresh evidence, citations and separate approval", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/\s+/g, " ");
+    for (const rule of [
+      /every turn/i,
+      /cite[^.]*Jira key/i,
+      /cite[^.]*changed reading/i,
+      /revision[^.]*release\.approvalState/i,
+      /"The evidence changed"/,
+      /contradict/i,
+      /stop[^.]*hidden|hidden[^.]*stop/i,
+    ]) assert.match(text, rule, file);
+  }
+  for (const key of ["run_lookback", "list_suspect_results", "explain_verdict"]) {
+    const action = manifest.modules.action.find((entry: { key: string }) => entry.key === key);
+    assert.equal(action.inputs.issueId.type, "string", key);
+    assert.equal(action.inputs.issueId.required, true, key);
+  }
+});
+
+test("w2-r both playbooks distinguish a SQL hold from a Jira marker", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
+    assert.match(text, /release\.sqlHoldRecorded is true and release\.jiraHoldMarkerPresent is false[^.]*SQL hold without a Jira hold marker/i, file);
+    assert.doesNotMatch(text, /use release\.held for the (recorded )?Jira hold/i, file);
+  }
+});
+
+test("w2-r the skill describes the computed lot verdict separately from approval and disposition", () => {
+  const text = read(`${skill.source.dir}/SKILL.md`).replace(/`/g, "").replace(/\s+/g, " ");
+  assert.match(text, /report\.lots[^.]*most severe measurement verdict/i);
+  assert.match(text, /computed verdict[^.]*recorded approval state[^.]*human release decision/i);
+  assert.doesNotMatch(text, /a lot has no verdict/i);
+});
+
+test("w2-r playbooks pass the continuation hash to the declared follow-up input", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
+    assert.match(text, /pass the (?:fresh|full 64-character) continuationHash[^.]*in the hash input/i, file);
+    assert.doesNotMatch(text, /pass[^.]*report\.hash[^.]*\b(?:in|as|to) (?:the )?hash\b/i, file);
+  }
+  for (const key of ["list_suspect_results", "explain_verdict"]) {
+    const action = manifest.modules.action.find((entry: { key: string }) => entry.key === key);
+    assert.equal(action.inputs.hash.type, "string", key);
+    assert.equal(action.inputs.hash.required, key === "explain_verdict", key);
+  }
 });
 
 test("w2-a the containment starter names a failed calibration", () => {
@@ -245,6 +294,7 @@ function fixture() {
   const lab = SAMPLE.lab();
   const measurements = lab.measurements;
   const checks = lab.checks ?? [];
+  const containment = new Map<string, ContainmentRecord>();
   const sql: string[] = [];
   const requests: string[] = [];
   let browse = true;
@@ -281,7 +331,10 @@ function fixture() {
         return {
           rows: checks.map((row) => ({ row_json: JSON.stringify(row) })),
         };
-      if (statement.includes("FROM asfound_containment")) return { rows: [] };
+      if (statement.includes("FROM asfound_containment")) {
+        const state = containment.get(String(parameters[1]));
+        return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
+      }
       assert.fail(`Unexpected SQL ${statement}`);
     },
   };
@@ -319,6 +372,7 @@ function fixture() {
   const installation: InstallationContext = {};
   return {
     records,
+    containment,
     items,
     failure,
     sql,
@@ -374,6 +428,47 @@ test("w2-a every agent action returns caller-visible evidence, saves nothing, an
   assert(app.sql.every((statement) => /^SELECT\b/.test(statement)));
   assert(!app.requests.some((path) => /comment|myself|transition/.test(path)));
 });
+
+test("native look-back waits for repair of an invalid legacy lot guard band", async () => {
+  const app = fixture();
+  const lot = app.records.find(({ record }) =>
+    record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+  )!;
+  const record = structuredClone(lot.record);
+  assert(record.kind === "lot");
+  const spec = record.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+  spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+  app.items.get(lot.issueId!)!.properties!.asfound = record;
+  const result = await app.invoke("run_lookback", { issueId: app.failure.issueId });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /guard band exceeds/);
+});
+
+for (const failures of [true, false])
+  test(`native fit check waits for guard-band repair with ${failures ? "later" : "no"} failures`, async () => {
+    const app = fixture();
+    const lot = app.records.find(({ record }) =>
+      record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+    )!;
+    const record = structuredClone(lot.record);
+    assert(record.kind === "lot");
+    const spec = record.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+    spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+    app.items.get(lot.issueId!)!.properties!.asfound = record;
+    if (!failures)
+      for (const entry of app.records) {
+        if (entry.record.kind !== "calibration") continue;
+        entry.record.data.result = "pass";
+        app.items.get(entry.issueId!)!.properties!.asfound = structuredClone(entry.record);
+      }
+    const result = await app.invoke("check_fit_for_use", {
+      instrumentId: "BAL-01",
+      at: "2026-10-15T00:00:00.000Z",
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /guard band exceeds/);
+    assert.equal(result.value, undefined);
+  });
 
 test("w2-a a caller without Browse, or with a hidden or moved item, gets an error and no evidence from any agent action", async () => {
   for (const denial of ["browse", "hidden", "moved"] as const) {
@@ -444,6 +539,52 @@ test("w2-a explain_verdict by lot returns the release requirement for a permitte
     assert.equal(reply.ok, false, denial);
     assert.equal(reply.value, undefined, denial);
     assert(!EVIDENCE.test(JSON.stringify(reply)), `${denial} leaked ${JSON.stringify(reply)}`);
+  }
+});
+
+test("explain_verdict identifies earlier calculation semantics before describing a release approval", async () => {
+  const app = fixture();
+  const calibrationIssueId = app.failure.issueId!;
+  const run = await app.invoke("run_lookback", { issueId: calibrationIssueId });
+  assert.equal(run.ok, true, run.error);
+  const { report, revision } = run.value as { report: LookBackReport; revision: string };
+  const lotId = report.results[0].lot;
+  const lotIssueId = app.records.find(
+    ({ record }) => record.kind === "lot" && record.data.id === lotId,
+  )!.issueId!;
+  const lot = app.items.get(lotIssueId)!;
+  lot.fields.labels.push(SAMPLE_LABEL, HELD_LABEL);
+
+  for (const [version, holdHash, expected] of [
+    [undefined, report.hash, /calculation semantics changed from version 1 to version 2/i],
+    [1, "a".repeat(64), /calculation semantics changed from version 1 to version 2/i],
+    [report.calculationSemanticsVersion, "a".repeat(64), /different or stale evidence/i],
+    [report.calculationSemanticsVersion, report.hash, /second-person approval is recorded/i],
+  ] as const) {
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId,
+      lotIssueId,
+      hold: {
+        calibrationIssueId,
+        hash: holdHash,
+        revision,
+        calculationSemanticsVersion: version,
+        generation: "held-generation",
+        by: "reviewer-one",
+        signer: "reviewer-two",
+        ready: true,
+      },
+    };
+    app.containment.set(lotIssueId, state);
+    lot.properties!["asfound-containment"] = mirror(state, `/browse/${app.failure.issueKey}`);
+    const reply = await app.invoke("explain_verdict", { issueId: calibrationIssueId, hash: report.hash, lotId });
+    assert.equal(reply.ok, true, reply.error);
+    const { release } = reply.value as { release: { held: boolean; requirement: string } };
+    assert.equal(release.held, true);
+    assert.match(release.requirement, expected);
+    if (version !== report.calculationSemanticsVersion)
+      assert.doesNotMatch(release.requirement, /approval is recorded/i);
   }
 });
 

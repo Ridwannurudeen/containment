@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
   draftNoticeText,
+  finishFixtureHold,
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
+  ONSET_UNAVAILABLE,
   placeFixtureHold,
+  placeFixtureOnsetProposal,
   RELEASE_APPROVAL_REQUIRED,
   UNAPPROVED_LABEL,
 } from "../src/containment.ts";
@@ -18,7 +22,11 @@ import {
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
-import { SAMPLES, type Sample } from "../../shared/sample-lab.ts";
+import {
+  SAMPLE_V3_ONSET_AMENDMENT,
+  SAMPLES,
+  type Sample,
+} from "../../shared/sample-lab.ts";
 import {
   flagged,
   type Measurement,
@@ -29,7 +37,11 @@ import type {
   EvidencePostClaim,
 } from "../src/database.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
-import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
+import {
+  LEGACY_RELEASE_STATUS,
+  type OnsetCalibration,
+} from "../src/records.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import { WorkflowSetup } from "../src/workflow.ts";
 import {
   LabService,
@@ -307,9 +319,14 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
       return response(value, 201);
     }
     if (options.method === "PUT") {
-      for (const change of (body as { update: { labels: { add: string }[] } })
-        .update.labels)
+      const { update, properties } = body as {
+        update: { labels: { add: string }[] };
+        properties?: { key: string; value: unknown }[];
+      };
+      for (const change of update.labels)
         issue.fields.labels.push(change.add);
+      if (properties)
+        issue.properties = { ...issue.properties, ...Object.fromEntries(properties.map(({ key, value }) => [key, value])) };
       if (faults.label) {
         faults.label = false;
         throw new Error("Label acknowledgement interrupted");
@@ -508,6 +525,154 @@ function outcomes(report: LookBackReport) {
   };
 }
 
+test("the published evidence hashes match the saved Lab, July preview and corrected CSV", async () => {
+  const f = massV3();
+  const failureId = f.failure.issueId;
+  const baseline = await f.panelNow();
+  const event = SAMPLES["mass-v3"].events.find(({ kind }) => kind === "asset tag")!;
+  const preview = await f.lab.whatIf(SITE, failureId, { pinnedOnset: event.at });
+  assert.equal(preview.saved, false);
+  assert.equal((await f.panelNow()).revision, baseline.revision);
+  const doc = readFileSync(new URL("../../../../docs/numbers.md", import.meta.url), "utf8");
+  const csv = /\n## Corrected export\n[\s\S]*?```csv\n([\s\S]*?)```/.exec(doc)?.[1];
+  assert.ok(csv);
+  await f.lab.saveMeasurements(SITE, baseline.revision, parseMeasurementCsv(csv, baseline.records.map(({ record }) => record)));
+  const corrected = await f.panelNow();
+  assert.notEqual(corrected.revision, baseline.revision);
+  const published = doc.split("\n## Evidence hashes after the calculation upgrade\n")[1]?.split("\n## ")[0];
+  assert.ok(published);
+  for (const [scenario, report] of [
+    ["Baseline", baseline.report],
+    ["July 14 preview", preview.report],
+    ["Corrected export", corrected.report],
+  ] as const) {
+    assert.ok(report);
+    const row = published.split("\n").find((line) => line.startsWith(`| ${scenario} |`));
+    assert.equal(row?.match(/`([a-f0-9]{64})`\s*\|$/)?.[1], report.hash, scenario);
+    assert.equal(report.calculationSemanticsVersion, 2);
+  }
+});
+
+test("a legacy Customer B draft can be withdrawn only with its matching original evidence", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  const draft = await f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access);
+  const state = f.states.get(lot.issueId!)!;
+  delete state.notice!.flaggedCustomer;
+  const issue = f.issues.get(draft.noticeIssueId!)!;
+  const edited = { type: "doc", version: 1, content: [] };
+  issue.fields.description = edited;
+  await f.lab.saveMeasurements(SITE, before.revision, swap(before, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  const obsolete = async () => (await f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access))
+    .holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice;
+  const withdraw = () => f.containment.withdrawNotice(SITE, issueId, lotId, issue.id, corrected.report!.hash, corrected.revision, async () => {}, access);
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
+  await assert.rejects(withdraw(), /could not be verified/);
+  assert(!issue.fields.labels.includes("asfound-notice-withdrawn"));
+  f.runs.set(before.report!.hash, { report: corrected.report! });
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  f.runs.set(before.report!.hash, { report: before.report! });
+  assert.equal((await obsolete())?.mayWithdraw, true);
+  assert.equal((await obsolete())?.withdrawalReason, undefined);
+  await assert.rejects(
+    f.containment.draftNotice(SITE, issueId, lotId, corrected.report!.hash, HOLDER, undefined, corrected.revision, access),
+    /review the obsolete draft/i,
+  );
+  await withdraw();
+  await withdraw();
+  assert.equal(issue.fields.labels.filter((label) => label === "asfound-notice-withdrawn").length, 1);
+  assert.deepEqual(issue.fields.description, edited);
+  assert.deepEqual(issue.properties?.["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, hash: before.report!.hash, revision: before.revision },
+    superseding: { calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision },
+  });
+});
+
+test("a rejected replacement leaves the original Customer B draft available for withdrawal", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  const draft = (panel: PanelSnapshot) => f.containment.draftNotice(
+    SITE, issueId, lotId, panel.report!.hash, HOLDER, undefined, panel.revision, access,
+  );
+  const baseline = await f.panelNow();
+  const original = await draft(baseline);
+  const originalIssue = f.issues.get(original.noticeIssueId!)!;
+  const edited = { type: "doc", version: 1, content: [] };
+  originalIssue.fields.description = edited;
+  const q4 = baseline.lab.measurements.find(({ id }) => id === "GP-BAL01-20")!;
+  await f.lab.saveMeasurements(SITE, baseline.revision, [{ ...q4, value: q4.value + 1 }]);
+  const revised = await f.panelNow();
+  assert(revised.report!.customers.some(({ lots }) => lots.includes(lotId)));
+  f.faults.rejectCreate = 429;
+  await assert.rejects(draft(revised), /429/);
+  assert(!originalIssue.fields.labels.includes("asfound-notice-superseded"));
+  await f.lab.saveMeasurements(SITE, revised.revision, swap(baseline, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  assert(!corrected.report!.customers.some(({ lots }) => lots.includes(lotId)));
+  const snapshot = await f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access);
+  assert.deepEqual(snapshot.holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice, {
+    issueId: originalIssue.id,
+    issueKey: originalIssue.key,
+    mayWithdraw: true,
+  });
+  await f.containment.withdrawNotice(
+    SITE, issueId, lotId, originalIssue.id, corrected.report!.hash, corrected.revision, async () => {}, access,
+  );
+  assert.deepEqual(
+    [...f.issues.values()].filter(({ properties }) => properties?.["asfound-notice"]).map(({ id }) => id),
+    [originalIssue.id],
+  );
+  assert(originalIssue.fields.labels.includes("asfound-notice-withdrawn"));
+  assert.deepEqual(originalIssue.fields.description, edited);
+  assert.deepEqual(originalIssue.properties?.["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, hash: baseline.report!.hash, revision: baseline.revision },
+    superseding: { calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision },
+  });
+});
+
+test("an interrupted legacy Customer B draft can be recovered after verified shipment clearance", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  f.faults.create = true;
+  await assert.rejects(
+    f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access),
+    /create acknowledgement interrupted/i,
+  );
+  const state = f.states.get(lot.issueId!)!;
+  assert.equal(state.notice?.pending, true);
+  delete state.notice!.flaggedCustomer;
+  const issue = [...f.issues.values()].find((item) => item.properties?.["asfound-notice"])!;
+  const edited = { type: "doc", version: 1, content: [] };
+  issue.fields.description = edited;
+  await f.lab.saveMeasurements(SITE, before.revision, swap(before, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  assert(corrected.report!.lots.some(({ lot }) => lot === lotId));
+  const snapshot = () => f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access);
+  assert.equal((await snapshot()).historicalNoticeLots, undefined);
+  f.runs.set(before.report!.hash, { report: before.report! });
+  assert.deepEqual((await snapshot()).historicalNoticeLots, [lotId]);
+  await f.containment.recoverNotice(SITE, issueId, lotId, corrected.revision, async () => {}, access);
+  const draft = (await snapshot()).holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice;
+  assert.equal(draft?.issueId, issue.id);
+  assert.equal(draft?.mayWithdraw, true);
+  assert.equal([...f.issues.values()].filter((item) => item.properties?.["asfound-notice"]).length, 1);
+  assert.deepEqual(issue.fields.description, edited);
+});
+
 test("mass-v3 corrected export exercises the native eight-step Jira approval sequence", async () => {
   const f = massV3();
   const start = await f.panelNow();
@@ -642,7 +807,7 @@ test("mass-v3 corrected export exercises the native eight-step Jira approval seq
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
 
-for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST"] as const)
+for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST", "legacy calculation"] as const)
   test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
     const f = massV3();
     const start = await f.panelNow();
@@ -652,6 +817,8 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
     const item = f.issues.get(f.lot.issueId!)!;
     Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
     assert.equal(item.fields.status.name, "Held");
+    if (outcome === "legacy calculation")
+      f.states.get(item.id)!.hold!.calculationSemanticsVersion = 1;
     if (outcome === "refused") {
       const state = f.states.get(item.id)!;
       state.workflowProtection = {
@@ -731,7 +898,9 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
       path.endsWith("/transitions") && method === "POST" &&
       JSON.stringify(body) === JSON.stringify({ transition: { id: "32" } }),
     );
-    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST"].includes(outcome) ? 0 : 1);
+    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST", "legacy calculation"].includes(outcome) ? 0 : 1);
+    if (outcome === "legacy calculation")
+      assert.match(result.message, /repair its current, unapproved sample hold/);
     if (outcome === "stale tab") {
       assert.equal(reads, 0);
       assert.match(result.message, /Reload Setup/);
@@ -2300,6 +2469,44 @@ test("release refuses an approval invalidated by erasure during the Jira evidenc
   assert.equal(f.states.get(issue.id)!.hold!.ready, false);
 });
 
+for (const canReturn of [false, true])
+  test(`revert guard explains an expired calculation approval with return transition ${canReturn}`, async () => {
+    const f = fixture();
+    const issue = await releasedApproved(f);
+    const state = f.states.get(issue.id)!;
+    delete state.hold!.calculationSemanticsVersion;
+    issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+    if (canReturn)
+      f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+    for (let attempt = 0; attempt < 2; attempt++)
+      await f.service.revertRelease(SITE, issue.id, { id: "9019", from: "41" }, labPath);
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+    assert.match(posted[0], /Review the recalculated evidence/);
+    assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+    assert.doesNotMatch(posted[0], new RegExp(f.report.hash));
+    assert.doesNotMatch(posted[0], /was released without second-person approval/);
+    assert.equal(issue.fields.status.name, canReturn ? "Held" : "Done");
+    assert.equal(issue.fields.labels.includes(UNAPPROVED_LABEL), !canReturn);
+  });
+
+test("revert guard reports a legacy calculation approval safely when the current failure is unavailable", async () => {
+  const f = fixture();
+  const issue = await releasedApproved(f);
+  delete f.states.get(issue.id)!.hold!.calculationSemanticsVersion;
+  f.panel.report = null;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  await f.service.revertRelease(SITE, issue.id, { id: "9020", from: "41" }, labPath);
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /could not verify/);
+  assert.match(posted[0], /calculation semantics changed from version 1 to version 2/i);
+  assert.doesNotMatch(posted[0], /Reviewed evidence:|Current evidence:|Lab revision/);
+  assert.equal(issue.fields.status.name, "Done");
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+});
+
 for (const [name, drift] of [
   [
     "the calibration is no longer failed",
@@ -2721,6 +2928,33 @@ test("an approval stops opening release after an amendment, and the gate and rea
   assert.match(stale.reason!, /Use Repair hold.*A different person must approve/);
 });
 
+test("the calibration panel requires repair when a signed human hold loses its Jira lot identity", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const { id: lotId, issueId: lotIssueId } = f.lot;
+  await f.containment.hold(SITE, f.failure.issueId, lotId, start.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, lotId, start.report!.hash, SIGNER);
+  const calibrationHold = async () =>
+    (await f.containment.snapshot(SITE, f.failure.issueId, SIGNER)).holds.find(
+      (hold) => hold.lotId === lotId,
+    )!;
+  assert.equal((await calibrationHold()).gate, "approved");
+  assert.equal((await f.release()).result, true);
+
+  const issue = f.issues.get(lotIssueId!)!;
+  issue.fields.labels = issue.fields.labels.filter((label) => label !== SAMPLE_LABEL);
+  assert(issue.fields.labels.includes(HELD_LABEL));
+  assert.deepEqual(issue.properties?.["asfound-containment"], mirror(
+    f.states.get(lotIssueId!)!, `/browse/${f.failure.issueKey}`,
+  ));
+  assert.equal((await f.lab.panel(SITE, lotIssueId!)).lotContext?.approval, "repair");
+  assert.equal((await f.release()).result, false);
+  const invalid = await calibrationHold();
+  assert.equal(invalid.gate, "repair");
+  assert.equal(invalid.approved, false);
+  assert.equal(invalid.maySign, false);
+});
+
 test("the release status filter runs before the lease", async () => {
   const f = v3Fixture();
   const leases = f.leaseRequests;
@@ -2784,6 +3018,68 @@ test("an approved fixture hold needs a new approval after it is repaired", async
   assert.equal(await f.release(), false);
   await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
   assert.equal(await f.release(), true);
+});
+
+test("legacy calculation approvals go stale and require a new approval", async () => {
+  const f = v3Fixture();
+  const issueId = f.lot.issueId!;
+  assert.equal(await f.place(), true);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  const state = f.states.get(issueId)!;
+  const hold = state.hold!;
+  assert.equal(await f.release(), true);
+
+  // Model a persisted, signed hold and Jira mirror from before the upgrade.
+  const legacyGeneration = hold.generation;
+  delete hold.calculationSemanticsVersion;
+  hold.hash = "8".repeat(64);
+  const issue = f.issues.get(issueId)!;
+  issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+  const legacy = structuredClone(state);
+  const stale = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(stale.gate, "stale");
+  assert.equal(stale.approved, false);
+  assert.equal(stale.maySign, false);
+  const reason = /calculation semantics changed from version 1 to version 2/i;
+  assert.match(stale.reason!, reason);
+  let releaseReason: string | undefined;
+  assert.equal(await f.service.validateRelease(SITE, issueId, "Done", (value) => {
+    releaseReason = value;
+  }), false);
+  assert.match(releaseReason!, reason);
+  for (const hash of [hold.hash, f.report.hash])
+    await assert.rejects(
+      f.service.sign(SITE, f.failure.issueId, f.lot.id, hash, JUDGE, undefined, f.panel.revision),
+      reason,
+    );
+  assert.deepEqual(f.states.get(issueId), legacy);
+
+  const repaired = await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, true);
+  assert.notEqual(repaired.generation, legacyGeneration);
+  const current = f.states.get(issueId)!.hold!;
+  assert.equal(current.calculationSemanticsVersion, 2);
+  assert.equal(current.signer, undefined);
+  assert.equal(await f.release(), false);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(await f.release(), true);
+});
+
+test("sample create leaves an interrupted legacy hold for explicit repair", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const state = f.states.get(f.lot.issueId!)!;
+  delete state.hold!.calculationSemanticsVersion;
+  state.hold!.ready = false;
+  const requests = f.calls.length;
+  assert.equal(await finishFixtureHold(
+    { db: f.db, jira: f.jira }, SITE, state, f.failure.issueKey, f.panel.settings.projectId,
+  ), false);
+  assert.equal(f.calls.length, requests);
+  assert.equal(state.hold!.ready, false);
 });
 
 test("a solo judge loads the corrected evidence, repairs the hold, approves it and releases", async () => {
@@ -3049,4 +3345,452 @@ test("a lot flagged by two failed calibrations needs one lab read and the approv
   reads = 0;
   assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
   assert.equal(reads, 1, "one lab read for an approved lot");
+});
+
+// Lane o: a saved onset adopted from a linked Jira ticket.
+
+const TAG_AT = "2026-07-14T09:00:00.000Z";
+
+function onsetFixture() {
+  const f = massV3();
+  const standard = f.panel.records.find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const tickets = [
+    { id: "40001", key: "LAB-EVT1", at: TAG_AT, summary: "Fixed-asset audit: an adhesive label was applied." },
+    { id: "40002", key: "LAB-EVT2", at: "2026-08-03T09:00:00.000Z", summary: "Air conditioning failed for two days." },
+  ];
+  for (const ticket of tickets) {
+    f.issues.set(ticket.id, {
+      id: ticket.id,
+      key: ticket.key,
+      fields: {
+        project: { id: "10000" },
+        status: { name: "Done" },
+        labels: [],
+        summary: ticket.summary,
+        issuelinks: [],
+      },
+      properties: { "asfound-event": { at: ticket.at } },
+    });
+    f.issues
+      .get(standard.issueId!)!
+      .fields.issuelinks.push({
+        type: { id: "10002" },
+        outwardIssue: { id: ticket.id },
+      });
+  }
+  const hidden = new Set<string>();
+  const access = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (hidden.has(id)) throw new EvidenceUnavailable();
+      return f.issues.get(id)!;
+    },
+  };
+  const propose = (key = "LAB-EVT1", who = HOLDER, revision?: string) =>
+    f.containment.proposeOnset(SITE, f.failure.issueId, key, who, revision, access);
+  const approve = async (generation: string, who = SIGNER, revision?: string) => {
+    for (let step = 0; step < 30; step++) {
+      const result = await f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
+      if (!result.pending) return result;
+    }
+    assert.fail("Onset approval did not finish");
+  };
+  const proposalOf = async (who = SIGNER) =>
+    (await f.containment.snapshot(SITE, f.failure.issueId, who, undefined, access))
+      .onset?.proposal;
+  const review = (report: LookBackReport) => report.results.filter(flagged).length;
+  return Object.assign(f, { tickets, hidden, access, propose, approve, proposalOf, review });
+}
+
+test("onset: a proposal changes nothing, and the second person's approval saves the ticket and date", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  assert.equal(f.review(before.report!), 16);
+  assert.deepEqual(before.report!.customers.map(({ customer }) => customer), [
+    "Fictional Customer B",
+    "Fictional Customer C",
+  ]);
+  await f.propose();
+  const proposed = await f.panelNow();
+  assert.equal(proposed.revision, before.revision);
+  assert.equal(proposed.report!.hash, before.report!.hash);
+  assert.equal(proposed.report!.pinnedOnset, undefined);
+  const mine = (await f.containment.snapshot(SITE, f.failure.issueId, HOLDER, undefined, f.access)).onset!.proposal!;
+  assert.equal(mine.maySign, false);
+  assert.match(mine.reason!, /different person/);
+  const theirs = await f.proposalOf();
+  assert.equal(theirs!.maySign, true);
+  assert.equal(theirs!.issueKey, "LAB-EVT1");
+  assert.equal(theirs!.date, TAG_AT);
+  assert.deepEqual(theirs!.effect, {
+    reviewBefore: 16,
+    reviewAfter: 11,
+    customersBefore: ["Fictional Customer B", "Fictional Customer C"],
+    customersAfter: ["Fictional Customer C"],
+    heldBefore: ["GP-26Q4"],
+    heldAfter: ["GP-26Q4"],
+  });
+  await f.approve(theirs!.generation);
+  const saved = await f.panelNow();
+  assert.notEqual(saved.revision, before.revision);
+  assert.notEqual(saved.report!.hash, before.report!.hash);
+  assert.equal(saved.report!.pinnedOnset, TAG_AT);
+  assert.equal(f.review(saved.report!), 11);
+  assert.deepEqual(saved.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  const calibration = saved.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId) as OnsetCalibration;
+  assert.deepEqual(calibration.savedOnset, {
+    date: TAG_AT,
+    issueId: "40001",
+    issueKey: "LAB-EVT1",
+    proposedBy: HOLDER,
+    approvedBy: SIGNER,
+  });
+  assert.equal(await f.proposalOf(), undefined, "the proposal is consumed");
+  // The stored lab record itself is untouched.
+  const stored = f.panel.records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId)!;
+  assert.equal("savedOnset" in stored.record.data, false);
+  // The same state is stored under one containment key.
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId))?.onset?.applied?.approvedBy, SIGNER);
+});
+
+test("onset: the same person cannot approve their own proposal", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  const view = await f.propose();
+  await assert.rejects(f.approve(view.proposal!.generation, HOLDER), /different person must approve/);
+  const stored = structuredClone(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId)));
+  assert.equal(stored?.onset?.applied, undefined);
+  assert.equal((await f.panelNow()).revision, before.revision);
+  // A stale or invented proposal id is refused too.
+  await assert.rejects(f.approve("00000000-0000-4000-8000-000000000000"), /no longer current/);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+});
+
+test("onset: a summary-only ticket correction hides the stale proposal and refuses approval", async () => {
+  const f = onsetFixture();
+  const proposal = (await f.propose()).proposal!;
+  f.issues.get("40001")!.fields.summary = "Corrected audit: the label was unrelated to this standard.";
+  assert.equal(await f.proposalOf(), undefined);
+  await assert.rejects(f.approve(proposal.generation), /ticket.*changed.*Propose it again/i);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+  const fresh = (await f.propose()).proposal!;
+  assert.notEqual(fresh.generation, proposal.generation);
+  assert.equal(fresh.summary, f.issues.get("40001")!.fields.summary);
+  await f.approve(fresh.generation);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, TAG_AT);
+});
+
+test("onset: re-proposing the unchanged seeded source preserves the fictional proposer and generation on reload", async () => {
+  const f = onsetFixture();
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", f.access.readIssue);
+  await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+  const seeded = (await f.proposalOf(JUDGE))!;
+  const repeated = (await f.propose("LAB-EVT1", JUDGE)).proposal!;
+  const reloaded = (await f.proposalOf(JUDGE))!;
+  for (const proposal of [repeated, reloaded]) {
+    assert.equal(proposal.generation, seeded.generation);
+    assert.equal(proposal.fictionalProposer, true);
+    assert.equal(proposal.maySign, true);
+  }
+  await f.approve(seeded.generation, JUDGE);
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId))?.onset?.applied?.proposedBy, FIXTURE_HOLDER);
+});
+
+test("onset: a same-date source replacement keeps the report hash, changes the revision and invalidates approval", async () => {
+  const f = onsetFixture();
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER, undefined, july.revision);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  f.issues.get("40002")!.properties!["asfound-event"] = { at: TAG_AT };
+  const replacement = (await f.propose("LAB-EVT2")).proposal!;
+  await f.approve(replacement.generation);
+  const replaced = await f.panelNow();
+  assert.equal(replaced.report!.hash, july.report!.hash);
+  assert.notEqual(replaced.revision, july.revision);
+  assert.equal((await f.release()).result, false);
+});
+
+test("onset: a hidden, unlinked or missing ticket is refused with one message that names nothing", async () => {
+  const f = onsetFixture();
+  f.hidden.add("40001");
+  const messages: string[] = [];
+  for (const key of ["LAB-EVT1", "LAB-NOPE-1", "LAB-EVT2-X", "LAB-999"]) {
+    const error = await f.propose(key).then(
+      () => assert.fail(`${key} was accepted`),
+      (caught: Error) => caught,
+    );
+    messages.push(error.message);
+  }
+  assert.deepEqual([...new Set(messages)], [ONSET_UNAVAILABLE]);
+  assert.doesNotMatch(ONSET_UNAVAILABLE, /LAB-|40001|July/);
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId)), undefined, "nothing stored");
+  // A ticket the proposer sees is not available to an approver who cannot read it.
+  f.hidden.clear();
+  const view = await f.propose();
+  f.hidden.add("40001");
+  await assert.rejects(f.approve(view.proposal!.generation), (error: Error) => error.message === ONSET_UNAVAILABLE);
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+  // The proposal is not shown to a caller who cannot read its ticket.
+  assert.equal(await f.proposalOf(), undefined);
+});
+
+test("onset: a caller who cannot read the saved ticket is refused the panel without learning it", async () => {
+  const f = onsetFixture();
+  const view = await f.propose();
+  await f.approve(view.proposal!.generation);
+  f.hidden.add("40001");
+  for (const attempt of [
+    () => f.containment.snapshot(SITE, f.failure.issueId, SIGNER, undefined, f.access),
+    () => f.lab.snapshot(SITE, { issues: new Map(), readIssue: f.access.readIssue }),
+    () => f.containment.hold(SITE, f.failure.issueId, f.lot.id, "a".repeat(64), HOLDER, undefined, "b".repeat(64), f.access),
+  ]) {
+    const error = await attempt().then(
+      () => assert.fail("served"),
+      (caught: unknown) => caught,
+    );
+    assert(error instanceof EvidenceUnavailable);
+    assert.doesNotMatch((error as Error).message, /LAB-EVT1|40001|2026-07-14/);
+  }
+});
+
+test("onset: a hold and an approval bound to the old identity go stale when the onset changes", async () => {
+  const f = onsetFixture();
+  const start = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER, undefined, start.revision);
+  assert.equal((await f.release()).result, true);
+  // Saving the onset is an evidence change: approval stops counting.
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  assert.equal((await f.release()).result, false);
+  await assert.rejects(
+    f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, "fictional-third-person", undefined, start.revision),
+    (error: Error) => {
+      for (const identity of [start.report!.hash, july.report!.hash, start.revision, july.revision])
+        assert(error.message.includes(identity), identity);
+      return true;
+    },
+  );
+  const stale = (await f.containment.snapshot(SITE, f.failure.issueId, SIGNER)).holds.find(({ lotId }) => lotId === f.lot.id)!;
+  assert.equal(stale.gate, "stale");
+  // A hold and approval on the new evidence open release again.
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER, undefined, july.revision);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  // Replacing the onset with another approved ticket changes the identity again.
+  const second = await f.propose("LAB-EVT2", SIGNER);
+  assert.equal(second.proposal!.date, "2026-08-03T09:00:00.000Z");
+  await f.approve(second.proposal!.generation, HOLDER);
+  const august = await f.panelNow();
+  assert.notEqual(august.report!.hash, july.report!.hash);
+  assert.notEqual(august.revision, july.revision);
+  assert.equal((await f.release()).result, false);
+});
+
+test("onset: the saved onset reaches the gate, so a lot it clears releases without approval", async () => {
+  const f = onsetFixture();
+  const q2 = f.panel.lots.find(({ id }) => id === "GP-26Q2")!;
+  // Before: GP-26Q2 is flagged in the saved look-back, so release is refused.
+  assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), false);
+  await f.approve((await f.propose()).proposal!.generation);
+  const after = await f.panelNow();
+  assert(!after.report!.customers.some(({ lots }) => lots.includes("GP-26Q2")));
+  assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), true);
+  // GP-26Q4 is still flagged and still needs a hold and a second person.
+  assert.equal((await f.release()).result, false);
+});
+
+test("onset: the sample's fictional technician proposes, a lone judge approves, and the fictional hold follows the new evidence", async () => {
+  const f = onsetFixture();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const start = await f.panelNow();
+  assert.equal(
+    await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId),
+    true,
+  );
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  assert.equal(source?.date, TAG_AT);
+  assert.equal(await placeFixtureOnsetProposal(f.db, SITE, failureId, source!), true);
+  assert.equal(await placeFixtureOnsetProposal(f.db, SITE, failureId, source!), false, "idempotent");
+  const view = await f.proposalOf(JUDGE);
+  assert.equal(view!.fictionalProposer, true);
+  assert.equal(view!.maySign, true);
+  await f.approve(view!.generation, JUDGE);
+  const july = await f.panelNow();
+  const state = f.states.get(f.lot.issueId!)!;
+  assert.equal(state.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state.hold?.hash, july.report!.hash);
+  assert.equal(state.hold?.revision, july.revision);
+  assert.equal(state.hold?.ready, true);
+  assert.equal(state.hold?.signer, undefined);
+  assert.equal((await f.release()).result, false);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, JUDGE, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  const proposer = (f.states.get(onsetKey(failureId))!.onset!.applied!).proposedBy;
+  assert.equal(proposer, FIXTURE_HOLDER);
+});
+
+test("onset: a person's hold is never replaced by the fixture when the onset changes", async () => {
+  const f = onsetFixture();
+  const start = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+  await f.approve((await f.proposalOf(JUDGE))!.generation, JUDGE);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold?.by, HOLDER);
+  assert.equal(f.states.get(f.lot.issueId!)!.hold?.hash, start.report!.hash);
+});
+
+for (const change of ["extra reading", "removed sample label"] as const) {
+  test(`onset: a fictional proposal needs a human replacement after ${change}`, async () => {
+    const f = onsetFixture();
+    const baseline = await f.panelNow();
+    const q2 = baseline.lots.find(({ id }) => id === "GP-26Q2")!;
+    const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+    await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+    const seed = (await f.proposalOf(JUDGE))!;
+    assert.equal(seed.fictionalProposer, true);
+    if (change === "extra reading") {
+      const row = baseline.lab.measurements.find(({ id }) => id === "GP-BAL01-03")!;
+      await f.lab.saveMeasurements(SITE, baseline.revision, [{ ...row, id: "EXTRA-BAL01-03" }]);
+    } else {
+      const calibration = f.issues.get(f.failure.issueId)!;
+      calibration.fields.labels = calibration.fields.labels.filter((label) => label !== SAMPLE_LABEL);
+    }
+    const current = await f.panelNow();
+    await assert.rejects(f.approve(seed.generation, JUDGE, current.revision), /propose.*person|person.*propose/i);
+    assert.equal(await f.proposalOf(JUDGE), undefined);
+    assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+    assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), false);
+    const replacement = (await f.propose("LAB-EVT1", JUDGE, current.revision)).proposal!;
+    assert.notEqual(replacement.generation, seed.generation);
+    assert.equal(replacement.fictionalProposer, false);
+    await assert.rejects(f.approve(replacement.generation, JUDGE), /different person/);
+    await f.approve(replacement.generation, SIGNER);
+    assert.equal((await f.panelNow()).report!.pinnedOnset, TAG_AT);
+    assert.equal(await f.containment.validateRelease(SITE, q2.issueId!, "Done"), true);
+  });
+}
+
+test("onset: the post-July amendment pair keeps the verdict totals under the saved onset and still moves the review set", async () => {
+  const f = onsetFixture();
+  await f.approve((await f.propose()).proposal!.generation);
+  const july = await f.panelNow();
+  const [first, second] = SAMPLE_V3_ONSET_AMENDMENT;
+  for (const id of [first, second])
+    assert(july.lab.measurements.find((row) => row.id === id)!.at > TAG_AT, id);
+  const sameBefore = outcomes(july.report!);
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, july.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, july.report!.hash, SIGNER, undefined, july.revision);
+  assert.equal((await f.release()).result, true);
+  await f.lab.saveMeasurements(SITE, july.revision, swap(july, first, second));
+  const amended = await f.panelNow();
+  assert.equal(amended.report!.pinnedOnset, TAG_AT, "the saved onset survives the import");
+  const after = outcomes(amended.report!);
+  assert.deepEqual(after.counts, sameBefore.counts);
+  assert.deepEqual(after.customers, sameBefore.customers);
+  assert.deepEqual(
+    [sameBefore.lots["GP-26Q3"], sameBefore.lots["GP-26Q4"], after.lots["GP-26Q3"], after.lots["GP-26Q4"]],
+    [5, 6, 4, 7],
+  );
+  assert.equal((await f.release()).result, false, "the approval no longer counts");
+});
+
+test("onset: a fictional approval checks sample identity after reading the linked ticket", async () => {
+  const f = onsetFixture();
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, SAMPLES["mass-v3"].failureId, source!);
+  const { generation } = (await f.proposalOf(JUDGE))!;
+  const access = {
+    ...f.access,
+    async readIssue(id: string) {
+      if (id === source!.issueId) {
+        const calibration = f.issues.get(f.failure.issueId)!;
+        calibration.fields.labels = calibration.fields.labels.filter((label) => label !== SAMPLE_LABEL);
+      }
+      return f.access.readIssue(id);
+    },
+  };
+  await assert.rejects(
+    f.containment.approveOnset(SITE, f.failure.issueId, generation, JUDGE, undefined, undefined, access),
+    /person must propose/,
+  );
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+});
+
+test("onset: a proposal made on an older Lab revision is refused", async () => {
+  const f = onsetFixture();
+  await assert.rejects(f.propose("LAB-EVT1", HOLDER, "c".repeat(64)), /revision changed/);
+});
+test("onset: an interrupted fixture hold rebind keeps the proposal and a retry finishes it", async () => {
+  const f = onsetFixture();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const start = await f.panelNow();
+  await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+  const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+  await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+  const generation = (await f.proposalOf(JUDGE))!.generation;
+  const advance = () => f.containment.approveOnset(SITE, f.failure.issueId, generation, JUDGE, undefined, start.revision, f.access);
+  assert.equal((await advance()).pending, true);
+  f.faults.property = true;
+  await assert.rejects(advance());
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.date, TAG_AT);
+  assert.equal((await f.proposalOf(JUDGE))?.generation, generation);
+  await f.approve(generation, JUDGE);
+  const july = await f.panelNow();
+  const hold = f.states.get(f.lot.issueId!)!.hold!;
+  assert.equal(hold.by, FIXTURE_HOLDER);
+  assert.equal(hold.ready, true);
+  assert.equal(hold.hash, july.report!.hash);
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.approvedBy, JUDGE);
+});
+
+test("onset: approving the sample proposal asks for edit and transition only when a fixture hold needs rebinding", async () => {
+  const failureId = SAMPLES["mass-v3"].failureId;
+  const asked = async (placeHold: boolean, held: boolean) => {
+    const f = onsetFixture();
+    if (placeHold) {
+      const start = await f.panelNow();
+      await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, failureId);
+      if (!held) f.issues.get(f.lot.issueId!)!.fields.status.name = "To Do";
+    }
+    const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
+    await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
+    const generation = (await f.proposalOf(JUDGE))!.generation;
+    const seen: string[] = [];
+    await f.containment.approveOnset(
+      SITE,
+      f.failure.issueId,
+      generation,
+      JUDGE,
+      async (id, action) => {
+        seen.push(`${id === f.lot.issueId ? "lot" : id}:${action}`);
+      },
+      undefined,
+      f.access,
+    );
+    return seen;
+  };
+  assert.deepEqual(await asked(false, true), [], "no fixture hold, no lot permission needed");
+  assert.deepEqual(await asked(true, true), ["lot:edit"]);
+  assert.deepEqual(await asked(true, false), ["lot:edit", "lot:transition"]);
+});
+
+test("onset: proposing and approving reuse the lab already read under the lease", async () => {
+  const f = onsetFixture();
+  let reads = 0;
+  const lab = f.lab as unknown as { readSnapshot: (...args: unknown[]) => unknown };
+  const original = lab.readSnapshot.bind(f.lab);
+  lab.readSnapshot = (...args) => {
+    reads++;
+    return original(...args);
+  };
+  const generation = (await f.propose()).proposal!.generation;
+  await f.approve(generation);
+  assert.equal(reads, 2, "one read under the lease per invocation, none for the ticket scan");
 });

@@ -420,7 +420,8 @@ interface LabDependencies {
   containment: Pick<
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
-  > & Partial<Pick<ContainmentService, "workflowProtection">>;
+  > &
+    Partial<Pick<ContainmentService, "workflowProtection" | "proposeOnset" | "approveOnset" | "withdrawNotice">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
@@ -446,7 +447,10 @@ export function createLabResolver(dependencies: LabDependencies) {
     "holdLot",
     "draftNotice",
     "recoverNotice",
+    "withdrawNotice",
     "signRelease",
+    "proposeOnset",
+    "approveOnset",
     "whatIf",
     "onsetCandidates",
     "acceptCheckProposal",
@@ -468,14 +472,17 @@ export function createLabResolver(dependencies: LabDependencies) {
           "holdLot",
           "draftNotice",
           "recoverNotice",
+          "withdrawNotice",
           "signRelease",
         ].includes(name);
+        const isOnset = name === "proposeOnset" || name === "approveOnset";
         const issueScoped =
           name === "panelSnapshot" ||
           name === "storedEvidence" ||
           readOnly ||
           name === "acceptCheckProposal" ||
-          isContainment;
+          isContainment ||
+          isOnset;
         const investigation = readOnly || name === "acceptCheckProposal";
         const investigationInput = investigation
           ? payloadObject(payload)
@@ -515,7 +522,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           site,
           settings,
           panelIssueId,
-          investigation || isContainment || name === "storedEvidence",
+          investigation || isContainment || isOnset || name === "storedEvidence",
         );
         const { records, readIssue, verifySnapshot } = access;
         const evidence = { ...access, actor, jira: dependencies.user };
@@ -639,6 +646,60 @@ export function createLabResolver(dependencies: LabDependencies) {
           );
           return { ok: true, value };
         }
+        if (isOnset) {
+          const input = payloadObject(payload);
+          const revision = input.revision;
+          if (
+            Object.keys(input).some(
+              (key) =>
+                !(name === "proposeOnset"
+                  ? ["issueId", "revision", "issueKey"]
+                  : ["issueId", "revision", "generation"]
+                ).includes(key),
+            ) ||
+            typeof revision !== "string" ||
+            !/^[a-f0-9]{64}$/.test(revision)
+          )
+            throw new Error("Reload the Look-back panel before changing the onset.");
+          // Both people need to be able to edit and comment on the calibration.
+          await authorizeTarget(panelIssueId!, "edit");
+          const { proposeOnset, approveOnset } = dependencies.containment;
+          if (!proposeOnset || !approveOnset)
+            throw new Error("Saved onsets are unavailable.");
+          if (name === "proposeOnset") {
+            if (
+              typeof input.issueKey !== "string" ||
+              !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey)
+            )
+              throw new Error("Choose a linked onset ticket from the panel.");
+            const value = await proposeOnset.call(
+              dependencies.containment,
+              site,
+              panelIssueId!,
+              input.issueKey,
+              actor,
+              revision,
+              access,
+            );
+            return { ok: true, value };
+          }
+          if (
+            typeof input.generation !== "string" ||
+            !/^[0-9a-f-]{36}$/.test(input.generation)
+          )
+            throw new Error("Reload the Look-back panel before approving the onset.");
+          const value = await approveOnset.call(
+            dependencies.containment,
+            site,
+            panelIssueId!,
+            input.generation,
+            actor,
+            authorizeTarget,
+            revision,
+            access,
+          );
+          return { ok: true, value };
+        }
         if (isContainment) {
           const input = payloadObject(payload);
           if (typeof input.lotId !== "string")
@@ -652,7 +713,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           );
           if (!lot?.issueId)
             throw new Error("Choose a mapped lot from the current look-back.");
-          await authorizeTarget(lot.issueId, "edit");
+          if (name !== "withdrawNotice") await authorizeTarget(lot.issueId, "edit");
           const revision = input.revision;
           if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
             throw new Error(
@@ -673,6 +734,25 @@ export function createLabResolver(dependencies: LabDependencies) {
             throw new Error(
               "Choose a lot from the current look-back and refresh its evidence.",
             );
+          if (name === "withdrawNotice") {
+            if (typeof input.noticeIssueId !== "string" || !/^\d+$/.test(input.noticeIssueId))
+              throw new Error("Choose the obsolete draft from the current Look-back panel.");
+            const resumeRevision = input.resumeRevision;
+            if (resumeRevision !== undefined && (typeof resumeRevision !== "string" || !/^[a-f0-9]{64}$/.test(resumeRevision)))
+              throw new Error("Reload the Look-back panel before resuming the withdrawal.");
+            if (!dependencies.containment.withdrawNotice)
+              throw new Error("Draft withdrawal is unavailable.");
+            const value = await dependencies.containment.withdrawNotice(
+              site, panelIssueId!, input.lotId, input.noticeIssueId, input.hash, revision,
+              async (id) => {
+                await readIssue(id);
+                await dependencies.user.requirePermission(settings.projectId, "EDIT_ISSUES", id);
+              },
+              access,
+              resumeRevision,
+            );
+            return { ok: true, value };
+          }
           if (name === "draftNotice")
             await dependencies.user.requirePermission(
               settings.projectId,
@@ -793,10 +873,6 @@ export function createLabResolver(dependencies: LabDependencies) {
         let editedIssues: string[];
         if (name === "saveRecord") {
           const record = parseRecord(input.record);
-          if (record.kind === "lot")
-            throw new Error(
-              "Edit an instrument or calibration on the Lab page.",
-            );
           if (
             settings.recordsMode === "forge-storage" &&
             record.kind === "calibration" &&
@@ -868,7 +944,6 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.rows,
                 verifySnapshot,
               );
-        await verifySnapshot(value);
         return { ok: true, value: labView(value) };
       } catch (error: unknown) {
         return failureReply(error);

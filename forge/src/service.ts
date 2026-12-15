@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { guardBandFits } from "../../shared/decimal.ts";
 import type {
   Lab,
   LookBackReport,
@@ -8,6 +9,7 @@ import type {
   LookBackOptions,
 } from "../../shared/engine.ts";
 import {
+  CALCULATION_SEMANTICS_VERSION,
   canonical,
   flagged,
   rankChecks,
@@ -20,7 +22,7 @@ import {
   type Sample,
   type SampleId,
 } from "../../shared/sample-lab.ts";
-import { reportForCalibration } from "./core.ts";
+import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
 import type {
   Database,
   EvidenceRendererInput,
@@ -35,9 +37,11 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import {
+  calculationUpgradeReason,
   FIXTURE_HOLD_LOT,
   FIXTURE_HOLDER,
   finishFixtureHold,
+  placeFixtureOnsetProposal,
   startFixtureHold,
   HELD_LABEL,
   approvedLotEvidence,
@@ -57,7 +61,8 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
-import { EvidenceUnavailable } from "./read-auth.ts";
+import { EvidenceUnavailable, verifyOnsetSources } from "./read-auth.ts";
+import { onsetKey } from "./onset-key.ts";
 import {
   parseRecord,
   parseMeasurement,
@@ -67,6 +72,8 @@ import {
   type AcceptedCheck,
   type CheckProposal,
   type LabRecord,
+  type OnsetCalibration,
+  type SavedOnset,
   type SiteSettings,
 } from "./records.ts";
 
@@ -122,7 +129,22 @@ export interface LabSnapshot {
   records: MappedRecord[];
   lab: Lab;
   failures: { id: string; issueId: string; issueKey?: string }[];
+  guardBandRepairs?: { lotId: string; instrumentId: string }[];
 }
+
+function invalidGuardBand(
+  value: Pick<Measurement, "lower" | "upper" | "decisionRule">,
+): boolean {
+  return (
+    value.decisionRule.kind === "guarded" &&
+    Number.isFinite(value.decisionRule.guardBand) &&
+    value.decisionRule.guardBand >= 0 &&
+    !guardBandFits(value.lower, value.upper, value.decisionRule.guardBand)
+  );
+}
+
+export const GUARD_BAND_REPAIR =
+  "The agreed guard band exceeds half the recorded limits. Open Record edit to correct the lot specification and its matching measurements before running or approving evidence.";
 
 export function snapshotRevision({
   settings,
@@ -131,7 +153,15 @@ export function snapshotRevision({
   failures,
 }: Omit<LabSnapshot, "revision">): string {
   return createHash("sha256")
-    .update(canonical({ settings, lab, records, failures }))
+    .update(
+      canonical({
+        settings,
+        lab,
+        records,
+        failures,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      }),
+    )
     .digest("hex");
 }
 
@@ -156,6 +186,8 @@ export function labView(snapshot: LabSnapshot): LabView {
     ...snapshot,
     lookBacks: ready
       ? snapshot.failures.flatMap<LabView["lookBacks"][number]>((failure) => {
+          if (snapshot.guardBandRepairs?.length)
+            return [{ failureId: failure.id, error: GUARD_BAND_REPAIR }];
           const calibration = snapshot.lab.calibrations.find(
             (entry) => entry.id === failure.id,
           );
@@ -321,7 +353,17 @@ export function assertFiniteEvidence(value: unknown): void {
 export function validateLabEdit({
   lab,
   settings,
-}: Pick<LabSnapshot, "lab" | "settings">): Map<string, LookBackReport> {
+  records = [],
+}: Pick<LabSnapshot, "lab" | "settings"> &
+  Partial<Pick<LabSnapshot, "records">>): Map<string, LookBackReport> {
+  if (
+    records.some(
+      ({ record }) =>
+        record.kind === "lot" &&
+        record.data.specifications.some(invalidGuardBand),
+    )
+  )
+    throw new Error(GUARD_BAND_REPAIR);
   validateCalibrations(lab);
   const reports = new Map<string, LookBackReport>();
   for (const calibration of lab.calibrations) {
@@ -848,7 +890,12 @@ export class LabService {
       if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
         const saved = await store.getContainment(site, fixtureLot.issueId);
         const deps = { db: store, jira: this.jira };
-        if (!saved?.hold) {
+        const hold = saved?.hold;
+        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+        const upgradeReason = unfinishedFixture
+          ? calculationUpgradeReason(hold)
+          : "";
+        if (!hold || upgradeReason) {
           if (
             await startFixtureHold(
               store,
@@ -863,20 +910,69 @@ export class LabService {
               message: `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`,
               operation: operationId,
             };
-        } else if (
-          saved.hold.by === FIXTURE_HOLDER &&
-          !saved.hold.ready &&
-          (await finishFixtureHold(
-            deps,
-            site,
-            saved,
-            failure.issueKey,
-            settings.projectId,
-          ))
-        )
+        }
+        if (saved && unfinishedFixture) {
+          if (
+            upgradeReason ||
+            !(await finishFixtureHold(
+              deps,
+              site,
+              saved,
+              failure.issueKey,
+              settings.projectId,
+            ))
+          )
+            throw new Error(
+              `${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`,
+            );
           return {
             done: false,
             message: `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`,
+            operation: operationId,
+          };
+        }
+      }
+      // The sample ticket that dates the onset is proposed by the same
+      // fictional technician; the judge approves it as the second person.
+      // One Jira read: the ticket the event ledger recorded for the event.
+      const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
+      const eventStandard = existing.find(
+        (entry) =>
+          entry.record.kind === "instrument" &&
+          entry.record.data.id === onsetEvent?.instrumentId,
+      );
+      if (store && failure?.issueId && onsetEvent && eventStandard?.issueId) {
+        const saved = await store.getContainment(
+          site,
+          onsetKey(sample.failureId),
+        );
+        const ledger = saved?.onset
+          ? undefined
+          : ((await this.eventStore(site).get(eventStandard.issueId)) as
+              | { events?: { event?: { id?: string }; issueId?: string }[] }
+              | undefined);
+        const ticketId = ledger?.events?.find(
+          (entry) => entry.event?.id === onsetEvent.id,
+        )?.issueId;
+        const ticket = ticketId ? await this.jira.issue(ticketId) : undefined;
+        const at = (ticket?.properties?.["asfound-event"] as { at?: unknown })
+          ?.at;
+        if (
+          ticket &&
+          ticket.id === ticketId &&
+          ticket.fields.project.id === settings.projectId &&
+          at === onsetEvent.at &&
+          typeof ticket.fields.summary === "string" &&
+          (await placeFixtureOnsetProposal(store, site, sample.failureId, {
+            date: onsetEvent.at,
+            issueId: ticket.id,
+            issueKey: ticket.key,
+            summary: ticket.fields.summary,
+          }))
+        )
+          return {
+            done: false,
+            message: "Proposed the dated sample ticket as the onset, as the fictional sample technician, so you can approve it.",
             operation: operationId,
           };
       }
@@ -1171,7 +1267,12 @@ export class LabService {
         specification.upper !== row.upper ||
         specification.U !== row.U ||
         specification.k !== (row.k ?? 2) ||
-        canonical(specification.decisionRule) !== canonical(row.decisionRule)
+        (canonical(specification.decisionRule) !== canonical(row.decisionRule) &&
+          !(
+            specification.decisionRule.kind === "guarded" &&
+            row.decisionRule.kind === "guarded" &&
+            (invalidGuardBand(specification) || invalidGuardBand(row))
+          ))
       )
         throw new Error(
           `Lot ${row.lot} specification conflicts with recorded release evidence. Repair the lot specification or its measurement records before running.`,
@@ -1201,21 +1302,57 @@ export class LabService {
     lab.calibrations.sort(byTime);
     lab.measurements.sort(byTime);
     lab.checks?.sort(byTime);
+    const failures = items.flatMap(({ record, issue }) =>
+      record.kind === "calibration" &&
+      issue &&
+      (record.data.result === "fail" ||
+        issue.fields.status.name.toLowerCase() === "failed")
+        ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
+        : [],
+    );
+    await this.attachSavedOnsets(site, lab, failures);
     return {
       lab,
       records: mappings.map((entry, index) => ({
         ...entry,
         record: items[index].record,
       })),
-      failures: items.flatMap(({ record, issue }) =>
-        record.kind === "calibration" &&
-        issue &&
-        (record.data.result === "fail" ||
-          issue.fields.status.name.toLowerCase() === "failed")
-          ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
-          : [],
-      ),
+      failures,
     };
+  }
+
+  /**
+   * Attach each failed calibration's approved onset to a copy of the
+   * calibration. The Lab revision binds the full saved onset. That calibration's
+   * report uses the effective date. The stored record is never touched.
+   */
+  private async attachSavedOnsets(
+    site: string,
+    lab: Lab,
+    failures: { id: string }[],
+  ): Promise<void> {
+    const store = this.containmentStore();
+    if (!store) return;
+    for (const failure of failures) {
+      const applied = (await store.getContainment(site, onsetKey(failure.id)))
+        ?.onset?.applied;
+      if (!applied) continue;
+      const index = lab.calibrations.findIndex(
+        (entry) => entry.id === failure.id,
+      );
+      if (index < 0) continue;
+      const saved: SavedOnset = {
+        date: applied.date,
+        issueId: applied.issueId,
+        issueKey: applied.issueKey,
+        proposedBy: applied.proposedBy,
+        approvedBy: applied.approvedBy,
+      };
+      lab.calibrations[index] = {
+        ...lab.calibrations[index],
+        savedOnset: saved,
+      } as OnsetCalibration;
+    }
   }
 
   async readSnapshot(
@@ -1235,7 +1372,37 @@ export class LabService {
       readIssue,
       allowEmpty,
     );
-    validateCalibrations(notebook.lab);
+    // A caller who cannot read the ticket behind a saved onset is refused
+    // the lab, so the ticket is not disclosed through it.
+    if (readIssue) await verifyOnsetSources(notebook.lab, readIssue);
+    const guardBandRepairs = notebook.records.flatMap(({ record }) =>
+      record.kind === "lot"
+        ? record.data.specifications.flatMap((specification) =>
+            invalidGuardBand(specification) ||
+            notebook.lab.measurements.some(
+              (row) =>
+                row.lot === record.data.id &&
+                row.instrumentId === specification.instrumentId &&
+                invalidGuardBand(row),
+            )
+              ? [{
+                  lotId: record.data.id,
+                  instrumentId: specification.instrumentId,
+                }]
+              : [],
+          )
+        : [],
+    );
+    validateCalibrations(
+      guardBandRepairs.length
+        ? {
+            ...notebook.lab,
+            measurements: notebook.lab.measurements.filter(
+              (row) => !invalidGuardBand(row),
+            ),
+          }
+        : notebook.lab,
+    );
     notebook.records.sort((a, b) =>
       identity(a.record).localeCompare(identity(b.record)),
     );
@@ -1244,6 +1411,7 @@ export class LabService {
     return {
       ...value,
       revision: snapshotRevision(value),
+      ...(guardBandRepairs.length ? { guardBandRepairs } : {}),
     };
   }
 
@@ -1363,6 +1531,7 @@ export class LabService {
       const holdRenewalAvailable = !!heldReport?.lots.some((lot) => lot.lot === lotId);
       const current =
         !!hold &&
+        hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
         holdRenewalAvailable &&
         hold.revision === snapshot.revision &&
         heldReport?.hash === hold.hash;
@@ -1394,10 +1563,7 @@ export class LabService {
           sourceIssues
             .get(hold.calibrationIssueId)
             ?.fields.labels.includes(SAMPLE_LABEL) === true &&
-          matchesFixtureEvidence(
-            { ...view, report: heldReport ?? null },
-            hold.calibrationIssueId,
-          ));
+          matchesFixtureEvidence(snapshot, hold.calibrationIssueId));
       let approval: LotContext["approval"] = hasMarker ? "repair" : "none";
       if (hold) {
         const secondPerson = hold.signer && hold.signer !== hold.by;
@@ -1412,6 +1578,8 @@ export class LabService {
         for (const source of sources) source.approvedSource = false;
       const changes: string[] = [];
       if (hold?.signer) {
+        const upgrade = calculationUpgradeReason(hold);
+        if (upgrade) changes.push(upgrade.trimEnd());
         if (!heldReport)
           changes.push("The source is no longer a failed calibration.");
         else if (hold.hash !== heldReport.hash)
@@ -1459,20 +1627,42 @@ export class LabService {
     };
   }
 
-  async investigationContext(
+  /**
+   * The Jira-linked and graph-found tickets that could date the onset, read
+   * as the caller. A ticket the caller cannot read is skipped without a trace.
+   */
+  private async onsetScan(
     site: string,
     issueId: string,
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     graphIssueIds: string[] = [],
+    loaded?: LabSnapshot,
+    linkedIssueId?: string,
   ): Promise<{
-    onsetCandidates: OnsetCandidate[];
-    checkProposals: CheckProposalView[];
-    graphSkipped?: number;
+    snapshot: LabSnapshot;
+    onsetCandidates: (OnsetCandidate & { issueId: string })[];
+    graphSkipped: number;
   }> {
-    const snapshot = await this.readSnapshot(site);
-    await verifySnapshot?.(snapshot);
-    const report = this.panelSnapshot(snapshot, issueId).report;
+    // A caller that already read and verified the lab under its lease passes
+    // it in, so one invocation does not read every lab item again.
+    const snapshot = loaded ?? (await this.readSnapshot(site));
+    if (!loaded) await verifySnapshot?.(snapshot);
+    // Candidates are dated against the unpinned look-back, so the ticket a
+    // saved onset came from stays a candidate after it is saved.
+    const report = this.panelSnapshot(
+      {
+        ...snapshot,
+        lab: {
+          ...snapshot.lab,
+          calibrations: snapshot.lab.calibrations.map((entry) => {
+            const { savedOnset: _saved, ...rest } = entry as OnsetCalibration;
+            return rest;
+          }),
+        },
+      },
+      issueId,
+    ).report;
     if (!report)
       throw new Error("Open a failed Calibration to investigate it.");
     const standard = snapshot.records.find(
@@ -1480,7 +1670,7 @@ export class LabService {
         entry.record.kind === "instrument" &&
         entry.record.data.id === report.failure.instrumentId,
     );
-    const onsetCandidates: OnsetCandidate[] = [];
+    const onsetCandidates: (OnsetCandidate & { issueId: string })[] = [];
     let graphSkipped = 0;
     if (standard?.issueId) {
       const root = await readIssue(standard.issueId);
@@ -1515,7 +1705,9 @@ export class LabService {
       );
       const graphOnly = graphNew.slice(0, Math.max(0, 200 - links.length));
       graphSkipped = graphNew.length - graphOnly.length;
-      const candidates = [...links, ...graphOnly];
+      const candidates = linkedIssueId === undefined
+        ? [...links, ...graphOnly]
+        : links.filter((id) => id === linkedIssueId);
       const items = new Map<string, JiraIssue>();
       for (let i = 0; i < candidates.length; i += 10)
         await Promise.all(
@@ -1579,6 +1771,7 @@ export class LabService {
         )
           continue;
         onsetCandidates.push({
+          issueId: item.id,
           issueKey: item.key,
           date,
           dateSource: explicit
@@ -1591,6 +1784,56 @@ export class LabService {
         });
       }
     }
+
+    return { snapshot, onsetCandidates, graphSkipped };
+  }
+
+  /**
+   * One Jira-linked candidate by key, as the caller sees it, with the id of
+   * its work item. Undefined for a ticket that is hidden, unlinked, undated or
+   * absent: the four cases are not told apart.
+   */
+  async onsetSource(
+    site: string,
+    issueId: string,
+    issueKey: string,
+    readIssue: (id: string) => Promise<JiraIssue>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    loaded?: LabSnapshot,
+    linkedIssueId?: string,
+  ): Promise<(OnsetCandidate & { issueId: string }) | undefined> {
+    const { onsetCandidates } = await this.onsetScan(
+      site,
+      issueId,
+      readIssue,
+      verifySnapshot,
+      [],
+      loaded,
+      linkedIssueId,
+    );
+    return onsetCandidates.find(
+      (entry) => entry.issueKey === issueKey && entry.source === "jira-link",
+    );
+  }
+
+  async investigationContext(
+    site: string,
+    issueId: string,
+    readIssue: (id: string) => Promise<JiraIssue>,
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    graphIssueIds: string[] = [],
+  ): Promise<{
+    onsetCandidates: OnsetCandidate[];
+    checkProposals: CheckProposalView[];
+    graphSkipped?: number;
+  }> {
+    const { snapshot, onsetCandidates, graphSkipped } = await this.onsetScan(
+      site,
+      issueId,
+      readIssue,
+      verifySnapshot,
+      graphIssueIds,
+    );
     const checkProposals: CheckProposalView[] = [];
     for (const mapped of snapshot.records.filter(
       (entry) => entry.record.kind === "instrument" && entry.issueId,
@@ -1623,10 +1866,13 @@ export class LabService {
       });
     }
     return {
-      onsetCandidates: onsetCandidates.sort(
-        (a, b) =>
-          a.date.localeCompare(b.date) || a.issueKey.localeCompare(b.issueKey),
-      ),
+      onsetCandidates: onsetCandidates
+        .sort(
+          (a, b) =>
+            a.date.localeCompare(b.date) ||
+            a.issueKey.localeCompare(b.issueKey),
+        )
+        .map(({ issueId: _issueId, ...entry }) => entry),
       checkProposals,
       ...(graphIssueIds.length ? { graphSkipped } : {}),
     };
@@ -1645,6 +1891,7 @@ export class LabService {
     const options = parseWhatIf(input);
     const snapshot = await this.readSnapshot(site);
     await verifySnapshot?.(snapshot);
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     const failure = snapshot.failures.find(
       (entry) => entry.issueId === issueId,
     );
@@ -1688,6 +1935,7 @@ export class LabService {
           calibration,
           {
             ...options,
+            pinnedOnset: baseline.pinnedOnset,
             ...(savedStability && options.checkStability === undefined
               ? { checkStability: "since-calibration" as const }
               : {}),
@@ -2194,6 +2442,7 @@ export class LabService {
   }
 
   private panelSnapshot(snapshot: LabSnapshot, issueId: string): PanelSnapshot {
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error(
         "Finish saving the pending failed calibration on the Lab page before opening its look-back.",
@@ -2379,7 +2628,8 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
-      validateLabEdit(fresh);
+      if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
+        validateLabEdit(fresh);
       for (const entry of fresh.records)
         await this.db.putRecord(
           site,
@@ -2433,8 +2683,6 @@ export class LabService {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
       const record = parseRecord(input);
-      if (record.kind === "lot")
-        throw new Error("Edit an instrument or calibration on the Lab page.");
       const mapped = snapshot.records.find(
         (entry) => identity(entry.record) === identity(record),
       );
@@ -2442,6 +2690,70 @@ export class LabService {
         throw new Error(
           "Choose an existing lab record; its identity cannot change.",
         );
+      if (record.kind === "lot") {
+        if (revision !== snapshot.revision)
+          throw new Error("The lab changed. Reload before saving your edit.");
+        if (
+          mapped.record.kind !== "lot" ||
+          !snapshot.guardBandRepairs?.some(
+            (repair) => repair.lotId === record.data.id,
+          )
+        )
+          throw new Error("Edit an instrument or calibration on the Lab page.");
+        const permitted = structuredClone(mapped.record);
+        for (const specification of permitted.data.specifications) {
+          if (
+            !snapshot.guardBandRepairs.some(
+              (repair) =>
+                repair.lotId === record.data.id &&
+                repair.instrumentId === specification.instrumentId,
+            )
+          ) continue;
+          const proposed = record.data.specifications.find(
+            (entry) => entry.instrumentId === specification.instrumentId,
+          );
+          if (proposed?.decisionRule.kind !== "guarded")
+            throw new Error(
+              "Repair the affected guard band while retaining the recorded limits and guarded decision rule.",
+            );
+          specification.decisionRule = proposed.decisionRule;
+        }
+        if (canonical(permitted) !== canonical(record))
+          throw new Error(
+            "Repair only the affected guard band. Retain the lot identity, shipment, customer, instruments and other release specifications.",
+          );
+        const rows = snapshot.lab.measurements
+          .filter((row) => row.lot === record.data.id)
+          .map((row) => ({
+            ...row,
+            decisionRule: record.data.specifications.find(
+              (specification) => specification.instrumentId === row.instrumentId,
+            )!.decisionRule,
+          }));
+        const replacements = new Map(rows.map((row) => [row.id, row]));
+        mapped.record = record;
+        snapshot.lab.measurements = snapshot.lab.measurements.map(
+          (row) => replacements.get(row.id) ?? row,
+        );
+        validateLabEdit({
+          ...snapshot,
+          records: snapshot.records.filter(
+            (entry) =>
+              entry.record.kind !== "lot" ||
+              entry.record.data.id === record.data.id,
+          ),
+          lab: {
+            ...snapshot.lab,
+            measurements: snapshot.lab.measurements.filter(
+              (row) => row.lot === record.data.id || !invalidGuardBand(row),
+            ),
+          },
+        });
+        return await this.persistEdit(
+          site, snapshot, verifySnapshot, record, rows, authorizeMirror,
+        );
+      }
+      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
       if (pendingMirror(mapped, snapshot.settings)) {
         if (canonical(record) !== canonical(mapped.record))
           throw new Error(
@@ -2482,10 +2794,25 @@ export class LabService {
         snapshot.lab.instruments = snapshot.lab.instruments.map((entry) =>
           entry.id === record.data.id ? record.data : entry,
         );
-      else
-        snapshot.lab.calibrations = snapshot.lab.calibrations.map((entry) =>
-          entry.id === record.data.id ? record.data : entry,
+      else {
+        const calibrationId = record.data.id;
+        const index = snapshot.lab.calibrations.findIndex(
+          (entry) => entry.id === calibrationId,
         );
+        const prior = snapshot.lab.calibrations[index] as OnsetCalibration;
+        snapshot.lab.calibrations[index] = record.data;
+        if (
+          record.data.result === "fail" ||
+          (prior.savedOnset && mapped.issueId &&
+            (await this.jira.issue(mapped.issueId)).fields.status.name.toLowerCase() === "failed")
+        ) {
+          await this.attachSavedOnsets(site, snapshot.lab, [{ id: calibrationId }]);
+          const candidate = snapshot.lab.calibrations[index] as OnsetCalibration;
+          // A dormant onset was absent from the caller's original snapshot.
+          if (!prior.savedOnset && candidate.savedOnset)
+            await verifySnapshot?.(snapshot);
+        }
+      }
       validateLabEdit(snapshot);
       return await this.persistEdit(
         site,
@@ -2565,6 +2892,7 @@ export class LabService {
     try {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
+      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
       if (revision !== snapshot.revision)
         throw new Error("The lab changed. Reload before saving your edit.");
       if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
@@ -2681,6 +3009,14 @@ export class LabService {
       return undefined;
     }
     const notebook = await this.notebook(site, settings);
+    if (
+      notebook.records.some(
+        ({ record }) =>
+          record.kind === "lot" &&
+          record.data.specifications.some(invalidGuardBand),
+      ) || notebook.lab.measurements.some(invalidGuardBand)
+    )
+      throw new Error(GUARD_BAND_REPAIR);
     if (verifySnapshot) {
       const snapshot = { settings, ...notebook };
       await verifySnapshot({
@@ -2788,7 +3124,7 @@ export class LabService {
       if (entries.length !== 1 && !preserveOriginals) {
         const saved = await this.db.getRun(site, issueId, hash);
         if (saved) {
-          const [headline, ...rest] = summary(saved.report).split("\n");
+          const [headline, ...rest] = summary(saved.report, jiraEvidenceAssumptions(saved.report)).split("\n");
           const visible = new Set(entries.flatMap(({ body }) => evidenceConfirmers(body)));
           body = renderEvidenceSummary({
             headline,
@@ -2864,13 +3200,13 @@ export class LabService {
   }
 }
 
-function summary(report: LookBackReport): string {
+function summary(report: LookBackReport, assumptions = report.assumptions): string {
   return [
     `Computed evidence; disposition by a qualified person. Policy: ${report.policy}.`,
     `${report.counts["still conforms"]} still conform; ${report.counts["now fails"]} now fail; ${report.counts.indeterminate} indeterminate.`,
     `Failure: ${report.failure.instrumentId}, ${report.failure.at}, as-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
     `Lots: ${report.lots.map((lot) => `${lot.lot}: ${lot.verdict} (${lot.measurements})`).join("; ")}.`,
-    ...report.assumptions,
+    ...assumptions,
     `look-back ${report.hash}`,
   ].join("\n");
 }

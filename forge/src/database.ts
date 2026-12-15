@@ -81,6 +81,32 @@ function legacyReleaseGuardKey(issueId: string, changeId: string): string {
   );
 }
 
+function containmentAccounts({ hold, onset }: ContainmentRecord): (string | undefined)[] {
+  return [hold?.by, hold?.signer, onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy];
+}
+
+function eraseContainmentActor(state: ContainmentRecord, accountId: string): void {
+  const { hold, onset } = state;
+  if (hold && (hold.by === accountId || hold.signer === accountId)) {
+    hold.by = "asfound-erased-holder";
+    hold.ready = false;
+    delete hold.signer;
+    delete hold.reviewedLot;
+    delete state.releaseCheck;
+    delete state.workflowProtection;
+  }
+  if (onset?.proposal?.by === accountId) delete onset.proposal;
+  const applied = onset?.applied;
+  if (onset && applied && (applied.proposedBy === accountId || applied.approvedBy === accountId)) {
+    // Keep the approved technical date. The new attribution changes the Lab
+    // revision, so erasure cannot reactivate approval of pre-onset evidence.
+    if (applied.proposedBy === accountId) applied.proposedBy = "asfound-erased-holder";
+    if (applied.approvedBy === accountId) applied.approvedBy = "asfound-erased-holder";
+    if (onset.approval?.phase === "hold") delete onset.proposal;
+    delete onset.approval;
+  }
+}
+
 export interface EvidenceConfirmer {
   hash: string;
   accountId: string;
@@ -994,22 +1020,18 @@ export class Database {
       typeof value.lotId !== "string"
     )
       throw new Error("Stored containment identity or version is invalid.");
-    if (value.hold && await this.pendingPrivacyActor(site, [value.hold.by, value.hold.signer])) {
-      value.hold.by = "asfound-erased-holder";
-      value.hold.ready = false;
-      delete value.hold.signer;
-      delete value.hold.reviewedLot;
-      delete value.releaseCheck;
-      delete value.workflowProtection;
-    }
+    if (value.hold || value.onset)
+      for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
+        eraseContainmentActor(value, accountId);
     return value;
   }
 
   async putContainment(site: string, state: ContainmentRecord): Promise<void> {
     await this.ensureSchema();
-    if (state.hold && await this.pendingPrivacyActor(site, [state.hold.by, state.hold.signer]))
+    const accounts = containmentAccounts(state);
+    if ((state.hold || state.onset) && (await this.pendingPrivacyActors(site, accounts)).length)
       throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
-    await this.trackPrivacyAccounts(site, [state.hold?.by, state.hold?.signer]);
+    await this.trackPrivacyAccounts(site, accounts);
     await this.adapter.execute(
       `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
       ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
@@ -1620,16 +1642,17 @@ export class Database {
     }
   }
 
-  private async pendingPrivacyActor(site: string, accounts: (string | undefined)[]): Promise<boolean> {
+  private async pendingPrivacyActors(site: string, accounts: (string | undefined)[]): Promise<string[]> {
     const migrations = await this.adapter.execute("SELECT name FROM __migrations", []);
     if (!Array.isArray(migrations.rows)) throw new Error("SQL migration query did not return rows");
-    if (!(migrations.rows as { name: string }[]).some(({ name }) => name === "asfound_023_privacy_accounts")) return false;
+    if (!(migrations.rows as { name: string }[]).some(({ name }) => name === "asfound_023_privacy_accounts")) return [];
     const { rows } = await this.adapter.execute(
       "SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL",
       [site],
     );
     if (!Array.isArray(rows)) throw new Error("SQL privacy query did not return rows");
-    return (rows as { account_id: string }[]).some(({ account_id }) => accounts.includes(account_id));
+    return (rows as { account_id: string }[]).map(({ account_id }) => account_id)
+      .filter((accountId) => accounts.includes(accountId));
   }
 
   async registerHistoricalAccounts(site: string, accounts: string[]): Promise<void> {
@@ -1746,10 +1769,9 @@ export class Database {
       "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
       [site, `${RELEASE_GUARD_PREFIX}%`],
     );
-    const accounts = states.flatMap(({ state_json }) => {
-      const state = JSON.parse(state_json) as ContainmentRecord;
-      return [state.hold?.by, state.hold?.signer];
-    });
+    const accounts = states.flatMap(({ state_json }) =>
+      containmentAccounts(JSON.parse(state_json) as ContainmentRecord),
+    );
     const confirmers = await this.rows<{ account_id: string }>(
       "SELECT DISTINCT account_id FROM asfound_evidence_confirmers WHERE site_id = ?",
       [site],
@@ -1820,14 +1842,9 @@ export class Database {
     );
     for (const row of rows) {
       const state = JSON.parse(row.state_json) as ContainmentRecord;
-      if (state.hold?.by !== accountId && state.hold?.signer !== accountId) continue;
+      if (!containmentAccounts(state).includes(accountId)) continue;
       if (!proceed()) return false;
-      state.hold!.by = "asfound-erased-holder";
-      state.hold!.ready = false;
-      delete state.hold!.signer;
-      delete state.hold!.reviewedLot;
-      delete state.releaseCheck;
-      delete state.workflowProtection;
+      eraseContainmentActor(state, accountId);
       await this.adapter.execute(
         "UPDATE asfound_containment SET state_json = ? WHERE site_id = ? AND lot_issue_id = ? AND state_json = ?",
         [JSON.stringify(state), site, row.lot_issue_id, row.state_json],
