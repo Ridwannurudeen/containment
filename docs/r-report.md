@@ -2723,6 +2723,8 @@ then of `9ea4cc2`, optionally also of `8680350`, and deleting
 
 # R12 lane D: A2UI cards (optional item 3)
 
+Historical checkpoint. K2 removed this feature. The current connector uses typed text replies. See the [release manifest status](release/manifest-truth.md).
+
 Design note: `docs/r12-a2ui.md`, committed before code. Sources: the A2UI
 v0.9 extension spec (`a2ui-project/a2ui`), Atlassian's
 `explore-forge-remote-agent` at `5bddc12` and the `@atlaskit/a2ui-catalog`

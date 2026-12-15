@@ -16,8 +16,7 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
-import { A2UI_EXTENSION } from "./a2ui.js";
-import { AsFoundAgent } from "./agent.js";
+import { AsFoundAgent, selectInvocation } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
 import {
   type PolicyModel,
@@ -70,10 +69,10 @@ interface RpcBody {
       contextId?: string;
       taskId?: string;
       parts?: Array<{
-        data?: {
-          invocationType?: string;
-          issue?: { fields?: { key?: string } };
-        };
+        text?: unknown;
+        raw?: unknown;
+        url?: unknown;
+        data?: unknown;
       }>;
     };
   };
@@ -96,14 +95,7 @@ export const agentCard: AgentCard = {
   capabilities: {
     streaming: true,
     pushNotifications: false,
-    extensions: [
-      {
-        uri: A2UI_EXTENSION,
-        description: "A2UI cards on questions; plain text otherwise",
-        required: false,
-        params: undefined,
-      },
-    ],
+    extensions: [],
   },
   securitySchemes: {},
   securityRequirements: [],
@@ -114,7 +106,7 @@ export const agentCard: AgentCard = {
       id: "look-back",
       name: "Calibration look-back",
       description:
-        "Reads a failed-calibration work item, confirms it with the user, re-judges every affected measurement under ILAC G8 with stated drift-onset models, and posts the evidence on the work item.",
+        "Reads a failed Calibration and computes look-back evidence using recorded decision rules and the saved policy. Where configured and permitted, the agent queues evidence for Forge to post in Jira.",
       tags: ["calibration", "metrology", "quality"],
       examples: [],
       inputModes: [],
@@ -168,11 +160,15 @@ function traceId(req: Request): string | undefined {
 
 function invocationRecord(req: Request, user: ForgeUser, body: RpcBody) {
   const message = body.params?.message;
+  // The SDK selects text, raw bytes and URL before data when decoding a part.
   const data = Array.isArray(message?.parts)
-    ? message.parts.find((part) => part?.data)?.data
+    ? selectInvocation(message.parts.map((part) =>
+        part?.text == null && part?.raw == null && part?.url == null
+          ? part?.data : undefined,
+      ))
     : undefined;
-  const type = data?.invocationType ?? (message ? "CHAT" : undefined);
-  const key = data?.issue?.fields?.key;
+  const type = data === undefined && message ? "CHAT" : data?.invocationType;
+  const key = data?.issueKey;
   const taskId = message?.taskId ?? body.params?.id;
   return {
     event: "invocation",

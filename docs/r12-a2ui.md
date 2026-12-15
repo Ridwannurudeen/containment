@@ -1,5 +1,7 @@
 # R12 item 3 lane D: A2UI cards
 
+Historical checkpoint. K2 removed this feature. The current connector uses typed text replies. See the [release manifest status](release/manifest-truth.md).
+
 Scope: agreed plan section 3 R12 item 3 and section 7. Optional: proven on a
 fresh site by Sun 13 Dec or removed in one commit. Only `remote/src/*`,
 `remote/test/*`, this note and `docs/r-report.md` change. No cloud lint,

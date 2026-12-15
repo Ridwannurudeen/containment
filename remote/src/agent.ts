@@ -63,14 +63,6 @@ import {
 } from "./bench.js";
 import { convert } from "../../shared/units.ts";
 import { Jira } from "../../forge/src/jira.ts";
-import {
-  A2UI_EXTENSION,
-  a2uiDeclared,
-  type Card,
-  cardAnswer,
-  cardParts,
-  isA2uiPart,
-} from "./a2ui.js";
 
 /** Jira data is read only as the person who started the task. */
 const NO_READER =
@@ -86,13 +78,10 @@ const NOT_RUN =
 
 export const NOTHING_TO_DO = `Nothing for ${AGENT_NAME} here: no failed calibration found in this work item. Write it as "REF-100G failed calibration, as-found +0.80 mg ± 0.10 mg".`;
 
-export interface InvocationData {
-  userAccountId?: string;
-  agentAccountId?: string;
+interface InvocationData {
   invocationType?: string;
-  issue?: { id?: string; fields?: { key?: string; summary?: string } };
-  comment?: { id?: string };
-  automation?: { prompt?: string };
+  issueKey?: string;
+  issueId?: string;
 }
 
 export interface AgentOptions {
@@ -158,10 +147,6 @@ interface Session {
   confirmedBy?: string;
   measurementInstrumentId?: string;
   bench?: { challenge: string; snapshot: string };
-  /** The client declared A2UI on its latest request. */
-  a2ui: boolean;
-  /** The card on the open question; replies are checked against it. */
-  card?: Card;
   canceled: boolean;
   done: Promise<void>;
   finish: () => void;
@@ -183,12 +168,58 @@ export function messageText(message: Message): string {
     .trim();
 }
 
-export function invocationData(message: Message): InvocationData | undefined {
-  for (const part of message.parts) {
-    if (part.content?.$case === "data" && !isA2uiPart(part))
-      return part.content.value as InvocationData;
-  }
+function invocationPart(value: unknown): InvocationData | undefined {
+  if (
+    !value || typeof value !== "object" || Array.isArray(value) ||
+    Object.hasOwn(value, "action")
+  ) return undefined;
+  const data = value as {
+    invocationType?: unknown;
+    userAccountId?: unknown;
+    agentAccountId?: unknown;
+    issue?: { id?: unknown; fields?: { key?: unknown } };
+    comment?: { id?: unknown };
+    automation?: { prompt?: unknown };
+  };
+  const { invocationType, userAccountId, agentAccountId } = data;
+  const key = data.issue?.fields?.key;
+  const id = data.issue?.id;
+  const parsed = {
+    invocationType: typeof invocationType === "string" && invocationType.trim()
+      ? invocationType : undefined,
+    issueKey: typeof key === "string" && key.trim() ? key : undefined,
+    issueId: typeof id === "string" && id.trim() ? id : undefined,
+  };
+  if (
+    parsed.invocationType || parsed.issueKey || parsed.issueId ||
+    typeof userAccountId === "string" || typeof agentAccountId === "string" ||
+    typeof data.comment?.id === "string" || typeof data.automation?.prompt === "string"
+  ) return parsed;
   return undefined;
+}
+
+/** Null means competing work items, which must never fall through to chat. */
+export function selectInvocation(parts: readonly unknown[]): InvocationData | null | undefined {
+  let selected: InvocationData | undefined;
+  let partial: InvocationData | undefined;
+  for (const part of parts) {
+    const data = invocationPart(part);
+    if (!data?.issueKey) {
+      if (data?.invocationType) partial ??= data;
+      continue;
+    }
+    if (selected && (
+      selected.issueKey !== data.issueKey ||
+      (selected.issueId && data.issueId && selected.issueId !== data.issueId) ||
+      (selected.invocationType && data.invocationType && selected.invocationType !== data.invocationType)
+    )) return null;
+    selected = {
+      issueKey: data.issueKey,
+      issueId: selected?.issueId ?? data.issueId,
+      invocationType: selected?.invocationType ?? data.invocationType,
+    };
+  }
+  return selected ?? partial;
 }
 
 /** A number as a person would write it: no float noise. */
@@ -629,7 +660,6 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
     existing.ctx = rc.context;
-    existing.a2ui = a2uiDeclared(rc);
     // Tokens belong to this turn: a follow-up without the person's token must not reuse the last one.
     if (user?.userToken !== existing.userToken) {
       existing.userToken = user?.userToken;
@@ -646,19 +676,20 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
 
-    // A click that matches no open card answers nothing, even with label text.
-    const clicked = rc.userMessage.parts.some(isA2uiPart);
-    const answer =
-      cardAnswer(rc.userMessage, existing.card) ??
-      (clicked ? "" : messageText(rc.userMessage));
-    if (!answer && clicked && existing.task.status) {
+    const answer = messageText(rc.userMessage);
+    const hasUnsupportedPart = rc.userMessage.parts.some(({ content }) =>
+      content?.$case !== "text" &&
+      (content?.$case !== "data" || !invocationPart(content.value)),
+    ) || selectInvocation(rc.userMessage.parts.map(({ content }) =>
+      content?.$case === "data" ? content.value : undefined,
+    )) === null;
+    if (
+      (!answer || hasUnsupportedPart) &&
+      existing.task.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED
+    ) {
+      const { state, message } = existing.task.status;
       await this.publishTask(bus, existing);
-      await this.publishStatus(
-        bus,
-        existing,
-        existing.task.status.state,
-        messageText(existing.task.status.message as Message),
-      );
+      await this.publishStatus(bus, existing, state, messageText(message!));
       return;
     }
     await this.publishTask(
@@ -675,7 +706,7 @@ export class AsFoundAgent implements AgentExecutor {
           bus,
           existing,
           TaskState.TASK_STATE_INPUT_REQUIRED,
-          "This task had Space Instructions or Relevant Context before the restart. Re-send the same context before continuing; it was not stored here.",
+          "Re-send the same context (Space Instructions or Relevant Context) to continue this restored task.",
         );
         return;
       }
@@ -780,7 +811,7 @@ export class AsFoundAgent implements AgentExecutor {
           bus,
           existing,
           TaskState.TASK_STATE_INPUT_REQUIRED,
-          "Re-enter the original failure request; chat text is never stored here.",
+          "This task survived a restart. Re-enter the original request to continue.",
         );
         return;
       }
@@ -946,7 +977,9 @@ export class AsFoundAgent implements AgentExecutor {
     restoredContextHash?: string,
     resumeRunning = false,
   ): Promise<void> {
-    const data = invocationData(rc.userMessage);
+    const data = selectInvocation(rc.userMessage.parts.map(({ content }) =>
+      content?.$case === "data" ? content.value : undefined,
+    ));
     let finish = () => {};
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -975,7 +1008,7 @@ export class AsFoundAgent implements AgentExecutor {
       },
       ctx: rc.context,
       invocationType: data?.invocationType,
-      issueKey: restoredIssue ?? data?.issue?.fields?.key,
+      issueKey: restoredIssue ?? data?.issueKey,
       openFailures: [],
       cloudId: user?.fit.context?.cloudId ?? "",
       requestedAt: restoredAt ?? new Date().toISOString(),
@@ -985,13 +1018,22 @@ export class AsFoundAgent implements AgentExecutor {
       principal:
         typeof user?.fit.principal === "string" ? user.fit.principal : undefined,
       actor: this.options.taskStore instanceof DurableTaskStore ? taskActor(rc.context) : undefined,
-      a2ui: a2uiDeclared(rc),
       canceled: false,
       done,
       finish,
     };
     this.sessions.set(rc.taskId, session);
     this.activeByContext.set(this.contextKey(session), rc.taskId);
+    if (data === null) {
+      await this.publishTask(bus, session);
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        "This request carried conflicting work item details. Start again from a single Jira work item.",
+      );
+      return;
+    }
     const target = session.issueKey
       ? `work item ${session.issueKey}`
       : "this chat";
@@ -1149,7 +1191,7 @@ export class AsFoundAgent implements AgentExecutor {
         bus,
         session,
         TaskState.TASK_STATE_INPUT_REQUIRED,
-        "This chat task survived a restart. Re-enter the failure request; chat text is never stored on this service.",
+        "This task survived a restart. Re-enter the original request to continue.",
       );
       return;
     }
@@ -2429,98 +2471,10 @@ export class AsFoundAgent implements AgentExecutor {
     };
   }
 
-  /** A card for the open question, mirroring the replies executeTurn accepts. */
-  private cardFor(session: Session): Card | undefined {
-    const surfaceId = `asfound-${crypto.randomUUID()}`;
-    const stop = { label: "Stop", value: "no" };
-    const approval = (id: string, name: string, description: string): Card => ({
-      kind: "approval",
-      surfaceId,
-      tool: { id, name, description },
-    });
-    const lookBack = approval(
-      "run-look-back",
-      "Run the look-back",
-      "Re-judge every measurement the failed calibration touched and post the evidence on the work item.",
-    );
-    if (session.requiredContextHash || session.phase === "reenter-chat")
-      return undefined;
-    if (session.bench)
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "BAL-01 as-found check",
-        options: [
-          { label: "Virtual reading (fictional simulation)", value: "virtual" },
-          stop,
-        ],
-      };
-    if (session.notebook?.calibration) return lookBack;
-    if (session.measurementInstrumentId)
-      return approval(
-        "check-measurement",
-        `Check ${session.measurementInstrumentId} records`,
-        "Check the current instrument records for this measurement.",
-      );
-    if (session.phase === "select-instrument")
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "Which instrument failed?",
-        options: [
-          ...(session.selection?.ids ?? []).map((id) => ({
-            label: id,
-            value: id,
-          })),
-          stop,
-        ],
-      };
-    if (session.phase === "select-clause")
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "Which failure to use?",
-        options: [
-          ...(session.selection?.clauses ?? []).map((clause, i) => ({
-            label: `${i + 1}. ${clause}`,
-            value: String(i + 1),
-          })),
-          stop,
-        ],
-      };
-    if (session.phase === "confirm-reset")
-      return approval(
-        "reset-sample-lab",
-        "Reset the sample lab",
-        "Restore the starting data for this site and clear its recorded look-backs.",
-      );
-    if (!session.failure) return undefined;
-    if (!session.openFailures.length) return lookBack;
-    return {
-      kind: "choice",
-      surfaceId,
-      label: "Another failure of this item is on record",
-      options: [
-        { label: "Replace the earlier record", value: "replace" },
-        { label: "Add as a further as-found", value: "add" },
-        stop,
-      ],
-    };
-  }
-
   private setStatus(session: Session, state: TaskState, text: string): void {
-    const message = this.agentMessage(session, text);
-    session.card =
-      state === TaskState.TASK_STATE_INPUT_REQUIRED && session.a2ui
-        ? this.cardFor(session)
-        : undefined;
-    if (session.card) {
-      message.parts.push(...cardParts(session.card));
-      session.ctx.addActivatedExtension(A2UI_EXTENSION);
-    }
     session.task.status = {
       state,
-      message,
+      message: this.agentMessage(session, text),
       timestamp: new Date().toISOString(),
     };
     this.options.log({

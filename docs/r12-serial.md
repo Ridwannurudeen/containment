@@ -1,5 +1,7 @@
 # R12 item 5: real serial balance
 
+Historical checkpoint. See [current data flows](data-flows.md) for the recorded-check handoff and [NOTICE](../NOTICE) for the bench bridge dependencies.
+
 Scope: agreed plan section 3 R12 item 5 ("Real serial balance; the build never
 waits for delivery") on top of R10 lane D. Only `bench-bridge/*`, one existing
 helper in `remote/test/bench.test.ts`, this note and `docs/r-report.md` change.

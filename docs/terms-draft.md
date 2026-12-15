@@ -4,7 +4,7 @@
 
 ## Using As-Found
 
-As-Found is a Jira application for calibration investigations. It applies the selected calculation policy to recorded measurements, identifies results, lots and customers for review, and prepares investigation evidence. People with the appropriate Jira permissions can record holds, record second-person approval of current evidence and create Jira notice drafts. The release validator checks approvals on the transitions where it is installed. A separate post-transition check may attempt to revert an unauthorized release, and its result depends on the available workflow transitions and permissions.
+As-Found is a Jira application for calibration investigations. It applies the selected calculation policy to recorded measurements, identifies results, lots and customers for review, and prepares investigation evidence. People with the appropriate Jira permissions can record holds, record second-person approval of current evidence and create Jira notice drafts. On transitions where it is installed, the release validator can refuse release of a lot flagged by the current saved assessment when current approval is missing. A separate post-transition check may attempt a revert, subject to the workflow transitions and permissions available.
 
 Your organization is responsible for configuring the Jira space, permissions and release workflow, and for ensuring that users are authorized to enter, access and share its records. Use the fictional sample in a disposable space. Obtain any permissions needed for the measurements, customer identifiers, work-item text, context and other records you supply. Keep credentials and unsupported sensitive personal information out of those records. Follow the terms for Jira and any optional Rovo, Graph or MCP services you enable.
 
@@ -14,7 +14,7 @@ Results depend on the calibration chain, units, recorded values, uncertainties, 
 
 ## Your records and optional sharing
 
-You retain your rights in your records. You authorize the operator to process them to provide, secure and support the service in accordance with the privacy policy. Recovery, optional agent use and app diagnostics involve the external service described there. Enable external MCP access only for clients your organization authorizes. Review their data handling before sending tool results to them. People who download, print, attach or share evidence are responsible for where those copies go and who can see them.
+You retain your rights in your records. You authorize the operator to process them to provide, secure and support the service under the privacy policy. The Forge app contacts the external service for notebook registration and reconciliation and eligible evidence receipt checks during normal use, including when nobody invokes the optional external Rovo agent. The service processes and stores the operational identifiers and diagnostics described in the privacy policy. Enable external MCP access only for clients your organization authorizes. Review their data handling before sending tool results to them. People who download, print, attach or share evidence are responsible for where those copies go and who can see them.
 
 ## Support and ending use
 
