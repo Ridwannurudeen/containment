@@ -4,6 +4,10 @@ import { tokenAccount } from "./helpers.js";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { sampleRecords } from "../../forge/src/service.ts";
 import type { SiteSettings } from "../../forge/src/records.ts";
+import {
+  notebookExport,
+  type NotebookSavedOnsets,
+} from "../../forge/src/notebook.ts";
 
 /**
  * True when every Jira read went out as the person and the app token only wrote,
@@ -25,7 +29,10 @@ export function readsOnlyAsPerson(
   });
 }
 
-export function notebookFixture(policy: SiteSettings["policy"] = "step") {
+export function notebookFixture(
+  policy: SiteSettings["policy"] = "step",
+  sampleId: "mass-v2" | "mass-v3" = "mass-v2",
+) {
   const settings: SiteSettings = {
     projectId: "10",
     issueTypeId: "11",
@@ -34,7 +41,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     writeBack: "system",
     recordsMode: "jira",
   };
-  const sample = SAMPLES["mass-v2"];
+  const sample = SAMPLES[sampleId];
   const lab = sample.lab();
   const records = sampleRecords(sample).map((record, i) => ({
     record,
@@ -101,7 +108,21 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
       ];
     }),
   );
-  function publish() {
+  function publish(savedOnsets?: NotebookSavedOnsets) {
+    if (savedOnsets) {
+      const published = notebookExport({
+        settings,
+        records,
+        measurements: lab.measurements,
+        checks: lab.checks ?? [],
+        savedOnsets,
+      });
+      published.chunks.forEach((chunk, i) =>
+        properties.set(published.index.chunks[i], chunk),
+      );
+      properties.set("asfound-notebook", published.index);
+      return published.index.revision;
+    }
     const serialized = canonical({
       settings,
       records,
@@ -260,8 +281,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     get revision() {
       return revision;
     },
-    publish() {
-      revision = publish();
+    publish(savedOnsets?: NotebookSavedOnsets) {
+      revision = publish(savedOnsets);
       return revision;
     },
   };

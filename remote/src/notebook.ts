@@ -285,12 +285,17 @@ export const readNotebook: NotebookLoader = async (
   );
   if (new Set(identities).size !== identities.length)
     throw new Error("Duplicate notebook record identity.");
+  const savedOnsets = onsetsFor?.(settings.projectId, index.revision) ?? [];
+  if (index.version === 1 && savedOnsets.length)
+    throw new Error(
+      "A version-two notebook export is required for the saved onset. Retry after Forge finishes publishing.",
+    );
   if (index.version === 2) {
     const invalid = "Invalid saved onset in the notebook export.";
     if (!Array.isArray(payload.savedOnsets) || !payload.savedOnsets.length)
       throw new Error(invalid);
     const approved = new Map(
-      onsetsFor?.(settings.projectId, index.revision).map(
+      savedOnsets.map(
         ({ calibrationId, onset }) => [calibrationId, onset],
       ),
     );

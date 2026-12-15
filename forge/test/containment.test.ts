@@ -2690,8 +2690,13 @@ function onsetFixture() {
   };
   const propose = (key = "LAB-EVT1", who = HOLDER, revision?: string) =>
     f.containment.proposeOnset(SITE, f.failure.issueId, key, who, revision, access);
-  const approve = (generation: string, who = SIGNER, revision?: string) =>
-    f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
+  const approve = async (generation: string, who = SIGNER, revision?: string) => {
+    for (let step = 0; step < 30; step++) {
+      const result = await f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
+      if (!result.pending) return result;
+    }
+    assert.fail("Onset approval did not finish");
+  };
   const proposalOf = async (who = SIGNER) =>
     (await f.containment.snapshot(SITE, f.failure.issueId, who, undefined, access))
       .onset?.proposal;
@@ -2930,9 +2935,12 @@ test("onset: an interrupted fixture hold rebind keeps the proposal and a retry f
   const source = await f.lab.onsetSource(SITE, f.failure.issueId, "LAB-EVT1", (id) => f.jira.issue(id));
   await placeFixtureOnsetProposal(f.db, SITE, failureId, source!);
   const generation = (await f.proposalOf(JUDGE))!.generation;
+  const advance = () => f.containment.approveOnset(SITE, f.failure.issueId, generation, JUDGE, undefined, start.revision, f.access);
+  assert.equal((await advance()).pending, true);
+  assert.equal((await advance()).pending, true);
   f.faults.property = true;
-  await assert.rejects(f.approve(generation, JUDGE));
-  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied, undefined, "not saved while the hold write failed");
+  await assert.rejects(advance());
+  assert.equal(f.states.get(onsetKey(failureId))?.onset?.applied?.date, TAG_AT);
   assert.equal((await f.proposalOf(JUDGE))?.generation, generation);
   await f.approve(generation, JUDGE);
   const july = await f.panelNow();
@@ -2985,5 +2993,5 @@ test("onset: proposing and approving reuse the lab already read under the lease"
   };
   const generation = (await f.propose()).proposal!.generation;
   await f.approve(generation);
-  assert.equal(reads, 2, "one read under the lease per action, none for the ticket scan");
+  assert.equal(reads, 3, "one read under the lease per invocation, none for the ticket scan");
 });

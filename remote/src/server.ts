@@ -460,6 +460,7 @@ export function createApp(options: AppOptions): {
       if (
         !body ||
         typeof body !== "object" ||
+        Array.isArray(body) ||
         !("projectId" in body) ||
         typeof body.projectId !== "string" ||
         !/^\d+$/.test(body.projectId) ||
@@ -473,6 +474,16 @@ export function createApp(options: AppOptions): {
             !/^\d{1,20}$/.test(body.anchorIssueId)))
       ) {
         res.status(400).json({ error: "invalid notebook revision" });
+        return;
+      }
+      const sequence = "sequence" in body ? body.sequence : undefined;
+      if (
+        sequence !== undefined &&
+        (typeof sequence !== "number" ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 1)
+      ) {
+        res.status(400).json({ error: "invalid notebook registration sequence" });
         return;
       }
       let savedOnsets: NotebookSavedOnsets | undefined;
@@ -493,13 +504,18 @@ export function createApp(options: AppOptions): {
         user,
         tenant: user.fit.context?.cloudId,
       });
-      taskStore.setNotebookRevision(
+      const accepted = taskStore.setNotebookRevision(
         namespace,
         body.projectId,
         body.revision,
         body.anchorIssueId,
         savedOnsets,
+        sequence,
       );
+      if (!accepted) {
+        res.status(409).json({ error: "stale notebook registration" });
+        return;
+      }
       // A null revision is the reset signal: running tasks drop their cached notebook too.
       if (body.revision === null) agent.purgeInstallation(namespace);
       if (savedOnsets?.length) res.set(NOTEBOOK_ONSETS_HEADER, "2");

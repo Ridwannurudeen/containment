@@ -12,7 +12,7 @@ import {
   commentBody,
   type JiraIssue,
 } from "./jira.ts";
-import { reportForCalibration } from "./core.ts";
+import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
@@ -22,7 +22,7 @@ import {
   type OnsetState,
 } from "./records.ts";
 import { EvidenceUnavailable } from "./read-auth.ts";
-import type { LabService, LabSnapshot, PanelSnapshot } from "./service.ts";
+import { snapshotRevision, type LabService, type LabSnapshot, type PanelSnapshot } from "./service.ts";
 
 export const HELD_LABEL = "asfound-held";
 export const UNAPPROVED_LABEL = "asfound-release-unapproved";
@@ -193,6 +193,7 @@ export interface OnsetEffect {
 
 /** The onset of one failed calibration as the panel shows it. */
 export interface OnsetView {
+  pending?: true;
   proposal?: {
     generation: string;
     date: string;
@@ -353,7 +354,7 @@ export function draftNoticeText(
       const model = row.models[report.policy];
       return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction [${-model.bias[1]}, ${-model.bias[0]}]; corrected [${model.corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
     }),
-    ...report.assumptions,
+    ...jiraEvidenceAssumptions(report),
     `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
     "Review the evidence and agree disposition before sending this draft to the customer.",
   ].join("\n");
@@ -487,9 +488,9 @@ export class ContainmentService {
     > = db,
   ) {}
 
-  private async locked<T>(site: string, action: () => Promise<T>): Promise<T> {
+  private async locked<T>(site: string, action: () => Promise<T>, ttlSeconds = 300): Promise<T> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, ttlSeconds)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -1370,15 +1371,19 @@ export class ContainmentService {
   ): Promise<OnsetView | undefined> {
     const found = failureOf(snapshot, calibrationIssueId);
     if (!snapshot.report || !found) return undefined;
-    const proposal = (await this.db.getContainment(
+    const onset = (await this.db.getContainment(
       site,
       onsetKey(found.failure.id),
-    ))?.onset?.proposal;
+    ))?.onset;
+    const proposal = onset?.proposal;
     // A proposal whose ticket the caller cannot read is not shown to them.
     if (!proposal || !(await visibleTo(access, proposal.issueId)))
       return undefined;
-    const maySign = !!actor && proposal.by !== actor;
+    const resuming = onset?.approval && onset.approval.phase !== "complete";
+    const maySign = !!actor && proposal.by !== actor &&
+      (!resuming || onset.applied?.approvedBy === actor);
     return {
+      ...(resuming ? { pending: true as const } : {}),
       proposal: {
         generation: proposal.generation,
         date: proposal.date,
@@ -1392,7 +1397,9 @@ export class ContainmentService {
           : {
               reason: !actor
                 ? "Approval needs a signed-in person."
-                : "You proposed this onset, so a different person must approve it.",
+                : proposal.by === actor
+                  ? "You proposed this onset, so a different person must approve it."
+                  : "The person who approved this onset must finish applying it.",
             }),
         effect: onsetEffect(snapshot, calibrationIssueId, proposal.date),
       },
@@ -1447,6 +1454,8 @@ export class ContainmentService {
         { pinnedOnset: source.date },
       );
       const state = await this.onsetState(site, found.failure.id);
+      if (state.onset?.approval && state.onset.approval.phase !== "complete")
+        throw new Error("Finish applying the approved onset before proposing another.");
       state.onset = {
         ...state.onset,
         proposal: {
@@ -1492,6 +1501,32 @@ export class ContainmentService {
       await verifyOnsetTicket(access, snapshot);
       const found = failureOf(snapshot, calibrationIssueId);
       if (!snapshot.report || !found) throw new NoCurrentFailure(snapshot);
+      const state = await this.onsetState(site, found.failure.id);
+      const approval = state.onset?.approval;
+      const proposal = state.onset?.proposal;
+      if (approval && (approval.phase !== "complete" || approval.generation === generation)) {
+        if (approval.generation !== generation || state.onset?.applied?.approvedBy !== actor)
+          throw new Error("The person who approved this onset must finish applying it.");
+        if (expectedRevision !== undefined && expectedRevision !== approval.baseRevision && expectedRevision !== snapshot.revision)
+          throw new Error("The Lab revision changed. Refresh the Look-back panel before approving the onset.");
+        if (approval.phase === "complete") return {};
+        if (approval.phase === "publish") {
+          approval.publication = await this.lab.publishOnsetNotebookUnderLease?.(
+            site, snapshot, approval.publication ?? null,
+          );
+          if (!approval.publication)
+            approval.phase = approval.fixtureRevision ? "hold" : "complete";
+        } else {
+          if (snapshot.revision === approval.fixtureRevision) {
+            await this.authorizeFixtureRebind(site, snapshot, authorize, access);
+            await this.rebindFixtureHold(site, calibrationIssueId, snapshot);
+          }
+          approval.phase = "complete";
+        }
+        if (approval.phase === "complete") delete state.onset?.proposal;
+        await this.db.putContainment(site, state);
+        return approval.phase === "complete" ? {} : { pending: true };
+      }
       if (
         expectedRevision !== undefined &&
         expectedRevision !== snapshot.revision
@@ -1499,8 +1534,6 @@ export class ContainmentService {
         throw new Error(
           "The Lab revision changed. Refresh the Look-back panel before approving the onset.",
         );
-      const state = await this.onsetState(site, found.failure.id);
-      const proposal: OnsetProposal | undefined = state.onset?.proposal;
       if (!proposal || proposal.generation !== generation)
         throw new Error(
           "This onset proposal is no longer current. Refresh the Look-back panel.",
@@ -1517,6 +1550,7 @@ export class ContainmentService {
         (id) => access.readIssue(id),
         (value) => access.verifySnapshot(value),
         snapshot,
+        proposal.issueId,
       );
       if (!source || source.issueId !== proposal.issueId)
         throw new Error(ONSET_UNAVAILABLE);
@@ -1533,52 +1567,38 @@ export class ContainmentService {
       );
       // The sample hold moves with the onset, so the approver needs the
       // permissions that move needs, and only when such a hold exists.
-      if (proposal.by === FIXTURE_HOLDER) {
-        const fixtureLot = snapshot.records.find(
-          (entry) =>
-            entry.record.kind === "lot" &&
-            entry.record.data.id === FIXTURE_HOLD_LOT,
-        );
-        const fixtureHold = fixtureLot?.issueId
-          ? (await this.db.getContainment(site, fixtureLot.issueId))?.hold
-          : undefined;
-        if (fixtureLot?.issueId && fixtureHold?.by === FIXTURE_HOLDER) {
-          await authorize?.(fixtureLot.issueId, "edit");
-          const status = (await access.readIssue(fixtureLot.issueId)).fields
-            .status.name;
-          if (!["held", "hold"].includes(status.trim().toLowerCase()))
-            await authorize?.(fixtureLot.issueId, "transition");
-        }
-      }
-      const previous = state.onset;
+      const fixture = proposal.by === FIXTURE_HOLDER &&
+        await this.authorizeFixtureRebind(site, snapshot, authorize, access);
       await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
-      state.onset = {
-        applied: {
-          date: proposal.date,
-          issueId: proposal.issueId,
-          issueKey: proposal.issueKey,
-          proposedBy: proposal.by,
-          approvedBy: actor,
-        },
+      const phase = this.lab.publishOnsetNotebookUnderLease
+        ? "publish"
+        : fixture ? "hold" : "complete";
+      const applied = {
+        date: proposal.date,
+        issueId: proposal.issueId,
+        issueKey: proposal.issueKey,
+        proposedBy: proposal.by,
+        approvedBy: actor,
       };
-      try {
-        await this.db.putContainment(site, state);
-        await this.lab.publishOnsetNotebookUnderLease?.(site, snapshot);
-        if (proposal.by === FIXTURE_HOLDER)
-          await this.rebindFixtureHold(site, calibrationIssueId);
-      } catch (error: unknown) {
-        // Keep the proposal so the same approval can retry publication and
-        // finish any interrupted fixture hold move.
-        try {
-          await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
-        } finally {
-          state.onset = previous;
-          await this.db.putContainment(site, state);
-        }
-        throw error;
-      }
-      return {};
-    });
+      const fixtureRevision = fixture ? snapshotRevision({
+        ...snapshot,
+        lab: {
+          ...snapshot.lab,
+          calibrations: snapshot.lab.calibrations.map((entry) =>
+            entry.id === found.failure.id ? { ...entry, savedOnset: applied } : entry,
+          ),
+        },
+      }) : undefined;
+      state.onset = {
+        ...(phase === "complete" ? {} : { proposal }),
+        applied,
+        approval: { generation, baseRevision: snapshot.revision, fixtureRevision, phase },
+      };
+      // This row commits the authorized onset and the work still to do.
+      // Failures after this write resume without reverting saved evidence.
+      await this.db.putContainment(site, state);
+      return phase === "complete" ? {} : { pending: true };
+    }, 30);
   }
 
   /**
@@ -1586,8 +1606,20 @@ export class ContainmentService {
    * hold moves to the new evidence so a lone judge can still approve it. A
    * hold placed by a person is never replaced, and the fixture signs nothing.
    */
-  private async rebindFixtureHold(site: string, calibrationIssueId: string) {
-    const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
+  private async authorizeFixtureRebind(
+    site: string, snapshot: PanelSnapshot, authorize: Authorize | undefined, access: EvidenceAccess,
+  ) {
+    const lot = snapshot.lots.find((entry) => entry.id === FIXTURE_HOLD_LOT);
+    const hold = lot?.issueId ? (await this.db.getContainment(site, lot.issueId))?.hold : undefined;
+    if (!lot?.issueId || hold?.by !== FIXTURE_HOLDER) return false;
+    await authorize?.(lot.issueId, "edit");
+    const status = (await access.readIssue(lot.issueId)).fields.status.name;
+    if (!["held", "hold"].includes(status.trim().toLowerCase()))
+      await authorize?.(lot.issueId, "transition");
+    return true;
+  }
+
+  private async rebindFixtureHold(site: string, calibrationIssueId: string, fresh: PanelSnapshot) {
     const lot = fresh.records.find(
       (entry) =>
         entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,

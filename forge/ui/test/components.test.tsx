@@ -438,6 +438,28 @@ test("the saved-onset corrected export matches the documented BAL-03 pair and mo
   assert.equal(correctedExport(lab), undefined);
 });
 
+test("the corrected export refuses edited sample readings and alternate saved onsets", () => {
+  for (const saved of [false, true]) {
+    const lab = fixture("mass-v3").snapshot().lab;
+    const failure = lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+    if (saved)
+      failure.savedOnset = {
+        date: "2026-07-14T09:00:00.000Z", issueId: "40001", issueKey: "LAB-EVT1",
+        proposedBy: "asfound-fixture-technician", approvedBy: "fictional-approver",
+      };
+    const id = saved ? "GP-BAL03-03" : "GP-BAL01-03";
+    lab.measurements.find((row) => row.id === id)!.value += 1;
+    assert.equal(correctedExport(lab), undefined, "a manual reading must survive the sample loader");
+  }
+  const lab = fixture("mass-v3").snapshot().lab;
+  const failure = lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+  failure.savedOnset = {
+    date: "2026-08-03T09:00:00.000Z", issueId: "40002", issueKey: "LAB-EVT2",
+    proposedBy: "fictional-proposer", approvedBy: "fictional-approver",
+  };
+  assert.equal(correctedExport(lab), undefined);
+});
+
 test("Load corrected export uses BAL-03 after saving the onset and keeps focus on Preview import", async () => {
   const app = fixture("mass-v3");
   const request = app.client.request.bind(app.client);
@@ -2040,7 +2062,7 @@ test("unavailable realtime keeps a successful save and provides the manual refre
     target: { value: "99973" },
   });
   fireEvent.click(view.getByRole("button", { name: "Save changes" }));
-  await view.findByText(/Saved\. Live updates are unavailable/);
+  await view.findByText(/Live updates are unavailable; refresh other panels/);
   assert.equal(app.snapshot().lab.measurements[0].value, 99973);
   assert(view.getByRole("button", { name: "Refresh" }));
 });
@@ -2405,6 +2427,140 @@ const PROPOSAL = {
   },
 };
 
+function onsetApprovalFixture() {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  const control = { approved: false, saved: true, pending: 0 };
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "approveOnset") {
+      app.calls.push({ name, payload });
+      if (control.pending-- > 0) return { pending: true } as T;
+      control.approved = true;
+      return {} as T;
+    }
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot") {
+      const data = value as PanelData;
+      if (!control.approved) data.containment!.onset = { proposal: PROPOSAL };
+      if (control.approved && control.saved) {
+        const failure = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+        failure.savedOnset = {
+          date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
+          proposedBy: "asfound-fixture-technician", approvedBy: "fictional-approver",
+        };
+        data.revision = "2".repeat(64);
+      }
+    }
+    return value;
+  };
+  return { app, control };
+}
+
+test("onset approval cancels queued exports and blocks new exports through delayed notification", async () => {
+  const { app } = onsetApprovalFixture();
+  let finishNotify: (() => void) | undefined;
+  let finishEvidence: ((value: FullEvidence) => void) | undefined;
+  let printed = 0;
+  let attached = 0;
+  app.evidence.push({ hash: "a".repeat(64), computed: "short", computedShortened: { characters: 40 }, inputs: [], confirmers: [] });
+  const request = app.client.request.bind(app.client);
+  app.client.request = <T,>(name: string, payload?: Record<string, unknown>) =>
+    name === "storedEvidence"
+      ? new Promise<T>((resolve) => { finishEvidence = (value) => resolve(value as T); })
+      : request<T>(name, payload);
+  app.client.notify = () => new Promise<void>((resolve) => { finishNotify = resolve; });
+  app.client.attachRecord = async () => { attached++; };
+  const originalPrint = window.print;
+  window.print = () => { printed++; };
+  try {
+    const view = render(<App mode="panel" client={app.client} />);
+    const approve = await view.findByRole("button", { name: "Approve onset" });
+    fireEvent.click(view.getByRole("button", { name: "Print" }));
+    await waitFor(() => assert(finishEvidence));
+    fireEvent.click(approve);
+    await waitFor(() => assert(finishNotify));
+    for (const name of ["Print", "Download", "Attach to this work item"])
+      assert(view.getByRole("button", { name }).hasAttribute("disabled"), name);
+    await act(async () => finishEvidence!({ computed: "complete prior evidence" }));
+    assert.equal(printed, 0);
+    assert.equal(attached, 0);
+    await act(async () => finishNotify!());
+    await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
+    assert.equal(printed, 0, "the queued obsolete export must stay cancelled");
+  } finally {
+    window.print = originalPrint;
+  }
+});
+
+for (const failure of ["missing saved onset", "failed notification and reload"])
+  test(`onset approval never announces success after ${failure}`, async () => {
+    const { app, control } = onsetApprovalFixture();
+    if (failure === "missing saved onset") control.saved = false;
+    else app.client.notify = async () => { app.flags.failRead = true; throw new Error("Notify failed."); };
+    const view = render(<App mode="panel" client={app.client} />);
+    fireEvent.click(await view.findByRole("button", { name: "Approve onset" }));
+    await view.findByRole("alert");
+    assert.doesNotMatch(view.container.textContent!, /Onset saved\.|Saved\. Live updates/);
+    assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+    control.saved = true;
+    app.flags.failRead = false;
+    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
+    assert.equal(app.calls.filter((call) => call.name === "approveOnset").length, 1);
+  });
+
+test("onset approval resumes pending stages before confirming the refreshed saved onset", async () => {
+  const { app, control } = onsetApprovalFixture();
+  control.pending = 2;
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Approve onset" }));
+  await waitFor(() => assert.match(view.container.textContent!, /Onset saved\. Holds/));
+  const calls = app.calls.filter((call) => call.name === "approveOnset");
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((call) => call.payload), Array(3).fill({ generation: PROPOSAL.generation, revision: app.snapshot().revision }));
+});
+
+test("a live refresh confirms an onset after the approval reread failed", async () => {
+  const { app } = onsetApprovalFixture();
+  app.client.notify = async () => { app.flags.failRead = true; };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Approve onset" }));
+  await view.findByRole("alert");
+  assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+  app.flags.failRead = false;
+  await act(async () => app.externalChange());
+  await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
+});
+
+test("a fresh unchanged look-back restores exports after approval is refused", async () => {
+  const { app } = onsetApprovalFixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "approveOnset") throw new Error("Approval was refused.");
+    return request<T>(name, payload);
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Approve onset" }));
+  await view.findByText("Approval was refused.");
+  assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
+  assert.doesNotMatch(view.container.textContent!, /Onset saved\./);
+});
+
+test("a reopened panel blocks exports while a persisted onset approval is pending", async () => {
+  const { app } = onsetApprovalFixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot") (value as PanelData).containment!.onset!.pending = true;
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("button", { name: "Approve onset" });
+  assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+});
+
 test("without a saved onset the panel keeps its preview wording and never says saved onset", () => {
   const view = render(<Panel data={onsetData()} openIssue={() => {}} />);
   assert.doesNotMatch(view.container.textContent!, /Onset saved/);
@@ -2478,6 +2634,7 @@ test("proposing and approving an onset from the panel send the displayed revisio
     source: "jira-link",
   };
   let proposal: typeof PROPOSAL | undefined;
+  let approved = false;
   app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
     if (name === "onsetCandidates")
       return { onsetCandidates: [candidate], checkProposals: [] } as T;
@@ -2489,11 +2646,20 @@ test("proposing and approving an onset from the panel send the displayed revisio
     if (name === "approveOnset") {
       app.calls.push({ name, payload: structuredClone(payload) });
       proposal = undefined;
+      approved = true;
       return {} as T;
     }
     const value = await request<T>(name, payload);
     if (name === "panelSnapshot" && proposal)
       (value as PanelData).containment!.onset = { proposal };
+    if (name === "panelSnapshot" && approved) {
+      const data = value as PanelData;
+      const failure = data.lab.calibrations.find((row) => row.instrumentId === data.report!.failure.instrumentId && row.at === data.report!.failure.at)! as OnsetCalibration;
+      failure.savedOnset = {
+        date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
+        proposedBy: "asfound-fixture-technician", approvedBy: "fictional-approver",
+      };
+    }
     return value;
   };
   const view = render(<App mode="panel" client={app.client} />);

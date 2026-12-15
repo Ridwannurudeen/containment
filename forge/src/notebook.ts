@@ -7,6 +7,11 @@ import { parseWhatIf, type SavedOnset, type SiteSettings } from "./records.ts";
 export const MAX_NOTEBOOK_CHUNKS = 100;
 export const NOTEBOOK_ONSETS_HEADER = "X-AsFound-Notebook-Onsets";
 export type NotebookSavedOnsets = { calibrationId: string; onset: SavedOnset }[];
+export type NotebookPublication = { revision: string; nextChunk: number };
+
+export function notebookSequence(generation: string): number {
+  return Number(/^notebook-(\d+):/.exec(generation)?.[1] ?? 0);
+}
 
 export interface NotebookSnapshot {
   settings: SiteSettings;

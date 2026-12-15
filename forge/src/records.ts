@@ -73,6 +73,13 @@ export interface OnsetProposal {
 export interface OnsetState {
   proposal?: OnsetProposal;
   applied?: SavedOnset;
+  approval?: {
+    generation: string;
+    baseRevision: string;
+    fixtureRevision?: string;
+    phase: "publish" | "hold" | "complete";
+    publication?: { revision: string; nextChunk: number };
+  };
 }
 
 export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset };

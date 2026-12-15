@@ -972,14 +972,14 @@ const user = new Jira((path, options) =>
 const service = new LabService(
   db,
   jira,
-  async (...[, projectId, revision, anchorIssueId, savedOnsets]) => {
+  async (...[, projectId, revision, anchorIssueId, savedOnsets, sequence]) => {
     const message =
       "The notebook transport could not be verified. Retry the action.";
     const response = await invokeRemote("asfound-remote", {
       path: "/notebook-trust",
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets }),
+      body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets, sequence }),
     }).catch(() => {
       throw new Error(message);
     });

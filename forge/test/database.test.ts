@@ -13,6 +13,7 @@ import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { ContainmentService } from "../src/containment.ts";
 import { createLabResolver } from "../src/index.ts";
+import { notebookSequence } from "../src/notebook.ts";
 import {
   Database,
   claimMigrationLedger,
@@ -1157,7 +1158,7 @@ describe("durable notebook registration outbox", () => {
     });
     assert.match(
       registration.generation,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      /^notebook-1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
     assert.deepEqual(
       await new Database(adapter).pendingNotebookSync("site-a"),
@@ -1174,6 +1175,7 @@ describe("durable notebook registration outbox", () => {
       [revocation],
     );
     assert.equal(revocation.revision, null);
+    assert.equal(notebookSequence(revocation.generation), 2);
     assert.equal(revocation.anchorIssueId, null);
     assert.equal(adapter.migrationCalls, 4);
   });

@@ -158,6 +158,11 @@ export function openStateDatabase(file: string): DatabaseSync {
       notebook_onsets_json TEXT,
       PRIMARY KEY (namespace_hash, key_hash, hash)
     );
+    CREATE TABLE IF NOT EXISTS notebook_registrations (
+      namespace_hash TEXT NOT NULL, project_hash TEXT NOT NULL,
+      sequence INTEGER NOT NULL, payload_hash TEXT,
+      PRIMARY KEY (namespace_hash, project_hash)
+    );
   `);
   const columns = (table: string) =>
     new Set(
@@ -508,7 +513,8 @@ export class DurableTaskStore implements TaskStore {
     revision: string | null,
     anchorIssueId?: string | null,
     savedOnsets?: NotebookSavedOnsets,
-  ): void {
+    sequence?: number,
+  ): boolean {
     if (revision !== null && !/^[a-f0-9]{64}$/.test(revision))
       throw new Error("Invalid notebook revision hash");
     if (
@@ -519,12 +525,34 @@ export class DurableTaskStore implements TaskStore {
       throw new Error("Invalid notebook anchor issue id");
     if (revision === null && savedOnsets?.length)
       throw new Error("Cannot register saved onsets without a notebook revision");
+    if (
+      sequence !== undefined &&
+      (!Number.isSafeInteger(sequence) || sequence < 1)
+    )
+      throw new Error("Invalid notebook registration sequence");
     const scope = digest(namespace);
+    const project = digest(projectId);
+    const payload = digest(
+      JSON.stringify({ revision, anchorIssueId, savedOnsets }),
+    );
     const key = digest(`notebook:${projectId}`);
     const anchorKey = digest(`notebook-anchor:${projectId}`);
     const now = new Date().toISOString();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const previous = this.db
+        .prepare(
+          "SELECT sequence, payload_hash FROM notebook_registrations WHERE namespace_hash = ? AND project_hash = ?",
+        )
+        .get(scope, project) as
+        | { sequence: number; payload_hash: string | null }
+        | undefined;
+      if (previous && (sequence === undefined || sequence <= previous.sequence)) {
+        this.db.exec("COMMIT");
+        return (
+          sequence === previous.sequence && payload === previous.payload_hash
+        );
+      }
       // A null revision is the reset signal: a task paused on the old notebook cannot resume.
       // Receipts and claims stay, because Forge still verifies handoffs already written.
       // Its tasks are cancelled too, so a late "yes" after a re-pin is refused, not restarted.
@@ -566,7 +594,16 @@ export class DurableTaskStore implements TaskStore {
             "INSERT INTO lookback_hashes (namespace_hash, key_hash, hash, created_at, retain) VALUES (?, ?, ?, ?, 1)",
           )
           .run(scope, anchorKey, anchorIssueId, now);
+      if (sequence !== undefined)
+        this.db
+          .prepare(
+            `INSERT INTO notebook_registrations (namespace_hash, project_hash, sequence, payload_hash)
+           VALUES (?, ?, ?, ?) ON CONFLICT(namespace_hash, project_hash) DO UPDATE SET
+           sequence = excluded.sequence, payload_hash = excluded.payload_hash`,
+          )
+          .run(scope, project, sequence, payload);
       this.db.exec("COMMIT");
+      return true;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -618,6 +655,11 @@ export class DurableTaskStore implements TaskStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = this.purgeScope(scope, { tasks: true, hashes: true });
+      this.db
+        .prepare(
+          "UPDATE notebook_registrations SET payload_hash = NULL WHERE namespace_hash = ?",
+        )
+        .run(scope);
       this.db.exec("COMMIT");
       return result;
     } catch (error) {

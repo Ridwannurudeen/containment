@@ -3,9 +3,21 @@ import {
   type Calibration,
   type Lab,
   type LookBackOptions,
+  type LookBackReport,
   type Model,
 } from "../../shared/engine.ts";
 import type { AcceptedCheck, OnsetCalibration } from "./records.ts";
+
+export function jiraEvidenceText(text: string): string {
+  return text.replace(
+    /^(?:- )?Onset pinned to \S+: .*$/gm,
+    "This assessment uses an approved onset. Open the Look-back with access to its source ticket for details.",
+  );
+}
+
+export function jiraEvidenceAssumptions(report: LookBackReport): string[] {
+  return report.pinnedOnset ? report.assumptions.map(jiraEvidenceText) : report.assumptions;
+}
 
 export function reportForCalibration(
   lab: Lab,

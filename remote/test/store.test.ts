@@ -58,8 +58,10 @@ describe("lab store", () => {
       assert.deepEqual(tables.map((row) => row.name).sort(), [
         "continuations",
         "lookback_hashes",
+        "notebook_registrations",
         "tasks",
       ]);
+      assert.deepEqual(db.prepare("SELECT * FROM notebook_registrations").all(), []);
     } finally {
       db.close();
     }

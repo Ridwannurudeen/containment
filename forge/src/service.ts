@@ -19,7 +19,7 @@ import {
   type Sample,
   type SampleId,
 } from "../../shared/sample-lab.ts";
-import { reportForCalibration } from "./core.ts";
+import { jiraEvidenceAssumptions, jiraEvidenceText, reportForCalibration } from "./core.ts";
 import type {
   Database,
   EvidenceRendererInput,
@@ -43,6 +43,8 @@ import {
 import {
   notebookAnchor,
   notebookExport,
+  notebookSequence,
+  type NotebookPublication,
   type NotebookSavedOnsets,
 } from "./notebook.ts";
 import {
@@ -51,6 +53,7 @@ import {
   evidenceInput,
   PANEL_POINTER,
   renderEvidenceSummary,
+  type AdfNode,
   type EvidenceCommentRef,
   type EvidenceText,
 } from "./evidence-comment.ts";
@@ -456,6 +459,7 @@ export class LabService {
       revision: string | null,
       anchorIssueId: string | null,
       savedOnsets?: NotebookSavedOnsets,
+      sequence?: number,
     ) => Promise<void>,
     private readonly remoteEvidence?: (
       site: string,
@@ -492,10 +496,6 @@ export class LabService {
   ): Promise<void> {
     const register = this.remoteRegister;
     if (!register) return;
-    const onsets = registration.revision
-      ? savedOnsets ??
-        (await this.notebookOnsets(site, await this.db.listRecords(site)))
-      : [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const acknowledged = await Promise.race([
@@ -506,7 +506,8 @@ export class LabService {
               registration.projectId,
               registration.revision,
               registration.anchorIssueId,
-              onsets.length ? onsets : undefined,
+              savedOnsets?.length ? savedOnsets : undefined,
+              notebookSequence(registration.generation),
             ),
           )
           .then(
@@ -549,13 +550,36 @@ export class LabService {
     site: string,
     includeAcknowledged = false,
   ): Promise<void> {
+    if (!this.remoteRegister) return;
     const registrations = await this.db.pendingNotebookSync(
       site,
       includeAcknowledged,
     );
     const results = await Promise.allSettled(
       registrations.map(async (registration) => {
-        const desired = includeAcknowledged
+        let onsets: NotebookSavedOnsets = [];
+        if (registration.revision && registration.anchorIssueId) {
+          const settings = await this.db.getSettings(site);
+          if (settings?.projectId === registration.projectId) {
+            const records = await this.db.listRecords(site);
+            onsets = await this.notebookOnsets(site, records);
+            if (onsets.length) {
+              const index = await this.jira.notebookIndex(registration.anchorIssueId);
+              if (index?.version !== 2 || !index.ready || index.revision !== registration.revision) {
+                // The legacy pin cannot describe the saved onset. Keep the
+                // old index unreadable even if publishing is interrupted.
+                await this.jira.invalidateNotebook(registration.anchorIssueId);
+                await this.publishOnsetNotebookUnderLease(site, await this.readSnapshot(site));
+                const migrated = (await this.db.pendingNotebookSync(site)).find(
+                  (entry) => entry.projectId === settings.projectId,
+                );
+                if (migrated) await this.attemptNotebookSync(site, migrated, onsets);
+                return;
+              }
+            }
+          }
+        }
+        const desired = includeAcknowledged || !notebookSequence(registration.generation)
           ? await this.db.queueNotebookSync(
               site,
               registration.projectId,
@@ -563,7 +587,7 @@ export class LabService {
               registration.anchorIssueId,
             )
           : registration;
-        await this.attemptNotebookSync(site, desired);
+        await this.attemptNotebookSync(site, desired, onsets);
       }),
     );
     const failures = results.filter((result) => result.status === "rejected");
@@ -577,9 +601,15 @@ export class LabService {
       this.db.isSampleCreating(site),
       this.db.pendingNotebookSync(site),
     ]);
-    return creating || pending.some((entry) => entry.projectId === currentProject)
-      ? "pending"
-      : "ready";
+    if (creating || pending.some((entry) => entry.projectId === currentProject))
+      return "pending";
+    if (this.remoteRegister) {
+      const registration = (await this.db.pendingNotebookSync(site, true)).find((entry) => entry.projectId === currentProject);
+      if (registration && (!registration.revision || !notebookSequence(registration.generation)) &&
+        (await this.notebookOnsets(site, await this.db.listRecords(site))).length)
+        return "pending";
+    }
+    return "ready";
   }
 
   async settings(site: string): Promise<SiteSettings> {
@@ -1243,17 +1273,31 @@ export class LabService {
   /** The caller holds the lab lease for the whole approval and publication. */
   async invalidateOnsetNotebookUnderLease(site: string, snapshot: LabSnapshot) {
     const anchor = notebookAnchor(snapshot.records);
-    await this.registerNotebook(site, snapshot.settings.projectId, null, anchor);
     await this.jira.invalidateNotebook(anchor);
+    if (this.remoteRegister)
+      await this.db.queueNotebookSync(site, snapshot.settings.projectId, null, anchor);
   }
 
   async publishOnsetNotebookUnderLease(
     site: string,
     { settings, records }: LabSnapshot,
+    progress?: NotebookPublication | null,
   ) {
-    // Approval already checked these records under the same lease. The onset
-    // for the export comes from the newly written containment state.
-    await this.publishNotebook(site, settings, { records });
+    const anchor = notebookAnchor(records);
+    if (!anchor) throw new Error("The notebook has no calibration to publish.");
+    const [measurements, checks, savedOnsets] = await Promise.all([
+      this.db.listMeasurements(site),
+      this.db.listChecks(site),
+      this.notebookOnsets(site, records),
+    ]);
+    let revision: string | undefined;
+    const next = await this.jira.publishNotebook(
+      anchor, { settings, records, measurements, checks, savedOnsets },
+      async (value) => { revision = value; }, progress,
+    );
+    if (revision && this.remoteRegister)
+      await this.db.queueNotebookSync(site, settings.projectId, revision, anchor);
+    return next;
   }
 
   private async publishNotebook(
@@ -1602,6 +1646,7 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     graphIssueIds: string[] = [],
     loaded?: LabSnapshot,
+    linkedIssueId?: string,
   ): Promise<{
     snapshot: LabSnapshot;
     onsetCandidates: (OnsetCandidate & { issueId: string })[];
@@ -1668,7 +1713,9 @@ export class LabService {
       );
       const graphOnly = graphNew.slice(0, Math.max(0, 200 - links.length));
       graphSkipped = graphNew.length - graphOnly.length;
-      const candidates = [...links, ...graphOnly];
+      const candidates = linkedIssueId === undefined
+        ? [...links, ...graphOnly]
+        : links.filter((id) => id === linkedIssueId);
       const items = new Map<string, JiraIssue>();
       for (let i = 0; i < candidates.length; i += 10)
         await Promise.all(
@@ -1761,6 +1808,7 @@ export class LabService {
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     loaded?: LabSnapshot,
+    linkedIssueId?: string,
   ): Promise<(OnsetCandidate & { issueId: string }) | undefined> {
     const { onsetCandidates } = await this.onsetScan(
       site,
@@ -1769,6 +1817,7 @@ export class LabService {
       verifySnapshot,
       [],
       loaded,
+      linkedIssueId,
     );
     return onsetCandidates.find(
       (entry) => entry.issueKey === issueKey && entry.source === "jira-link",
@@ -2899,7 +2948,7 @@ export class LabService {
       counts: report.counts,
       lots: report.lots,
       customers: report.customers,
-      assumptions: report.assumptions,
+      assumptions: jiraEvidenceAssumptions(report),
     };
     if (
       canonical(issue.properties?.["asfound-lookback"]) !== canonical(evidence)
@@ -3033,16 +3082,18 @@ export class LabService {
       const entries = groups.get(hash) ?? [];
       const inputs = savedInputs.filter((input) => input.hash === hash);
       let body: ReturnType<typeof renderEvidenceSummary> | undefined;
-      if (entries.length !== 1 || inputs.length || sources.has(hash)) {
+      if (entries.length !== 1 || inputs.length || sources.has(hash) ||
+        (report?.hash === hash && report.pinnedOnset)) {
         const saved = await this.db.getRun(site, issueId, hash);
         let base: EvidenceText | undefined = inputs[0];
         if (saved) {
-          const [headline, ...rest] = summary(saved.report).split("\n");
+          const [headline, ...rest] = summary(saved.report, jiraEvidenceAssumptions(saved.report)).split("\n");
           base = { headline, evidence: rest.join("\n") };
         }
         if (base)
           body = renderEvidenceSummary({
             ...base,
+            evidence: jiraEvidenceText(base.evidence),
             confirmers: savedConfirmers
               .filter((entry) => entry.hash === hash)
               .map((entry) => entry.accountId),
@@ -3056,8 +3107,9 @@ export class LabService {
       let commentId: string | undefined;
       if (entries.length) {
         const primary = entries[0];
-        if (body && canonical(body) !== canonical(primary.body))
-          await this.jira.updateEvidenceComment(issueId, primary.id, body);
+        const shared = body ?? (primary.body && redactEvidenceComment(primary.body));
+        if (shared && canonical(shared) !== canonical(primary.body))
+          await this.jira.updateEvidenceComment(issueId, primary.id, shared);
         for (const duplicate of entries.slice(1))
           await this.jira.removeEvidenceComment(issueId, duplicate.id);
         commentId = primary.id;
@@ -3124,13 +3176,21 @@ export class LabService {
   }
 }
 
-function summary(report: LookBackReport): string {
+function redactEvidenceComment(node: AdfNode): AdfNode {
+  return {
+    ...node,
+    ...(node.text !== undefined ? { text: jiraEvidenceText(node.text) } : {}),
+    ...(node.content ? { content: node.content.map(redactEvidenceComment) } : {}),
+  };
+}
+
+function summary(report: LookBackReport, assumptions = report.assumptions): string {
   return [
     `Computed evidence; disposition by a qualified person. Policy: ${report.policy}.`,
     `${report.counts["still conforms"]} still conform; ${report.counts["now fails"]} now fail; ${report.counts.indeterminate} indeterminate.`,
     `Failure: ${report.failure.instrumentId}, ${report.failure.at}, as-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
     `Lots: ${report.lots.map((lot) => `${lot.lot}: ${lot.verdict} (${lot.measurements})`).join("; ")}.`,
-    ...report.assumptions,
+    ...assumptions,
     `look-back ${report.hash}`,
   ].join("\n");
 }

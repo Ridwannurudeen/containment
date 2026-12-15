@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement } from "../../shared/engine.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import type { JiraTransport } from "./jira.ts";
+import { notebookSequence } from "./notebook.ts";
 import {
   type AcceptedCheck,
   type LabRecord,
@@ -809,8 +810,17 @@ export class Database {
     revision: string | null,
     anchorIssueId: string | null,
   ): Promise<NotebookRegistration> {
-    const generation = randomUUID();
     await this.ensureSchema();
+    // Callers hold the site lab lease. Reset preserves this outbox row, so
+    // the sequence covers both revisions and revocations across invocations.
+    const [previous] = await this.rows<{ generation: string }>(
+      "SELECT generation FROM asfound_notebook_sync WHERE site_id = ? AND project_id = ?",
+      [site, projectId],
+    );
+    const sequence = notebookSequence(previous?.generation ?? "") + 1;
+    if (!Number.isSafeInteger(sequence))
+      throw new Error("Notebook registration sequence is exhausted.");
+    const generation = `notebook-${sequence}:${randomUUID()}`;
     await this.adapter.execute(
       `INSERT INTO asfound_notebook_sync (site_id, project_id, revision, anchor_issue_id, generation, pending)
        VALUES (?, ?, ?, ?, ?, ?)
