@@ -400,6 +400,62 @@ test("notebook revision pins replace earlier hashes and invalidation survives re
   }
 });
 
+test("saved notebook onsets persist only for the current installation, project and revision", (t) => {
+  const file = fileFor(t);
+  const first = "a".repeat(64);
+  const second = "b".repeat(64);
+  const initial = [{
+    calibrationId: "CAL-1",
+    onset: {
+      date: "2026-07-14T09:00:00.000Z",
+      issueId: "10042",
+      issueKey: "LAB-42",
+      proposedBy: "fictional-proposer",
+      approvedBy: "first-approval-sentinel",
+    },
+  }];
+  const updated = [{
+    ...initial[0],
+    onset: { ...initial[0].onset, approvedBy: "current-approval-sentinel" },
+  }];
+  const before = new DurableTaskStore(file, namespaceFor);
+  try {
+    before.setNotebookRevision("scope", "10", first, "7", initial);
+    before.setNotebookRevision("other", "10", second, "7", initial);
+    before.setNotebookRevision("scope", "11", first, "8", initial);
+    before.setNotebookRevision("scope", "10", first, "7");
+  } finally {
+    before.close();
+  }
+  const store = new DurableTaskStore(file, namespaceFor);
+  try {
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", first), initial);
+    assert.deepEqual(store.getNotebookOnsets("other", "10", first), []);
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", second), []);
+    store.setNotebookRevision("scope", "10", second, "7", updated);
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", first), []);
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", second), updated);
+    assert.throws(
+      () => store.setNotebookRevision("scope", "10", null, "7", updated),
+      /onset/i,
+    );
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", second), updated);
+
+    store.setNotebookRevision("scope", "10", null, "7");
+    assert.deepEqual(store.getNotebookOnsets("scope", "10", second), []);
+    assert.deepEqual(store.getNotebookOnsets("scope", "11", first), initial);
+    store.purgeNamespace("scope");
+    assert.deepEqual(store.getNotebookOnsets("scope", "11", first), []);
+    assert.deepEqual(store.getNotebookOnsets("other", "10", second), initial);
+    store.purgeNamespace("other");
+  } finally {
+    store.close();
+  }
+  const bytes = readFileSync(file);
+  assert.ok(!bytes.includes(Buffer.from("first-approval-sentinel")));
+  assert.ok(!bytes.includes(Buffer.from("current-approval-sentinel")));
+});
+
 test("verified namespace includes app, installation, cloud and environment and rejects mismatched tenants", () => {
   const caller = new ForgeUser(
     {

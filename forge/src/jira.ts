@@ -4,6 +4,7 @@ import type { SampleEvent } from "../../shared/sample-lab.ts";
 import {
   notebookExport,
   type NotebookIndex,
+  type NotebookPublication,
   type NotebookSnapshot,
 } from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
@@ -58,6 +59,7 @@ export interface JiraIssue {
     "asfound-lookback"?: LookBackSummary;
     "asfound-containment"?: unknown;
     "asfound-notice"?: unknown;
+    "asfound-notice-withdrawal"?: unknown;
     "asfound-event"?: unknown;
     "asfound-event-setup"?: unknown;
     "asfound-check-proposal"?: unknown;
@@ -450,7 +452,7 @@ export class Jira {
 
   issue(id: string): Promise<JiraIssue> {
     return this.json(
-      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-event,asfound-event-setup,asfound-check-proposal`,
+      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal`,
     );
   }
 
@@ -828,6 +830,13 @@ export class Jira {
     });
   }
 
+  async markNoticeWithdrawn(issueId: string, evidence: unknown): Promise<void> {
+    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
+      update: { labels: [{ add: "asfound-notice-withdrawn" }] },
+      properties: [{ key: "asfound-notice-withdrawal", value: evidence }],
+    });
+  }
+
   async transitions(
     issueId: string,
   ): Promise<{ id: string; name: string; to: { id: string; name: string } }[]> {
@@ -887,19 +896,37 @@ export class Jira {
     }
   }
 
+  async notebookIndex(anchorIssueId: string) {
+    try {
+      const { properties } = await this.json<{
+        properties?: { "asfound-notebook"?: NotebookIndex };
+      }>(
+        `/rest/api/3/issue/${segment(anchorIssueId)}?fields=project&properties=asfound-notebook`,
+      );
+      return properties?.["asfound-notebook"];
+    } catch (error: unknown) {
+      if (!(error instanceof JiraError && error.status === 404)) throw error;
+      return undefined;
+    }
+  }
+
   async publishNotebook(
     anchorIssueId: string | null,
     snapshot: NotebookSnapshot,
     register?: (revision: string) => Promise<void>,
-  ): Promise<void> {
+    progress?: NotebookPublication | null,
+  ): Promise<NotebookPublication | undefined> {
     const { index, chunks } = notebookExport(snapshot);
     if (!anchorIssueId) return;
-    for (const part of chunks)
+    const start = progress?.revision === index.revision ? progress.nextChunk : 0;
+    const end = progress === undefined ? chunks.length : Math.min(start + 4, chunks.length);
+    for (const part of chunks.slice(start, end))
       await this.json(
         `/rest/api/3/issue/${segment(anchorIssueId)}/properties/${segment(index.chunks[part.index])}`,
         "PUT",
         part,
       );
+    if (end < chunks.length) return { revision: index.revision, nextChunk: end };
     await register?.(index.revision);
     await this.json(
       `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,

@@ -215,32 +215,32 @@ async function fixture(
   };
 }
 
-test("Start here explains the non-contributor install/create/fail/watch journey and manual gate", async () => {
+test("Start here explains the non-contributor install, solo decision reversal and manual gate", async () => {
   const f = await fixture(false);
   const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
+  assert.match(steps[0].textContent!, /Ask an organization administrator/);
+  assert.match(steps[0].textContent!, /Configure[\s\S]*requires\s+Administer Jira/);
   assert.match(steps[1].textContent!, /software space/);
-  assert.match(steps[2].textContent!, /Result to Fail/);
-  assert.match(steps[3].textContent!, /Look-back\s+panel/);
+  assert.match(steps[2].textContent!, /Look-back\s+panel/);
   const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
-  assert.match(text(4), /^Approve the held lot\./);
-  assert.match(text(4), /Review containment/);
-  assert.match(text(4), /fictional sample technician/);
-  assert.match(text(4), /Approve release/);
-  assert.match(text(5), /^Load the corrected export\./);
-  assert.match(text(5), /CSV import/);
-  assert.match(text(5), /Load corrected export, then Preview import/);
-  assert.match(text(6), /^Watch the gate refuse again\./);
+  assert.match(text(2), /Review containment.*Draft notice.*GP-26Q2/);
+  assert.match(text(3), /fictional sample technician.*Approve release/);
+  assert.match(text(4), /^Load the corrected export\./);
+  assert.match(text(4), /CSV import/);
+  assert.match(text(4), /Load corrected export, then Preview import/);
+  assert.match(text(5), /^Watch Jira refuse release again\./);
+  assert.match(text(5), /Withdraw draft/);
   assert.match(text(6), /Repair hold/);
   assert.match(text(6), /different person/);
   assert.match(text(6), /On the corrected sample, the fictional technician holds the lot again/);
-  assert.match(text(6), /Approve release[^.]*then try the release transition\. The As-Found gate now permits release\. Jira still applies its other workflow rules/);
+  assert.match(text(6), /Approve release[^.]*try the release transition\. The As-Found gate now permits release\. Jira still applies its other workflow rules/);
   assert.match(text(6), /a new hold on changed evidence belongs to the person placing it/);
   assert.match(text(6), /Repairing a Jira marker on the same evidence keeps the original holder/);
-  assert.doesNotMatch(text(6), /refused release is the expected end/);
-  assert.match(text(7), /^Keep the impact record\./);
-  assert.match(text(7), /Print, Download or Attach to this work item/);
+  assert.match(text(6), /Print, Download or Attach to this work item/);
+  assert.match(text(7), /^Preview 14 July\./);
+  assert.match(text(7), /Clear preview/);
   assert.equal(
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
@@ -262,12 +262,33 @@ test("Start here installs the release gate and shows the refusal before the appr
     steps[1].indexOf("Create sample lab") < steps[1].indexOf("Install release gate"),
     "the gate is installed after the sample exists",
   );
-  const refused = steps[4].indexOf("release transition");
-  const approved = steps[4].indexOf("choose Approve release");
+  const refused = steps[3].indexOf("release transition");
+  const approved = steps[3].indexOf("choose Approve release");
   assert.ok(refused >= 0 && approved > refused, "Jira refuses before the approval is recorded");
-  assert.match(steps[4], /leave the lot unreleased/i);
-  assert.match(steps[4], /With verified workflow protection/);
-  assert.match(steps[6], /With verified workflow protection/);
+  assert.match(steps[3], /leave the lot unreleased/i);
+  assert.match(steps[3], /With verified workflow protection/);
+  assert.match(steps[5], /With verified workflow protection/);
+});
+
+test("Start here and the judge guide make BAL-01 the correction and preview July after release", async () => {
+  const f = await fixture(false);
+  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+    (step) => step.textContent!.replace(/\s+/g, " ").trim(),
+  );
+  assert.equal(steps.length, 8);
+  assert.match(steps[4], /GP-BAL01-03 and GP-BAL01-20/);
+  assert.match(steps[5], /49 conforming, 8 failing and 8 indeterminate/);
+  assert.match(steps[5], /GP-26Q2 remains.*Customer B leaves review.*from 7 to 8/);
+  assert.match(steps[7], /16 to 11.*Clear preview.*Nothing is saved/);
+  assert.doesNotMatch(steps.slice(0, 7).join(" "), /Approve onset|GP-BAL03/);
+  const guide = await readFile("../docs/release/judge-guide.md", "utf8");
+  const journey = guide.split("## Optional")[0];
+  assert.match(journey, /GP-BAL01-03.*GP-BAL01-20/);
+  assert.match(journey, /49 conforming, 8 failing and 8 indeterminate/);
+  assert.match(journey, /Withdraw draft.*Repair hold.*Preview 14 July/s);
+  assert.match(journey, /16 to 11.*54 conforming, 4 failing and 7 indeterminate/);
+  assert.match(journey, /Clear preview/);
+  assert.doesNotMatch(journey, /Approve onset|GP-BAL03/);
 });
 
 test("a fresh site requires an explicit space choice before loading types or saving", async () => {
@@ -677,7 +698,7 @@ test("failed then successful diagnostics retain the settings reload recovery", a
 test("Start here sends a newly failed calibration to its own Open link in Lab", async () => {
   const f = await fixture();
   const watch = f.document
-    .querySelectorAll("#start-here > ol.steps > li")[3]
+    .querySelector("#start-here > p")!
     .textContent!.replace(/\s+/g, " ");
   assert.match(watch, /In Lab, open the calibration you just failed/);
   assert.doesNotMatch(watch, /Open the failed calibration\s+below/);

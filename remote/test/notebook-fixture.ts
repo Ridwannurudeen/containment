@@ -2,8 +2,13 @@ import { createHash } from "node:crypto";
 import { canonical } from "../../shared/engine.ts";
 import { tokenAccount } from "./helpers.js";
 import { SAMPLES } from "../../shared/sample-lab.ts";
+import type { JiraIssue } from "../../forge/src/jira.ts";
 import { sampleRecords } from "../../forge/src/service.ts";
 import type { SiteSettings } from "../../forge/src/records.ts";
+import {
+  notebookExport,
+  type NotebookSavedOnsets,
+} from "../../forge/src/notebook.ts";
 
 /**
  * True when every Jira read went out as the person and the app token only wrote,
@@ -25,7 +30,10 @@ export function readsOnlyAsPerson(
   });
 }
 
-export function notebookFixture(policy: SiteSettings["policy"] = "step") {
+export function notebookFixture(
+  policy: SiteSettings["policy"] = "step",
+  sampleId: "mass-v2" | "mass-v3" = "mass-v2",
+) {
   const settings: SiteSettings = {
     projectId: "10",
     issueTypeId: "11",
@@ -34,7 +42,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     writeBack: "system",
     recordsMode: "jira",
   };
-  const sample = SAMPLES["mass-v2"];
+  const sample = SAMPLES[sampleId];
   const lab = sample.lab();
   const records = sampleRecords(sample).map((record, i) => ({
     record,
@@ -55,8 +63,9 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
   const hiddenFrom = new Set<string>();
   /** Permissions an account lacks, as `${accountId}:${PERMISSION}`. */
   const lacking = new Set<string>();
-  /** "accountId:ISSUE-KEY" pairs whose own work item is hidden while the rest stays readable. */
+  /** "accountId:issueIdOrKey" pairs for hiding individual work items. */
   const hiddenIssues = new Set<string>();
+  const linkedIssues = new Map<string, JiraIssue>();
   const issues = new Map(
     records.map((entry) => {
       const record = entry.record;
@@ -101,7 +110,21 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
       ];
     }),
   );
-  function publish() {
+  function publish(savedOnsets?: NotebookSavedOnsets) {
+    if (savedOnsets) {
+      const published = notebookExport({
+        settings,
+        records,
+        measurements: lab.measurements,
+        checks: lab.checks ?? [],
+        savedOnsets,
+      });
+      published.chunks.forEach((chunk, i) =>
+        properties.set(published.index.chunks[i], chunk),
+      );
+      properties.set("asfound-notebook", published.index);
+      return published.index.revision;
+    }
     const serialized = canonical({
       settings,
       records,
@@ -172,7 +195,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     if (!match) return new Response("", { status: 404 });
     const issue =
       issues.get(match[1]) ??
-      [...issues.values()].find((entry) => entry.key === match[1]);
+      linkedIssues.get(match[1]) ??
+      [...issues.values(), ...linkedIssues.values()].find((entry) => entry.key === match[1]);
     if (!issue) return new Response("", { status: 404 });
     if (match[2] && init?.method === "PUT") {
       properties.set(match[2], JSON.parse(String(init.body)));
@@ -249,6 +273,7 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     records,
     failure,
     issues,
+    linkedIssues,
     properties,
     comments,
     requests,
@@ -260,8 +285,8 @@ export function notebookFixture(policy: SiteSettings["policy"] = "step") {
     get revision() {
       return revision;
     },
-    publish() {
-      revision = publish();
+    publish(savedOnsets?: NotebookSavedOnsets) {
+      revision = publish(savedOnsets);
       return revision;
     },
   };

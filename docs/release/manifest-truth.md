@@ -4,6 +4,10 @@
 
 `forge/manifest.yml:255–269` declares `compute` for notebook processing, look-back and Forge remote calls, `storage` for retained task, actor, anchor, continuation and receipt data, and `other` for operational diagnostics. The app declares `storage.inScopeEUD: true` for the linkable Jira and task records. The existing origin is a single URL, so the release has no evidence of remote realm pinning. See the [data flows](../data-flows.md) and [Forge remote reference](https://developer.atlassian.com/platform/forge/manifest-reference/remotes/).
 
+- `compute` covers processing the Jira notebook and calculating agent responses. `invokeRemote` also requires this operation for `/notebook-trust` and `/evidence-receipts` (`forge/src/index.ts:814–845`).
+- `storage` covers persisted task/context identifiers, timestamps and status, continuations with raw cloud ID and work-item key, and work-item anchor IDs and fingerprints used for trust, recovery and deduplication. It also covers approved onset timestamps, source ticket IDs and keys, and proposer and approver IDs on the active revision, plus scope hashes and sequences retained after acknowledged Reset or operator purge (`remote/src/task-store.ts`). Treat that linkable Jira and task data as in-scope end-user data, including where values are hashed. Review actual proxy, system and backup practices against this declaration before release.
+- `other` covers correlated operational diagnostics and logging (`remote/src/server.ts:145–184,444–465,513,533–554`, `remote/src/log.ts:7–19`). Keep the existing remote origin, endpoint and token declarations. A single global origin provides no basis for a regional remote pinning or Runs on Atlassian claim.
+
 The connector asks questions and takes replies in text. Its manifest and public A2A metadata advertise no card extension. Public skill copy reflects that the agent queues eligible evidence for Forge to post in Jira. Recovered tasks can ask for the original request or context again because persisted task state omits the conversation and context bodies.
 
 ## Rovo discovery metadata applied

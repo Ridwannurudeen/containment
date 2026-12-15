@@ -1,5 +1,5 @@
 import type { LookBackReport } from "../../../shared/engine.ts";
-import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
+import type { LotContainmentView, NoticeWithdrawal, WorkflowProtection } from "../../src/containment.ts";
 import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import type { EvidenceLoader } from "./Panel.tsx";
@@ -24,6 +24,8 @@ export interface RecordHold {
   gate?: "stale" | "repair";
 }
 
+type RecordWithdrawal = Pick<NoticeWithdrawal, "original" | "superseding">;
+
 export interface ImpactRecordData {
   format: typeof RECORD_FORMAT;
   report: LookBackReport;
@@ -32,6 +34,7 @@ export interface ImpactRecordData {
   holds: RecordHold[];
   evidence: CompleteEvidence[];
   protection?: WorkflowProtection;
+  withdrawals?: (RecordWithdrawal | (NoticeWithdrawal & { lotId: string }))[];
 }
 
 /**
@@ -101,6 +104,11 @@ export function impactRecord(
   evidence: CompleteEvidence[],
   protection?: WorkflowProtection,
 ): ImpactRecordData {
+  const withdrawals = holds.flatMap((hold) =>
+    "withdrawals" in hold
+      ? (hold.withdrawals ?? []).map((entry) => ({ ...entry, lotId: hold.lotId }))
+      : [],
+  );
   return {
     format: RECORD_FORMAT,
     report,
@@ -128,6 +136,18 @@ export function impactRecord(
         confirmers: [...entry.confirmers].sort(),
       })),
     ),
+    ...(withdrawals.length ? { withdrawals: byCanonical(withdrawals) } : {}),
+  };
+}
+
+/** The shared Jira attachment carries withdrawal evidence without draft metadata. */
+export function attachmentRecord(record: ImpactRecordData): ImpactRecordData | undefined {
+  if (!record.withdrawals?.length) return;
+  return {
+    ...record,
+    withdrawals: byCanonical(record.withdrawals.map(({ original, superseding }) => ({
+      original, superseding,
+    }))),
   };
 }
 

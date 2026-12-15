@@ -16,6 +16,11 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
+import {
+  NOTEBOOK_ONSETS_HEADER,
+  parseNotebookOnsets,
+  type NotebookSavedOnsets,
+} from "../../forge/src/notebook.ts";
 import { AsFoundAgent, selectInvocation } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
 import {
@@ -445,12 +450,13 @@ export function createApp(options: AppOptions): {
         res.status(401).json({ error: "invalid Forge Invocation Token" });
       }
     },
-    express.json({ limit: "1kb" }),
+    express.json({ limit: "1mb" }),
     (req, res) => {
       const body: unknown = req.body;
       if (
         !body ||
         typeof body !== "object" ||
+        Array.isArray(body) ||
         !("projectId" in body) ||
         typeof body.projectId !== "string" ||
         !/^\d+$/.test(body.projectId) ||
@@ -466,19 +472,49 @@ export function createApp(options: AppOptions): {
         res.status(400).json({ error: "invalid notebook revision" });
         return;
       }
+      const sequence = "sequence" in body ? body.sequence : undefined;
+      if (
+        sequence !== undefined &&
+        (typeof sequence !== "number" ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 1)
+      ) {
+        res.status(400).json({ error: "invalid notebook registration sequence" });
+        return;
+      }
+      let savedOnsets: NotebookSavedOnsets | undefined;
+      if ("savedOnsets" in body) {
+        try {
+          savedOnsets = parseNotebookOnsets(body.savedOnsets);
+        } catch {
+          res.status(400).json({ error: "invalid notebook saved onsets" });
+          return;
+        }
+        if (body.revision === null && savedOnsets.length) {
+          res.status(400).json({ error: "invalid notebook saved onsets" });
+          return;
+        }
+      }
       const user = users.get(req) as ForgeUser;
       const namespace = taskNamespace({
         user,
         tenant: user.fit.context?.cloudId,
       });
-      taskStore.setNotebookRevision(
+      const accepted = taskStore.setNotebookRevision(
         namespace,
         body.projectId,
         body.revision,
         body.anchorIssueId,
+        savedOnsets,
+        sequence,
       );
+      if (!accepted) {
+        res.status(409).json({ error: "stale notebook registration" });
+        return;
+      }
       // A null revision is the reset signal: running tasks drop their cached notebook too.
       if (body.revision === null) agent.purgeInstallation(namespace);
+      if (savedOnsets?.length) res.set(NOTEBOOK_ONSETS_HEADER, "2");
       res.status(204).end();
     },
   );

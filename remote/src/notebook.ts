@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
 import { Jira, JiraError, type JiraIssue } from "../../forge/src/jira.ts";
-import { MAX_NOTEBOOK_CHUNKS } from "../../forge/src/notebook.ts";
+import {
+  MAX_NOTEBOOK_CHUNKS,
+  onsetDigest,
+  type NotebookSavedOnsets,
+} from "../../forge/src/notebook.ts";
 import {
   parseCheck,
   parseMeasurement,
   parseRecord,
   parseSettings,
   type LabRecord,
+  type OnsetCalibration,
   type SiteSettings,
 } from "../../forge/src/records.ts";
 import {
@@ -21,7 +26,9 @@ export interface Notebook {
   revision: string;
   instrumentIssueIds?: Record<string, string>;
   issueId?: string;
-  calibration?: LabRecord & { kind: "calibration" };
+  calibration?: Extract<LabRecord, { kind: "calibration" }> & {
+    data: OnsetCalibration;
+  };
   statuses?: {
     kind: "instrument" | "calibration";
     id: string;
@@ -37,6 +44,7 @@ export type NotebookLoader = (
   verifyRevision?: (projectId: string, revision: string) => void,
   projectId?: string,
   anchorFor?: (projectId: string) => string | null,
+  onsetsFor?: (projectId: string, revision: string) => NotebookSavedOnsets,
 ) => Promise<Notebook | undefined>;
 
 /** One refusal for a missing, hidden or forbidden source, so it never says which. */
@@ -67,6 +75,7 @@ export const readNotebook: NotebookLoader = async (
   verifyRevision,
   projectId,
   anchorFor,
+  onsetsFor,
 ) => {
   if (projectId !== undefined && !/^\d+$/.test(projectId))
     throw new Error("Invalid measurement task software space.");
@@ -189,7 +198,7 @@ export const readNotebook: NotebookLoader = async (
     ).value;
   const index = object(await property("asfound-notebook"));
   if (
-    index.version !== 1 ||
+    (index.version !== 1 && index.version !== 2) ||
     index.ready !== true ||
     typeof index.revision !== "string" ||
     !/^[a-f0-9]{64}$/.test(index.revision) ||
@@ -276,6 +285,64 @@ export const readNotebook: NotebookLoader = async (
   );
   if (new Set(identities).size !== identities.length)
     throw new Error("Duplicate notebook record identity.");
+  const savedOnsets = onsetsFor?.(settings.projectId, index.revision) ?? [];
+  if (index.version === 1 && savedOnsets.length)
+    throw new Error(
+      "A version-two notebook export is required for the saved onset. Retry after Forge finishes publishing.",
+    );
+  if (index.version === 2) {
+    const invalid = "Invalid saved onset in the notebook export.";
+    if (!Array.isArray(payload.savedOnsets) || !payload.savedOnsets.length)
+      throw new Error(invalid);
+    const approved = new Map(
+      savedOnsets.map(
+        ({ calibrationId, onset }) => [calibrationId, onset],
+      ),
+    );
+    const calibrations = new Map(
+      items.flatMap((item) =>
+        item.record.kind === "calibration"
+          ? [[item.record.data.id, item] as const]
+          : [],
+      ),
+    );
+    const seen = new Set<string>();
+    for (const input of payload.savedOnsets) {
+      const { calibrationId, digest } = object(input);
+      const item =
+        typeof calibrationId === "string"
+          ? calibrations.get(calibrationId)
+          : undefined;
+      if (
+        typeof calibrationId !== "string" ||
+        !item?.issue ||
+        item.record.kind !== "calibration" ||
+        seen.has(calibrationId) ||
+        typeof digest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(digest)
+      )
+        throw new Error(invalid);
+      seen.add(calibrationId);
+      if (
+        item.record.data.result !== "fail" &&
+        item.issue.fields.status.name.toLowerCase() !== "failed"
+      )
+        continue;
+      const savedOnset = approved.get(calibrationId);
+      if (!savedOnset || onsetDigest(savedOnset) !== digest)
+        throw new Error(invalid);
+      const source = await jira.issue(savedOnset.issueId);
+      if (
+        source.id !== savedOnset.issueId ||
+        source.fields.project.id !== settings.projectId
+      )
+        throw new NotebookAccessError();
+      const data: OnsetCalibration = { ...item.record.data, savedOnset };
+      item.record = { ...item.record, data };
+    }
+  } else if (payload.savedOnsets !== undefined) {
+    throw new Error("Invalid saved onset in the notebook export.");
+  }
   if (settings.recordsMode === "jira")
     for (const item of items) {
       const targets =

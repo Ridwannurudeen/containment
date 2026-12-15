@@ -284,7 +284,7 @@ export interface HarnessOptions {
   dbFile?: string;
   fetchImpl?: typeof fetch;
   appAris?: string[];
-  loadNotebook?: NotebookLoader;
+  loadNotebook?: NotebookLoader | null;
   policy?: PolicyModel;
   writeBackMode?: WriteBackMode;
   benchSecret?: string;
@@ -326,7 +326,10 @@ export async function startHarness(
   const { app, close: dispose } = createApp({
     appAri: APP_ARI,
     appAris: options.appAris,
-    loadNotebook: options.loadNotebook ?? (async () => undefined),
+    loadNotebook:
+      options.loadNotebook === null
+        ? undefined
+        : (options.loadNotebook ?? (async () => undefined)),
     fetchImpl: options.fetchImpl,
     keys: keys.jwks,
     log: (record) => {

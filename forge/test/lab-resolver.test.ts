@@ -637,6 +637,18 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "recover", site, value: { source, lotId, revision } });
         return { lotId };
       },
+      async proposeOnset(site, source, issueKey, actor, revision, access) {
+        assert(access);
+        accessSeen.push("proposeOnset");
+        calls.push({ name: "propose-onset", site, value: { source, issueKey, actor, revision } });
+        return {};
+      },
+      async approveOnset(site, source, generation, actor, authorize, revision, access) {
+        assert(access && authorize);
+        accessSeen.push("approveOnset");
+        calls.push({ name: "approve-onset", site, value: { source, generation, actor, revision } });
+        return {};
+      },
     },
   });
   return {
@@ -1495,4 +1507,135 @@ test("a failure whose look-back cannot be computed still lets the Lab page load"
   assert.equal(entry.failureId, SAMPLE_FAILURE_ID);
   assert(!("report" in entry));
   assert.match(entry.error, /invalid/);
+});
+
+test("onset resolvers check the caller's access and edit permission, forward the actor and refuse malformed input", async () => {
+  const app = fixture();
+  app.showFailedPanel();
+  const revision = app.snapshot.revision;
+  const generation = "11111111-1111-4111-8111-111111111111";
+  app.setActor("ordinary-reader");
+  assert.equal(((await app.invoke("proposeOnset", { issueKey: "LAB-77", revision })) as { ok: boolean }).ok, true);
+  assert.equal(((await app.invoke("approveOnset", { generation, revision })) as { ok: boolean }).ok, true);
+  assert.deepEqual(app.accessSeen.filter((name) => name.endsWith("Onset")), ["proposeOnset", "approveOnset"]);
+  assert.deepEqual(app.calls.find(({ name }) => name === "propose-onset")?.value, {
+    source: app.failure.issueId, issueKey: "LAB-77", actor: "ordinary-reader", revision,
+  });
+  assert.deepEqual(app.calls.find(({ name }) => name === "approve-onset")?.value, {
+    source: app.failure.issueId, generation, actor: "ordinary-reader", revision,
+  });
+  for (const payload of [
+    { issueKey: "not a key", revision },
+    { issueKey: "LAB-77", revision: "short" },
+    { issueKey: "LAB-77", date: "2026-07-14T09:00:00.000Z" },
+  ]) {
+    const reply = (await app.invoke("proposeOnset", payload)) as { ok: boolean };
+    assert.equal(reply.ok, false, JSON.stringify(payload));
+  }
+  assert.equal(((await app.invoke("approveOnset", { generation: "x" })) as { ok: boolean }).ok, false);
+  assert.equal(app.calls.filter(({ name }) => name.endsWith("-onset")).length, 2);
+  const denied = fixture();
+  denied.showFailedPanel();
+  const requests = [
+    ["proposeOnset", { issueKey: "LAB-77", revision: denied.snapshot.revision }],
+    ["approveOnset", { generation, revision: denied.snapshot.revision }],
+  ] as const;
+  denied.itemEdit(false);
+  for (const [name, payload] of requests)
+    assert.deepEqual(await denied.invoke(name, payload), { ok: false, error: "Edit denied" });
+  assert.deepEqual(
+    denied.calls.filter(({ name }) => name === "EDIT_ISSUES").map(({ issueId }) => issueId),
+    [denied.failure.issueId, denied.failure.issueId],
+  );
+  assert(!denied.calls.some(({ name }) => name.endsWith("-onset")));
+
+  // Without project access, both valid requests receive the same neutral refusal.
+  denied.itemEdit(true);
+  denied.browse(false);
+  for (const [name, payload] of requests)
+    assert.deepEqual(await denied.invoke(name, payload), {
+      ok: false,
+      error: "The requested evidence is unavailable.",
+    });
+  assert(!denied.calls.some(({ name }) => name.endsWith("-onset")));
+});
+test("preview and context refuse a caller who cannot read the ticket behind a saved onset", async () => {
+  for (const name of ["whatIf", "onsetCandidates"]) {
+    const app = fixture();
+    const payload = name === "whatIf" ? { revision: app.snapshot.revision } : {};
+    const ticket = "40001"; // an unmapped context ticket
+    app.snapshot.lab.calibrations = app.snapshot.lab.calibrations.map((entry, index) =>
+      index === 0
+        ? ({
+            ...entry,
+            savedOnset: {
+              date: "2026-07-14T09:00:00.000Z",
+              issueId: ticket,
+              issueKey: "LAB-77",
+              proposedBy: "fictional-proposer",
+              approvedBy: "fictional-approver",
+            },
+          } as Calibration)
+        : entry,
+    );
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, true, name);
+    assert(app.calls.some((call) => call.name === "user-issue" && call.issueId === ticket));
+    app.hide(ticket);
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
+  }
+});
+test("every lab read and save refuses a caller who cannot read the ticket behind a saved onset", async () => {
+  const ticket = "40001";
+  const cases: [string, (app: ReturnType<typeof fixture>) => unknown][] = [
+    ["labSnapshot", () => ({})],
+    ["panelSnapshot", () => ({})],
+    ["saveRecord", (app) => ({ revision: app.snapshot.revision, record: app.failure.record })],
+    ["saveMeasurements", (app) => ({ revision: app.snapshot.revision, rows: sampleLab().measurements })],
+    [
+      "acceptCheckProposal",
+      (app) => ({
+        issueId: app.failure.issueId,
+        instrumentIssueId: app.records.find((entry) => entry.record.kind === "instrument")!.issueId,
+        revision: app.snapshot.revision,
+        proposalHash: "a".repeat(64),
+      }),
+    ],
+  ];
+  for (const [name, payloadOf] of cases) {
+    const app = fixture();
+    if (name === "panelSnapshot" || name === "acceptCheckProposal") app.showFailedPanel();
+    app.snapshot.lab.calibrations = app.snapshot.lab.calibrations.map((entry, index) =>
+      index === 0
+        ? ({
+            ...entry,
+            savedOnset: {
+              date: "2026-07-14T09:00:00.000Z",
+              issueId: ticket,
+              issueKey: "LAB-77",
+              proposedBy: "fictional-proposer",
+              approvedBy: "fictional-approver",
+            },
+          } as Calibration)
+        : entry,
+    );
+    const payload = payloadOf(app);
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, true, name);
+    app.hide(ticket);
+    assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
+  }
+});
+
+test("onset changes require a current revision and only the keys of their own action", async () => {
+  const app = fixture();
+  app.showFailedPanel();
+  const revision = app.snapshot.revision;
+  const generation = "11111111-1111-4111-8111-111111111111";
+  for (const [name, payload] of [
+    ["proposeOnset", { issueKey: "LAB-77" }],
+    ["approveOnset", { generation }],
+    ["proposeOnset", { issueKey: "LAB-77", revision, generation }],
+    ["approveOnset", { generation, revision, issueKey: "LAB-77" }],
+  ] as const)
+    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, false, JSON.stringify(payload));
+  assert(!app.calls.some(({ name }) => name.endsWith("-onset")));
 });

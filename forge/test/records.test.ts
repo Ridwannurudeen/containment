@@ -12,6 +12,7 @@ import {
   parseSettings,
   parseWhatIf,
 } from "../src/records.ts";
+import { onsetKey } from "../src/onset-key.ts";
 
 const lab = sampleLab();
 const calibration = lab.calibrations.find(
@@ -498,4 +499,16 @@ test("preview and proposal denominators exclude subnormal coverage and nonpositi
     parseCheckProposal({ ...proposal, k: 1e-12, point: 1e-12 }).point,
     1e-12,
   );
+});
+
+test("the onset key fits the 128-character containment column for every calibration id", () => {
+  for (const length of [1, 40, 114, 115, 128]) {
+    const id = "c".repeat(length);
+    const key = onsetKey(id);
+    assert(key.length <= 128, String(length));
+    assert(key.startsWith("asfound-onset:"));
+    assert.equal(key, onsetKey(id));
+  }
+  assert.notEqual(onsetKey("c".repeat(127) + "a"), onsetKey("c".repeat(127) + "b"));
+  assert.equal(onsetKey("CAL-1"), "asfound-onset:CAL-1");
 });

@@ -10,6 +10,9 @@ weighings. Review counts follow the engine's flagged verdicts.
 - **Baseline** runs the saved assessment.
 - **July 14 preview** uses the asset-tag event as a hypothetical fault onset in a read-only preview.
 - **Corrected export** applies the laboratory's corrected values before running the saved assessment.
+- **July 14 saved** is the saved assessment after a second person approves the linked ticket's date as the
+  onset. It gives the same figures as the preview, because the preview is what saving applies.
+- **Saved, amended export** starts from the saved onset and applies the post-July amendment pair.
 
 ## Assessment inputs
 
@@ -21,24 +24,25 @@ weighings. Review counts follow the engine's flagged verdicts.
 | Policy | Step |
 | Asset-tag event | EV-0714-TAG |
 | Preview onset (UTC) | 2026-07-14T09:00:00.000Z |
+| Saved onset (UTC) | 2026-07-14T09:00:00.000Z |
 
 ## Results
 
-| Figure | Baseline | July 14 preview | Corrected export |
-|---|---:|---:|---:|
-| Measurements | 71 | 71 | 71 |
-| In scope | 65 | 65 | 65 |
-| Still conform | 49 | 54 | 49 |
-| Now fail | 8 | 4 | 8 |
-| Indeterminate | 8 | 7 | 8 |
-| Other verdicts | 0 | 0 | 0 |
-| Require review | 16 | 11 | 16 |
-| GP-26Q1 requiring review | 0 | 0 | 0 |
-| GP-26Q2 requiring review | **1** | 0 | **0** |
-| GP-26Q3 requiring review | 8 | 5 | 8 |
-| GP-26Q4 requiring review | **7** | 6 | **8** |
-| Shipped customers requiring review | **B, C** | C | **C** |
-| Unshipped lots requiring review | GP-26Q4 | GP-26Q4 | GP-26Q4 |
+| Figure | Baseline | July 14 preview | Corrected export | July 14 saved | Saved, amended export |
+|---|---:|---:|---:|---:|---:|
+| Measurements | 71 | 71 | 71 | 71 | 71 |
+| In scope | 65 | 65 | 65 | 65 | 65 |
+| Still conform | 49 | 54 | 49 | 54 | 54 |
+| Now fail | 8 | 4 | 8 | 4 | 4 |
+| Indeterminate | 8 | 7 | 8 | 7 | 7 |
+| Other verdicts | 0 | 0 | 0 | 0 | 0 |
+| Require review | 16 | 11 | 16 | 11 | 11 |
+| GP-26Q1 requiring review | 0 | 0 | 0 | 0 | 0 |
+| GP-26Q2 requiring review | **1** | 0 | **0** | 0 | 0 |
+| GP-26Q3 requiring review | 8 | 5 | 8 | 5 | **4** |
+| GP-26Q4 requiring review | **7** | 6 | **8** | 6 | **7** |
+| Shipped customers requiring review | **B, C** | C | **C** | C | C |
+| Unshipped lots requiring review | GP-26Q4 | GP-26Q4 | GP-26Q4 | GP-26Q4 | GP-26Q4 |
 
 The corrected export leaves the verdict totals unchanged. Customer B leaves the review list, and one
 additional GP-26Q4 measurement requires review. The calculation identifies lots for review. A Jira hold
@@ -68,3 +72,33 @@ GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4
 |---|---|---|---:|---:|
 | GP-BAL01-03 | 2026-06-25T09:00:00.000Z | GP-26Q2 | 100034 | 100015 |
 | GP-BAL01-20 | 2026-10-22T09:00:00.000Z | GP-26Q4 | 100015 | 100034 |
+
+## Saved onset
+
+The 14 July event is a fixed-asset audit ticket linked to REF-100G. A person proposes it; a different person
+approves it. Once saved, the look-back, holds, notices and the release gate use 14 July. Review falls from 16 to
+11 and customer B leaves the list. A hold or approval made before the onset was saved no longer matches the
+evidence and needs renewing. In the sample the fictional sample technician proposes it, so a judge working
+alone is the second person.
+
+## Saved-onset amendment
+
+With the onset saved, every in-scope BAL-01 reading conforms, so the exchange of `GP-BAL01-03` and `GP-BAL01-20` no
+longer changes any review set. The amendment pair for the saved onset exchanges the recorded values of two
+BAL-03 weighings, both after 14 July, in lots GP-26Q3 and GP-26Q4. Verdict totals stay 54, 4 and 7. One
+flagged result moves from GP-26Q3 into the held lot GP-26Q4.
+
+```csv
+id,instrumentId,at,value,lot
+GP-BAL03-03,BAL-03,2026-09-15T09:00:00.000Z,99964,GP-26Q3
+GP-BAL03-06,BAL-03,2026-10-06T09:00:00.000Z,100055,GP-26Q4
+```
+
+| Measurement | At | Lot | Recorded (mg) | Amended (mg) |
+|---|---|---|---:|---:|
+| GP-BAL03-03 | 2026-09-15T09:00:00.000Z | GP-26Q3 | 100055 | 99964 |
+| GP-BAL03-06 | 2026-10-06T09:00:00.000Z | GP-26Q4 | 99964 | 100055 |
+
+## Numbers that moved
+
+None. Every earlier figure keeps its value; the two columns and the amendment tables are new.

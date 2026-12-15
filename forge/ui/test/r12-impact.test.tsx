@@ -880,6 +880,35 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   assert.equal(attach.disabled, true, "no second post of the same record");
 });
 
+test("R12 impact attachment keeps withdrawal evidence without draft metadata", async () => {
+  const data = panelData();
+  const original = { calibrationIssueId: "10011", hash: HASH, revision: RECEIPT };
+  const superseding = {
+    calibrationIssueId: "10011", hash: data.report!.hash, revision: data.revision,
+  };
+  const draft = { issueId: "987654321098", issueKey: "RESTRICTED-513", customer: "Draft-only customer" };
+  data.containment!.holds[0].withdrawals = [{ ...draft, original, superseding }];
+  const files: File[] = [];
+  const view = render(
+    <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
+  );
+  const record = within(view.getByRole("region", { name: "Impact assessment record" }));
+  fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+  await waitFor(() => assert.equal(files.length, 1));
+  assert(await record.findByText(new RegExp(draft.issueKey)));
+  const file = await files[0].text();
+  for (const field of Object.values(draft)) assert(!file.includes(field), field);
+  const document = new JSDOM(file).window.document;
+  const parsed = verifyDocument(document);
+  assert.deepEqual(Reflect.get(parsed, "withdrawals"), [{ original, superseding }]);
+  assert(files[0].name.endsWith(`-${sha256(document.querySelector("pre.canonical")!.textContent!)}.html`));
+  const body = document.querySelector("article")!.textContent!;
+  for (const { hash, revision } of [original, superseding]) {
+    assert(body.includes(hash));
+    assert(body.includes(revision));
+  }
+});
+
 test("R12 impact attach is offered again once the record changes", async () => {
   const data = panelData();
   const attachRecord = async () => {};

@@ -261,6 +261,7 @@ export const MASS_V3_CORRECTIONS: readonly (readonly [id: string, value: number]
   ["GP-BAL01-03", 100015],
   ["GP-BAL01-20", 100034],
 ];
+export const MASS_V3_JULY_ONSET = at(7, 14);
 
 export const SAMPLE_V3_EVENTS: SampleEvent[] = [
   {
@@ -274,7 +275,7 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
   {
     id: "EV-0714-TAG",
     instrumentId: "REF-100G",
-    at: at(7, 14),
+    at: MASS_V3_JULY_ONSET,
     kind: "asset tag",
     summary:
       "Fixed-asset audit: an adhesive asset label was applied to REF-100G.",
@@ -289,6 +290,25 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
   },
 ];
 
+/**
+ * The amendment that still preserves verdict totals once the 14 July onset is
+ * saved: the recorded values of two BAL-03 weighings, both after the label,
+ * are exchanged. GP-BAL03-03 (lot GP-26Q3) reads 100055 mg and fails; GP-BAL03-06
+ * (lot GP-26Q4) reads 99964 mg and conforms. The exchange moves the failure
+ * into the held lot, so the totals match and the review set changes. The BAL-01
+ * exchange of 03 and 20 changes nothing once the onset is saved: BAL-01 was
+ * adjusted before the label, so every in-scope BAL-01 reading conforms.
+ */
+export const MASS_V3_ONSET_CORRECTIONS = [
+  ["GP-BAL03-03", 99964],
+  ["GP-BAL03-06", 100055],
+] as const;
+export const SAMPLE_V3_ONSET_AMENDMENT = MASS_V3_ONSET_CORRECTIONS.map(([id]) => id);
+
+export function massV3Correction(savedOnset?: string) {
+  if (!savedOnset) return MASS_V3_CORRECTIONS;
+  if (savedOnset === MASS_V3_JULY_ONSET) return MASS_V3_ONSET_CORRECTIONS;
+}
 const V3_CUSTOMERS = [
   "Fictional Customer A",
   "Fictional Customer B",
