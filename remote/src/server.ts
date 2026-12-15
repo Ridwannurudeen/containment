@@ -16,7 +16,7 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
-import { AsFoundAgent } from "./agent.js";
+import { AsFoundAgent, selectInvocation } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
 import {
   type PolicyModel,
@@ -69,10 +69,10 @@ interface RpcBody {
       contextId?: string;
       taskId?: string;
       parts?: Array<{
-        data?: {
-          invocationType?: string;
-          issue?: { fields?: { key?: string } };
-        };
+        text?: unknown;
+        raw?: unknown;
+        url?: unknown;
+        data?: unknown;
       }>;
     };
   };
@@ -160,11 +160,15 @@ function traceId(req: Request): string | undefined {
 
 function invocationRecord(req: Request, user: ForgeUser, body: RpcBody) {
   const message = body.params?.message;
+  // The SDK selects text, raw bytes and URL before data when decoding a part.
   const data = Array.isArray(message?.parts)
-    ? message.parts.find((part) => part?.data)?.data
+    ? selectInvocation(message.parts.map((part) =>
+        part?.text == null && part?.raw == null && part?.url == null
+          ? part?.data : undefined,
+      ))
     : undefined;
-  const type = data?.invocationType ?? (message ? "CHAT" : undefined);
-  const key = data?.issue?.fields?.key;
+  const type = data === undefined && message ? "CHAT" : data?.invocationType;
+  const key = data?.issueKey;
   const taskId = message?.taskId ?? body.params?.id;
   return {
     event: "invocation",

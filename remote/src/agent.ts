@@ -78,23 +78,11 @@ const NOT_RUN =
 
 export const NOTHING_TO_DO = `Nothing for ${AGENT_NAME} here: no failed calibration found in this work item. Write it as "REF-100G failed calibration, as-found +0.80 mg ± 0.10 mg".`;
 
-export interface InvocationData {
-  userAccountId?: string;
-  agentAccountId?: string;
+interface InvocationData {
   invocationType?: string;
-  issue?: { id?: string; fields?: { key?: string; summary?: string } };
-  comment?: { id?: string };
-  automation?: { prompt?: string };
+  issueKey?: string;
+  issueId?: string;
 }
-
-const INVOCATION_FIELDS = new Set([
-  "userAccountId",
-  "agentAccountId",
-  "invocationType",
-  "issue",
-  "comment",
-  "automation",
-]);
 
 export interface AgentOptions {
   taskStore: TaskStore;
@@ -180,23 +168,58 @@ export function messageText(message: Message): string {
     .trim();
 }
 
-function invocationPart(part: Part): InvocationData | undefined {
-  if (part.content?.$case !== "data") return undefined;
-  const value: unknown = part.content.value;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const fields = Object.keys(value);
-  if (fields.length && fields.every((field) => INVOCATION_FIELDS.has(field)))
-    return value as InvocationData;
+function invocationPart(value: unknown): InvocationData | undefined {
+  if (
+    !value || typeof value !== "object" || Array.isArray(value) ||
+    Object.hasOwn(value, "action")
+  ) return undefined;
+  const data = value as {
+    invocationType?: unknown;
+    userAccountId?: unknown;
+    agentAccountId?: unknown;
+    issue?: { id?: unknown; fields?: { key?: unknown } };
+    comment?: { id?: unknown };
+    automation?: { prompt?: unknown };
+  };
+  const { invocationType, userAccountId, agentAccountId } = data;
+  const key = data.issue?.fields?.key;
+  const id = data.issue?.id;
+  const parsed = {
+    invocationType: typeof invocationType === "string" && invocationType.trim()
+      ? invocationType : undefined,
+    issueKey: typeof key === "string" && key.trim() ? key : undefined,
+    issueId: typeof id === "string" && id.trim() ? id : undefined,
+  };
+  if (
+    parsed.invocationType || parsed.issueKey || parsed.issueId ||
+    typeof userAccountId === "string" || typeof agentAccountId === "string" ||
+    typeof data.comment?.id === "string" || typeof data.automation?.prompt === "string"
+  ) return parsed;
   return undefined;
 }
 
-export function invocationData(message: Message): InvocationData | undefined {
-  for (const part of message.parts) {
+/** Null means competing work items, which must never fall through to chat. */
+export function selectInvocation(parts: readonly unknown[]): InvocationData | null | undefined {
+  let selected: InvocationData | undefined;
+  let partial: InvocationData | undefined;
+  for (const part of parts) {
     const data = invocationPart(part);
-    if (typeof data?.invocationType === "string" || typeof data?.issue?.fields?.key === "string")
-      return data;
+    if (!data?.issueKey) {
+      if (data?.invocationType) partial ??= data;
+      continue;
+    }
+    if (selected && (
+      selected.issueKey !== data.issueKey ||
+      (selected.issueId && data.issueId && selected.issueId !== data.issueId) ||
+      (selected.invocationType && data.invocationType && selected.invocationType !== data.invocationType)
+    )) return null;
+    selected = {
+      issueKey: data.issueKey,
+      issueId: selected?.issueId ?? data.issueId,
+      invocationType: selected?.invocationType ?? data.invocationType,
+    };
   }
-  return undefined;
+  return selected ?? partial;
 }
 
 /** A number as a person would write it: no float noise. */
@@ -654,9 +677,12 @@ export class AsFoundAgent implements AgentExecutor {
     }
 
     const answer = messageText(rc.userMessage);
-    const hasUnsupportedPart = rc.userMessage.parts.some(
-      (part) => part.content?.$case !== "text" && !invocationPart(part),
-    );
+    const hasUnsupportedPart = rc.userMessage.parts.some(({ content }) =>
+      content?.$case !== "text" &&
+      (content?.$case !== "data" || !invocationPart(content.value)),
+    ) || selectInvocation(rc.userMessage.parts.map(({ content }) =>
+      content?.$case === "data" ? content.value : undefined,
+    )) === null;
     if (
       (!answer || hasUnsupportedPart) &&
       existing.task.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED
@@ -951,9 +977,9 @@ export class AsFoundAgent implements AgentExecutor {
     restoredContextHash?: string,
     resumeRunning = false,
   ): Promise<void> {
-    const data = invocationData(rc.userMessage);
-    const invocationType = data?.invocationType;
-    const issueKey = data?.issue?.fields?.key;
+    const data = selectInvocation(rc.userMessage.parts.map(({ content }) =>
+      content?.$case === "data" ? content.value : undefined,
+    ));
     let finish = () => {};
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -981,8 +1007,8 @@ export class AsFoundAgent implements AgentExecutor {
         metadata: {},
       },
       ctx: rc.context,
-      invocationType: typeof invocationType === "string" ? invocationType : undefined,
-      issueKey: restoredIssue ?? (typeof issueKey === "string" ? issueKey : undefined),
+      invocationType: data?.invocationType,
+      issueKey: restoredIssue ?? data?.issueKey,
       openFailures: [],
       cloudId: user?.fit.context?.cloudId ?? "",
       requestedAt: restoredAt ?? new Date().toISOString(),
@@ -998,6 +1024,16 @@ export class AsFoundAgent implements AgentExecutor {
     };
     this.sessions.set(rc.taskId, session);
     this.activeByContext.set(this.contextKey(session), rc.taskId);
+    if (data === null) {
+      await this.publishTask(bus, session);
+      await this.publishStatus(
+        bus,
+        session,
+        TaskState.TASK_STATE_FAILED,
+        "This request carried conflicting work item details. Start again from a single Jira work item.",
+      );
+      return;
+    }
     const target = session.issueKey
       ? `work item ${session.issueKey}`
       : "this chat";

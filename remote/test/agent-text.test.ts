@@ -50,6 +50,10 @@ test("a legacy client gets a text question and can confirm it by typing", async 
     for (const parts of [
       [{ data: { answer: "yes" } }],
       [{ text: "yes" }, { data: { action: { name: "toolsDecided" } } }],
+      [
+        { text: "yes" },
+        { data: { userAccountId: "fixture-user", action: { name: "toolsDecided" } } },
+      ],
     ]) {
       const ignored = await harness.rpc({
         ...request,
@@ -62,10 +66,19 @@ test("a legacy client gets a text question and can confirm it by typing", async 
       assert.equal(waiting.status.message.parts[0].text, question.status.message.parts[0].text);
     }
 
-    const confirmed = await harness.rpc(
-      chatReply("SendMessage", question.contextId, "yes"),
-      headers,
-    );
+    const reply = chatReply("SendMessage", question.contextId, "yes");
+    const confirmed = await harness.rpc({
+      ...reply,
+      params: {
+        message: {
+          ...reply.params.message,
+          parts: [
+            ...reply.params.message.parts,
+            { data: { userAccountId: "fixture-user", extra: true } },
+          ],
+        },
+      },
+    }, headers);
     assert.equal(confirmed.status, 200);
     const done = ((await confirmed.json()) as JsonRpcEnvelope).result?.task;
     assert.equal(done.id, question.id);
@@ -93,7 +106,62 @@ test("Jira assignment still uses its work item when another data part precedes i
     const task = ((await response.json()) as JsonRpcEnvelope).result?.task;
     assert.equal(task.status.state, "TASK_STATE_INPUT_REQUIRED");
     assert.deepEqual(harness.jira.reads, ["CAL-7"]);
+    const log = harness.logs.find((entry) => entry.event === "invocation");
+    assert.equal(log?.invocationType, "ISSUE_ASSIGNMENT");
+    assert.equal(log.issueKey, "CAL-7");
   } finally {
     await harness.close();
   }
+});
+
+test("a complete Jira assignment takes precedence over partial metadata", async (t) => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const request = assignmentRequest("SendMessage");
+  const message = request.params.message;
+  const [instruction, assignment] = message.parts;
+  assert.ok(assignment.data);
+  const response = await harness.rpc({
+    ...request,
+    params: {
+      message: {
+        ...message,
+        parts: [
+          instruction,
+          { data: { invocationType: "ISSUE_ASSIGNMENT" } },
+          { data: { ...assignment.data, extra: true } },
+        ],
+      },
+    },
+  });
+  assert.equal(response.status, 200);
+  const task = ((await response.json()) as JsonRpcEnvelope).result?.task;
+  assert.equal(task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  assert.deepEqual(harness.jira.reads, ["CAL-7"]);
+});
+
+test("conflicting Jira assignments fail before reading either work item", async (t) => {
+  const harness = await startHarness();
+  t.after(harness.close);
+  const request = assignmentRequest("SendMessage");
+  const message = request.params.message;
+  const other = assignmentRequest("SendMessage", "ISSUE_ASSIGNMENT", "CAL-8");
+  const response = await harness.rpc({
+    ...request,
+    params: {
+      message: {
+        ...message,
+        parts: [...message.parts, other.params.message.parts[1]],
+      },
+    },
+  });
+  assert.equal(response.status, 200);
+  const task = ((await response.json()) as JsonRpcEnvelope).result?.task;
+  assert.equal(task.status.state, "TASK_STATE_FAILED");
+  assert.match(task.status.message.parts[0].text, /conflicting work item details/);
+  assert.deepEqual(harness.jira.reads, []);
+  const log = harness.logs.find((entry) => entry.event === "invocation");
+  assert.ok(log);
+  assert.equal(log.invocationType, undefined);
+  assert.equal(log.issueKey, undefined);
 });
