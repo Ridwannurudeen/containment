@@ -16,7 +16,14 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import type { ContainmentView, GateStatus, WorkflowProtection } from "../../src/containment.ts";
+import type {
+  ContainmentView,
+  GateStatus,
+  LotContainmentView,
+  OnsetView,
+  WorkflowProtection,
+} from "../../src/containment.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import {
@@ -29,6 +36,7 @@ export type ContainmentAction =
   | "holdLot"
   | "draftNotice"
   | "recoverNotice"
+  | "withdrawNotice"
   | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
@@ -38,6 +46,22 @@ export type EvidenceLoader = (
 export type PanelData = PanelView & {
   containment?: ContainmentView;
   protection?: WorkflowProtection;
+};
+/** What the panel can ask for to save an onset from a linked ticket. */
+export type OnsetAction = {
+  proposal?: NonNullable<OnsetView["proposal"]>;
+  pending?: OnsetView["pending"];
+  busy: boolean;
+  propose?(candidate: OnsetCandidate): void;
+  approve?(generation: string): void;
+};
+/** The sample's fictional technician: a fixture, not an account. */
+const FIXTURE_ACCOUNT = "asfound-fixture-technician";
+const who = (account: string) => {
+  if (account === FIXTURE_ACCOUNT)
+    return "the fictional sample technician (a fixture, not a real person)";
+  if (account === "asfound-erased-holder") return "Erased account";
+  return `Atlassian account ${account}`;
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
@@ -140,6 +164,8 @@ function Timeline({
   graphSkipped,
   pinnedOnset,
   onPin,
+  saved,
+  onPropose,
   openIssue,
 }: {
   report: LookBackReport;
@@ -151,6 +177,9 @@ function Timeline({
   graphSkipped?: number;
   pinnedOnset?: string;
   onPin?(candidate: OnsetCandidate): void;
+  /** The ticket and date of the saved onset, if one is saved. */
+  saved?: { issueKey: string; date: string };
+  onPropose?(candidate: OnsetCandidate): void;
   openIssue(key: string): void;
 }) {
   const headingId = useId();
@@ -257,6 +286,21 @@ function Timeline({
                     {candidate.source === "teamwork-graph" &&
                       " · Teamwork Graph"}
                   </p>
+                  {saved?.issueKey === candidate.issueKey &&
+                  saved.date === candidate.date ? (
+                    <p className="muted">Saved onset.</p>
+                  ) : (
+                    onPropose &&
+                    candidate.source === "jira-link" && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => onPropose(candidate)}
+                      >
+                        Propose {candidate.issueKey} as the saved onset
+                      </button>
+                    )
+                  )}
                 </li>
               ))}
             </ol>
@@ -485,7 +529,7 @@ function IntervalStrip({
     <figure className="interval-strip" aria-labelledby={caption}>
       <figcaption id={caption}>
         Coverage interval against the limits, in {row.unit}. Shaded:
-        specification {format(row.lower)} to {format(row.upper)}
+        specification {String(row.lower)} to {String(row.upper)}
         {limits.length === 4
           ? "; dashed: acceptance and failure limits with the guard band"
           : "; dashed: the specification limits"}
@@ -547,12 +591,9 @@ export function Arithmetic({
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
   const format = imported ? String : number;
   const limit = (value: number, offset: number) => {
-    if (!imported || row.models[model].arithmetic === "approximate") {
-      const position = value + offset;
-      return { position, label: format(position) };
-    }
-    const label = decimalSumText(value, offset);
-    return { position: Number(label), label };
+    const exact = decimalSumText(value, offset);
+    const position = Number(exact);
+    return { position, label: exact };
   };
   const acceptanceLower = limit(row.lower, band);
   const acceptanceUpper = limit(row.upper, -band);
@@ -565,8 +606,8 @@ export function Arithmetic({
         )
       : [row.lower, row.upper];
   const correctedRange = (result: ModelResult) => {
-    if (!imported || result.arithmetic === "approximate")
-      return range(result.corrected, format);
+    if (result.arithmetic === "approximate")
+      return `≈${range(result.corrected, format)}`;
     const low = decimalSumText(row.value, -result.bias[1]);
     const high = decimalSumText(row.value, -result.bias[0]);
     return low === high ? low : `${low} to ${high}`;
@@ -581,7 +622,7 @@ export function Arithmetic({
         <div>
           <dt>Recorded v</dt>
           <dd>
-            {format(row.value)} {row.unit}
+            {String(row.value)} {row.unit}
           </dd>
         </div>
         <div>
@@ -593,14 +634,14 @@ export function Arithmetic({
         <div>
           <dt>Specification</dt>
           <dd>
-            {format(row.lower)} to {format(row.upper)} {row.unit}
+            {String(row.lower)} to {String(row.upper)} {row.unit}
           </dd>
         </div>
         <div>
           <dt>Agreed rule</dt>
           <dd>
             {rule.kind === "guarded"
-              ? `Guarded, band ${format(band)} ${row.unit}`
+              ? `Guarded, band ${band} ${row.unit}`
               : "Simple acceptance"}
           </dd>
         </div>
@@ -635,7 +676,8 @@ export function Arithmetic({
                   {ONSETS[entry]} ({entry})
                 </th>
                 <td data-label="Correction −b">
-                  {range([-result.bias[1], -result.bias[0]], format)}
+                  {result.arithmetic === "approximate" ? "≈" : ""}
+                  {range([-result.bias[1], -result.bias[0]], String)}
                 </td>
                 <td data-label="Corrected v − b">
                   {correctedRange(result)}
@@ -656,8 +698,8 @@ export function Arithmetic({
         Acceptance limits: {acceptanceLower.label} to{" "}
         {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
         {failureLower.label} to {failureUpper.label} {row.unit}.
-        Overall verdict also considers bounded coverage and the original release
-        decision.
+        Overall verdict also considers the bounded correction and the original
+        release decision.
       </p>
       <IntervalStrip
         row={row}
@@ -882,6 +924,7 @@ export function LookBack({
   protection,
   investigation,
   imported = false,
+  onset,
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -894,8 +937,16 @@ export function LookBack({
   protection?: WorkflowProtection;
   investigation?: InvestigationProps;
   imported?: boolean;
+  onset?: OnsetAction;
 }) {
   const group = useId();
+  const savedOnset = (
+    lab.calibrations.find(
+      (entry) =>
+        entry.instrumentId === report.failure.instrumentId &&
+        entry.at === report.failure.at,
+    ) as OnsetCalibration | undefined
+  )?.savedOnset;
   const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
   const [model, setModel] = useState<Model>(report.policy);
   const investigationState = useInvestigation(
@@ -957,6 +1008,68 @@ export function LookBack({
           )}
         </p>
       </header>
+      {savedOnset && (
+        <p className="saved-onset" role="status">
+          Onset saved: {date(savedOnset.date)}, from {savedOnset.issueKey}.
+          Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
+          {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
+          release gate below use it.
+        </p>
+      )}
+      {onset?.proposal && (
+        <section className="onset-proposal" aria-label={onset.pending ? "Onset approval" : "Proposed onset"}>
+          {onset.pending ? (
+            <p role="status">
+              Updating the sample hold is still pending. Finish approval before
+              exporting the impact record.
+            </p>
+          ) : (
+            <>
+              <p>
+                Proposed onset: {date(onset.proposal.date)}, from{" "}
+                {onset.proposal.issueKey}:{" "}
+                {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
+                {onset.proposal.fictionalProposer
+                  ? who(FIXTURE_ACCOUNT)
+                  : onset.proposal.proposedByYou
+                    ? "you"
+                    : "another person"}
+                . It is not saved: nothing below uses it until a different person
+                approves it.
+              </p>
+              <p>
+                If approved, results needing review go from{" "}
+                {onset.proposal.effect.reviewBefore} to{" "}
+                {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
+                {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
+                {onset.proposal.effect.customersAfter.join(", ") || "none"}. Holds
+                and approvals made on the current evidence then need renewing.
+              </p>
+            </>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              disabled={
+                onset.busy || !onset.approve || !onset.proposal.maySign
+              }
+              aria-describedby={
+                onset.proposal.maySign || !onset.proposal.reason
+                  ? undefined
+                  : `${group}-onset-reason`
+              }
+              onClick={() => onset.approve?.(onset.proposal!.generation)}
+            >
+              {onset.pending ? "Resume onset approval" : "Approve onset"}
+            </button>
+          </div>
+          {!onset.proposal.maySign && onset.proposal.reason && (
+            <p className="muted" id={`${group}-onset-reason`}>
+              {onset.proposal.reason}
+            </p>
+          )}
+        </section>
+      )}
       <fieldset className="onset">
         <legend>Explore onset</legend>
         {MODELS.map((entry) => (
@@ -980,7 +1093,9 @@ export function LookBack({
         {tally("fails")} fail, {tally("indeterminate")} undetermined
       </p>
       {investigationState.preview && (
-        <p className="preview-label">
+        <p className="preview-label" aria-live="polite">
+          Requiring review: {report.results.filter(needsReview).length}
+          {" to "}{investigationState.preview.report.results.filter(needsReview).length}.{" "}
           Timeline and arithmetic: preview, not saved. Saved lot decisions
           remain below.
         </p>
@@ -988,7 +1103,9 @@ export function LookBack({
       <p className="muted">
         {imported
           ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
-          : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
+          : savedOnset
+            ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
+            : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
       </p>
       <div className="lookback-grid">
         <Chain report={report} />
@@ -1001,6 +1118,16 @@ export function LookBack({
           graph={investigationState.graph}
           graphSkipped={investigationState.context?.graphSkipped}
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
+          saved={savedOnset}
+          onPropose={
+            onset?.propose && !onset.busy && !onset.pending
+              ? (candidate) =>
+                  candidate.issueKey === savedOnset?.issueKey &&
+                  candidate.date === savedOnset.date
+                    ? undefined
+                    : onset.propose!(candidate)
+              : undefined
+          }
           onPin={
             investigation && !investigation.busy
               ? (candidate) =>
@@ -1110,6 +1237,7 @@ export function Panel({
   openIssue,
   busy = false,
   onContainment,
+  onOnset,
   containmentFeedback,
   loadEvidence,
   investigation,
@@ -1119,7 +1247,12 @@ export function Panel({
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
-  onContainment?(action: ContainmentAction, lotId: string): void;
+  onContainment?(action: ContainmentAction, lotId: string, noticeIssueId?: string): void;
+  /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
+  onOnset?(
+    action: "proposeOnset" | "approveOnset",
+    input: { issueKey?: string; generation?: string },
+  ): void;
   containmentFeedback?: { lotId: string; content: ReactNode };
   loadEvidence?: EvidenceLoader;
   investigation?: InvestigationProps;
@@ -1133,13 +1266,63 @@ export function Panel({
   const historyTitle = useId();
   const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  const actionsBlocked = busy || Boolean(impact?.blocked);
+  const noticesWithoutRows = data.containment?.holds.filter(
+    ({ lotId, obsoleteNotice, withdrawals }) =>
+      (obsoleteNotice || withdrawals?.length) &&
+      !data.report?.lots.some((lot) => lot.lot === lotId),
+  ) ?? [];
+  function noticeHistory({ lotId, obsoleteNotice, withdrawals }: LotContainmentView) {
+    return (
+      <>
+        {obsoleteNotice && (
+          <>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => openIssue(obsoleteNotice.issueKey)}
+            >
+              Open obsolete draft {obsoleteNotice.issueKey}
+            </button>
+            {obsoleteNotice.mayWithdraw && (
+              <button
+                type="button"
+                disabled={!onContainment}
+                aria-disabled={actionsBlocked || !onContainment}
+                onClick={() => {
+                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId);
+                }}
+              >
+                Withdraw draft {obsoleteNotice.issueKey}
+              </button>
+            )}
+            {obsoleteNotice.withdrawalReason && (
+              <p className="muted">{obsoleteNotice.withdrawalReason}</p>
+            )}
+          </>
+        )}
+        {withdrawals?.map(({ issueId, issueKey }) => (
+          <button
+            key={issueId}
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={() => openIssue(issueKey)}
+          >
+            Open withdrawn draft {issueKey}
+          </button>
+        ))}
+      </>
+    );
+  }
   // A failure for a lot with no row (a historical notice, or no current report) is shown on its own.
   const looseFeedback =
     containmentFeedback &&
     !data.report?.lots.some((lot) => lot.lot === containmentFeedback.lotId)
       ? containmentFeedback.content
       : undefined;
-  const historicalNotices = historicalLots.length > 0 && (
+  const historicalNotices = (historicalLots.length > 0 || noticesWithoutRows.length > 0) && (
     <section aria-labelledby={historyTitle}>
       <h2 id={historyTitle}>Historical notices</h2>
       <div className="actions">
@@ -1152,6 +1335,11 @@ export function Panel({
           >
             Resume notice for {lotId}
           </button>
+        ))}
+        {noticesWithoutRows.map((state) => (
+          <div key={state.lotId} className="actions">
+            {noticeHistory(state)}
+          </div>
         ))}
       </div>
     </section>
@@ -1295,11 +1483,26 @@ export function Panel({
         openIssue={openIssue}
         protection={data.protection}
         investigation={investigation}
+        onset={
+          data.containment && onOnset
+            ? {
+                proposal: data.containment.onset?.proposal,
+                pending: data.containment.onset?.pending,
+                busy,
+                propose: (candidate) =>
+                  onOnset("proposeOnset", { issueKey: candidate.issueKey }),
+                approve: (generation) =>
+                  onOnset("approveOnset", { generation }),
+              }
+            : undefined
+        }
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
-          const actionsBlocked = busy || Boolean(impact?.blocked);
+          const clearedDraft = state?.obsoleteNotice?.mayWithdraw ||
+            (!state?.noticeIssueId && state?.withdrawals?.length &&
+              !data.report!.customers.some((group) => group.lots.includes(lotId)));
           return (
             <>
               {state?.gate && (
@@ -1342,7 +1545,7 @@ export function Panel({
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
-                <button
+                {!clearedDraft && <button
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
                   disabled={!onContainment || !state}
@@ -1352,7 +1555,7 @@ export function Panel({
                   }}
                 >
                   Draft notice
-                </button>
+                </button>}
                 {state?.held && (
                   <button
                     type="button"
@@ -1384,6 +1587,7 @@ export function Panel({
                     Open draft {state.noticeIssueKey}
                   </button>
                 )}
+                {state && noticeHistory(state)}
               </div>
               {state?.held &&
                 !state.maySign &&

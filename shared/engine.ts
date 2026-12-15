@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  decimalProduct,
-  decimalSign,
-  decimalSum,
-  guardBandFits,
-  terminatingDecimalInterpolation,
-  terminatingDecimalQuotient,
-} from "./decimal.ts";
+import { Decimal, guardBandFits } from "./decimal.ts";
 import { convert } from "./units.ts";
 
 /**
@@ -131,13 +124,10 @@ export interface Failure {
  * with standard uncertainty u_b = sqrt(ua² + (us·v)²).
  */
 interface End {
-  a: number;
-  s: number;
+  a: Decimal;
+  s: Decimal;
   ua: number;
   us: number;
-  /** A recurring span coefficient follows the existing approximate model arithmetic. */
-  approximate?: boolean;
-  ratio?: [error: number, load: number];
 }
 
 export interface ModelResult {
@@ -150,6 +140,7 @@ export interface ModelResult {
   /** Range of expanded combined uncertainties at the possible bias ends. */
   U: [number, number];
   verdict: Verdict;
+  /** Displayed bias endpoints cannot reconstruct the exact correction. */
   arithmetic?: "approximate";
 }
 
@@ -185,6 +176,7 @@ export interface ExposureSummary {
 }
 
 export interface LookBackReport {
+  calculationSemanticsVersion: number;
   failure: Failure;
   policy: Model;
   assumptions: string[];
@@ -211,8 +203,6 @@ export interface LookBackReport {
 export interface LookBackOptions {
   pinnedOnset?: string;
   checkStability?: "since-calibration";
-  /** Imported cases use decimal decisions and leave existing release evidence identities intact. */
-  decisionArithmetic?: "decimal";
 }
 
 export interface SettlementCounts {
@@ -242,6 +232,7 @@ interface Evaluation {
 }
 
 export const NO_CUSTOMER = "customer not recorded";
+export const CALCULATION_SEMANTICS_VERSION = 2;
 const MODELS: Model[] = ["step", "linear", "bounded"];
 const SEVERITY: Record<Overall, number> = {
   "still conforms": 0,
@@ -250,7 +241,9 @@ const SEVERITY: Record<Overall, number> = {
   indeterminate: 3,
   "now fails": 4,
 };
-const ZERO: End = { a: 0, s: 0, ua: 0, us: 0 };
+const ZERO_DECIMAL = Decimal.from(0);
+const ONE_DECIMAL = Decimal.from(1);
+const ZERO: End = { a: ZERO_DECIMAL, s: ZERO_DECIMAL, ua: 0, us: 0 };
 const NEW_FAILURE = "this look-back";
 
 const ms = (iso: string) => Date.parse(iso);
@@ -273,28 +266,19 @@ function calibrationsOf(lab: Lab, id: string): Calibration[] {
 function unique(ends: End[]): End[] {
   const seen = new Map<string, End>();
   for (const e of ends)
-    seen.set(
-      `${e.a},${e.s},${e.ua},${e.us},${Boolean(e.approximate)},${e.ratio?.join(",") ?? ""}`,
-      e,
-    );
+    seen.set(`${e.a},${e.s},${e.ua},${e.us}`, e);
   return [...seen.values()];
 }
 
-function mix(e1: End, e2: End, elapsed: number, duration: number, decimal: boolean): End {
-  const f = elapsed / duration;
-  const approximate = e1.approximate || e2.approximate;
-  const a = decimal && !approximate
-    ? terminatingDecimalInterpolation(e1.a, e2.a, elapsed, duration)
-    : undefined;
-  const s = decimal && !approximate
-    ? terminatingDecimalInterpolation(e1.s, e2.s, elapsed, duration)
-    : undefined;
+function mix(e1: End, e2: End, fraction: Decimal): End {
+  const remaining = ONE_DECIMAL.subtract(fraction);
+  const f = fraction.toNumber();
+  const left = remaining.toNumber();
   return {
-    a: a ?? ((1 - f) * e1.a + f * e2.a),
-    s: s ?? ((1 - f) * e1.s + f * e2.s),
-    ua: Math.hypot((1 - f) * e1.ua, f * e2.ua),
-    us: Math.hypot((1 - f) * e1.us, f * e2.us),
-    approximate: decimal && (a === undefined || s === undefined),
+    a: remaining.multiply(e1.a).add(fraction.multiply(e2.a)),
+    s: remaining.multiply(e1.s).add(fraction.multiply(e2.s)),
+    ua: Math.hypot(left * e1.ua, f * e2.ua),
+    us: Math.hypot(left * e1.us, f * e2.us),
   };
 }
 
@@ -352,6 +336,11 @@ function stateDependsOn(
   return false;
 }
 
+function convertLoad(value: Decimal, from: string, to: string) {
+  const factor = convert(1, from, to);
+  return factor === undefined ? undefined : value.multiply(Decimal.from(factor));
+}
+
 /**
  * Load at which an instrument's as-found applies, in its own unit, when its
  * error is a span error; undefined means a constant offset.
@@ -360,17 +349,18 @@ function loadOf(
   lab: Lab,
   item: Instrument,
   reset: Calibration | null,
-  written?: number,
-): number | undefined {
+  written?: Decimal,
+): Decimal | undefined {
   if (item.kind !== "instrument" || reset?.link !== "relative")
     return undefined;
   if (written !== undefined) return written;
-  if (!reset.standardId) return reset.point;
+  if (!reset.standardId)
+    return reset.point === undefined ? undefined : Decimal.from(reset.point);
   const parent = instrumentFor(lab, reset.standardId);
   const { point } = comparisonFor(lab, reset, parent, item);
   return point === undefined
     ? undefined
-    : convert(point, parent.unit, item.unit);
+    : convertLoad(point, parent.unit, item.unit);
 }
 
 function comparisonFor(
@@ -378,16 +368,18 @@ function comparisonFor(
   cal: Calibration,
   parent: Instrument,
   child: Instrument,
-): { point: number | undefined; source: string } {
-  if (cal.point !== undefined) return { point: cal.point, source: "explicit" };
+): { point: Decimal | undefined; source: string } {
+  if (cal.point !== undefined)
+    return { point: Decimal.from(cal.point), source: "explicit" };
   if (parent.kind === "standard")
     return {
-      point: parent.nominal,
+      point:
+        parent.nominal === undefined ? undefined : Decimal.from(parent.nominal),
       source: `defaulted from ${parent.id} nominal`,
     };
   if (child.nominal !== undefined)
     return {
-      point: convert(child.nominal, child.unit, parent.unit),
+      point: convertLoad(Decimal.from(child.nominal), child.unit, parent.unit),
       source: `defaulted from ${child.id} nominal`,
     };
   return {
@@ -406,7 +398,7 @@ export function calibrationComparisonLoad(
     calibration,
     instrumentFor(lab, calibration.standardId),
     instrumentFor(lab, calibration.instrumentId),
-  ).point;
+  ).point?.toNumber();
 }
 
 /**
@@ -423,34 +415,34 @@ function knotEnds(
   expanding: Set<string>,
   evaluation?: Evaluation,
 ): End[] {
-  const r = item.kind === "standard" ? -knot.asFound : knot.asFound;
+  const error = Decimal.from(
+    item.kind === "standard" ? -knot.asFound : knot.asFound,
+  );
   const reference = knot.standardId
     ? instrumentFor(lab, knot.standardId)
     : undefined;
   const comparisonPoint = reference
     ? comparisonFor(lab, knot, reference, item).point
-    : knot.point;
+    : knot.point === undefined
+      ? undefined
+      : Decimal.from(knot.point);
   const load = loadOf(
     lab,
     item,
     reset,
     reference && comparisonPoint !== undefined
-      ? convert(comparisonPoint, reference.unit, item.unit)
+      ? convertLoad(comparisonPoint, reference.unit, item.unit)
       : comparisonPoint,
   );
-  const decimal = evaluation?.options.decisionArithmetic === "decimal";
-  const slope =
-    decimal && load ? terminatingDecimalQuotient(r, load) : undefined;
-  const own: End = load
-    ? {
-        a: 0,
-        s: slope ?? r / load,
-        ua: 0,
-        us: knot.asFoundU / (knot.k ?? 2) / load,
-        approximate: decimal && slope === undefined,
-        ratio: decimal && slope === undefined ? [r, load] : undefined,
-      }
-    : { a: r, s: 0, ua: knot.asFoundU / (knot.k ?? 2), us: 0 };
+  const own: End =
+    load && load.numerator !== 0n
+      ? {
+          a: ZERO_DECIMAL,
+          s: error.divide(load),
+          ua: 0,
+          us: knot.asFoundU / (knot.k ?? 2) / load.toNumber(),
+        }
+      : { a: error, s: ZERO_DECIMAL, ua: knot.asFoundU / (knot.k ?? 2), us: 0 };
   if (!reference) return [own];
   if (expanding.has(knot.id))
     throw new CalibrationError(
@@ -473,23 +465,12 @@ function knotEnds(
     },
     reference,
     item,
-    decimal,
-  ).map((p) => {
-    const approximate = own.approximate || p.approximate;
-    const ratio = !own.approximate && own.s === 0
-      ? p.ratio
-      : !p.approximate && p.s === 0
-        ? own.ratio
-        : undefined;
-    return {
-      a: decimal && !approximate ? decimalSum(own.a, p.a) : own.a + p.a,
-      s: decimal && !approximate ? decimalSum(own.s, p.s) : own.s + p.s,
-      ua: Math.hypot(own.ua, p.ua),
-      us: Math.hypot(own.us, p.us),
-      approximate,
-      ratio,
-    };
-  });
+  ).map((p) => ({
+    a: own.a.add(p.a),
+    s: own.s.add(p.s),
+    ua: Math.hypot(own.ua, p.ua),
+    us: Math.hypot(own.us, p.us),
+  }));
 }
 
 /** Carries a parent's error across one calibration link into the child. */
@@ -499,43 +480,28 @@ function transfer(
   cal: Calibration,
   parent: Instrument,
   child: Instrument,
-  decimal: boolean,
 ): End[] {
   if (cal.adjusted === false)
-    ends = ends.map((e) => ({ ...e, a: 0, s: 0, approximate: false, ratio: undefined }));
+    ends = ends.map((e) => ({ ...e, a: ZERO_DECIMAL, s: ZERO_DECIMAL }));
   const { point } = comparisonFor(lab, cal, parent, child);
   const needed = ends.some((e) =>
-    cal.link === "relative" ? e.a !== 0 || e.ua !== 0 : e.s !== 0 || e.us !== 0,
+    cal.link === "relative"
+      ? e.a.numerator !== 0n || e.ua !== 0
+      : e.s.numerator !== 0n || e.us !== 0,
   );
-  if (needed && !point)
+  if (needed && (!point || point.numerator === 0n))
     throw new Error(
       `calibration ${cal.id} needs a point, or ${parent.id} a nominal, to carry its error over a ${cal.link} link`,
     );
   if (cal.link === "relative") {
-    const p = point as number;
+    const load = point?.toNumber();
     return unique(
-      ends.map((e) => {
-        const quotient =
-          decimal && !e.approximate && e.a !== 0
-            ? terminatingDecimalQuotient(e.a, p)
-            : undefined;
-        const offset = e.a === 0 ? 0 : (quotient ?? e.a / p);
-        const approximate =
-          e.approximate || (decimal && e.a !== 0 && quotient === undefined);
-        const ratio = e.a === 0
-          ? e.ratio
-          : !e.approximate && e.s === 0 && quotient === undefined && decimal
-            ? [e.a, p] as [number, number]
-            : undefined;
-        return {
-          a: 0,
-          s: decimal && !approximate ? decimalSum(e.s, offset) : e.s + offset,
-          ua: 0,
-          us: Math.hypot(e.us, e.ua === 0 ? 0 : e.ua / p),
-          approximate,
-          ratio,
-        };
-      }),
+      ends.map((e) => ({
+        a: ZERO_DECIMAL,
+        s: e.a.numerator === 0n ? e.s : e.s.add(e.a.divide(point!)),
+        ua: 0,
+        us: Math.hypot(e.us, e.ua === 0 ? 0 : e.ua / load!),
+      })),
     );
   }
   const c = convert(1, parent.unit, child.unit);
@@ -543,18 +509,16 @@ function transfer(
     throw new Error(
       `calibration ${cal.id} links ${parent.unit} to ${child.unit}, which do not convert`,
     );
-  const p = point ?? 0;
+  const p = point ?? ZERO_DECIMAL;
+  const load = p.toNumber();
+  const factor = Decimal.from(c);
   return unique(
-    ends.map((e) => {
-      const { b, approximate } = biasAt(e, p, decimal);
-      return {
-        a: decimal && !approximate ? decimalProduct(b, c) : b * c,
-        s: 0,
-        ua: Math.hypot(e.ua, e.us * p) * c,
-        us: 0,
-        approximate,
-      };
-    }),
+    ends.map((e) => ({
+      a: e.a.add(e.s.multiply(p)).multiply(factor),
+      s: ZERO_DECIMAL,
+      ua: Math.hypot(e.ua, e.us * load) * c,
+      us: 0,
+    })),
   );
 }
 
@@ -699,13 +663,14 @@ function intervalState(
   if (model === "bounded") return unique([...prev.ends, ...knots[j].ends]);
   if (model === "step" || (!start && j === 0 && !pinnedBase))
     return knots[j].ends;
-  const elapsed = ms(t) - ms(prev.at);
-  const duration = ms(knots[j].at) - ms(prev.at);
-  const decimal = evaluation?.options.decisionArithmetic === "decimal";
+  const previousTime = Decimal.from(ms(prev.at));
+  const fraction = Decimal.from(ms(t))
+    .subtract(previousTime)
+    .divide(Decimal.from(ms(knots[j].at)).subtract(previousTime));
   evaluation?.consume?.(prev.ends.length * knots[j].ends.length);
   return unique(
     prev.ends.flatMap((e1) =>
-      knots[j].ends.map((e2) => mix(e1, e2, elapsed, duration, decimal)),
+      knots[j].ends.map((e2) => mix(e1, e2, fraction)),
     ),
   );
 }
@@ -805,75 +770,89 @@ function scopesFrom(
   return all;
 }
 
-function judge(low: number, high: number, m: Measurement): Verdict {
-  const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
-  if (low >= m.lower + band && high <= m.upper - band) return "conforms";
-  if (low > m.upper + band || high < m.lower - band) return "fails";
-  return "indeterminate";
+function decisionLimits(m: Measurement) {
+  const lower = Decimal.from(m.lower);
+  const upper = Decimal.from(m.upper);
+  const band =
+    m.decisionRule.kind === "guarded"
+      ? Decimal.from(m.decisionRule.guardBand)
+      : ZERO_DECIMAL;
+  return {
+    innerLower: lower.add(band),
+    innerUpper: upper.subtract(band),
+    outerLower: lower.subtract(band),
+    outerUpper: upper.add(band),
+  };
 }
 
-function judgeDecimal(m: Measurement, bLow = 0, bHigh = 0): Verdict {
-  const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
-  // Include the correction and limit in the same sum to avoid deciding from rounded endpoints.
+function judge(
+  low: Decimal,
+  high: Decimal,
+  limits: ReturnType<typeof decisionLimits>,
+): Verdict {
   if (
-    decimalSign(m.value, -bHigh, -m.lower, -band) >= 0 &&
-    decimalSign(m.value, -bLow, -m.upper, band) <= 0
+    low.compare(limits.innerLower) >= 0 && high.compare(limits.innerUpper) <= 0
   )
     return "conforms";
-  if (
-    decimalSign(m.value, -bHigh, -m.upper, -band) > 0 ||
-    decimalSign(m.value, -bLow, -m.lower, band) < 0
-  )
+  if (low.compare(limits.outerUpper) > 0 || high.compare(limits.outerLower) < 0)
     return "fails";
   return "indeterminate";
 }
 
-function biasAt(e: End, load: number, decimal: boolean) {
-  const scaled = e.ratio
-    ? terminatingDecimalQuotient(...e.ratio, load)
-    : undefined;
-  const approximate = e.approximate && scaled === undefined;
-  return {
-    b: decimal && !approximate
-      ? decimalSum(e.a, scaled ?? decimalProduct(e.s, load))
-      : e.a + e.s * load,
-    approximate,
-  };
-}
-
-function modelResult(m: Measurement, ends: End[], decimal: boolean): ModelResult {
-  const biases = ends.map((e) => ({
-    ...biasAt(e, m.value, decimal),
-    U: (m.k ?? 2) * Math.hypot(m.U / (m.k ?? 2), e.ua, e.us * m.value),
-  }));
-  const exact = decimal && !biases.some(({ approximate }) => approximate);
-  const points = biases.map(({ b, U }) => {
+function modelResult(
+  m: Measurement,
+  value: Decimal,
+  ends: End[],
+  limits: ReturnType<typeof decisionLimits>,
+): { result: ModelResult; madeWorse: boolean } {
+  const k = m.k ?? 2;
+  const points = ends.map((e) => {
+    const bias = e.a.add(e.s.multiply(value));
+    const corrected = value.subtract(bias);
+    const U = k * Math.hypot(m.U / k, e.ua, e.us * m.value);
+    const coverage = Number.isFinite(U) ? Decimal.from(U) : undefined;
     return {
-      b,
+      bias,
       U,
-      low: exact ? decimalSum(m.value, -b, -U) : m.value - b - U,
-      high: exact ? decimalSum(m.value, -b, U) : m.value - b + U,
+      low: coverage
+        ? corrected.subtract(coverage).toNumber()
+        : corrected.toNumber() - U,
+      high: coverage
+        ? corrected.add(coverage).toNumber()
+        : corrected.toNumber() + U,
     };
   });
-  const bLow = Math.min(...points.map((p) => p.b));
-  const bHigh = Math.max(...points.map((p) => p.b));
-  const corrected: [number, number] = exact
-    ? [decimalSum(m.value, -bHigh), decimalSum(m.value, -bLow)]
-    : [m.value - bHigh, m.value - bLow];
-  const interval: [number, number] = [
-    Math.min(...points.map((p) => p.low)),
-    Math.max(...points.map((p) => p.high)),
-  ];
+  let bLow = points[0].bias;
+  let bHigh = bLow;
+  for (const { bias } of points) {
+    if (bias.compare(bLow) < 0) bLow = bias;
+    if (bias.compare(bHigh) > 0) bHigh = bias;
+  }
+  const low = value.subtract(bHigh);
+  const high = value.subtract(bLow);
+  const bias: [number, number] = [bLow.toNumber(), bHigh.toNumber()];
+  const roundedBias =
+    !bias.every(Number.isFinite) ||
+    Decimal.from(bias[0]).compare(bLow) !== 0 ||
+    Decimal.from(bias[1]).compare(bHigh) !== 0;
   return {
-    bias: [bLow, bHigh],
-    corrected,
-    interval,
-    U: [
-      Math.min(...points.map((p) => p.U)),
-      Math.max(...points.map((p) => p.U)),
-    ],
-    verdict: exact ? judgeDecimal(m, bLow, bHigh) : judge(...corrected, m),
-    ...(decimal && !exact ? { arithmetic: "approximate" as const } : {}),
+    result: {
+      bias,
+      corrected: [low.toNumber(), high.toNumber()],
+      interval: [
+        Math.min(...points.map((point) => point.low)),
+        Math.max(...points.map((point) => point.high)),
+      ],
+      U: [
+        Math.min(...points.map((point) => point.U)),
+        Math.max(...points.map((point) => point.U)),
+      ],
+      verdict: judge(low, high, limits),
+      ...(roundedBias ? { arithmetic: "approximate" } : {}),
+    },
+    madeWorse:
+      (bHigh.numerator > 0n && low.compare(limits.innerLower) < 0) ||
+      (bLow.numerator < 0n && high.compare(limits.innerUpper) > 0),
   };
 }
 
@@ -884,25 +863,21 @@ function rejudge(
   policy: Model,
   evaluation: Evaluation,
 ): MeasurementResult {
-  const decimal = evaluation.options.decisionArithmetic === "decimal";
+  const value = Decimal.from(m.value);
+  const limits = decisionLimits(m);
   const models = {} as Record<Model, ModelResult>;
-  for (const model of MODELS)
-    models[model] = modelResult(
+  let madeWorse = false;
+  for (const model of MODELS) {
+    const assessment = modelResult(
       m,
+      value,
       stateAt(lab, m.instrumentId, m.at, model, new Set(), evaluation),
-      decimal,
+      limits,
     );
-  const accepted =
-    (decimal ? judgeDecimal(m) : judge(m.value, m.value, m)) === "conforms";
-  const band = m.decisionRule.kind === "guarded" ? m.decisionRule.guardBand : 0;
-  const [bLow, bHigh] = models.bounded.bias;
-  const [low, high] = models.bounded.corrected;
-  // Compare the correction to the original reading by its direction, then to the limit.
-  const madeWorse = decimal && models.bounded.arithmetic !== "approximate"
-    ? (bHigh > 0 && decimalSign(m.value, -bHigh, -m.lower, -band) < 0) ||
-      (bLow < 0 && decimalSign(m.value, -bLow, -m.upper, band) > 0)
-    : low - band < Math.min(m.lower, m.value - band) ||
-      high + band > Math.max(m.upper, m.value + band);
+    models[model] = assessment.result;
+    if (model === "bounded") madeWorse = assessment.madeWorse;
+  }
+  const accepted = judge(value, value, limits) === "conforms";
   const overall: Overall = !accepted
     ? "not accepted at release"
     : models.bounded.verdict === "conforms"
@@ -963,7 +938,12 @@ export function loadLine(
 ): string {
   const item = instrumentFor(lab, failure.instrumentId);
   const reset = lastResetBefore(lab, item.id, failure.at);
-  const load = loadOf(lab, item, reset, failure.point);
+  const load = loadOf(
+    lab,
+    item,
+    reset,
+    failure.point === undefined ? undefined : Decimal.from(failure.point),
+  )?.toNumber();
   const loadSource = calibration?.standardId
     ? `calibration ${calibration.id}, ${comparisonFor(lab, calibration, instrumentFor(lab, calibration.standardId), item).source}`
     : failure.point !== undefined
@@ -1038,7 +1018,7 @@ function assumptionsFor(
           const { point, source } = comparisonFor(lab, c, parent, item);
           scale =
             point !== undefined
-              ? `; comparison load ${point} ${parent.unit} (${source})`
+              ? `; comparison load ${point.toNumber()} ${parent.unit} (${source})`
               : "; comparison load not recorded";
         }
         return `${c.id}: as-found ${c.asFound} ± ${c.asFoundU} ${item.unit}, k=${c.k ?? 2}; adjusted: ${c.adjusted ?? true}${c.adjusted === undefined ? " (legacy default)" : ""}; ${c.adjusted === false ? "verify only" : c.asLeft !== undefined ? `as-left ${c.asLeft} ± ${c.asLeftU}` : "no recorded as-left, observed as-found assumed"}; ${c.link} link${scale}.`;
@@ -1047,11 +1027,9 @@ function assumptionsFor(
 }
 
 export class CalibrationError extends Error {}
+export class PinnedOnsetError extends CalibrationError {}
 
-export function validateCalibrations(
-  lab: Lab,
-  options: LookBackOptions = {},
-): void {
+export function validateCalibrations(lab: Lab): void {
   for (const calibration of lab.calibrations) {
     if (!lab.instruments.some((i) => i.id === calibration.instrumentId))
       throw new CalibrationError(
@@ -1106,9 +1084,7 @@ export function validateCalibrations(
       (m.decisionRule.kind === "guarded" &&
         (!Number.isFinite(m.decisionRule.guardBand) ||
           m.decisionRule.guardBand < 0 ||
-          (options.decisionArithmetic === "decimal"
-            ? !guardBandFits(m.lower, m.upper, m.decisionRule.guardBand)
-            : m.decisionRule.guardBand * 2 > m.upper - m.lower)))
+          !guardBandFits(m.lower, m.upper, m.decisionRule.guardBand)))
     )
       throw new CalibrationError(
         `measurement ${m.id}: invalid measurement or agreed decision rule`,
@@ -1182,14 +1158,15 @@ export function lookBack(
     calibration
       ? { ...lab, calibrations: [...lab.calibrations, calibration] }
       : lab,
-    options,
   );
   const item = instrumentFor(lab, failure.instrumentId);
   if (calibration?.standardId) {
     const parent = instrumentFor(lab, calibration.standardId);
     const { point } = comparisonFor(lab, calibration, parent, item);
     const load =
-      point === undefined ? undefined : convert(point, parent.unit, item.unit);
+      point === undefined
+        ? undefined
+        : convertLoad(point, parent.unit, item.unit)?.toNumber();
     if (point !== undefined && load === undefined)
       throw new CalibrationError(
         `calibration ${calibration.id} links ${parent.unit} to ${item.unit}, which do not convert`,
@@ -1250,7 +1227,7 @@ export function lookBack(
       (reset && pin <= ms(reset.at)) ||
       pin > ms(failure.at)
     )
-      throw new CalibrationError(
+      throw new PinnedOnsetError(
         "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
       );
   }
@@ -1339,6 +1316,7 @@ export function lookBack(
     statement: `unaffected if the fault began after ${unaffectedAfter}`,
   }));
   const body = {
+    calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
     failure,
     policy,
     assumptions: [

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { CALCULATION_SEMANTICS_VERSION } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
 import {
@@ -116,6 +117,7 @@ function fixture() {
       lotIssueId: lot.issueId,
       hold: {
         calibrationIssueId: failure.issueId,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
         hash: report.hash,
         revision: snapshot.revision,
         generation: "hold-1",
@@ -200,6 +202,30 @@ test("lot panel validates a renewed marker against the mapped key and links to t
   assert.equal(lot?.sources[0].issueId, f.failure.issueId);
   assert.equal(lot?.sources[0].issueKey, "RENAMED-17");
 });
+
+for (const version of [1, undefined]) {
+  test(`lot panel expires a signed version ${version ?? "unversioned"} hold even with matching evidence`, async () => {
+    const f = fixture();
+    f.approve();
+    const state = f.states.get(f.lot.issueId)!;
+    if (version === undefined) delete state.hold!.calculationSemanticsVersion;
+    else state.hold!.calculationSemanticsVersion = version;
+    const upgrade = "Calculation semantics changed from version 1 to version 2. Review the recalculated evidence.";
+    for (const changed of [false, true]) {
+      if (changed) {
+        f.snapshot.lab.measurements[0].value += 1;
+        f.snapshot.revision = snapshotRevision(f.snapshot);
+      }
+      const { lotContext } = await f.service.panel("site", f.lot.issueId, f.access);
+      assert.equal(lotContext?.approval, "stale");
+      assert.equal(lotContext?.sources[0].approvedSource, false);
+      assert.equal(lotContext?.holdRenewalAvailable, true);
+      assert.deepEqual(lotContext?.changes, changed
+        ? [upgrade, "The saved-policy look-back changed.", "The notebook records or settings changed."]
+        : [upgrade]);
+    }
+  });
+}
 
 test("an interrupted approval belongs to its reviewer even before Jira confirms the updated marker", async () => {
   const f = fixture();

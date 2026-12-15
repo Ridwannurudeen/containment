@@ -7,7 +7,7 @@ import type {
   Measurement,
   Model,
 } from "../../shared/engine.ts";
-import { canonical, lookBack } from "../../shared/engine.ts";
+import { CALCULATION_SEMANTICS_VERSION, canonical, flagged, lookBack } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_FAILURE,
@@ -29,9 +29,13 @@ import {
   ContainmentService,
   FIXTURE_HOLDER,
   HELD_LABEL,
+  ONSET_UNAVAILABLE,
   type ContainmentRecord,
 } from "../src/containment.ts";
-import { authorizeLabRead } from "../src/read-auth.ts";
+import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
+import { createAdminResolver, createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import type {
   MappedRecord,
   ReleaseGuard,
@@ -62,10 +66,13 @@ import type {
 } from "../src/records.ts";
 import {
   eventIssueId,
+  labView,
   LabService,
   sampleOf,
   sampleRecords as seedRecords,
+  type PanelView,
 } from "../src/service.ts";
+import type { ContainmentView, LotContainmentView } from "../src/containment.ts";
 import { correctedExport } from "../ui/src/corrected-export.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 
@@ -75,13 +82,16 @@ const sampleRecords = (sample: Sample = SAMPLES["mass-v2"]) =>
   seedRecords(sample);
 const DEFAULT_SAMPLE_BATCHES =
   sampleRecords(DEFAULT_SAMPLE).length + DEFAULT_SAMPLE.events.length;
-/** Create steps that place the fictional technician's hold on the sample lot. */
+/**
+ * Create steps that place the fictional technician's hold on the sample lot,
+ * and the one in which the same fixture proposes the dated ticket as the onset.
+ */
 const holdSteps = (sample: Sample) =>
-  sampleRecords(sample).some(
+  (sampleRecords(sample).some(
     (record) => record.kind === "lot" && record.data.id === "GP-26Q4",
   )
     ? 2
-    : 0;
+    : 0) + (sample.events.some((event) => event.kind === "asset tag") ? 1 : 0);
 /** Every Create step before the SQL completion marker. */
 const DEFAULT_SAMPLE_STEPS = DEFAULT_SAMPLE_BATCHES + holdSteps(DEFAULT_SAMPLE);
 
@@ -105,6 +115,7 @@ class MemoryNotebook {
   clearLotCustomerConflict() {
     return Promise.reject(new Error("Unexpected legacy customer conflict deletion."));
   }
+  async ensureSchema() {}
   eventSetups = new Map<string, unknown>();
   async getSampleEvents(site: string, issueId: string) {
     return structuredClone(this.eventSetups.get(`${site}:${issueId}`));
@@ -824,7 +835,7 @@ class FakeJira {
       if (this.rejectedCreate) return response(undefined, 400);
       this.creates++;
       const data = body as {
-        fields: { project: { id: string }; labels: string[]; summary?: string };
+        fields: { project: { id: string }; labels: string[]; summary?: string; description?: JiraIssue["fields"]["description"] };
         properties: { key: string; value: LabRecord }[];
       };
       const id = String(20000 + this.creates);
@@ -837,6 +848,7 @@ class FakeJira {
           status: { name: "To Do" },
           issuelinks: [],
           summary: data.fields.summary,
+          description: data.fields.description,
         },
         properties: Object.fromEntries(
           data.properties.map((property) => [property.key, property.value]),
@@ -868,6 +880,17 @@ class FakeJira {
     if (match) {
       const issue = this.issues.get(match[1]);
       if (!issue) return response(undefined, 404);
+      if (match[2] === "/properties" && options.method === "GET") {
+        const prefix = `${issue.id}:`;
+        return response({
+          keys: [
+            ...Object.keys(issue.properties ?? {}),
+            ...[...this.evidenceProperties.keys()]
+              .filter((key) => key.startsWith(prefix))
+              .map((key) => key.slice(prefix.length)),
+          ].map((key) => ({ key })),
+        });
+      }
       if (
         match[2] === "" &&
         options.method === "GET" &&
@@ -906,10 +929,15 @@ class FakeJira {
       }
       if (match[2] === "/transitions") return response({ transitions: [] });
       if (match[2] === "" && options.method === "PUT") {
-        const changes = body as { update: { labels: { add: string }[] } };
+        const changes = body as {
+          update: { labels: { add: string }[] };
+          properties?: { key: string; value: unknown }[];
+        };
         for (const change of changes.update.labels)
           if (!issue.fields.labels.includes(change.add))
             issue.fields.labels.push(change.add);
+        for (const { key, value } of changes.properties ?? [])
+          issue.properties = { ...issue.properties, [key]: value };
         return response(undefined, 204);
       }
       if (match[2] === "/properties/asfound") {
@@ -2057,6 +2085,70 @@ test("record edits update Jira and SQL and reject stale editors before side effe
     0,
   );
 });
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`legacy guard-band recovery preserves source data and repairs matching measurements in ${mode}`, async () => {
+    const { db, fake, service, issueId } = await fixture(mode);
+    const original = await service.snapshot(SITE);
+    const mapped = original.records.find((entry) => entry.record.kind === "lot")!;
+    const record = structuredClone(mapped.record);
+    if (record.kind !== "lot") throw new Error("fixture lot missing");
+    const specification = record.data.specifications[0];
+    Object.assign(specification, {
+      lower: 0.1,
+      upper: 0.4,
+      decisionRule: { kind: "guarded", guardBand: 0.15000000000000002 },
+    });
+    await db.putRecord(SITE, record, mapped.issueId, mapped.issueKey, true);
+    fake.issues.get(mapped.issueId!)!.properties = { asfound: record };
+    const secondMapped = original.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id !== record.data.id)!;
+    const secondRecord = structuredClone(secondMapped.record);
+    if (secondRecord.kind !== "lot") throw new Error("second fixture lot missing");
+    Object.assign(secondRecord.data.specifications[0], specification);
+    await db.putRecord(SITE, secondRecord, secondMapped.issueId, secondMapped.issueKey, true);
+    fake.issues.get(secondMapped.issueId!)!.properties = { asfound: secondRecord };
+    const rows = (await db.listMeasurements(SITE)).map((row) =>
+      [record.data.id, secondRecord.data.id].includes(row.lot) && row.instrumentId === specification.instrumentId
+        ? { ...row, lower: specification.lower, upper: specification.upper, decisionRule: specification.decisionRule }
+        : row,
+    );
+    await db.putMeasurements(SITE, rows.map((row) => ({ lotIssueId: mapped.issueId!, row })));
+    const snapshot = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(snapshot, "guardBandRepairs"), [record.data.id, secondRecord.data.id].sort().map((lotId) => ({ lotId, instrumentId: specification.instrumentId })));
+    assert.equal(snapshot.lab.measurements.find((row) => row.lot === record.data.id && row.instrumentId === specification.instrumentId)!.decisionRule.kind, "guarded");
+    assert.match(JSON.stringify(labView(snapshot).lookBacks), /guard band.*Record edit/i);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    await assert.rejects(service.run(SITE, issueId), /guard band/i);
+    const requests = fake.requests.length;
+    const invalidRepair = structuredClone(record);
+    invalidRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.2 };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, invalidRepair), /guard band|decision rule/i);
+    assert.equal(fake.requests.slice(requests).filter((request) => request.method !== "GET").length, 0);
+    const repaired = structuredClone(record);
+    repaired.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const putMeasurements = db.putMeasurements.bind(db);
+    db.putMeasurements = async () => { throw new Error("repair measurement write interrupted"); };
+    await assert.rejects(service.saveRecord(SITE, snapshot.revision, repaired), /write interrupted/);
+    db.putMeasurements = putMeasurements;
+    const interrupted = await service.snapshot(SITE);
+    assert.deepEqual(Reflect.get(interrupted, "guardBandRepairs"), Reflect.get(snapshot, "guardBandRepairs"));
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    const saved = await service.saveRecord(SITE, interrupted.revision, repaired);
+    assert.deepEqual(Reflect.get(saved, "guardBandRepairs"), [{ lotId: secondRecord.data.id, instrumentId: specification.instrumentId }]);
+    await assert.rejects(service.panel(SITE, issueId), /guard band/i);
+    assert.equal(saved.lab.measurements.length, rows.length);
+    for (const row of saved.lab.measurements) {
+      const previous = rows.find((entry) => entry.id === row.id)!;
+      assert.deepEqual(row, row.lot === record.data.id && row.instrumentId === specification.instrumentId
+        ? { ...previous, decisionRule: { kind: "guarded", guardBand: 0.15 } }
+        : previous);
+    }
+    const secondRepair = structuredClone(secondRecord);
+    secondRepair.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
+    const complete = await service.saveRecord(SITE, saved.revision, secondRepair);
+    assert.equal(Reflect.get(complete, "guardBandRepairs"), undefined);
+    assert.ok((await service.panel(SITE, issueId)).report);
+  });
 
 test("record edit validates shape, fixed identities and traceability before writes", async () => {
   const { service, fake } = await fixture();
@@ -3908,6 +4000,29 @@ test("R8-D round ten: the panel keeps showing stored evidence after a policy swi
   assert.match(panel.evidence[0].computed!, /Policy: step/);
 });
 
+test("calculation upgrade revalidates saved evidence while preserving the legacy run", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const preview = (await service.panel(SITE, issueId)).report!;
+  const legacy = { ...preview, hash: "8".repeat(64) };
+  Reflect.deleteProperty(legacy, "calculationSemanticsVersion");
+  await db.saveRun(SITE, issueId, legacy);
+  const issue = fake.issues.get(issueId)!;
+  issue.properties!["asfound-lookback"] = { hash: legacy.hash };
+
+  const { report } = await service.panel(SITE, issueId);
+  assert.equal(report!.hash, preview.hash);
+  assert.notEqual(report!.hash, legacy.hash);
+  assert.equal(report!.calculationSemanticsVersion, 2);
+  assert.deepEqual(report!.counts, legacy.counts);
+
+  const current = (await service.run(SITE, issueId))!;
+  assert.equal(current.hash, report!.hash);
+  const summary = issue.properties!["asfound-lookback"]!;
+  assert.deepEqual(summary, { hash: current.hash });
+  assert.deepEqual((await db.getRun(SITE, issueId, legacy.hash))?.report, legacy);
+  assert.deepEqual((await db.getRun(SITE, issueId, current.hash))?.report, current);
+});
+
 async function untilDone(step: () => Promise<{ done: boolean }>) {
   for (let i = 0; i < 30; i++) if ((await step()).done) return;
   assert.fail("sample operation did not finish");
@@ -5721,6 +5836,336 @@ test("Create places the GP-26Q4 hold as the fictional technician, and a solo jud
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
 });
 
+test("a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  let deniedEdit: string | undefined;
+  let interruptedWithdrawal = false;
+  let refusedWithdrawal = false;
+  let withdrawalWrites = 0;
+  const jira = new Jira(async (path, options) => {
+    const url = new URL(path, "https://fictional.invalid");
+    if (url.pathname === "/rest/api/3/mypermissions") {
+      const permission = url.searchParams.get("permissions")!;
+      const allowed = permission !== "EDIT_ISSUES" || url.searchParams.get("issueId") !== deniedEdit;
+      return new Response(JSON.stringify({ permissions: { [permission]: { havePermission: allowed } } }));
+    }
+    if (options.method === "PUT" && options.body?.includes("asfound-notice-withdrawn")) {
+      if (refusedWithdrawal) {
+        refusedWithdrawal = false;
+        return new Response(null, { status: 429 });
+      }
+      withdrawalWrites++;
+      const response = await fake.transport(path, options);
+      if (interruptedWithdrawal) {
+        interruptedWithdrawal = false;
+        throw new Error("Withdrawal acknowledgement interrupted.");
+      }
+      return response;
+    }
+    return fake.transport(path, options);
+  });
+  const service = new LabService(db, jira);
+  const containment = new ContainmentService(db, jira, service);
+  const appContext = () => ({});
+  const admin = createAdminResolver({
+    db, jira, user: jira, service, appContext, recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+    prepareStorage: async () => {},
+    installGate: async () => assert.fail("This fixture uses the production validator directly."),
+    selfTest: async () => assert.fail("Self-test is outside this fixture."),
+  });
+  const lab = createLabResolver({
+    db, readDb: db, service, readService: service, user: jira, appContext, containment,
+    previewAmendment: createAmendmentPreview({ readDb: db, readService: service, user: jira, appContext }),
+  });
+  const validator = createReleaseValidator({
+    appContext, containment, jira: { status: async () => ({ name: "Released" }) },
+  });
+  const principal = { accountId: "fictional-solo-judge" };
+  let issueId: string | undefined;
+  function call(resolver: typeof lab, functionKey: string, payload: object, asPanel = false) {
+    return resolver({
+      call: { functionKey, payload },
+      context: {
+        cloudId: SITE,
+        extension: { project: { id: SETTINGS.projectId }, ...(asPanel ? { issue: { id: issueId } } : {}) },
+      },
+    }, { principal });
+  }
+  async function value<T>(resolver: typeof lab, name: string, payload: object, asPanel = false): Promise<T> {
+    const result = await call(resolver, name, payload, asPanel) as { ok: boolean; value: T; error?: string };
+    assert.equal(result.ok, true, result.error);
+    return result.value;
+  }
+  async function sampleOperation(name: "createSample" | "resetSample", input: object) {
+    let operation: string | undefined;
+    await untilDone(async () => {
+      const result = await value<{ done: boolean; operation?: string }>(admin, name, operation ? { operation } : input);
+      operation = result.operation;
+      return result;
+    });
+  }
+  const panel = () => value<PanelView & { containment: ContainmentView }>(lab, "panelSnapshot", {}, true);
+  const evidence = ({ report, revision }: PanelView, lotId: string) => ({ lotId, hash: report!.hash, revision });
+  const totals = (report: LookBackReport) => [
+    report.counts["still conforms"], report.counts["now fails"], report.counts.indeterminate,
+    report.results.filter(flagged).length,
+  ];
+  const countLot = (report: LookBackReport, lot: string, matches = flagged) =>
+    report.results.filter((row) => row.lot === lot && matches(row)).length;
+  const create = { sample: "mass-v3", projectId: SETTINGS.projectId };
+  await sampleOperation("createSample", create);
+  const records = await db.listRecords(SITE);
+  issueId = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId)!.issueId!;
+  const q4Id = records.find(({ record }) => record.data.id === "GP-26Q4")!.issueId!;
+  const q4 = fake.issues.get(q4Id)!;
+  async function release() {
+    const result = await validator({ context: { cloudId: SITE }, issue: { id: q4Id }, transition: { to: { id: "50" } } });
+    if (result.result) q4.fields.status.name = "Released";
+    return result;
+  }
+  const original = await panel();
+  const originalReport = original.report!;
+  assert.equal(original.lab.measurements.length, 71);
+  assert.equal(originalReport.results.length, 65);
+  assert.deepEqual(totals(originalReport), [49, 8, 8, 16]);
+  assert.deepEqual(originalReport.customers, [
+    { customer: "Fictional Customer B", lots: ["GP-26Q2"] },
+    { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+  ]);
+  assert.deepEqual([countLot(originalReport, "GP-26Q2"), countLot(originalReport, "GP-26Q4")], [1, 7]);
+  assert.deepEqual(originalReport.held, ["GP-26Q4"]);
+  assert.equal(original.containment.holds.find(({ lotId }) => lotId === "GP-26Q4")?.gate, "awaiting-approval");
+  assert.equal(original.containment.holds.find(({ lotId }) => lotId === "GP-26Q2")?.noticeIssueId, undefined);
+  assert.equal((await release()).result, false);
+
+  const draft = await value<LotContainmentView>(lab, "draftNotice", evidence(original, "GP-26Q2"), true);
+  const noticeIssueId = draft.noticeIssueId!;
+  const notice = fake.issues.get(noticeIssueId)!;
+  assert.match(JSON.stringify(notice.fields.description), /Fictional Customer B/);
+  const edited = commentBody("Quality manager's edits to the unsent draft");
+  notice.fields.description = edited;
+  const stillFlagged = await call(lab, "withdrawNotice", {
+    ...evidence(original, "GP-26Q2"), noticeIssueId,
+  }, true) as { ok: boolean; error?: string };
+  assert.equal(stillFlagged.ok, false);
+  assert.match(stillFlagged.error!, /still needs review/);
+  assert.equal((await value<LotContainmentView>(lab, "signRelease", evidence(original, "GP-26Q4"), true)).gate, "approved");
+  const approved = await panel();
+  assert.equal(approved.containment.holds.find(({ lotId }) => lotId === "GP-26Q2")?.noticeIssueId, noticeIssueId);
+  assert.equal(approved.containment.holds.find(({ lotId }) => lotId === "GP-26Q4")?.approved, true);
+  assert.equal(q4.fields.status.name, "To Do");
+
+  const rows = parseMeasurementCsv(correctedExport(approved.lab)!, records.map(({ record }) => record));
+  assert.deepEqual(rows.map(({ id, value }) => [id, value]), [["GP-BAL01-03", 100015], ["GP-BAL01-20", 100034]]);
+  const amendment = { rows, revision: approved.revision };
+  const comparison = await value<AmendmentComparison>(lab, "previewAmendment", amendment);
+  assert.equal(comparison.changed.length, 2);
+  assert.equal((await panel()).revision, approved.revision);
+  await value(lab, "saveMeasurements", amendment);
+  const corrected = await panel();
+  const report = corrected.report!;
+  assert.notEqual(corrected.revision, approved.revision);
+  assert.deepEqual(totals(report), [49, 8, 8, 16]);
+  assert.deepEqual(report.customers, [{ customer: "Fictional Customer C", lots: ["GP-26Q3"] }]);
+  const retainedQ2 = report.results.filter(({ lot }) => lot === "GP-26Q2");
+  assert(retainedQ2.length > 0 && retainedQ2.every(({ customer, shipped }) => shipped && customer === "Fictional Customer B"));
+  assert.deepEqual([countLot(report, "GP-26Q2"), countLot(report, "GP-26Q4")], [0, 8]);
+  const fails = (row: LookBackReport["results"][number]) => row.overall === "now fails";
+  assert.deepEqual([countLot(originalReport, "GP-26Q4", fails), countLot(report, "GP-26Q4", fails)], [2, 3]);
+  assert.equal(corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q4")?.gate, "stale");
+  const refusal = await release();
+  assert.equal(refusal.result, false);
+  assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
+  assert.equal(q4.fields.status.name, "To Do");
+  const available = corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q2");
+  assert.deepEqual(available && "obsoleteNotice" in available && available.obsoleteNotice, {
+    issueId: noticeIssueId, issueKey: notice.key, mayWithdraw: true,
+  });
+  const withdrawal = { ...evidence(corrected, "GP-26Q2"), noticeIssueId };
+  deniedEdit = noticeIssueId;
+  assert.equal((await call(lab, "withdrawNotice", withdrawal, true) as { ok: boolean }).ok, false);
+  deniedEdit = undefined;
+  assert.equal((await call(lab, "withdrawNotice", { ...withdrawal, revision: approved.revision }, true) as { ok: boolean }).ok, false);
+  assert.equal(withdrawalWrites, 0);
+  refusedWithdrawal = true;
+  const refusedWrite = await call(lab, "withdrawNotice", withdrawal, true) as { ok: boolean; error?: string };
+  assert.equal(refusedWrite.ok, false);
+  assert.match(refusedWrite.error!, /429/);
+  const q2Id = records.find(({ record }) => record.data.id === "GP-26Q2")!.issueId!;
+  const pending = await db.getContainment(SITE, q2Id);
+  assert(!pending || !("withdrawals" in pending) || !pending.withdrawals?.length);
+  assert(!notice.fields.labels.includes("asfound-notice-withdrawn"));
+  interruptedWithdrawal = true;
+  const interrupted = await call(lab, "withdrawNotice", withdrawal, true) as { ok: boolean; error?: string };
+  assert.equal(interrupted.ok, false);
+  assert.match(interrupted.error!, /Withdrawal acknowledgement interrupted/);
+  await value(lab, "withdrawNotice", withdrawal, true);
+  await value(lab, "withdrawNotice", withdrawal, true);
+  assert.equal(withdrawalWrites, 1);
+  assert.equal(notice.fields.labels.filter((label) => label === "asfound-notice-withdrawn").length, 1);
+  assert.deepEqual(notice.fields.description, edited);
+  assert.deepEqual(notice.properties?.["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, revision: approved.revision, hash: originalReport.hash },
+    superseding: { calibrationIssueId: issueId, revision: corrected.revision, hash: report.hash },
+  });
+  const afterWithdrawal = (await panel()).containment.holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  const receipts = "withdrawals" in afterWithdrawal ? afterWithdrawal.withdrawals : undefined;
+  assert.deepEqual(receipts, [{
+    issueId: noticeIssueId, issueKey: notice.key, customer: "Fictional Customer B",
+    original: { calibrationIssueId: issueId, revision: approved.revision, hash: originalReport.hash },
+    superseding: { calibrationIssueId: issueId, revision: corrected.revision, hash: report.hash },
+  }]);
+
+  const repaired = await value<LotContainmentView>(lab, "holdLot", evidence(corrected, "GP-26Q4"), true);
+  assert.equal(repaired.fictionalHolder, true);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal((await release()).result, false);
+  assert.equal((await value<LotContainmentView>(lab, "signRelease", evidence(corrected, "GP-26Q4"), true)).gate, "approved");
+  assert.equal((await release()).result, true);
+  assert.equal(q4.fields.status.name, "Released");
+  const changes = fake.requests.filter(({ method }) => method !== "GET").length;
+  const savedOnsetBefore = await db.getContainment(SITE, onsetKey(SAMPLES["mass-v3"].failureId));
+  const context = await value<Awaited<ReturnType<LabService["investigationContext"]>>>(lab, "onsetCandidates", {}, true);
+  const july = context.onsetCandidates.find(({ date }) => date === "2026-07-14T09:00:00.000Z");
+  assert.ok(july);
+  const preview = await value<Awaited<ReturnType<LabService["whatIf"]>>>(
+    lab, "whatIf", { revision: corrected.revision, pinnedOnset: july.date }, true,
+  );
+  assert.equal(preview.saved, false);
+  assert.deepEqual(totals(preview.report), [54, 4, 7, 11]);
+  assert.deepEqual(preview.report.customers, report.customers);
+  const afterPreview = await panel();
+  assert.equal(afterPreview.revision, corrected.revision);
+  assert.equal(afterPreview.report?.pinnedOnset, undefined);
+  assert.deepEqual(totals(afterPreview.report!), [49, 8, 8, 16]);
+  assert.deepEqual(await db.getContainment(SITE, onsetKey(SAMPLES["mass-v3"].failureId)), savedOnsetBefore);
+  assert.equal(fake.requests.filter(({ method }) => method !== "GET").length, changes);
+
+  const reset = { confirmation: "RESET", generation: await db.getSampleOperation(SITE, true) };
+  await sampleOperation("resetSample", reset);
+  const resetWrites = fake.requests.filter(({ method }) => method !== "GET").length;
+  const repeated = await call(admin, "resetSample", reset) as { ok: boolean; error?: string };
+  assert.equal(repeated.ok, false);
+  assert.match(repeated.error!, /sample lab changed/i);
+  assert.equal(fake.requests.filter(({ method }) => method !== "GET").length, resetWrites);
+  assert.equal((await db.listRecords(SITE)).length, 0);
+  assert.equal(db.containment.size, 0);
+  assert.deepEqual([...fake.issues.keys()], [noticeIssueId]);
+  assert.deepEqual(notice.fields.description, edited);
+  await sampleOperation("createSample", create);
+  const fresh = await fixtureHoldState(db);
+  assert.equal(fresh.state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(fresh.state?.hold?.signer, undefined);
+  assert.equal(fixtureComments(fake, fresh.lot.issueId!).length, 1);
+});
+
+test("a lost draft acknowledgement can be recovered after a human edit and shipment clearance", async () => {
+  const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const jira = new Jira(fake.transport);
+  const containment = new ContainmentService(db, jira, service);
+  const judge = "fictional-solo-judge";
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => jira.issue(id) };
+  const before = await service.panelUnderLease(SITE, issueId);
+  fake.ambiguousCreate = true;
+  await assert.rejects(
+    containment.draftNotice(SITE, issueId, "GP-26Q2", before.report!.hash, judge, undefined, before.revision, access),
+    /response interrupted/,
+  );
+  const issue = [...fake.issues.values()].find((item) => item.properties?.["asfound-notice"]);
+  assert.ok(issue?.properties);
+  const description = commentBody("Quality manager's independently edited draft.");
+  issue.fields.description = description;
+  const csv = correctedExport(before.lab)!;
+  await service.saveMeasurements(SITE, before.revision, parseMeasurementCsv(csv, before.records.map(({ record }) => record)));
+  const corrected = await service.panelUnderLease(SITE, issueId);
+  assert(corrected.report!.lots.some(({ lot }) => lot === "GP-26Q2"));
+  const creates = fake.creates;
+  const view = await containment.snapshot(SITE, issueId, judge, corrected.revision, access);
+  assert.deepEqual(view.historicalNoticeLots, ["GP-26Q2"]);
+  const authorized: string[] = [];
+  const recover = () => containment.recoverNotice(SITE, issueId, "GP-26Q2", corrected.revision, async (id, operation) => {
+    authorized.push(`${id}:${operation}`);
+  }, access);
+  await assert.rejects(containment.recoverNotice(SITE, issueId, "GP-26Q2", corrected.revision, async (id) => {
+    if (id === issue.id) throw new Error("Draft edit denied");
+  }, access), /Draft edit denied/);
+  const marker = issue.properties["asfound-notice"];
+  issue.properties["asfound-notice"] = { draft: true, hash: "incorrect evidence" };
+  await assert.rejects(recover(), /no longer identifies this engine draft/);
+  const lot = corrected.records.find(({ record }) => record.kind === "lot" && record.data.id === "GP-26Q2")!;
+  assert.equal((await db.getContainment(SITE, lot.issueId!))?.notice?.issueId, undefined);
+  issue.properties["asfound-notice"] = marker;
+  await recover();
+  assert(authorized.includes(`${issue.id}:edit`));
+  const recovered = await containment.snapshot(SITE, issueId, judge, corrected.revision, access);
+  assert.equal(recovered.historicalNoticeLots, undefined);
+  const draft = recovered.holds.find(({ lotId }) => lotId === "GP-26Q2")?.obsoleteNotice;
+  assert(draft?.mayWithdraw);
+  assert.equal(draft.issueId, issue.id);
+  const withdraw = () => containment.withdrawNotice(
+    SITE, issueId, "GP-26Q2", draft.issueId, corrected.report!.hash, corrected.revision,
+    async () => {}, access,
+  );
+  await withdraw();
+  await withdraw();
+  assert.equal(fake.creates, creates);
+  assert.equal(issue.fields.labels.filter((label) => label === "asfound-notice-withdrawn").length, 1);
+  assert.deepEqual(issue.fields.description, description);
+  assert.deepEqual(issue.properties["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, hash: before.report!.hash, revision: before.revision },
+    superseding: { calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision },
+  });
+});
+
+for (const restore of ["one reading", "both readings"] as const)
+test(`a renewed shipment review can replace an uncertain withdrawal after restoring ${restore}`, async () => {
+  const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  let delayed: Parameters<JiraTransport> | undefined;
+  const jira = new Jira(async (path, options) => {
+    if (options.body?.includes("asfound-notice-withdrawn")) {
+      delayed = [path, options];
+      throw new Error("Jira withdrawal transport interrupted.");
+    }
+    return fake.transport(path, options);
+  });
+  const containment = new ContainmentService(db, jira, service);
+  const judge = "fictional-solo-judge";
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => jira.issue(id) };
+  const authorize = async () => {};
+  const before = await service.panelUnderLease(SITE, issueId);
+  const draft = await containment.draftNotice(SITE, issueId, "GP-26Q2", before.report!.hash, judge, authorize, before.revision, access);
+  const csv = correctedExport(before.lab)!;
+  await service.saveMeasurements(SITE, before.revision, parseMeasurementCsv(csv, before.records.map(({ record }) => record)));
+  const corrected = await service.panelUnderLease(SITE, issueId);
+  const originalId = draft.noticeIssueId!;
+  await assert.rejects(
+    containment.withdrawNotice(SITE, issueId, "GP-26Q2", originalId, corrected.report!.hash, corrected.revision, authorize, access),
+    /transport interrupted/,
+  );
+  const restoreIds = restore === "one reading" ? ["GP-BAL01-03"] : ["GP-BAL01-03", "GP-BAL01-20"];
+  await service.saveMeasurements(SITE, corrected.revision, before.lab.measurements.filter(({ id }) => restoreIds.includes(id)));
+  const reflagged = await service.panelUnderLease(SITE, issueId);
+  if (restore === "one reading") assert.notEqual(reflagged.revision, before.revision);
+  else assert.equal(reflagged.revision, before.revision);
+  assert(reflagged.report!.customers.some(({ customer, lots }) => customer === "Fictional Customer B" && lots.includes("GP-26Q2")));
+  const pending = (await containment.snapshot(SITE, issueId, judge, reflagged.revision, access)).holds.find(({ lotId }) => lotId === "GP-26Q2");
+  assert.equal(pending?.noticeIssueId, undefined);
+  assert.equal(pending?.obsoleteNotice?.mayWithdraw, false);
+  const replacement = await containment.draftNotice(SITE, issueId, "GP-26Q2", reflagged.report!.hash, judge, authorize, reflagged.revision, access);
+  assert(replacement.noticeIssueId && replacement.noticeIssueId !== originalId);
+  assert(delayed);
+  await fake.transport(...delayed);
+  const view = async () => (await containment.snapshot(SITE, issueId, judge, reflagged.revision, access)).holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  const reflected = await view();
+  assert.equal(reflected.noticeIssueId, replacement.noticeIssueId);
+  assert.equal(reflected.withdrawals?.[0]?.superseding.revision, corrected.revision);
+  await containment.withdrawNotice(SITE, issueId, "GP-26Q2", originalId, reflagged.report!.hash, reflagged.revision, authorize, access);
+  assert.deepEqual(await view(), reflected);
+});
+
 test("Reset after fixture repair and approval recreates one fresh unsigned hold", async () => {
   const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   const containment = new ContainmentService(db, new Jira(fake.transport), service);
@@ -5793,6 +6238,95 @@ test("an interrupted fixture hold write is resumed by Create without a second ho
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
 });
 
+test("Create rebinds an unfinished legacy fixture hold before publishing the sample", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  const previous = state.hold.generation;
+  delete state.hold.calculationSemanticsVersion;
+  state.hold.hash = "8".repeat(64);
+  await db.putContainment(SITE, state);
+
+  const resumed = new LabService(db, jira);
+  const operation = progress.operation;
+  const rebound = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(rebound.done, false);
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  const reboundHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(reboundHold?.calculationSemanticsVersion, CALCULATION_SEMANTICS_VERSION);
+  assert.notEqual(reboundHold?.generation, previous);
+  assert.equal(reboundHold?.ready, false);
+  assert.equal(reboundHold?.signer, undefined);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const placed = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(placed.done, false);
+  const readyHold = (await fixtureHoldState(db)).state?.hold;
+  assert.equal(readyHold?.generation, reboundHold?.generation);
+  assert.equal(readyHold?.ready, true);
+  assert.equal(readyHold?.signer, undefined);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), true);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 1);
+  assert.equal(
+    await new ContainmentService(db, jira, resumed).validateRelease(SITE, lot.issueId, "Released"),
+    false,
+  );
+  const proposal = await resumed.createSample(SITE, undefined, { operation });
+  assert.equal(proposal.done, false);
+  assert.match(proposal.message, /Proposed the dated sample ticket/);
+  assert.equal((await resumed.createSample(SITE, undefined, { operation })).done, true);
+});
+
+test("Create requires explicit repair when an unfinished legacy hold has changed sample evidence", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const service = new LabService(db, new Jira(fake.transport));
+  let progress = await service.createSample(SITE);
+  for (let i = 0; i < 40 && !progress.done && !progress.message.includes("Bound the sample hold"); i++)
+    progress = await service.createSample(SITE, undefined, { operation: progress.operation });
+  assert.equal(progress.done, false);
+  assert.match(progress.message, /Bound the sample hold/);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.ok(state?.hold && lot.issueId);
+  delete state.hold.calculationSemanticsVersion;
+  await db.putContainment(SITE, state);
+  const row = (await db.listMeasurements(SITE)).find((entry) => entry.lot === "GP-26Q4");
+  assert.ok(row);
+  await db.putMeasurements(SITE, [{ lotIssueId: lot.issueId, row: { ...row, value: row.value + 1 } }]);
+
+  const operation = progress.operation;
+  await assert.rejects(
+    service.createSample(SITE, undefined, { operation }),
+    /Calculation semantics changed.*Repair hold.*resume/i,
+  );
+  assert.equal(await db.getSampleOperation(SITE), operation);
+  assert.deepEqual((await fixtureHoldState(db)).state, state);
+  assert.equal(fake.issues.get(lot.issueId)?.fields.labels.includes(HELD_LABEL), false);
+  assert.equal(fixtureComments(fake, lot.issueId).length, 0);
+
+  const panel = await service.panel(SITE, state.hold.calibrationIssueId);
+  assert.ok(panel.report);
+  const containment = new ContainmentService(db, new Jira(fake.transport), service);
+  const repaired = await containment.hold(
+    SITE, state.hold.calibrationIssueId, state.lotId, panel.report.hash,
+    "fictional-setup-owner", undefined, panel.revision,
+  );
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, false);
+  const proposal = await service.createSample(SITE, undefined, { operation });
+  assert.equal(proposal.done, false);
+  assert.match(proposal.message, /Proposed the dated sample ticket/);
+  assert.equal((await service.createSample(SITE, undefined, { operation })).done, true);
+});
+
 test("measurement import never places a fixture hold, and a sample without GP-26Q4 gets none", async () => {
   const { db, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
   // The sample hold exists; remove it so that only an import could place one.
@@ -5837,4 +6371,229 @@ test("a policy or release-status change between the two Create hold steps is ref
   const { state } = await fixtureHoldState(db);
   assert.equal(state?.hold?.ready, true);
   await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
+});
+
+test("saved onset text stays in authorized Forge evidence, outside Jira write-back", async () => {
+  const { db, fake, issueId, service } = await fixture("jira", SAMPLES["mass-v3"]);
+  const failure = SAMPLES["mass-v3"].failureId;
+  const event = [...fake.issues.values()].find((item) => item.fields.summary === SAMPLE_V3_EVENTS[1].summary)!;
+  const date = SAMPLE_V3_EVENTS[1].at;
+  await db.putContainment(SITE, {
+    version: 1,
+    lotId: "onset",
+    lotIssueId: onsetKey(failure),
+    onset: { applied: { date, issueId: event.id, issueKey: event.key, proposedBy: "proposer", approvedBy: "approver" } },
+  });
+  const report = (await service.run(SITE, issueId))!;
+  assert.equal(report.pinnedOnset, date);
+  assert.match(await service.storedComputed(SITE, issueId, report.hash), /2026-07-14/);
+  const property = fake.issues.get(issueId)?.properties?.["asfound-lookback"];
+  assert.equal(property?.hash, report.hash);
+  assert.doesNotMatch(JSON.stringify(property), /2026-07-14/);
+  assert.doesNotMatch(JSON.stringify(fake.comments.get(issueId)), /2026-07-14/);
+});
+
+test("a calibration date edit expires an out-of-window onset proposal without closing Look-back", async () => {
+  const { db, fake, service, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const jira = new Jira(fake.transport);
+  const containment = new ContainmentService(db, jira, service);
+  const access = { async verifySnapshot() {}, readIssue: (id: string) => jira.issue(id) };
+  const before = await service.panel(SITE, issueId);
+  const proposed = (await containment.snapshot(SITE, issueId, "reviewer", before.revision, access)).onset!.proposal!;
+  const { record } = before.records.find((entry) => entry.issueId === issueId)!;
+  assert.equal(record.kind, "calibration");
+  const edited = await service.saveRecord(SITE, before.revision, {
+    ...record, data: { ...record.data, at: "2026-07-13T09:00:00.000Z" },
+  });
+  const saved = await service.panel(SITE, issueId);
+  assert.equal(saved.revision, edited.revision);
+  assert.ok(saved.report);
+  assert.equal(saved.report.pinnedOnset, undefined);
+  const view = await containment.snapshot(SITE, issueId, "reviewer", edited.revision, access);
+  assert.equal(view.onset?.proposal, undefined);
+  await assert.rejects(containment.approveOnset(SITE, issueId, proposed.generation, "reviewer", undefined, edited.revision, access), { message: ONSET_UNAVAILABLE });
+  const candidate = [...fake.issues.values()].find((issue) => issue.fields.summary === SAMPLE_V3_EVENTS[0].summary)!;
+  const replacement = await containment.proposeOnset(SITE, issueId, candidate.key, "proposer", edited.revision, access);
+  assert.notEqual(replacement.proposal?.generation, proposed.generation);
+  assert.equal(replacement.proposal?.date, SAMPLE_V3_EVENTS[0].at);
+});
+
+for (const mode of ["jira", "forge-storage"] as const)
+  test(`an approved native onset survives safe edits and refuses hidden or out-of-window sources in ${mode}`, async () => {
+    const { db, fake, service, issueId } = await fixture(mode, SAMPLES["mass-v3"]);
+    const jira = new Jira(fake.transport);
+    const containment = new ContainmentService(db, jira, service);
+    const actor = "fictional-onset-reviewer";
+    const access = { async verifySnapshot() {}, readIssue: (id: string) => jira.issue(id) };
+    const before = await service.panel(SITE, issueId);
+    const proposal = (await containment.snapshot(SITE, issueId, actor, before.revision, access)).onset!.proposal!;
+    const source = [...fake.issues.values()].find((issue) => issue.key === proposal.issueKey)!;
+    await untilDone(async () => ({
+      done: !(await containment.approveOnset(SITE, issueId, proposal.generation, actor, undefined, before.revision, access)).pending,
+    }));
+    const saved = await service.panel(SITE, issueId);
+    assert.equal(saved.report?.pinnedOnset, proposal.date);
+    assert.notEqual(saved.revision, before.revision);
+    const record = saved.records.find((entry) => entry.issueId === issueId)!.record;
+    assert.equal(record.kind, "calibration");
+    const earlier = { ...record, data: { ...record.data, at: "2026-07-13T09:00:00.000Z" } };
+    const requestStart = fake.requests.length;
+    await assert.rejects(service.saveRecord(SITE, saved.revision, earlier), /pinned onset: choose a timestamp inside the suspect window/);
+    assert.ok(fake.requests.slice(requestStart).every(({ method }) => method === "GET"));
+    assert.deepEqual(await service.panel(SITE, issueId), saved);
+
+    const restricted = await authorizeLabRead(db, {
+      async requirePermission() {},
+      async issue(id) {
+        if (id === source.id) throw new JiraError(404, "Hidden source event");
+        return jira.issue(id);
+      },
+    }, SITE, SETTINGS, issueId, true);
+    await assert.rejects(service.panel(SITE, issueId, { ...restricted, jira }), EvidenceUnavailable);
+    fake.issues.get(issueId)!.fields.status.name = "To Do";
+    const dormant = await service.saveRecord(SITE, saved.revision, {
+      ...record, data: { ...record.data, result: "pass" },
+    });
+    assert.equal((await service.panel(SITE, issueId)).report, null);
+    const reactivationStart = fake.requests.length;
+    await assert.rejects(service.saveRecord(SITE, dormant.revision, record, undefined, restricted.verifySnapshot), EvidenceUnavailable);
+    assert.ok(fake.requests.slice(reactivationStart).every(({ method }) => method === "GET"));
+    await service.saveRecord(SITE, dormant.revision, record);
+    assert.equal((await service.panel(SITE, issueId)).report?.pinnedOnset, proposal.date);
+    assert.ok(fake.requests.every(({ path }) => !path.includes("/properties/asfound-notebook")));
+  });
+
+test("the slow solo resolver resumes approval and keeps the saved onset after a fixture write failure", async (context) => {
+  const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const before = await initial.panel(SITE, issueId);
+  const judge = "fictional-solo-judge";
+  const fast = new Jira(fake.transport);
+  const proposal = (await new ContainmentService(db, fast, initial).snapshot(SITE, issueId, judge, before.revision, {
+    async verifySnapshot() {}, readIssue: (id) => fast.issue(id),
+  })).onset!.proposal!;
+  let failHold = false;
+  const jira = new Jira(async (path, options) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      const permission = new URL(path, "https://fictional.invalid").searchParams.get("permissions")!;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ permissions: { [permission]: { havePermission: true } } }) };
+    }
+    if (failHold && options.method === "PUT" && path.endsWith("/properties/asfound-containment"))
+      return { ok: false, status: 503, text: async () => "" };
+    return fake.transport(path, options);
+  });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const advance = async (actor = judge) => {
+    const service = new LabService(db, jira);
+    const resolver = createLabResolver({
+      db, readDb: db, service, readService: service, user: jira,
+      appContext: () => ({}), containment: new ContainmentService(db, jira, service),
+    });
+    let done = false;
+    const start = Date.now();
+    const result = resolver({
+      call: { functionKey: "approveOnset", payload: { generation: proposal.generation, revision: before.revision } },
+      context: { cloudId: SITE, extension: { issue: { id: issueId } } },
+    }, { principal: { accountId: actor } }).finally(() => { done = true; });
+    for (let step = 0; step < 25 && !done; step++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!done) context.mock.timers.tick(1000);
+    }
+    assert.ok(done && Date.now() - start < 25_000, "approval exceeded the invocation budget");
+    return await result as { ok: boolean; value?: { pending?: boolean }; error?: string };
+  };
+  const first = await advance();
+  assert.equal(first.value?.pending, true, JSON.stringify(first));
+  assert.equal((await advance("another-person")).ok, false);
+  failHold = true;
+  const failed = await advance();
+  assert.equal(failed.ok, false, JSON.stringify(failed));
+  assert.equal((await initial.panel(SITE, issueId)).report!.pinnedOnset, proposal.date);
+  failHold = false;
+  const final = await advance();
+  assert.ok(final.ok && !final.value?.pending, JSON.stringify(final));
+  assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
+});
+
+// Lane o: Create proposes the dated sample ticket as the onset; a lone judge approves it.
+test("Create proposes the 14 July ticket as the onset as the fictional technician; a solo judge saves it and still releases", async () => {
+  const db = new MemoryNotebook();
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira);
+  const messages: string[] = [];
+  await untilDone(async () => {
+    const result = await service.createSample(SITE);
+    messages.push(result.message);
+    return result;
+  });
+  assert.equal(messages.filter((message) => /Proposed the dated sample ticket/.test(message)).length, 1);
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const before = await service.panel(SITE, failure.issueId!);
+  // Proposed, not saved: the saved look-back is unchanged.
+  assert.equal(before.report!.pinnedOnset, undefined);
+  assert.equal(before.report!.results.filter(flagged).length, 16);
+  const containment = new ContainmentService(db, jira, service);
+  const judge = "fictional-solo-judge";
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => jira.issue(id),
+  };
+  const view = await containment.snapshot(SITE, failure.issueId!, judge, before.revision, access);
+  const proposal = view.onset!.proposal!;
+  assert.equal(proposal.fictionalProposer, true);
+  assert.equal(proposal.maySign, true);
+  assert.equal(proposal.date, "2026-07-14T09:00:00.000Z");
+  assert.equal(proposal.effect.reviewAfter, 11);
+  await untilDone(async () => ({ done: !(await containment.approveOnset(SITE, failure.issueId!, proposal.generation, judge, undefined, before.revision, access)).pending }));
+  const after = await service.panel(SITE, failure.issueId!);
+  assert.equal(after.report!.pinnedOnset, "2026-07-14T09:00:00.000Z");
+  assert.equal(after.report!.results.filter(flagged).length, 11);
+  assert.deepEqual(after.report!.customers.map(({ customer }) => customer), ["Fictional Customer C"]);
+  const check = {
+    id: "july-ranking",
+    instrumentId: "BAL-03",
+    referenceId: "REF-B",
+    at: "2026-11-18T00:00:00.000Z",
+    value: 0,
+    U: 0.2,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100000,
+  };
+  const implicit = await service.whatIf(SITE, failure.issueId!, { check });
+  const explicit = await service.whatIf(SITE, failure.issueId!, { check, pinnedOnset: proposal.date });
+  assert.deepEqual(implicit.report, explicit.report);
+  assert.deepEqual(implicit.ranking, explicit.ranking);
+  assert.equal(Object.values(implicit.ranking[0].reviewed).reduce((sum, count) => sum + count, 0), 11);
+  const earlier = await service.whatIf(SITE, failure.issueId!, { check, pinnedOnset: SAMPLE_V3_EVENTS[0].at });
+  assert.equal(earlier.report.pinnedOnset, SAMPLE_V3_EVENTS[0].at);
+  assert.equal(Object.values(earlier.ranking[0].reviewed).reduce((sum, count) => sum + count, 0), 16);
+  // The fixture hold follows the new evidence; the judge is still the second person.
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.by, FIXTURE_HOLDER);
+  assert.equal(state?.hold?.hash, after.report!.hash);
+  assert.equal(state?.hold?.calculationSemanticsVersion, CALCULATION_SEMANTICS_VERSION);
+  assert.equal(state?.hold?.ready, true);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), false);
+  await containment.sign(SITE, failure.issueId!, "GP-26Q4", after.report!.hash, judge, undefined, after.revision);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
+  // Create after it finished proposes nothing new.
+  await untilDone(() => service.createSample(SITE));
+  const again = await containment.snapshot(SITE, failure.issueId!, judge, undefined, access);
+  assert.equal(again.onset, undefined);
+  const csv = correctedExport(after.lab)!;
+  assert.match(csv, /GP-BAL03-03/);
+  assert.doesNotMatch(csv, /GP-BAL01/);
+  await service.saveMeasurements(SITE, after.revision, parseMeasurementCsv(csv, after.records.map(({ record }) => record)));
+  const amended = await service.panel(SITE, failure.issueId!);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), false);
+  const renewed = await containment.hold(SITE, failure.issueId!, "GP-26Q4", amended.report!.hash, judge, undefined, amended.revision);
+  assert.equal(renewed.fictionalHolder, true);
+  assert.equal(renewed.maySign, true);
+  await containment.sign(SITE, failure.issueId!, "GP-26Q4", amended.report!.hash, judge, undefined, amended.revision);
+  assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
 });

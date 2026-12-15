@@ -28,7 +28,7 @@ export interface Lot {
 export type LookBackSummary = Pick<
   LookBackReport,
   "hash" | "policy" | "counts" | "lots" | "customers" | "assumptions"
->;
+> & Partial<Pick<LookBackReport, "calculationSemanticsVersion">>;
 
 export type AcceptedCheck = InterimCheck & {
   source?: string;
@@ -45,6 +45,43 @@ export interface CheckProposal extends Omit<
   referenceId: string;
   source: string;
 }
+
+/**
+ * A saved onset of one failed calibration: the date and the Jira ticket it
+ * was adopted from, with the two different people who proposed and approved
+ * it. Attached to a copy of the calibration while it is current, so it is
+ * part of the look-back hash and the Lab revision.
+ */
+export interface SavedOnset {
+  date: string;
+  issueId: string;
+  issueKey: string;
+  proposedBy: string;
+  approvedBy: string;
+}
+
+/** An onset waiting for a second person. It changes no evidence. */
+export interface OnsetProposal {
+  generation: string;
+  date: string;
+  issueId: string;
+  issueKey: string;
+  summary: string;
+  by: string;
+}
+
+export interface OnsetState {
+  proposal?: OnsetProposal;
+  applied?: SavedOnset;
+  approval?: {
+    generation: string;
+    baseRevision: string;
+    fixtureRevision?: string;
+    phase: "hold" | "complete";
+  };
+}
+
+export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset };
 
 export interface WhatIfInput extends LookBackOptions {
   error?: number;
@@ -229,6 +266,7 @@ function instrument(input: unknown): Instrument {
 export function parseEvidence(input: unknown): LookBackSummary {
   const value = object(input, [
     "hash",
+    "calculationSemanticsVersion",
     "policy",
     "counts",
     "lots",
@@ -237,6 +275,15 @@ export function parseEvidence(input: unknown): LookBackSummary {
   ]);
   const hash = text(value.hash, "hash", 64);
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid hash");
+  const calculationSemanticsVersion =
+    value.calculationSemanticsVersion === undefined
+      ? undefined
+      : number(value.calculationSemanticsVersion, "calculation semantics version", 1);
+  if (
+    calculationSemanticsVersion !== undefined &&
+    !Number.isSafeInteger(calculationSemanticsVersion)
+  )
+    throw new Error("Invalid calculation semantics version");
   const countsValue = object(value.counts, OVERALL);
   const counts = Object.fromEntries(
     OVERALL.map((verdict) => {
@@ -277,6 +324,9 @@ export function parseEvidence(input: unknown): LookBackSummary {
   );
   return {
     hash,
+    ...(calculationSemanticsVersion === undefined
+      ? {}
+      : { calculationSemanticsVersion }),
     policy: choice(value.policy, ["step", "linear", "bounded"], "policy"),
     counts,
     lots,

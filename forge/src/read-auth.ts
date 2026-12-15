@@ -152,6 +152,11 @@ export async function authorizeLabRead(
       if (value.settings.projectId !== settings.projectId)
         throw new EvidenceUnavailable();
       await verifyRecords(value.records);
+      // The ticket behind a saved onset must be readable by this caller too.
+      for (const entry of value.lab.calibrations) {
+        const saved = (entry as { savedOnset?: { issueId: string } }).savedOnset;
+        if (saved) await read(saved.issueId);
+      }
     },
   };
 }

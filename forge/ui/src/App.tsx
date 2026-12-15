@@ -6,7 +6,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { Measurement } from "../../../shared/engine.ts";
-import type { LabRecord } from "../../src/records.ts";
+import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
 import type {
   CheckProposalView,
   EvidencePage,
@@ -44,6 +44,15 @@ export function App({
     issueKey?: string;
   }>();
   const [liveWarning, setLiveWarning] = useState("");
+  const [unconfirmedOnset, setUnconfirmedOnset] = useState<{
+    instrumentId: string;
+    at: string;
+    issueKey: string;
+    date: string;
+    generation: string;
+    interrupted?: boolean;
+  }>();
+  const onsetToConfirm = useRef(unconfirmedOnset);
   const [dirty, setDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
   const [exchangeRefreshVersion, setExchangeRefreshVersion] = useState(0);
@@ -169,6 +178,22 @@ export function App({
       onLoaded?.();
       setData(next);
       setError("");
+      const expectedOnset = onsetToConfirm.current;
+      if (expectedOnset) {
+        const saved = (next.lab.calibrations.find((row) =>
+          row.instrumentId === expectedOnset.instrumentId && row.at === expectedOnset.at,
+        ) as OnsetCalibration | undefined)?.savedOnset;
+        const containment = (next as PanelData).containment;
+        const onset = containment?.onset;
+        const confirmed = saved?.date === expectedOnset.date &&
+          saved.issueKey === expectedOnset.issueKey &&
+          onset?.proposal?.generation !== expectedOnset.generation;
+        if (containment && !onset?.pending && (confirmed || expectedOnset.interrupted)) {
+          onsetToConfirm.current = undefined;
+          setUnconfirmedOnset(undefined);
+        } else
+          setError("The refreshed look-back has not confirmed the approved onset. Refresh before relying on this assessment.");
+      }
       setContainment((previous) =>
         previous.unresolved ? { generation: previous.generation } : previous,
       );
@@ -290,7 +315,7 @@ export function App({
       await client.notify();
     } catch {
       setLiveWarning(
-        "Saved. Live updates are unavailable; refresh other panels to see this change.",
+        "Live updates are unavailable; refresh other panels to check the latest evidence.",
       );
     }
   }
@@ -332,7 +357,7 @@ export function App({
     }
   }
 
-  async function contain(action: ContainmentAction, lotId: string) {
+  async function contain(action: ContainmentAction, lotId: string, noticeIssueId?: string) {
     if (busy || saving.current || containment.unresolved) return;
     const current = panel;
     if (!current?.containment) return;
@@ -360,7 +385,9 @@ export function App({
           ? `Recording approval for ${lotId}…`
           : action === "recoverNotice"
             ? `Resuming notice for ${lotId}…`
-            : `Drafting notice for ${lotId}…`,
+            : action === "withdrawNotice"
+              ? `Withdrawing draft for ${lotId}…`
+              : `Drafting notice for ${lotId}…`,
     );
     setError("");
     setStatus(undefined);
@@ -368,6 +395,7 @@ export function App({
       await client.request(action, {
         lotId,
         ...(!recovering ? { hash: report!.hash } : {}),
+        ...(noticeIssueId ? { noticeIssueId } : {}),
         revision,
       });
       await publish();
@@ -401,6 +429,8 @@ export function App({
         setStatus({
           message: "Customer notice drafted for human review and sending.",
         });
+      if (action === "withdrawNotice" && lot?.withdrawals?.some(({ issueId }) => issueId === noticeIssueId))
+        setStatus({ message: "Customer notice withdrawn. The Jira draft and its edits are preserved." });
       if (
         recovering &&
         next.containment &&
@@ -430,6 +460,75 @@ export function App({
     }
   }
 
+  /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
+  async function changeOnset(
+    action: "proposeOnset" | "approveOnset",
+    input: { issueKey?: string; generation?: string },
+  ) {
+    if (!data || busy || saving.current || dirtyRef.current || containment.unresolved)
+      return;
+    saving.current = true;
+    const proposal = panel?.containment?.onset?.proposal;
+    const expected = action === "approveOnset" && proposal && panel?.report
+      ? {
+          instrumentId: panel.report.failure.instrumentId,
+          at: panel.report.failure.at,
+          issueKey: proposal.issueKey,
+          date: proposal.date,
+          generation: proposal.generation,
+        }
+      : undefined;
+    if (action === "approveOnset") {
+      if (!expected) {
+        saving.current = false;
+        return;
+      }
+      setUnconfirmedOnset(expected);
+      onsetToConfirm.current = expected;
+      setContainment(({ generation }) => ({ generation: generation + 1 }));
+      clearContainment();
+    }
+    requestId.current++;
+    setLoading(false);
+    setPendingAction(
+      action === "proposeOnset" ? "Proposing onset…" : "Saving onset…",
+    );
+    setError("");
+    setStatus(undefined);
+    try {
+      let result: { pending?: boolean };
+      do {
+        result = await client.request(action, { ...input, revision: data.revision });
+      } while (result.pending);
+      await publish();
+      // This panel reloads below; the update it just announced is not pending.
+      pendingInvalidation.current = false;
+      const reloaded = await load(true);
+      if (!reloaded) return;
+      if (expected && onsetToConfirm.current) return;
+      setStatus({
+        message:
+          action === "proposeOnset"
+            ? "Onset proposed. It applies only after a different person approves it."
+            : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
+      });
+    } catch (problem: unknown) {
+      if (expected) onsetToConfirm.current = { ...expected, interrupted: true };
+      clearContainment();
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The onset could not be changed. Refresh and retry.",
+      );
+    } finally {
+      saving.current = false;
+      setPendingAction("");
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate();
+      }
+    }
+  }
   async function acceptCheck(
     issueId: string | undefined,
     proposal: CheckProposalView,
@@ -628,10 +727,11 @@ export function App({
                   }
                 : undefined
             }
-            onContainment={(action, lotId) => void contain(action, lotId)}
+            onContainment={(action, lotId, noticeIssueId) => void contain(action, lotId, noticeIssueId)}
+            onOnset={(action, input) => void changeOnset(action, input)}
             containmentFeedback={containmentFeedback}
             impact={{
-              blocked: Boolean(unresolved),
+              blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
               containmentGeneration: containment.generation,
               refresh: (button) => refreshFrom(button, "impact-record"),
             }}

@@ -3,6 +3,7 @@ import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import {
+  attachmentRecord,
   canonical,
   completeEvidence,
   impactRecord,
@@ -15,16 +16,17 @@ import {
 } from "./impact-record.ts";
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 
+type HashedRecord = { record: ImpactRecordData; hash: string };
+
 type Hashed =
   | { status: "idle" | "loading" }
-  | {
+  | (HashedRecord & {
       status: "ready";
-      record: ImpactRecordData;
-      hash: string;
+      attachment: HashedRecord;
       /** The panel inputs the record was made from. */
       source: string;
       containmentGeneration: number;
-    }
+    })
   | { status: "failed"; source: string };
 
 export function protectionText(protection?: WorkflowProtection): string {
@@ -100,6 +102,7 @@ export function ImpactRecord({
   refresh?(button: HTMLButtonElement): void;
 }) {
   const article = useRef<HTMLElement>(null);
+  const attachmentArticle = useRef<HTMLElement>(null);
   const summary = useRef<HTMLElement>(null);
   const loader = useRef(loadEvidence);
   loader.current = loadEvidence;
@@ -150,9 +153,11 @@ export function ImpactRecord({
           await completeEvidence(evidence, loader.current),
           protection,
         );
+        const shared = attachmentRecord(record);
         const hash = await recordHash(record);
+        const attachment = { record: shared, hash: await recordHash(shared) };
         if (current)
-          setHashed({ status: "ready", record, hash, source, containmentGeneration });
+          setHashed({ status: "ready", record, hash, attachment, source, containmentGeneration });
       } catch {
         if (current) {
           setPending(undefined);
@@ -172,11 +177,14 @@ export function ImpactRecord({
       setPending(undefined);
       return;
     }
-    if (!ready || !article.current) return;
+    const attaching = pending.action === "attach";
+    const output = attaching ? ready?.attachment : ready;
+    const document = attaching ? attachmentArticle.current : article.current;
+    if (!output || !document) return;
     setPending(undefined);
     if (pending.action === "print") window.print();
-    else if (pending.action === "download") download();
-    else void attachFile();
+    else if (pending.action === "download") download(recordFile(output, document));
+    else void attachFile(recordFile(output, document), output.hash);
   });
 
   function queue(action: "print" | "download" | "attach") {
@@ -185,18 +193,15 @@ export function ImpactRecord({
     setPending({ action, containmentGeneration });
   }
 
-  function recordFile() {
-    if (!ready || !article.current) return;
+  function recordFile({ record, hash }: HashedRecord, document: HTMLElement) {
     return new File(
-      [recordDocument(article.current.outerHTML, ready.record)],
-      `impact-record-${ready.record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${ready.hash}.html`,
+      [recordDocument(document.outerHTML, record)],
+      `impact-record-${record.report.failure.instrumentId.replace(/[^A-Za-z0-9-]/g, "-")}-${hash}.html`,
       { type: "text/html;charset=utf-8" },
     );
   }
 
-  function download() {
-    const file = recordFile();
-    if (!file) return;
+  function download(file: File) {
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
@@ -205,10 +210,8 @@ export function ImpactRecord({
     URL.revokeObjectURL(url);
   }
 
-  async function attachFile() {
-    const file = recordFile();
-    if (!file || !attach || !ready) return;
-    const { hash } = ready;
+  async function attachFile(file: File, hash: string) {
+    if (!attach) return;
     setAttached({ status: "busy" });
     try {
       await attach(file);
@@ -227,7 +230,7 @@ export function ImpactRecord({
   // Only this record counts as attached; a changed record may be attached too.
   const attachedNow =
     attached?.status === "done" &&
-    attached.hash === ready?.hash;
+    attached.hash === ready?.attachment.hash;
   return (
     <section
       className="impact-record"
@@ -284,8 +287,10 @@ export function ImpactRecord({
       </p>
       {attachedNow && (
         <p role="status">
-          Attached to this work item as an HTML file holding the record and its
-          record evidence hash.
+          Attached to this work item as an HTML file. The shared file omits
+          stored evidence, saved onset details and draft details.{" "}
+          Attachment evidence hash (SHA-256){" "}
+          <span className="hash">{attached.hash}</span>
         </p>
       )}
       {attached?.status === "failed" && <p role="alert">{attached.message}</p>}
@@ -335,17 +340,26 @@ export function ImpactRecord({
           </article>
         )}
       </details>
+      {pending?.action === "attach" && ready && (
+        <div hidden>
+          <article ref={attachmentArticle} className="impact-document">
+            <RecordBody {...ready.attachment} shared />
+          </article>
+        </div>
+      )}
     </section>
   );
 }
 
 /** The record's content, rendered only from the hashed data. */
 function RecordBody({
-  record: { report, unit, holds, evidence, protection },
+  record: { report, unit, holds, evidence, protection, withdrawals },
   hash,
+  shared = false,
 }: {
   record: ImpactRecordData;
   hash: string;
+  shared?: boolean;
 }) {
   const model = `${ONSETS[report.policy]} (${report.policy})`;
   const shipments = lotShipments(report);
@@ -491,42 +505,69 @@ function RecordBody({
           ))}
         </ul>
       )}
+      {withdrawals && (
+        <section>
+          <h3>Withdrawn customer drafts</h3>
+          {withdrawals.map((withdrawal, index) => (
+            <div key={"issueId" in withdrawal ? withdrawal.issueId : index}>
+              {"issueId" in withdrawal && (
+                <p>{withdrawal.customer} · {withdrawal.lotId} · {withdrawal.issueKey}</p>
+              )}
+              <dl>
+                <dt>Original Lab revision</dt>
+                <dd className="hash">{withdrawal.original.revision}</dd>
+                <dt>Original look-back hash</dt>
+                <dd className="hash">{withdrawal.original.hash}</dd>
+                <dt>Superseding Lab revision</dt>
+                <dd className="hash">{withdrawal.superseding.revision}</dd>
+                <dt>Superseding look-back hash</dt>
+                <dd className="hash">{withdrawal.superseding.hash}</dd>
+              </dl>
+            </div>
+          ))}
+        </section>
+      )}
       <h3>Assumptions</h3>
       <ul>
         {report.assumptions.map((assumption, index) => (
           <li key={index}>{assumption}</li>
         ))}
       </ul>
-      <h3>Stored evidence</h3>
-      {evidence.length === 0 && (
-        <p>No evidence is stored for this work item yet.</p>
-      )}
-      {evidence.map((entry) => (
-        <section key={entry.hash}>
-          <p className="hash">Run {entry.hash}</p>
-          {entry.computed !== undefined && <pre>{entry.computed}</pre>}
-          {entry.inputs.map((input, index) => (
-            <figure key={index}>
-              <figcaption>{input.headline}</figcaption>
-              <pre>{input.evidence}</pre>
-            </figure>
-          ))}
-          {entry.confirmers.length > 0 && (
-            <>
-              <p>Confirmed by (Atlassian account ids)</p>
-              <ul>
-                {entry.confirmers.map((confirmer) => (
-                  <li key={confirmer}>{confirmer}</li>
-                ))}
-              </ul>
-            </>
+      {!shared && (
+        <>
+          <h3>Stored evidence</h3>
+          {evidence.length === 0 && (
+            <p>No evidence is stored for this work item yet.</p>
           )}
-        </section>
-      ))}
+          {evidence.map((entry) => (
+            <section key={entry.hash}>
+              <p className="hash">Run {entry.hash}</p>
+              {entry.computed !== undefined && <pre>{entry.computed}</pre>}
+              {entry.inputs.map((input, index) => (
+                <figure key={index}>
+                  <figcaption>{input.headline}</figcaption>
+                  <pre>{input.evidence}</pre>
+                </figure>
+              ))}
+              {entry.confirmers.length > 0 && (
+                <>
+                  <p>Confirmed by (Atlassian account ids)</p>
+                  <ul>
+                    {entry.confirmers.map((confirmer) => (
+                      <li key={confirmer}>{confirmer}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </section>
+          ))}
+        </>
+      )}
       <p>
-        The record evidence hash covers the look-back, the containment and
-        second-person approval state, and the stored evidence as they were when
-        this record was made. The record is not timestamped.
+        {shared
+          ? "The record evidence hash covers the information included in this shared file. Caller-visible stored evidence, saved onset details and draft details are omitted."
+          : "The record evidence hash covers the look-back, the containment and second-person approval state, and the stored evidence as they were when this record was made."}{" "}
+        The record is not timestamped.
       </p>
       <p>Computed evidence; disposition by a qualified person.</p>
     </>

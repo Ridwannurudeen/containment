@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { flagged, type LookBackReport } from "../../shared/engine.ts";
-import { SAMPLES } from "../../shared/sample-lab.ts";
+import { SAMPLE_V3_ONSET_AMENDMENT, SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
+import type { OnsetCalibration } from "../src/records.ts";
 import { sampleRecords } from "../src/service.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 
@@ -18,6 +19,17 @@ assert.ok(failure?.kind === "calibration");
 const event = sample.events.find((entry) => entry.kind === "asset tag");
 assert.ok(event);
 const policy = "step";
+/** The failed calibration as a second person's approval leaves it: the July ticket's date saved. */
+const savedFailure: OnsetCalibration = {
+  ...failure.data,
+  savedOnset: {
+    date: event.at,
+    issueId: "10001",
+    issueKey: "FICTIONAL-1",
+    proposedBy: "fictional-proposer",
+    approvedBy: "fictional-approver",
+  },
+};
 const LOTS = ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"];
 const short = (customer: string) => customer.replace("Fictional Customer ", "");
 
@@ -42,12 +54,15 @@ function table(heading: string, headers: string[]): Map<string, string[]> {
   return values;
 }
 
-/** The exact corrected export, read from the document's csv block. */
-function correctedExport(): string {
-  const match = /## Corrected export[\s\S]*?```csv\n([\s\S]*?)```/.exec(doc);
-  assert.ok(match, "docs/numbers.md has no corrected export csv block");
+/** The exact export under `heading`, read from the document's csv block. */
+function exportUnder(heading: string): string {
+  const start = doc.indexOf(`\n## ${heading}\n`);
+  assert.notEqual(start, -1, `docs/numbers.md has no "## ${heading}"`);
+  const match = /```csv\n([\s\S]*?)```/.exec(doc.slice(start));
+  assert.ok(match, `docs/numbers.md has no csv block under "${heading}"`);
   return match[1].trim();
 }
+const correctedExport = () => exportUnder("Corrected export");
 
 function figures(report: LookBackReport, measurements: number): string[] {
   const rows = report.results.filter(flagged);
@@ -78,9 +93,9 @@ const LABELS = [
   "Unshipped lots requiring review",
 ];
 
-function corrected() {
+function corrected(csv = correctedExport()) {
   const lab = sample.lab();
-  const rows = parseMeasurementCsv(correctedExport(), records);
+  const rows = parseMeasurementCsv(csv, records);
   for (const row of rows) {
     const index = lab.measurements.findIndex((entry) => entry.id === row.id);
     assert.notEqual(index, -1, `${row.id} amends an existing measurement`);
@@ -100,6 +115,7 @@ describe("authoritative mass-v3 numbers", () => {
         ["Policy", ["Step"]],
         ["Asset-tag event", [event.id]],
         ["Preview onset (UTC)", [event.at]],
+        ["Saved onset (UTC)", [event.at]],
       ],
     );
     assert.equal(event.id, "EV-0714-TAG");
@@ -110,6 +126,7 @@ describe("authoritative mass-v3 numbers", () => {
   test("every figure in the table is recomputed from the engine", () => {
     const baseLab = sample.lab();
     const amended = corrected().lab;
+    const saved = corrected(exportUnder("Saved-onset amendment")).lab;
     const columns = [
       figures(
         reportForCalibration(baseLab, failure.data, policy),
@@ -125,12 +142,23 @@ describe("authoritative mass-v3 numbers", () => {
         reportForCalibration(amended, failure.data, policy),
         amended.measurements.length,
       ),
+      // The saved onset reaches the report through the calibration, not an option.
+      figures(
+        reportForCalibration(baseLab, savedFailure, policy),
+        baseLab.measurements.length,
+      ),
+      figures(
+        reportForCalibration(saved, savedFailure, policy),
+        saved.measurements.length,
+      ),
     ];
     const rows = table("Results", [
       "Figure",
       "Baseline",
       "July 14 preview",
       "Corrected export",
+      "July 14 saved",
+      "Saved, amended export",
     ]);
     assert.deepEqual([...rows.keys()], LABELS);
     LABELS.forEach((label, index) =>
@@ -153,6 +181,35 @@ describe("authoritative mass-v3 numbers", () => {
           short(row.customer!),
           row.shipped ? "shipped" : "unshipped",
         ]);
+    }
+  });
+
+  test("the raw fixture evidence hashes match the versioned reports", () => {
+    const baseLab = sample.lab();
+    const reports = new Map([
+      ["Baseline", reportForCalibration(baseLab, failure.data, policy)],
+      [
+        "July 14 preview",
+        reportForCalibration(baseLab, failure.data, policy, {
+          pinnedOnset: event.at,
+        }),
+      ],
+      [
+        "Corrected export",
+        reportForCalibration(corrected().lab, failure.data, policy),
+      ],
+    ]);
+    const hashes = table(
+      "Raw fixture evidence hashes",
+      ["Scenario", "Earlier hash", "Version 2 hash"],
+    );
+    assert.deepEqual([...hashes.keys()], [...reports.keys()]);
+    for (const [scenario, report] of reports) {
+      const [earlier, current] = hashes.get(scenario)!;
+      assert.match(earlier, /^`[a-f0-9]{64}`$/);
+      assert.notEqual(earlier, current);
+      assert.equal(current, `\`${report.hash}\``);
+      assert.equal(report.calculationSemanticsVersion, 2);
     }
   });
 
@@ -193,6 +250,68 @@ describe("authoritative mass-v3 numbers", () => {
         (row, index) => JSON.stringify(row) !== JSON.stringify(original[index]),
       ).length,
       2,
+    );
+  });
+});
+
+describe("saved-onset amendment pair", () => {
+  test("the documented export exchanges the values of the sample pair, both after the saved onset", () => {
+    const original = sample.lab().measurements;
+    const { lab, rows } = corrected(exportUnder("Saved-onset amendment"));
+    assert.deepEqual(rows.map((row) => row.id), [...SAMPLE_V3_ONSET_AMENDMENT]);
+    const [first, second] = rows.map((row) => original.find((entry) => entry.id === row.id)!);
+    assert.deepEqual(rows.map((row) => row.value), [second.value, first.value]);
+    for (const row of [first, second]) assert.ok(row.at > event.at, row.id);
+    assert.notEqual(first.lot, second.lot);
+    const exported = table("Saved-onset amendment", [
+      "Measurement",
+      "At",
+      "Lot",
+      "Recorded (mg)",
+      "Amended (mg)",
+    ]);
+    assert.deepEqual([...exported.keys()], rows.map((row) => row.id));
+    for (const [index, row] of rows.entries())
+      assert.deepEqual(exported.get(row.id), [
+        [first, second][index].at,
+        [first, second][index].lot,
+        String([first, second][index].value),
+        String(row.value),
+      ]);
+    assert.equal(
+      lab.measurements.filter((row, index) => JSON.stringify(row) !== JSON.stringify(original[index])).length,
+      2,
+    );
+  });
+
+  test("under the saved onset the pair keeps the totals and moves a flagged result into the held lot", () => {
+    const base = reportForCalibration(sample.lab(), savedFailure, policy);
+    const swapped = reportForCalibration(
+      corrected(exportUnder("Saved-onset amendment")).lab,
+      savedFailure,
+      policy,
+    );
+    assert.deepEqual(swapped.counts, base.counts);
+    const flaggedIds = (report: LookBackReport) =>
+      report.results.filter(flagged).map((row) => row.measurementId).sort();
+    assert.notDeepEqual(flaggedIds(swapped), flaggedIds(base));
+    assert.deepEqual(
+      flaggedIds(swapped).filter((id) => !flaggedIds(base).includes(id)),
+      ["GP-BAL03-06"],
+    );
+    assert.deepEqual(
+      flaggedIds(base).filter((id) => !flaggedIds(swapped).includes(id)),
+      ["GP-BAL03-03"],
+    );
+  });
+
+  test("the earlier BAL-01 pair changes nothing once the onset is saved, which is why a new pair exists", () => {
+    const base = reportForCalibration(sample.lab(), savedFailure, policy);
+    const swapped = reportForCalibration(corrected().lab, savedFailure, policy);
+    assert.deepEqual(swapped.counts, base.counts);
+    assert.deepEqual(
+      swapped.results.filter(flagged).map((row) => row.measurementId).sort(),
+      base.results.filter(flagged).map((row) => row.measurementId).sort(),
     );
   });
 });

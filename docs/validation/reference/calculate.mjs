@@ -1,5 +1,5 @@
 import {
-  adjustments, amendment, failure, lots, measurements, observations, onset, standardNominals,
+  adjustments, amendment, failure, lots, measurements, observations, onset, onsetAmendment, standardNominals,
 } from "./sample.mjs";
 
 const rootHistory = [
@@ -125,6 +125,10 @@ export function scenarios() {
     baseline: assessLab(measurements),
     july: assessLab(measurements, onset.at),
     corrected: assessLab(swapValues(measurements, ...amendment)),
+    // Both swaps preserve the saved-onset verdict totals. Only the post-July
+    // BAL-03 pair moves a flagged result between lots.
+    onsetAmended: assessLab(swapValues(measurements, ...onsetAmendment), onset.at),
+    onsetFirstPair: assessLab(swapValues(measurements, ...amendment), onset.at),
   };
 }
 

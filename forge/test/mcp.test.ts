@@ -1036,6 +1036,7 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
           calibrationIssueId: app.failure.issueId!,
           hash: run.report.hash,
           revision: run.revision,
+          calculationSemanticsVersion: run.report.calculationSemanticsVersion,
           generation: "generation",
           by: "private-holder",
           ready: true,

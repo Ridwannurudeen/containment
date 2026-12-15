@@ -880,6 +880,81 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   assert.equal(attach.disabled, true, "no second post of the same record");
 });
 
+test("R12 impact attachment hashes the refusal receipt and both withdrawal identities without caller-only detail", async () => {
+  const computed = "Caller-only computed evidence";
+  const input = { headline: "Restricted Jira context", evidence: "Context https://fictional.invalid/browse/PRIVATE-28" };
+  const confirmer = "fictional-restricted-confirmer";
+  const data = panelData([{ hash: HASH, computed, inputs: [input], confirmers: [confirmer] }]);
+  const pinnedOnset = "2026-07-14T09:00:00.123Z";
+  const failure = data.lab.calibrations.find((row) => row.id === SAMPLE_FAILURE_ID)!;
+  data.report = reportForCalibration(data.lab, failure, "step", { pinnedOnset });
+  const protection = {
+    coverageId: HASH,
+    releaseStatus: "Done",
+    transitionId: "51",
+    transition: "Release lot",
+    status: "Held",
+    checkedAt: "2026-12-14T10:30:00.000Z",
+  };
+  data.protection = protection;
+  const original = { calibrationIssueId: "10011", hash: HASH, revision: RECEIPT };
+  const superseding = {
+    calibrationIssueId: "10011", hash: data.report!.hash, revision: data.revision,
+  };
+  const draft = { issueId: "987654321098", issueKey: "RESTRICTED-513", customer: "Draft-only customer" };
+  data.containment!.holds[0].withdrawals = [{ ...draft, original, superseding }];
+  const files: File[] = [];
+  const view = render(
+    <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
+  );
+  const record = within(view.getByRole("region", { name: "Impact assessment record" }));
+  fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+  await waitFor(() => assert.equal(files.length, 1));
+  assert(await record.findByText(new RegExp(draft.issueKey)));
+  const file = await files[0].text();
+  const callerOnly = [pinnedOnset, computed, input.headline, input.evidence, confirmer, ...Object.values(draft)];
+  for (const field of callerOnly) assert(!file.includes(field), field);
+  const document = new JSDOM(file).window.document;
+  const parsed = verifyDocument(document);
+  assert.equal(parsed.report.hash, superseding.hash);
+  assert.deepEqual(parsed.report.counts, data.report.counts);
+  assert(!("pinnedOnset" in parsed.report));
+  assert.deepEqual(Reflect.get(parsed, "evidence"), []);
+  assert.deepEqual(Reflect.get(parsed, "protection"), protection);
+  assert.deepEqual(Reflect.get(parsed, "withdrawals"), [{ original, superseding }]);
+  const sharedHash = sha256(document.querySelector("pre.canonical")!.textContent!);
+  assert(files[0].name.endsWith(`-${sharedHash}.html`));
+  const success = await record.findByText(/Attached to this work item/);
+  assert.match(success.textContent!, /The shared file omits stored evidence, saved onset details and draft details/);
+  assert.equal(success.querySelector(".hash")?.textContent, sharedHash);
+  const localHashLabel = record.getByText("Record evidence hash (SHA-256)");
+  assert.notEqual(localHashLabel.nextElementSibling!.textContent, sharedHash);
+  const body = document.querySelector("article")!.textContent!;
+  for (const { hash, revision } of [original, superseding]) {
+    assert(body.includes(hash));
+    assert(body.includes(revision));
+  }
+  const localDocument = await downloaded(view);
+  assert.equal(verifyDocument(localDocument).report.pinnedOnset, pinnedOnset);
+  for (const field of callerOnly)
+    assert(localDocument.body.textContent!.includes(field), field);
+});
+
+test("R12 impact attachment omits caller-only evidence when there are no withdrawals", async () => {
+  const confirmer = "fictional-restricted-confirmer";
+  const data = panelData([{ hash: HASH, inputs: [], confirmers: [confirmer] }]);
+  const files: File[] = [];
+  const view = render(
+    <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
+  );
+  const record = within(view.getByRole("region", { name: "Impact assessment record" }));
+  fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+  await waitFor(() => assert.equal(files.length, 1));
+  const html = await files[0].text();
+  assert(!html.includes(confirmer));
+  assert.deepEqual(Reflect.get(verifyDocument(new JSDOM(html).window.document), "evidence"), []);
+});
+
 test("R12 impact attach is offered again once the record changes", async () => {
   const data = panelData();
   const attachRecord = async () => {};
