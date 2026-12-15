@@ -1,8 +1,4 @@
-import api, {
-  assumeTrustedRoute,
-  getAppContext,
-  invokeRemote,
-} from "@forge/api";
+import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
@@ -17,8 +13,10 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
+import { createPrivacyHandler } from "./privacy.ts";
 import {
   ContainmentService,
+  FIXTURE_HOLDER,
   REFRESH_RELEASE_CHECK,
   RELEASE_APPROVAL_REQUIRED,
   type ReleaseCheckTarget,
@@ -68,7 +66,7 @@ interface AdminDependencies {
   user: Pick<Jira, "requireAdmin" | "requirePermission" | "issue">;
   service: Pick<
     LabService,
-    "configure" | "createSample" | "resetSample" | "run" | "agentSync"
+    "configure" | "createSample" | "resetSample" | "run"
   >;
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
@@ -87,28 +85,6 @@ function payloadObject(value: unknown): Context {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid request.");
   return value as Context;
-}
-
-async function withAgentSync(
-  value: unknown,
-  site: string,
-  service: Pick<LabService, "agentSync">,
-  projectId?: string,
-) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const agentSync = await Promise.race([
-      service.agentSync(site, projectId),
-      new Promise<"unverified">((resolve) => {
-        timer = setTimeout(() => resolve("unverified"), 1000);
-      }),
-    ]);
-    return { ok: true, value, agentSync };
-  } catch {
-    return { ok: true, value, agentSync: "unverified" };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function failureReply(error: unknown) {
@@ -131,22 +107,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   function define<T>(
     name: string,
     operation: (site: string, payload: unknown) => Promise<T>,
-    reply?: (value: T, site: string) => unknown,
   ) {
     handlers[name] = async ({ context, payload }) => {
       try {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
         const value = await operation(site, payload);
-        if (reply) return await reply(value, site);
-        return [
-          "projectDetails",
-          "installReleaseGate",
-          "verifyReleaseGate",
-          "prepareStorage",
-        ].includes(name)
-          ? { ok: true, value }
-          : await withAgentSync(value, site, dependencies.service);
+        return { ok: true, value };
       } catch (error: unknown) {
         return failureReply(error);
       }
@@ -273,9 +240,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         ? { id: failure.issueId, key: failure.issueKey }
         : null,
     };
-  }, (value, site) => value.settings
-    ? withAgentSync(value, site, dependencies.service, value.settings.projectId)
-    : { ok: true, value });
+  });
   define("prepareStorage", async () => {
     await dependencies.prepareStorage();
     return {};
@@ -375,7 +340,6 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         await authorized.verifyRecords(records);
       });
     },
-    ({ agentSync, ...value }) => ({ ok: true, value, agentSync }),
   );
   define("resetSample", async (site, input) => {
     const { confirmation, generation, operation } = payloadObject(input);
@@ -433,7 +397,6 @@ interface LabDependencies {
     | "storedComputed"
     | "saveRecord"
     | "saveMeasurements"
-    | "agentSync"
     | "acceptCheckProposal"
   >;
   appContext(): InstallationContext;
@@ -474,11 +437,13 @@ export function createLabResolver(dependencies: LabDependencies) {
     handlers[name] = async ({ context, payload }) => {
       try {
         const site = trustedSite(context, dependencies.appContext());
-        const actor =
-          typeof context.accountId === "string" && context.accountId.trim()
-            ? context.accountId
-            : undefined;
-        if (!actor) throw new EvidenceUnavailable();
+        const actor = context.accountId;
+        if (
+          typeof actor !== "string" ||
+          !/^[A-Za-z0-9:-]{1,128}$/.test(actor) ||
+          ["unknown", FIXTURE_HOLDER, "asfound-erased-holder"].includes(actor)
+        )
+          throw new EvidenceUnavailable();
         const readOnly = name === "whatIf" || name === "onsetCandidates";
         const database = readOnly ? dependencies.readDb : dependencies.db;
         const extension = payloadObject(context.extension);
@@ -655,7 +620,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             authorize,
             verifySnapshot,
           );
-          return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          return { ok: true, value };
         }
         if (isContainment) {
           const input = payloadObject(payload);
@@ -685,7 +650,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               authorizeTarget,
               access,
             );
-            return await withAgentSync(value, site, dependencies.service, settings.projectId);
+            return { ok: true, value };
           }
           if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
             throw new Error(
@@ -714,7 +679,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           );
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
-          return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          return { ok: true, value };
         }
         if (name === "storedEvidence") {
           const input = payloadObject(payload);
@@ -743,7 +708,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   input.receipt,
                   evidence,
                 );
-          return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          return { ok: true, value };
         }
         if (name === "labSnapshot" || name === "panelSnapshot") {
           const cursor = name === "panelSnapshot" && payload != null
@@ -785,19 +750,18 @@ export function createLabResolver(dependencies: LabDependencies) {
               if (!hold.noticeIssueId) continue;
               await readIssue(hold.noticeIssueId);
             }
-            return await withAgentSync(
-              { ...value, containment, ...(protection ? { protection } : {}) },
-              site,
-              dependencies.service,
-              settings.projectId,
-            );
+            return {
+              ok: true,
+              value: { ...value, containment, ...(protection ? { protection } : {}) },
+            };
           }
-          return await withAgentSync(
-            name === "labSnapshot" ? labView(value) : protection ? { ...value, protection } : value,
-            site,
-            dependencies.service,
-            settings.projectId,
-          );
+          return {
+            ok: true,
+            value:
+              name === "labSnapshot"
+                ? labView(value)
+                : protection ? { ...value, protection } : value,
+          };
         }
         const input = payloadObject(payload);
         if (
@@ -888,7 +852,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 verifySnapshot,
               );
         await verifySnapshot(value);
-        return await withAgentSync(labView(value), site, dependencies.service, settings.projectId);
+        return { ok: true, value: labView(value) };
       } catch (error: unknown) {
         return failureReply(error);
       }
@@ -910,46 +874,8 @@ const jira = new Jira(
 const user = new Jira((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
-const service = new LabService(
-  db,
-  jira,
-  async (...[, projectId, revision, anchorIssueId]) => {
-    const message =
-      "The notebook transport could not be verified. Retry the action.";
-    const response = await invokeRemote("asfound-remote", {
-      path: "/notebook-trust",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, revision, anchorIssueId }),
-    }).catch(() => {
-      throw new Error(message);
-    });
-    if (!response.ok) throw new Error(message);
-  },
-  async (_site, issueId) => {
-    const response = await invokeRemote("asfound-remote", {
-      path: "/evidence-receipts",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ issueId }),
-    });
-    if (!response.ok)
-      throw new Error("The evidence receipt inventory is unavailable.");
-    const value: unknown = await response.json();
-    if (
-      !value ||
-      typeof value !== "object" ||
-      !("receipts" in value) ||
-      !Array.isArray(value.receipts) ||
-      !value.receipts.every(
-        (receipt: unknown) =>
-          typeof receipt === "string" && /^[a-f0-9]{64}$/.test(receipt),
-      )
-    )
-      throw new Error("Invalid evidence receipt inventory.");
-    return value.receipts as string[];
-  },
-);
+const service = new LabService(db, jira);
+const privacy = createPrivacyHandler({ database: db, jira });
 const releaseIntake = db.releaseGuardIntake();
 const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
@@ -1255,6 +1181,22 @@ export const issueUpdated = createIssueUpdated({
   labPath,
   pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 });
+
+export async function reportPrivacy(_event: unknown, context: unknown): Promise<void> {
+  const site = trustedSite(context, getAppContext());
+  try {
+    await db.ensureSchema("privacy");
+  } catch (error: unknown) {
+    if (!(error instanceof StoragePendingError)) throw error;
+    try {
+      await storagePreparation.ensureSchema("privacy");
+    } catch (preparationError: unknown) {
+      if (preparationError instanceof StoragePendingError) return;
+      throw preparationError;
+    }
+  }
+  await privacy(site);
+}
 
 export async function reconcile(
   _event: unknown,

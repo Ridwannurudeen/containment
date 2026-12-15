@@ -38,8 +38,6 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let browse = true;
   const hidden = new Set<string>();
   const retired = new Set<string>();
-  let agentPending = false;
-  let agentStatusUnavailable = false;
   let storageSteps = 0;
   let sampleChoice: SampleId | undefined;
   let sampleCreating = false;
@@ -150,11 +148,6 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     user,
     async resetItemRetired(id) { return retired.has(id); },
     service: {
-      async agentSync() {
-        evidenceCalls.push("agent-sync");
-        if (agentStatusUnavailable) throw new Error("SQL status read timed out");
-        return agentPending ? "pending" : "ready";
-      },
       async configure(site, input) {
         calls.push({ name: "configure", site, input: parseSettings(input) });
       },
@@ -208,7 +201,6 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
         reference: { name: "Reference arithmetic", ok: true, message: "Ready" },
         optional: [],
-        agentSync: agentPending ? "pending" : "ready",
       };
     },
   });
@@ -229,12 +221,6 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     retireIssue(issueId: string) {
       hidden.add(issueId);
       retired.add(issueId);
-    },
-    setAgentPending(value: boolean) {
-      agentPending = value;
-    },
-    loseAgentStatus() {
-      agentStatusUnavailable = true;
     },
     invoke: (functionKey: string, payload: unknown = {}, cloudId = "site-a") =>
       resolver({ call: { functionKey, payload }, context: { cloudId } }),
@@ -296,9 +282,8 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
 }
 
 describe("admin invocation boundary", () => {
-  test("offline registration is reported without failing successful administrator operations", async () => {
+  test("successful administrator operations return only their native result", async () => {
     const app = fixture();
-    app.setAgentPending(true);
     for (const [name, payload] of [
       ["bootstrap", {}],
       ["saveSettings", settings],
@@ -308,16 +293,10 @@ describe("admin invocation boundary", () => {
     ] as const) {
       const response = (await app.invoke(name, payload)) as {
         ok: boolean;
-        agentSync?: string;
       };
       assert.equal(response.ok, true);
-      assert.equal(response.agentSync, "pending");
+      assert.deepEqual(Object.keys(response).sort(), ["ok", "value"], name);
     }
-    app.setAgentPending(false);
-    assert.equal(
-      ((await app.invoke("bootstrap")) as { agentSync?: string }).agentSync,
-      "ready",
-    );
   });
   test("checks invoking-user administrator permission afresh before every action or SQL read", async () => {
     const app = fixture();
@@ -348,27 +327,12 @@ describe("admin invocation boundary", () => {
     }
     assert.equal(app.checks(), 10);
   });
-  test("an unavailable agent status does not hide a successful native write", async () => {
+  test("self-test checks only the trusted installation and reports native readiness", async () => {
     const app = fixture();
-    app.loseAgentStatus();
-    assert.deepEqual(await app.invoke("saveSettings", settings), {
-      ok: true,
-      value: { message: "Settings saved." },
-      agentSync: "unverified",
-    });
-    assert.equal(app.calls.at(-1)?.name, "configure");
-  });
-  test("self-test refreshes synchronization from its own observation of the trusted installation", async () => {
-    const app = fixture();
-    app.setAgentPending(true);
-    assert.equal(((await app.invoke("bootstrap")) as { agentSync: string }).agentSync, "pending");
-    app.setAgentPending(false);
-    app.calls.length = 0;
     assert.deepEqual(
       await app.invoke("selfTest", { site: "attacker-site", issueId: "999" }),
       {
         ok: true,
-        agentSync: "ready",
         value: {
           ok: true,
           sampleReady: true,
@@ -411,15 +375,13 @@ describe("admin invocation boundary", () => {
     app.evidenceCalls.length = 0;
     app.creating("mass-v3", sampleRecords(SAMPLES["mass-v3"]).length);
     app.resetting();
-    app.setAgentPending(true);
     const response = await app.invoke("bootstrap", {
       cloudId: "attacker-site",
       site: "attacker-site",
     });
     assert.deepEqual(response, empty);
-    const { ok, value, agentSync } = response as {
+    const { ok, value } = response as {
       ok: boolean;
-      agentSync?: string;
       value: {
         settings: unknown;
         failure: unknown;
@@ -434,7 +396,6 @@ describe("admin invocation boundary", () => {
     assert.equal(value.sample.ready, false);
     for (const key of ["generation", "operation", "resetOperation", "creating", "resetting"])
       assert.equal(value.sample[key], undefined, key);
-    assert.equal(agentSync, undefined);
     assert.deepEqual(app.calls, [{ name: "settings", site: "site-a" }]);
     assert.deepEqual(app.evidenceCalls, []);
     app.denyBrowse();
@@ -516,7 +477,7 @@ describe("admin invocation boundary", () => {
       error: "The requested evidence is unavailable.",
     });
     assert.deepEqual(await app.invoke("resetSample", { confirmation: "RESET", generation }), {
-      ok: true, value: { done: true, message: "Reset" }, agentSync: "ready",
+      ok: true, value: { done: true, message: "Reset" },
     });
   });
   test("an interrupted reset of a completed sample can retire an absent item without exposing its mapping", async () => {
@@ -825,7 +786,6 @@ describe("admin invocation boundary", () => {
     assert.deepEqual(await app.invoke("saveSettings", settings), {
       ok: true,
       value: { message: "Settings saved." },
-      agentSync: "ready",
     });
     assert.deepEqual(app.calls.at(-1), {
       name: "configure",
@@ -859,11 +819,11 @@ describe("admin invocation boundary", () => {
     app.calls.length = 0;
     assert.deepEqual(
       await app.invoke("resetSample", { confirmation: "RESET", generation }),
-      { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" },
+      { ok: true, value: { done: true, message: "Reset" } },
     );
     app.resetting();
     assert.deepEqual(await app.invoke("resetSample", { operation: app.resetOperation }),
-      { ok: true, value: { done: true, message: "Reset" }, agentSync: "ready" });
+      { ok: true, value: { done: true, message: "Reset" } });
     assert.deepEqual(app.calls, [
       { name: "settings", site: "site-a" },
       { name: "records", site: "site-a" },

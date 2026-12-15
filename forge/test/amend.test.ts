@@ -189,14 +189,10 @@ function savedNotebook() {
         },
       };
     },
-    invalidateNotebook: async () => {},
-    publishNotebook: async () => {},
   };
   const service = new LabService(
     db as unknown as ConstructorParameters<typeof LabService>[0],
     jira as unknown as ConstructorParameters<typeof LabService>[1],
-    undefined,
-    undefined,
     V3,
   );
   const containment = new ContainmentService(
@@ -669,8 +665,6 @@ function resolverFixture() {
               hash: hold.hash,
               revision: hold.revision,
               generation: hold.generation,
-              heldBy: hold.by,
-              signedBy: hold.signer,
               evidenceLink: `/browse/${calibration.issueKey}`,
             },
           },

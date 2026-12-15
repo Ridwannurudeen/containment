@@ -105,18 +105,10 @@ test("w2-a prompt is a declared resource file", () => {
   assert(read(file).trim().length > 500);
 });
 
-test("the release manifest retains the connector and declares its remote data and scopes", () => {
-  const connector = manifest.modules["rovo:agentConnector"][0];
-  assert.equal(connector.key, "asfound-balance");
-  assert.equal(connector.protocols.agent2Agent.extensions, undefined);
-  assert.equal(manifest.modules.endpoint[0].key, "a2a-json-rpc");
-  assert.equal(manifest.remotes[0].key, "asfound-remote");
-  assert.deepEqual(manifest.remotes[0].operations, [
-    "compute",
-    "storage",
-    "other",
-  ]);
-  assert.equal(manifest.remotes[0].storage?.inScopeEUD, true);
+test("the native release retains only Jira, Graph and privacy scopes", () => {
+  assert.equal(manifest.modules["rovo:agentConnector"], undefined);
+  assert.equal(manifest.modules.endpoint, undefined);
+  assert.equal(manifest.remotes, undefined);
   assert.deepEqual(manifest.permissions.scopes, [
     "read:app-data:jira",
     "write:app-data:jira",
@@ -126,8 +118,6 @@ test("the release manifest retains the connector and declares its remote data an
     "read:workflow:jira",
     "read:project:jira",
     "write:workflow:jira",
-    "read:app-user-token",
-    "read:app-system-token",
     "read:graph:issue:jira",
     "report:personal-data",
   ]);
@@ -318,13 +308,7 @@ function fixture() {
       );
     }),
   );
-  const service = new LabService(
-    db,
-    user,
-    async () => assert.fail("Agent action called remote registration"),
-    async () => assert.fail("Agent action called remote evidence"),
-    SAMPLE,
-  );
+  const service = new LabService(db, user, SAMPLE);
   const actions = createAgentActions({
     db,
     user,

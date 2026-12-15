@@ -39,6 +39,11 @@
         "path": "/rest/api/3/issue/{issueIdOrKey}/properties",
         "retrievedAt": "2026-12-12T19:37:21.166Z",
         "sourceSha256": "1b096ebdfd17fffde4a81546906c45d7809ce621ad8b74ea874dc38b615eccf7"
+      },
+      {
+        "path": "/rest/api/3/issue/{issueIdOrKey}/properties/{propertyKey}",
+        "retrievedAt": "2026-12-15T08:50:06.265Z",
+        "sourceSha256": "22bda8b2bf17359a4bbfde48414e04d74cc6ffc4315eec5d7f1284fb369fce09"
       }
     ]
   },
@@ -469,6 +474,14 @@
       }
     },
     "/rest/api/3/issue/{issueIdOrKey}/properties/{propertyKey}": {
+      "delete": {
+        "operationId": "deleteIssueProperty",
+        "security": [{ "basicAuth": [] }, { "OAuth2": ["write:jira-work"] }, {}],
+        "x-atlassian-oauth2-scopes": [
+          { "scheme": "OAuth2", "scopes": ["write:jira-work"], "state": "Current" },
+          { "scheme": "OAuth2", "scopes": ["delete:issue.property:jira"], "state": "Beta" }
+        ]
+      },
       "put": {
         "operationId": "setIssueProperty",
         "security": [

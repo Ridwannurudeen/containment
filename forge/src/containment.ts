@@ -365,8 +365,6 @@ export function mirror(state: ContainmentRecord, evidenceLink: string) {
     hash: hold.hash,
     revision: hold.revision,
     generation: hold.generation,
-    heldBy: hold.by,
-    ...(hold.signer ? { signedBy: hold.signer } : {}),
     evidenceLink,
   };
 }
@@ -715,6 +713,7 @@ export class ContainmentService {
       // evidence is resumed. A finished hold gets a new generation and no approval.
       if (
         !state.hold ||
+        state.hold.by === "asfound-erased-holder" ||
         !matching ||
         (state.hold.by === FIXTURE_HOLDER &&
           (!fixtureHold || state.hold.ready || state.hold.signer))
@@ -1480,7 +1479,7 @@ export class ContainmentService {
         onStale?.(unapprovedFlagged);
         return false;
       }
-      return true;
+      return !(await this.db.getContainment(site, lotIssueId))?.hold;
     }
     const hold = state.hold;
     if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
@@ -1538,7 +1537,8 @@ export class ContainmentService {
       onStale?.(unapprovedFlagged);
       return false;
     }
-    return true;
+    const confirmed = await this.db.getContainment(site, lotIssueId);
+    return canonical(confirmed?.hold) === canonical(hold);
   }
 
   /**

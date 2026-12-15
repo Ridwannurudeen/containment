@@ -46,13 +46,6 @@ export interface MappedRecord {
   ready: boolean;
 }
 
-export type NotebookRegistration = {
-  projectId: string;
-  revision: string | null;
-  anchorIssueId: string | null;
-  generation: string;
-};
-
 export interface EvidencePostClaim {
   hash: string;
   owner: string;
@@ -91,6 +84,14 @@ function legacyReleaseGuardKey(issueId: string, changeId: string): string {
 export interface EvidenceConfirmer {
   hash: string;
   accountId: string;
+}
+
+export interface PrivacyAccount {
+  accountId: string;
+  updatedAt: string;
+  nextReportAt: number;
+  action?: "updated" | "closed";
+  eraseCursor?: string;
 }
 
 const CORE_MIGRATIONS: readonly SqlMigration[] = [
@@ -272,6 +273,26 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
     name: "asfound_021_sample_operation",
     statement: `ALTER TABLE asfound_settings ADD COLUMN IF NOT EXISTS sample_operation VARCHAR(36) NULL`,
   },
+  {
+    name: "asfound_023_privacy_accounts",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_privacy_accounts (
+      site_id VARCHAR(128) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      updated_at VARCHAR(32) NOT NULL,
+      next_report_at BIGINT NOT NULL DEFAULT 0,
+      action VARCHAR(16),
+      erase_cursor VARCHAR(128),
+      PRIMARY KEY (site_id, account_id)
+    )`,
+  },
+  {
+    name: "asfound_024_property_cleanup",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_property_cleanup (
+      site_id VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128) NOT NULL,
+      PRIMARY KEY (site_id, issue_id)
+    )`,
+  },
 ];
 
 const MIGRATIONS: readonly SqlMigration[] = [
@@ -296,7 +317,7 @@ const MIGRATIONS: readonly SqlMigration[] = [
 // Version 5 records completion of the core migrations and backfills.
 const CORE_SCHEMA_VERSION = 5;
 const SCHEMA_VERSION = 6;
-type SchemaFeature = "core" | "cases";
+type SchemaFeature = "core" | "cases" | "privacy";
 
 const CASE_PAGE_SIZE = 50;
 
@@ -637,7 +658,9 @@ export class Database {
         (rows as { name: string }[]).map((row) => row.name),
       );
       remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
-      const required = feature === "core" ? CORE_MIGRATIONS : MIGRATIONS;
+      const required = feature === "core"
+        ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[34]_/.test(name))
+        : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
       if (
         required.every(({ name }) => applied.has(name)) &&
         (await this.schemaVersionReady(feature))
@@ -651,10 +674,10 @@ export class Database {
 
   private async schemaVersionReady(feature: SchemaFeature): Promise<boolean> {
     const { rows } = await this.adapter.execute(
-      feature === "core"
+      feature !== "cases"
         ? "SELECT version FROM asfound_schema WHERE version IN (?, ?)"
         : "SELECT version FROM asfound_schema WHERE version = ?",
-      feature === "core" ? [CORE_SCHEMA_VERSION, SCHEMA_VERSION] : [SCHEMA_VERSION],
+      feature !== "cases" ? [CORE_SCHEMA_VERSION, SCHEMA_VERSION] : [SCHEMA_VERSION],
     );
     if (!Array.isArray(rows))
       throw new Error("SQL schema probe did not return rows");
@@ -664,7 +687,7 @@ export class Database {
         typeof row === "object" &&
         "version" in row &&
         (row.version === SCHEMA_VERSION ||
-          (feature === "core" && row.version === CORE_SCHEMA_VERSION)),
+          (feature !== "cases" && row.version === CORE_SCHEMA_VERSION)),
     );
   }
 
@@ -686,7 +709,7 @@ export class Database {
     // New inserts always have a state, so replaying this UPDATE is harmless.
     let statements = 0;
     const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
-    const migrations = feature === "core" ? CORE_MIGRATIONS : MIGRATIONS;
+    const migrations = feature !== "cases" ? CORE_MIGRATIONS : MIGRATIONS;
     const remaining = await this.adapter.migrate(
       migrations,
       () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(),
@@ -707,7 +730,7 @@ export class Database {
     );
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
-      [feature === "core" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION],
+      [feature !== "cases" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION],
     );
   }
 
@@ -915,11 +938,22 @@ export class Database {
       typeof value.lotId !== "string"
     )
       throw new Error("Stored containment identity or version is invalid.");
+    if (value.hold && await this.pendingPrivacyActor(site, [value.hold.by, value.hold.signer])) {
+      value.hold.by = "asfound-erased-holder";
+      value.hold.ready = false;
+      delete value.hold.signer;
+      delete value.hold.reviewedLot;
+      delete value.releaseCheck;
+      delete value.workflowProtection;
+    }
     return value;
   }
 
   async putContainment(site: string, state: ContainmentRecord): Promise<void> {
     await this.ensureSchema();
+    if (state.hold && await this.pendingPrivacyActor(site, [state.hold.by, state.hold.signer]))
+      throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
+    await this.trackPrivacyAccounts(site, [state.hold?.by, state.hold?.signer]);
     await this.adapter.execute(
       `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
       ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
@@ -982,56 +1016,6 @@ export class Database {
     await this.adapter.execute(
       "UPDATE asfound_settings SET sample_creating = FALSE WHERE site_id = ?",
       [site],
-    );
-  }
-
-  async queueNotebookSync(
-    site: string,
-    projectId: string,
-    revision: string | null,
-    anchorIssueId: string | null,
-  ): Promise<NotebookRegistration> {
-    const generation = randomUUID();
-    await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_notebook_sync (site_id, project_id, revision, anchor_issue_id, generation, pending)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE revision = VALUES(revision), anchor_issue_id = VALUES(anchor_issue_id), generation = VALUES(generation), pending = VALUES(pending)`,
-      [site, projectId, revision, anchorIssueId, generation, 1],
-    );
-    return { projectId, revision, anchorIssueId, generation };
-  }
-
-  async pendingNotebookSync(
-    site: string,
-    includeAcknowledged = false,
-  ): Promise<NotebookRegistration[]> {
-    const rows = await this.rows<{
-      project_id: string;
-      revision: string | null;
-      anchor_issue_id: string | null;
-      generation: string;
-    }>(
-      `SELECT project_id, revision, anchor_issue_id, generation FROM asfound_notebook_sync WHERE site_id = ?${includeAcknowledged ? "" : " AND pending = ?"} ORDER BY project_id`,
-      includeAcknowledged ? [site] : [site, 1],
-    );
-    return rows.map((row) => ({
-      projectId: row.project_id,
-      revision: row.revision,
-      anchorIssueId: row.anchor_issue_id,
-      generation: row.generation,
-    }));
-  }
-
-  async completeNotebookSync(
-    site: string,
-    projectId: string,
-    generation: string,
-  ): Promise<void> {
-    await this.ensureSchema();
-    await this.adapter.execute(
-      "UPDATE asfound_notebook_sync SET pending = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
-      [0, site, projectId, generation],
     );
   }
 
@@ -1500,10 +1484,19 @@ export class Database {
     hash: string,
     accountIds: string[],
   ): Promise<void> {
+    accountIds = accountIds.filter((accountId) => accountId !== "unknown");
     if (accountIds.length === 0) return;
     if (accountIds.some((id) => !id.trim() || id.length > 128))
       throw new Error("Invalid confirmer account id.");
     await this.ensureSchema();
+    if (this.options.deferSchema) await this.ensureSchema("privacy");
+    const pending = await this.rows<{ account_id: string }>(
+      "SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL", [site],
+    );
+    const erasing = new Set(pending.map(({ account_id }) => account_id));
+    accountIds = accountIds.filter((accountId) => !erasing.has(accountId));
+    if (!accountIds.length) return;
+    await this.trackPrivacyAccounts(site, accountIds);
     await this.adapter.execute(
       `INSERT IGNORE INTO asfound_evidence_confirmers (site_id, issue_id, run_hash, account_id)
        VALUES ${accountIds.map(() => "(?, ?, ?, ?)").join(", ")}`,
@@ -1528,6 +1521,10 @@ export class Database {
   /** Removes the evidence text and confirmers of a deleted work item; hash-only claims and sources stay as guards. */
   async deleteEvidence(site: string, issueId: string): Promise<void> {
     await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_notebook_sync SET anchor_issue_id = NULL WHERE site_id = ? AND anchor_issue_id = ?",
+      [site, issueId],
+    );
     for (const table of [
       "asfound_evidence_inputs",
       "asfound_evidence_confirmers",
@@ -1537,6 +1534,174 @@ export class Database {
         [site, issueId],
       );
     }
+  }
+
+  private async trackPrivacyAccounts(
+    site: string,
+    accounts: (string | undefined)[],
+    retrievedAt = new Date(this.now()).toISOString(),
+  ): Promise<void> {
+    if (this.options.deferSchema) await this.ensureSchema("privacy");
+    const valid = [...new Set(accounts)].filter((account): account is string => !!account && account !== "unknown" && account !== "asfound-fixture-technician" && account !== "asfound-erased-holder" && /^[A-Za-z0-9:-]{1,128}$/.test(account));
+    for (let offset = 0; offset < valid.length; offset += 90) {
+      const batch = valid.slice(offset, offset + 90);
+      await this.adapter.execute(
+        `INSERT IGNORE INTO asfound_privacy_accounts (site_id, account_id, updated_at) VALUES ${batch.map(() => "(?, ?, ?)").join(", ")}`,
+        batch.flatMap((account) => [site, account, retrievedAt]),
+      );
+    }
+  }
+
+  private async pendingPrivacyActor(site: string, accounts: (string | undefined)[]): Promise<boolean> {
+    const migrations = await this.adapter.execute("SELECT name FROM __migrations", []);
+    if (!Array.isArray(migrations.rows)) throw new Error("SQL migration query did not return rows");
+    if (!(migrations.rows as { name: string }[]).some(({ name }) => name === "asfound_023_privacy_accounts")) return false;
+    const { rows } = await this.adapter.execute(
+      "SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL",
+      [site],
+    );
+    if (!Array.isArray(rows)) throw new Error("SQL privacy query did not return rows");
+    return (rows as { account_id: string }[]).some(({ account_id }) => accounts.includes(account_id));
+  }
+
+  async registerHistoricalAccounts(site: string, accounts: string[]): Promise<void> {
+    await this.trackPrivacyAccounts(site, accounts, "1970-01-01T00:00:00.000Z");
+    for (const accountId of new Set(accounts))
+      await this.adapter.execute(
+        "UPDATE asfound_privacy_accounts SET updated_at = ? WHERE site_id = ? AND account_id = ? AND updated_at > ?",
+        ["1970-01-01T00:00:00.000Z", site, accountId, "1970-01-01T00:00:00.000Z"],
+      );
+  }
+
+  async privacyIssueIds(site: string): Promise<string[]> {
+    const rows = await this.rows<{ issue_id: string | null }>(
+      `SELECT issue_id FROM asfound_records WHERE site_id = ?
+       UNION SELECT anchor_issue_id AS issue_id FROM asfound_notebook_sync WHERE site_id = ?
+       UNION SELECT lot_issue_id AS issue_id FROM asfound_containment WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_evidence_inputs WHERE site_id = ?
+       UNION SELECT issue_id FROM asfound_runs WHERE site_id = ?`,
+      [site, site, site, site, site],
+    );
+    return rows.flatMap(({ issue_id }) => issue_id && /^\d+$/.test(issue_id) ? [issue_id] : []).sort();
+  }
+
+  async privacyCleanupCompleted(site: string): Promise<Set<string>> {
+    const rows = await this.rows<{ issue_id: string }>(
+      "SELECT issue_id FROM asfound_property_cleanup WHERE site_id = ?", [site],
+    );
+    return new Set(rows.map(({ issue_id }) => issue_id));
+  }
+
+  async completePrivacyCleanup(site: string, issueId: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute("INSERT IGNORE INTO asfound_property_cleanup (site_id, issue_id) VALUES (?, ?)", [site, issueId]);
+  }
+
+  async privacyAccounts(site: string): Promise<PrivacyAccount[]> {
+    const states = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+    );
+    const accounts = states.flatMap(({ state_json }) => {
+      const state = JSON.parse(state_json) as ContainmentRecord;
+      return [state.hold?.by, state.hold?.signer];
+    });
+    const confirmers = await this.rows<{ account_id: string }>(
+      "SELECT DISTINCT account_id FROM asfound_evidence_confirmers WHERE site_id = ?",
+      [site],
+    );
+    // Older installations did not record retrieval age. An epoch age forces
+    // the reporting API to invalidate those copies instead of inventing an age.
+    await this.trackPrivacyAccounts(site, [...accounts, ...confirmers.map(({ account_id }) => account_id)], "1970-01-01T00:00:00.000Z");
+    const rows = await this.rows<{
+      account_id: string;
+      updated_at: string;
+      next_report_at: number;
+      action: "updated" | "closed" | null;
+      erase_cursor: string | null;
+    }>(
+      "SELECT account_id, updated_at, next_report_at, action, erase_cursor FROM asfound_privacy_accounts WHERE site_id = ? ORDER BY next_report_at, account_id",
+      [site],
+    );
+    return rows.map((row) => ({
+      accountId: row.account_id,
+      updatedAt: row.updated_at,
+      nextReportAt: row.next_report_at,
+      ...(row.action ? { action: row.action } : {}),
+      ...(row.erase_cursor ? { eraseCursor: row.erase_cursor } : {}),
+    }));
+  }
+
+  async recordPrivacyReport(
+    site: string,
+    accountId: string,
+    nextReportAt: number,
+    action?: "updated" | "closed",
+  ): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_privacy_accounts SET next_report_at = ?, action = ? WHERE site_id = ? AND account_id = ?",
+      [nextReportAt, action ?? null, site, accountId],
+    );
+  }
+
+  async recordPrivacyReports(site: string, accounts: { accountId: string; nextReportAt: number; action?: "updated" | "closed" }[]): Promise<void> {
+    if (!accounts.length) return;
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `UPDATE asfound_privacy_accounts SET
+       next_report_at = CASE account_id ${accounts.map(() => "WHEN ? THEN ?").join(" ")} ELSE next_report_at END,
+       action = CASE account_id ${accounts.map(() => "WHEN ? THEN ?").join(" ")} ELSE action END
+       WHERE site_id = ? AND account_id IN (${accounts.map(() => "?").join(", ")})`,
+      [...accounts.flatMap(({ accountId, nextReportAt }) => [accountId, nextReportAt]),
+       ...accounts.flatMap(({ accountId, action }) => [accountId, action ?? null]), site,
+       ...accounts.map(({ accountId }) => accountId)],
+    );
+  }
+
+  async erasePersonalData(site: string, accountId: string, retainAction = false): Promise<void> {
+    const rows = await this.rows<{ lot_issue_id: string; state_json: string }>(
+      "SELECT lot_issue_id, state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+    );
+    for (const row of rows) {
+      const state = JSON.parse(row.state_json) as ContainmentRecord;
+      if (state.hold?.by !== accountId && state.hold?.signer !== accountId) continue;
+      state.hold!.by = "asfound-erased-holder";
+      state.hold!.ready = false;
+      delete state.hold!.signer;
+      delete state.hold!.reviewedLot;
+      delete state.releaseCheck;
+      delete state.workflowProtection;
+      await this.adapter.execute(
+        "UPDATE asfound_containment SET state_json = ? WHERE site_id = ? AND lot_issue_id = ? AND state_json = ?",
+        [JSON.stringify(state), site, row.lot_issue_id, row.state_json],
+      );
+    }
+    await this.adapter.execute(
+      "DELETE FROM asfound_evidence_confirmers WHERE site_id = ? AND account_id = ?",
+      [site, accountId],
+    );
+    const inputs = await this.rows<{ issue_id: string; run_hash: string; receipt: string; headline: string; evidence: string }>(
+      "SELECT issue_id, run_hash, receipt, headline, evidence FROM asfound_evidence_inputs WHERE site_id = ?", [site],
+    );
+    for (const input of inputs) {
+      if (!input.headline.includes(accountId) && !input.evidence.includes(accountId)) continue;
+      await this.adapter.execute(
+        "DELETE FROM asfound_evidence_inputs WHERE site_id = ? AND issue_id = ? AND run_hash = ? AND receipt = ?",
+        [site, input.issue_id, input.run_hash, input.receipt],
+      );
+    }
+    if (!retainAction)
+      await this.adapter.execute(
+        "DELETE FROM asfound_privacy_accounts WHERE site_id = ? AND account_id = ?",
+        [site, accountId],
+      );
+  }
+
+  async advancePrivacyErasure(site: string, accountId: string, issueId: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute("UPDATE asfound_privacy_accounts SET erase_cursor = ? WHERE site_id = ? AND account_id = ?", [issueId, site, accountId]);
   }
 
   async leaseSecondsRemaining(site: string, name: string): Promise<number> {

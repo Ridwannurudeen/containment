@@ -168,7 +168,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
       if (name.startsWith("save")) {
         if (flags.failSave)
           throw new Error(
-            "Notebook publication interrupted. Reload and retry saving.",
+            "Lab save interrupted. Reload and retry saving.",
           );
         if (payload?.revision !== snapshot().revision)
           throw new Error("The lab changed. Reload before saving.");
@@ -231,8 +231,12 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const initial = app.snapshot();
   const initialReport = initial.report!;
   const journey = within(view.getByRole("navigation", { name: "Investigation" }));
+  const beforeEdit = app.calls.length;
   fireEvent.click(journey.getByRole("button", { name: "Edit lab" }));
-  assert.equal(app.calls.at(-1)?.name, "openLab");
+  assert.deepEqual(
+    app.calls.slice(beforeEdit).filter(({ name }) => name === "openLab"),
+    [{ name: "openLab" }],
+  );
   view.unmount();
 
   view = render(<App mode="lab" client={app.client} />);
@@ -266,11 +270,12 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   await act(async () => app.watchers.forEach((onChange) => onChange()));
   assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
   assert.ok(document.activeElement === returnButton);
+  const beforeReturn = app.calls.length;
   fireEvent.click(returnButton);
-  assert.deepEqual(app.calls.at(-1), {
-    name: "openIssue",
-    payload: { key: initial.failures[0].issueKey },
-  });
+  assert.deepEqual(
+    app.calls.slice(beforeReturn).filter(({ name }) => name === "openIssue"),
+    [{ name: "openIssue", payload: { key: initial.failures[0].issueKey } }],
+  );
   assert.deepEqual(app.snapshot().report!.counts, initialReport.counts);
   assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
   view.unmount();
@@ -689,7 +694,7 @@ test("Escape cancels a queued print from its keyboard trigger", async (t) => {
 });
 
 for (const mode of ["lab", "panel"] as const)
-  test(`agent synchronization is visible in ${mode} while native evidence remains usable`, async () => {
+  test(`native ${mode} loads without subscribing to legacy remote synchronization`, async () => {
     const app = fixture();
     const listeners = new Set<
       (value: "pending" | "ready" | "unverified") => void
@@ -706,21 +711,13 @@ for (const mode of ["lab", "panel"] as const)
     const view = await act(async () =>
       render(<App mode={mode} client={app.client} />),
     );
-    assert.match(view.container.textContent!, /Agent synchronization is pending/);
+    assert.equal(listeners.size, 0);
+    assert.doesNotMatch(view.container.textContent!, /Agent synchronization/);
     assert.equal(
       (view.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled,
       false,
     );
     assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
-    await act(async () =>
-      listeners.forEach((listener) => listener("unverified")),
-    );
-    assert.match(
-      view.container.textContent!,
-      /Agent synchronization could not be verified/,
-    );
-    await act(async () => listeners.forEach((listener) => listener("ready")));
-    assert.doesNotMatch(view.container.textContent!, /Agent synchronization/);
     view.unmount();
     assert.equal(listeners.size, 0);
   });
@@ -1902,7 +1899,7 @@ test("failed publication leaves the current editor value available for retry", a
   fireEvent.click(view.getByRole("button", { name: "Save changes" }));
   assert.match(
     (await view.findByRole("alert")).textContent!,
-    /publication interrupted/,
+    /Lab save interrupted/,
   );
   assert.equal(
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,

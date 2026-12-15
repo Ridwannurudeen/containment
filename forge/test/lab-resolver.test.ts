@@ -28,6 +28,13 @@ const ACCESS_DENIED = {
   ok: false,
   error: "The requested evidence is unavailable.",
 };
+const INVALID_ACTORS = [
+  "unknown",
+  "asfound-erased-holder",
+  "asfound-fixture-technician",
+  "invalid account",
+  "a".repeat(129),
+];
 
 test("R10 preview and context require the existing read authorization and never request Edit", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
@@ -334,7 +341,6 @@ const STORED_EVIDENCE: StoredEvidence[] = [
 
 function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   const settings = { ...SETTINGS, recordsMode };
-  const syncProjects: (string | undefined)[] = [];
   const accessSeen: string[] = [];
   const calls: {
     name: string;
@@ -361,15 +367,15 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId! }],
   };
   let canBrowse = true;
-  let agentPending = false;
   let canEdit = true;
   let canCreate = true;
   let actor: string | undefined = "person-a";
   const principalBrowse = new Map([
     ["person-a", true],
     ["ordinary-reader", true],
-    ["assigning-reader", true],
+    ["second-reader", true],
     ["unprivileged-reader", false],
+    ...INVALID_ACTORS.map((id) => [id, true] as const),
   ]);
   let deniedPermission: string | undefined;
   let failurePanel = false;
@@ -513,10 +519,6 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           revision: snapshot.revision,
         };
       },
-      async agentSync(_site: string, projectId?: string) {
-        syncProjects.push(projectId);
-        return agentPending ? "pending" : "ready";
-      },
       async snapshot(site) {
         calls.push({ name: "snapshot", site });
         onRead?.();
@@ -641,11 +643,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   });
   return {
     calls,
-    syncProjects,
     accessSeen,
-    setAgentPending(value: boolean) {
-      agentPending = value;
-    },
     setActor: (value: string | undefined) => {
       actor = value;
     },
@@ -712,9 +710,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
   };
 }
 
-test("lab evidence matches for ordinary and assigning callers, and Browse denial returns no evidence", async () => {
+test("native Lab results match for two authorized readers and Browse denial returns no evidence", async () => {
   const app = fixture();
-  app.setAgentPending(true);
   app.showFailedPanel();
   const hash = "a".repeat(64);
   const revision = app.snapshot.revision;
@@ -745,29 +742,20 @@ test("lab evidence matches for ordinary and assigning callers, and Browse denial
     app.setActor("ordinary-reader");
     const response = (await app.invoke(name, payload)) as {
       ok: boolean;
-      agentSync?: string;
     };
     assert.equal(response.ok, true, name);
-    if (name !== "whatIf" && name !== "onsetCandidates")
-      assert.equal(response.agentSync, "pending", name);
+    assert.deepEqual(Object.keys(response).sort(), ["ok", "value"], name);
 
-    app.setActor("assigning-reader");
+    app.setActor("second-reader");
     assert.deepEqual(await app.invoke(name, payload), response, name);
 
     app.setActor("unprivileged-reader");
     assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, name);
   }
-  app.setActor("ordinary-reader");
-  app.setAgentPending(false);
-  assert.equal(
-    ((await app.invoke("labSnapshot")) as { agentSync?: string }).agentSync,
-    "ready",
-  );
 });
 
-test("every containment resolver forwards the caller access check and the configured project to agent sync", async () => {
+test("every containment resolver forwards the caller access check", async () => {
   const app = fixture();
-  app.setAgentPending(true);
   app.showFailedPanel();
   const hash = "a".repeat(64);
   const revision = app.snapshot.revision;
@@ -784,8 +772,6 @@ test("every containment resolver forwards the caller access check and the config
     [...new Set(app.accessSeen)].sort(),
     ["draftNotice", "hold", "recoverNotice", "sign", "snapshot"],
   );
-  assert(app.syncProjects.length >= 5);
-  assert(app.syncProjects.every((id) => id === SETTINGS.projectId), JSON.stringify(app.syncProjects));
 });
 
 test("lab resolver uses runtime site/project/issue context and reads every mapped item as the user", async () => {
@@ -812,7 +798,24 @@ test("lab resolver uses runtime site/project/issue context and reads every mappe
   );
 });
 
-test("every lab evidence resolver stops at project denial for human and assigned caller contexts", async () => {
+test("containment refuses reserved and malformed principals before reading or signing", async () => {
+  const app = fixture();
+  app.showFailedPanel();
+  const payload = {
+    lotId: "2292",
+    hash: "a".repeat(64),
+    revision: app.snapshot.revision,
+    accountId: "ordinary-reader",
+  };
+  for (const actor of INVALID_ACTORS) {
+    app.setActor(actor);
+    for (const name of ["holdLot", "signRelease"])
+      assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, actor);
+  }
+  assert.deepEqual(app.calls, []);
+});
+
+test("every lab evidence resolver stops at project denial for an authenticated reader", async () => {
   const refusal = { ok: false, error: "The requested evidence is unavailable." };
   for (const name of [
     "labSnapshot", "panelSnapshot", "storedEvidence", "saveRecord",
@@ -820,7 +823,7 @@ test("every lab evidence resolver stops at project denial for human and assigned
     "onsetCandidates", "acceptCheckProposal",
   ]) {
     const app = fixture();
-    app.setActor("assigning-reader");
+    app.setActor("second-reader");
     app.browse(false);
     assert.deepEqual(await app.invoke(name, {}), refusal, name);
     assert(!app.calls.some((call) => call.name === "user-issue" || call.name.endsWith("records")), name);
@@ -919,7 +922,6 @@ test("storedEvidence returns one complete input for the verified panel item only
     {
       ok: true,
       value: { headline: "Remote", evidence: "complete evidence" },
-      agentSync: "ready",
     },
   );
   assert.deepEqual(app.calls.at(-1), {
@@ -941,7 +943,7 @@ test("storedEvidence returns one complete input for the verified panel item only
       { hash: request.hash, issueId: "99999" },
       extension,
     ),
-    { ok: true, value: { computed: "complete computed evidence" }, agentSync: "ready" },
+    { ok: true, value: { computed: "complete computed evidence" } },
   );
   assert.deepEqual(app.calls.at(-1), {
     name: "stored-computed",

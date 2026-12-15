@@ -1018,42 +1018,30 @@ test("Self-test lists the computed reference-row agreement first", async () => {
   assert.match(f.results.children[0].textContent!, /70 of 71 reference rows match/);
   assert.match(f.status.textContent!, /Setup needs attention/);
 });
-test("self-test refreshes the bootstrap sync notice after reconciliation", async () => {
-  let agentSync = "unverified";
+test("native self-test ignores obsolete remote sync fields", async () => {
   const f = await fixture(true, undefined, {}, undefined, (name) =>
     name === "selfTest"
       ? {
           ok: true,
-          agentSync,
+          agentSync: "unverified",
           value: {
             ok: true,
             checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
-            optional: [{ name: "Remote agent", ok: agentSync === "ready", message: "Registration checked." }],
+            optional: [],
           },
         }
       : undefined,
     "pending",
   );
-  const notice = f.document.getElementById("agent-sync")!;
-  assert.equal(notice.hidden, false);
-  assert.match(notice.textContent!, /Agent synchronization is pending/);
+  assert.ok(f.document.getElementById("agent-sync") === null);
   f.button.click();
   await f.settled();
-  assert.equal(notice.hidden, false);
-  assert.match(
-    notice.textContent!,
-    /Agent synchronization could not be verified/,
-  );
-  agentSync = "ready";
-  f.button.click();
-  await f.settled();
-  assert.equal(notice.hidden, true);
-  assert.match(f.document.getElementById("optional-results")!.textContent!, /Remote agent: ready/);
+  assert.doesNotMatch(f.document.body.textContent!, /Agent synchronization/);
   assert.match(f.status.textContent!, /Core setup self-test passed/);
 });
 
 for (const stage of ["creating", "resetting", "complete"] as const)
-  test(`the sync banner only reports synchronization during ${stage}`, async () => {
+  test(`native setup has no remote sync banner during ${stage}`, async () => {
     const ready = stage === "complete";
     const f = await fixture(true, undefined, {}, {
       count: ready ? 18 : 4,
@@ -1062,9 +1050,7 @@ for (const stage of ["creating", "resetting", "complete"] as const)
       creating: stage === "creating",
       resetting: stage === "resetting",
     }, undefined, "pending");
-    const notice = f.document.getElementById("agent-sync")!;
-    assert.equal(notice.hidden, false);
-    assert.equal(notice.textContent, "Agent synchronization is pending.");
+    assert.ok(f.document.getElementById("agent-sync") === null);
     assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, !ready);
   });
 
@@ -1078,10 +1064,10 @@ test("optional integration checks remain separate while core setup passes", asyn
             checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
             optional: [
               {
-                name: "Remote agent",
+                name: "Native Rovo",
                 ok: false,
                 message:
-                  "Synchronization pending. Native investigation is available.",
+                  "Not checked here. Use Lab.",
               },
               {
                 name: "MCP",
@@ -1100,8 +1086,7 @@ test("optional integration checks remain separate while core setup passes", asyn
   assert.equal(f.results.children.length, 1);
   assert.equal(integrations.children.length, 2);
   assert.equal(integrations.hidden, false);
-  assert.match(integrations.textContent!, /Remote agent/);
-  assert.match(integrations.textContent!, /Native investigation/);
+  assert.match(integrations.textContent!, /Native Rovo/);
   assert.match(integrations.textContent!, /MCP: not checked/);
   assert.match(f.status.textContent!, /Core setup self-test passed/);
   f.document

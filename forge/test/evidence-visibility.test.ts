@@ -74,9 +74,6 @@ async function fixture() {
     async releaseLease() {
       state.locked = false;
     },
-    async pendingNotebookSync() {
-      return [];
-    },
     async isResetting() {
       return false;
     },
@@ -179,13 +176,7 @@ async function fixture() {
       text: async () => JSON.stringify(response),
     };
   });
-  const service = new LabService(
-    db as Notebook,
-    app,
-    undefined,
-    undefined,
-    sample,
-  );
+  const service = new LabService(db as Notebook, app, sample);
   const access = {
     ...(await authorizeLabRead(db, user, site, settings, issueId)),
     jira: user,
@@ -530,7 +521,7 @@ test("sample reset reauthorizes the full saved mapping under lease before writin
 });
 
 for (const operation of ["saveRecord", "saveMeasurements"] as const) {
-  test(`${operation} checks lease-held evidence before validation, invalidation and writes`, async () => {
+  test(`${operation} checks lease-held evidence before validation and native writes`, async () => {
     for (const stop of [1, 2, 3]) {
       const { state, view, service, records } = await fixture();
       const record = records.find(
@@ -556,7 +547,7 @@ for (const operation of ["saveRecord", "saveMeasurements"] as const) {
       );
       assert.equal(verified, stop);
       assert.equal(state.locked, false);
-      assert.equal(state.writes, stop === 3 ? 1 : 0);
+      assert.equal(state.writes, 0);
     }
   });
 }

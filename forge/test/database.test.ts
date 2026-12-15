@@ -11,9 +11,8 @@ import {
   SAMPLES,
   type Sample,
 } from "../../shared/sample-lab.ts";
-import { LabStore } from "../../remote/src/store.ts";
 import { reportForCalibration } from "../src/core.ts";
-import { ContainmentService } from "../src/containment.ts";
+import { ContainmentService, RELEASE_APPROVAL_REQUIRED } from "../src/containment.ts";
 import { createCaseHandlers, type CasePage, type CasePreview, type CaseView } from "../src/case-import.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
@@ -26,7 +25,6 @@ import {
   type SqlValue,
 } from "../src/database.ts";
 import {
-  parseEvidence,
   type LabRecord,
   type SiteSettings,
 } from "../src/records.ts";
@@ -313,8 +311,8 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     .run("", "schema-migration", "dead-worker", adapter.now + 120);
   const upgraded = new Database(adapter);
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 22);
-  assert.deepEqual(adapter.executedMigrations.slice(-8), [
+  assert.equal(adapter.migrations.size, 24);
+  assert.deepEqual(adapter.executedMigrations.slice(-10), [
     "asfound_015_run_posting_state",
     "asfound_016_evidence_confirmers",
     "asfound_017_release_guards",
@@ -322,6 +320,8 @@ test("R8-D: a completed 013/014 history and stale migration lease cannot block u
     "asfound_019_sample_choice",
     "asfound_020_sample_creating",
     "asfound_021_sample_operation",
+    "asfound_023_privacy_accounts",
+    "asfound_024_property_cleanup",
     "asfound_022_imported_cases",
   ]);
   assert.ok(
@@ -517,7 +517,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 21);
+    assert.equal(adapter.executedMigrations.length, 23);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -535,7 +535,7 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
     ]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 21);
+    assert.equal(adapter.migrations.size, 23);
     await database.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
     assert.equal((await database.listRecords("site-a")).length, 0);
@@ -555,7 +555,7 @@ describe("Forge SQL schema and bound queries", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 21);
+    assert.equal(adapter.migrations.size, 23);
     assert.equal(
       adapter.db.prepare("SELECT version FROM asfound_schema").all().length,
       1,
@@ -726,13 +726,13 @@ describe("W1 cold database preparation", () => {
     });
     const preparation = new Database(adapter, () => adapter.clock);
 
-    await assert.rejects(opening.getSettings("site-a"), /0 of 21/);
+    await assert.rejects(opening.getSettings("site-a"), /0 of 23/);
     assert.equal(adapter.migrationCalls, 0);
-    await assert.rejects(preparation.ensureSchema(), /7 of 21/);
-    await assert.rejects(opening.getSettings("site-a"), /7 of 21/);
+    await assert.rejects(preparation.ensureSchema(), /7 of 23/);
+    await assert.rejects(opening.getSettings("site-a"), /7 of 23/);
     assert.equal(adapter.migrationCalls, 1);
-    await assert.rejects(preparation.ensureSchema(), /14 of 21/);
-    await assert.rejects(preparation.ensureSchema(), /Finishing lab storage setup/);
+    await assert.rejects(preparation.ensureSchema(), /14 of 23/);
+    await assert.rejects(preparation.ensureSchema(), /21 of 23/);
     await preparation.ensureSchema();
     assert.equal(await opening.getSettings("site-a"), undefined);
     assert.equal(adapter.migrationCalls, 4);
@@ -741,14 +741,14 @@ describe("W1 cold database preparation", () => {
   test("a previous schema version remains pending until sample setup columns are prepared", async () => {
     const adapter = await earlierSchema(17);
     const opening = new Database(adapter, Date.now, { deferSchema: true });
-    await assert.rejects(opening.getSettings("site-a"), /17 of 21/);
+    await assert.rejects(opening.getSettings("site-a"), /17 of 23/);
     assert.equal(adapter.migrationCalls, 1);
     await new Database(adapter).ensureSchema();
     assert.equal(await opening.getSampleChoice("site-a"), undefined);
     assert.equal(await opening.isSampleCreating("site-a"), false);
   });
 
-  test("release validation distinguishes held and unheld lots while case migration 022 is pending", async () => {
+  test("release validation distinguishes held and unheld lots while case and privacy migrations are pending", async () => {
     const adapter = await earlierSchema(20);
     adapter.db.exec("UPDATE asfound_schema SET version = 5");
     const site = "site-a";
@@ -805,7 +805,7 @@ describe("W1 cold database preparation", () => {
     const unheld = await transition("100", "200");
     const held = await transition("101", "200");
     assert.deepEqual([unrelated.result, unheld.result, held.result], [true, true, false]);
-    assert.match(held.errorMessage!, /This lot is held/);
+    assert.equal(held.errorMessage, RELEASE_APPROVAL_REQUIRED);
 
     const readOnly = database.readOnly();
     assert.deepEqual(await readOnly.getSettings(site), configured);
@@ -822,6 +822,38 @@ describe("W1 cold database preparation", () => {
     const missingCoreTable = await transition("100", "200");
     assert.equal(missingCoreTable.result, false);
     assert.match(missingCoreTable.errorMessage!, /could not verify current evidence/);
+  });
+
+  test("an upgraded site waits for the privacy schema before saving new actor identities", async () => {
+    const adapter = await earlierSchema(20);
+    adapter.db.exec("UPDATE asfound_schema SET version = 5");
+    const database = new Database(adapter, Date.now, { deferSchema: true });
+    const state = {
+      version: 1 as const,
+      lotId: "LOT-01",
+      lotIssueId: "100",
+      hold: {
+        calibrationIssueId: "200",
+        hash: report.hash,
+        revision: "saved-revision",
+        generation: "saved-generation",
+        by: "first-reviewer",
+        ready: true,
+      },
+    };
+    const hold = () => database.putContainment("site-a", state);
+    const confirm = () => database.saveEvidenceConfirmers("site-a", "200", report.hash, ["second-reviewer"]);
+    await assert.rejects(hold, StoragePendingError);
+    await assert.rejects(confirm, StoragePendingError);
+    assert.equal(await database.getContainment("site-a", "100"), undefined);
+    assert.deepEqual(await database.listEvidenceConfirmers("site-a", "200"), []);
+    await new Database(adapter).ensureSchema("core");
+    await hold();
+    await confirm();
+    assert.deepEqual(
+      (await database.privacyAccounts("site-a")).map(({ accountId }) => accountId),
+      ["first-reviewer", "second-reviewer"],
+    );
   });
 
   test("core preparation can finish while optional case DDL fails", async () => {
@@ -933,13 +965,13 @@ describe("W1 cold database preparation", () => {
         );
     }
     assert.deepEqual(messages, [
-      "Preparing lab storage for first use: 7 of 21 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 14 of 21 steps are ready. Retry continues setup.",
-      "Finishing lab storage setup. Retry continues setup.",
+      "Preparing lab storage for first use: 7 of 23 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 14 of 23 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 21 of 23 steps are ready. Retry continues setup.",
     ]);
-    assert.equal(adapter.migrations.size, 21);
-    assert.equal(new Set(adapter.executedMigrations).size, 21);
-    assert.equal(adapter.executedMigrations.length, 21);
+    assert.equal(adapter.migrations.size, 23);
+    assert.equal(new Set(adapter.executedMigrations).size, 23);
+    assert.equal(adapter.executedMigrations.length, 23);
     for (const [index, at] of adapter.ddl.entries())
       assert.ok(
         adapter.ddl.filter((other, j) => j >= index && other - at < 60_000)
@@ -1154,7 +1186,7 @@ describe("W1 cold database preparation", () => {
     `);
     storage.delay(1150);
     let ready = false;
-    for (let invocation = 0; invocation < 22 && !ready; invocation++) {
+    for (let invocation = 0; invocation < 24 && !ready; invocation++) {
       const before = storage.applied().length;
       const started = storage.now();
       const ddlBefore = storage.ddlTimes.length;
@@ -1164,12 +1196,12 @@ describe("W1 cold database preparation", () => {
       } catch (error: unknown) {
         assert.ok(error instanceof StoragePendingError);
       }
-      assert.ok(storage.applied().length > before || before === 21, `No progress on invocation ${invocation + 1}`);
+      assert.ok(storage.applied().length > before || before === 23, `No progress on invocation ${invocation + 1}`);
       assert.ok(storage.ddlTimes.slice(ddlBefore).every((at) => at - started < 10_000));
     }
     assert.equal(ready, true);
-    assert.equal(storage.applied().length, 21);
-    assert.equal(storage.ddl.length, 22);
+    assert.equal(storage.applied().length, 23);
+    assert.equal(storage.ddl.length, 24);
     for (const at of storage.ddlTimes)
       assert.ok(storage.ddlTimes.filter((later) => later >= at && later - at < 60_000).length <= 25);
   });
@@ -1178,12 +1210,12 @@ describe("W1 cold database preparation", () => {
     const { adapter } = fixture();
     adapter.ddlMs = 0;
     const database = new Database(adapter, () => adapter.clock);
-    await assert.rejects(database.ensureSchema(), /8 of 21/);
+    await assert.rejects(database.ensureSchema(), /8 of 23/);
     assert.equal(adapter.ddl.length, 8);
-    await assert.rejects(database.ensureSchema(), /16 of 21/);
+    await assert.rejects(database.ensureSchema(), /16 of 23/);
     assert.equal(adapter.ddl.length, 16);
     await database.ensureSchema();
-    assert.equal(adapter.ddl.length, 21);
+    assert.equal(adapter.ddl.length, 23);
     assert.equal(adapter.clock, 0);
   });
 
@@ -1238,258 +1270,8 @@ describe("W1 cold database preparation", () => {
   });
 });
 
-describe("durable notebook registration outbox", () => {
-  test("persists registration and revocation intents across cold database instances", async () => {
-    const { adapter, database } = fixture();
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), []);
-    const registration = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      "a".repeat(64),
-      "20000",
-    );
-    assert.deepEqual(registration, {
-      projectId: "10000",
-      revision: "a".repeat(64),
-      anchorIssueId: "20000",
-      generation: registration.generation,
-    });
-    assert.match(
-      registration.generation,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a"),
-      [registration],
-    );
-    const revocation = await new Database(adapter).queueNotebookSync(
-      "site-a",
-      "10000",
-      null,
-      null,
-    );
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a"),
-      [revocation],
-    );
-    assert.equal(revocation.revision, null);
-    assert.equal(revocation.anchorIssueId, null);
-    assert.equal(adapter.migrationCalls, 4);
-  });
-
-  test("replaces only the latest project intent and rejects stale acknowledgements", async () => {
-    const { adapter, database } = fixture();
-    const first = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      "old",
-      "100",
-    );
-    const second = await new Database(adapter).queueNotebookSync(
-      "site-a",
-      "10000",
-      "new",
-      "200",
-    );
-    assert.notEqual(first.generation, second.generation);
-    await database.completeNotebookSync("site-a", "10000", first.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [second]);
-    const third = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      "new",
-      "200",
-    );
-    assert.notEqual(second.generation, third.generation);
-    await database.completeNotebookSync("site-a", "10000", second.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [third]);
-    await new Database(adapter).completeNotebookSync(
-      "site-a",
-      "10000",
-      third.generation,
-    );
-    await database.completeNotebookSync("site-a", "10000", third.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), []);
-  });
-
-  test("retains acknowledged desired registrations for cold-instance reconciliation", async () => {
-    const { adapter, database } = fixture();
-    const registration = await database.queueNotebookSync(
-      "site-a",
-      "20000",
-      "revision",
-      "200",
-    );
-    const revocation = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      null,
-      null,
-    );
-    const otherSite = await database.queueNotebookSync(
-      "site-b",
-      "10000",
-      "other",
-      "300",
-    );
-    await database.completeNotebookSync(
-      "site-a",
-      "20000",
-      registration.generation,
-    );
-    await database.completeNotebookSync(
-      "site-a",
-      "10000",
-      revocation.generation,
-    );
-    const cold = new Database(adapter);
-    assert.deepEqual(await cold.pendingNotebookSync("site-a"), []);
-    assert.deepEqual(await cold.pendingNotebookSync("site-a", true), [
-      revocation,
-      registration,
-    ]);
-    assert.deepEqual(await cold.pendingNotebookSync("site-b", true), [
-      otherSite,
-    ]);
-    await cold.reset("site-a");
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a", true),
-      [revocation, registration],
-    );
-    assert.deepEqual(await cold.pendingNotebookSync("site-a"), []);
-  });
-
-  test("requeues acknowledged desired state and prevents stale completion from clearing its replacement", async () => {
-    const { adapter, database } = fixture();
-    const first = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      "old",
-      "100",
-    );
-    await database.completeNotebookSync("site-a", "10000", first.generation);
-    const replacement = await new Database(adapter).queueNotebookSync(
-      "site-a",
-      "10000",
-      "new",
-      "200",
-    );
-    await database.completeNotebookSync("site-a", "10000", first.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [
-      replacement,
-    ]);
-    assert.deepEqual(await database.pendingNotebookSync("site-a", true), [
-      replacement,
-    ]);
-    await database.completeNotebookSync(
-      "site-a",
-      "10000",
-      replacement.generation,
-    );
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), []);
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a", true),
-      [replacement],
-    );
-  });
-
-  test("keeps projects and sites isolated and returns pending projects in order", async () => {
-    const { database } = fixture();
-    const later = await database.queueNotebookSync(
-      "site-a",
-      "20000",
-      "b",
-      "200",
-    );
-    const earlier = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      null,
-      null,
-    );
-    const otherSite = await database.queueNotebookSync(
-      "site-b",
-      "10000",
-      "c",
-      "300",
-    );
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [
-      earlier,
-      later,
-    ]);
-    assert.deepEqual(await database.pendingNotebookSync("site-b"), [otherSite]);
-    await database.completeNotebookSync("site-b", "10000", earlier.generation);
-    await database.completeNotebookSync("site-a", "20000", earlier.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-b"), [otherSite]);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [
-      earlier,
-      later,
-    ]);
-    await database.completeNotebookSync("site-a", "10000", earlier.generation);
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [later]);
-    assert.deepEqual(await database.pendingNotebookSync("site-b"), [otherSite]);
-  });
-
-  test("preserves pending revocations and other project intents through interrupted reset", async () => {
-    const { adapter, database } = fixture();
-    await database.saveSettings("site-a", settings);
-    await database.putRecord("site-a", record, "100", "LAB-1", true);
-    const revocation = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      null,
-      null,
-    );
-    const registration = await database.queueNotebookSync(
-      "site-a",
-      "20000",
-      "revision",
-      "200",
-    );
-    await database.setResetting("site-a", true);
-    adapter.failBeforeQuery = "DELETE FROM asfound_checks";
-    await assert.rejects(database.reset("site-a"), /request interrupted/);
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a"),
-      [revocation, registration],
-    );
-    await new Database(adapter).reset("site-a");
-    assert.deepEqual(await database.listRecords("site-a"), []);
-    assert.equal(await database.isResetting("site-a"), false);
-    assert.deepEqual(
-      await new Database(adapter).pendingNotebookSync("site-a"),
-      [revocation, registration],
-    );
-  });
-
-  test("retains intent after a lost write acknowledgement and permits safe retry", async () => {
-    const { adapter, database } = fixture();
-    adapter.failAfterQuery = "INSERT INTO asfound_notebook_sync";
-    await assert.rejects(
-      database.queueNotebookSync("site-a", "10000", "revision", "200"),
-      /acknowledgement interrupted/,
-    );
-    const [persisted] = await new Database(adapter).pendingNotebookSync(
-      "site-a",
-    );
-    assert.ok(persisted);
-    assert.equal(persisted.revision, "revision");
-    const retried = await database.queueNotebookSync(
-      "site-a",
-      "10000",
-      "revision",
-      "200",
-    );
-    assert.notEqual(retried.generation, persisted.generation);
-    await database.completeNotebookSync(
-      "site-a",
-      "10000",
-      persisted.generation,
-    );
-    assert.deepEqual(await database.pendingNotebookSync("site-a"), [retried]);
-  });
-
-  test("upgrades version two before writing an outbox intent and preserves existing lab state", async () => {
+describe("native upgrade of legacy notebook storage", () => {
+  test("upgrades version two preserving lab state and migration history without queuing any export", async () => {
     const { adapter, database } = fixture();
     await database.saveSettings("site-a", settings);
     await database.putRecord("site-a", record, "100", "LAB-1", true);
@@ -1498,14 +1280,10 @@ describe("durable notebook registration outbox", () => {
     );
     adapter.migrations.delete("asfound_010_notebook_sync");
     const upgraded = new Database(adapter);
-    const intent = await upgraded.queueNotebookSync(
-      "site-a",
-      "10000",
-      "revision",
-      "200",
-    );
+    await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.deepEqual(await upgraded.pendingNotebookSync("site-a"), [intent]);
+    assert.equal(adapter.migrations.has("asfound_010_notebook_sync"), true);
+    assert.deepEqual(adapter.db.prepare("SELECT * FROM asfound_notebook_sync").all(), []);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -1518,47 +1296,6 @@ describe("durable notebook registration outbox", () => {
     );
     await new Database(adapter).ensureSchema();
     assert.equal(adapter.migrationCalls, 3);
-  });
-
-  test("binds every outbox value including hostile project, revision, anchor and generation strings", async () => {
-    const { adapter, database } = fixture();
-    const site = "site' OR 1=1 --";
-    const project = "project' OR 1=1 --";
-    const revision = "revision' OR 1=1 --";
-    const anchor = "anchor' OR 1=1 --";
-    const generation = "generation' OR 1=1 --";
-    const intent = await database.queueNotebookSync(
-      site,
-      project,
-      revision,
-      anchor,
-    );
-    assert.deepEqual(await database.pendingNotebookSync(site), [intent]);
-    await database.completeNotebookSync(site, project, generation);
-    assert.deepEqual(await database.pendingNotebookSync(site), [intent]);
-    await database.completeNotebookSync(site, project, intent.generation);
-    assert.deepEqual(await database.pendingNotebookSync(site), []);
-    for (const call of adapter.calls.filter(({ statement }) =>
-      statement.includes("asfound_notebook_sync"),
-    )) {
-      assert.doesNotMatch(call.statement, /OR 1=1/);
-      assert.ok(call.parameters.includes(site));
-      assert.equal(
-        (call.statement.match(/\?/g) ?? []).length,
-        call.parameters.length,
-      );
-    }
-    assert.deepEqual(
-      adapter.calls.find(({ statement }) =>
-        statement.includes("INSERT INTO asfound_notebook_sync"),
-      )?.parameters,
-      [site, project, revision, anchor, intent.generation, 1],
-    );
-    assert.deepEqual(
-      adapter.calls.find(({ parameters }) => parameters.includes(generation))
-        ?.parameters,
-      [0, site, project, generation],
-    );
   });
 });
 
@@ -1957,12 +1694,13 @@ for (const policy of ["step", "linear", "bounded"] as const) {
       if (
         match[2] === "/properties/asfound-lookback" &&
         options.method === "PUT"
-      )
+      ) {
+        assert.deepEqual(body, { hash: expected.hash });
         issue.properties = {
           ...issue.properties,
-          "asfound-lookback": parseEvidence(body),
+          "asfound-lookback": { hash: expected.hash },
         };
-      else if (match[2] === "/comment" && options.method === "GET")
+      } else if (match[2] === "/comment" && options.method === "GET")
         value = { comments, total: comments.length };
       else if (match[2] === "/comment" && options.method === "POST") {
         const comment = {
@@ -1985,49 +1723,50 @@ for (const policy of ["step", "linear", "bounded"] as const) {
     };
     const service = new LabService(database, new Jira(transport));
     const issueId = issueIds.get(`calibration:${SAMPLE_FAILURE_ID}`)!;
-    const remote = new LabStore(":memory:");
-    try {
-      const backfill = adapter.calls.find(({ statement }) =>
-        /^UPDATE asfound_runs SET posting_state/.test(statement),
-      )?.statement;
-      assert.ok(backfill);
-      let delayed = false;
-      adapter.beforeQuery = async (statement) => {
-        if (statement.startsWith("INSERT IGNORE INTO asfound_evidence_posts")) {
-          adapter.beforeQuery = undefined;
-          assert.ok(await database.getRun(site, issueId, expected.hash));
-          await adapter.execute(backfill, []);
-          delayed = true;
-        }
-      };
-      const expected = remote.recordFailure(
-        site,
-        "LAB-1",
-        { ...SAMPLE_FAILURE, dateSource: "Jira calibration property" },
-        policy,
-      ).report;
-      const actual = await service.run(site, issueId);
-      assert.equal(delayed, true);
-      assert.ok(actual);
-      assert.equal(actual.hash, expected.hash);
-      assert.deepEqual(actual.results, expected.results);
-      assert.equal((await service.run(site, issueId))?.hash, expected.hash);
-      assert.equal(comments.length, 1);
-      assert.equal(
-        (await database.getRun(site, issueId, expected.hash))?.commentId,
-        "comment-1",
-      );
-      assert.equal(
-        adapter.db
-          .prepare(
-            "SELECT row_id FROM asfound_results WHERE site_id = ? AND issue_id = ? AND run_hash = ?",
-          )
-          .all(site, issueId, expected.hash).length,
-        expected.results.length,
-      );
-    } finally {
-      remote.close();
-    }
+    const backfill = adapter.calls.find(({ statement }) =>
+      /^UPDATE asfound_runs SET posting_state/.test(statement),
+    )?.statement;
+    assert.ok(backfill);
+    let delayed = false;
+    adapter.beforeQuery = async (statement) => {
+      if (statement.startsWith("INSERT IGNORE INTO asfound_evidence_posts")) {
+        adapter.beforeQuery = undefined;
+        assert.ok(await database.getRun(site, issueId, expected.hash));
+        await adapter.execute(backfill, []);
+        delayed = true;
+      }
+    };
+    const byTime = (a: { at: string; id: string }, b: { at: string; id: string }) =>
+      a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+    const expected = lookBack(
+      {
+        instruments: lab.instruments.toSorted((a, b) => a.id.localeCompare(b.id)),
+        calibrations: lab.calibrations.toSorted(byTime),
+        measurements: lab.measurements.toSorted(byTime),
+        checks: lab.checks!.toSorted(byTime),
+      },
+      { ...SAMPLE_FAILURE, dateSource: "Jira calibration property" },
+      policy,
+    );
+    const actual = await service.run(site, issueId);
+    assert.equal(delayed, true);
+    assert.ok(actual);
+    assert.equal(actual.hash, expected.hash);
+    assert.deepEqual(actual.results, expected.results);
+    assert.equal((await service.run(site, issueId))?.hash, expected.hash);
+    assert.equal(comments.length, 1);
+    assert.equal(
+      (await database.getRun(site, issueId, expected.hash))?.commentId,
+      "comment-1",
+    );
+    assert.equal(
+      adapter.db
+        .prepare(
+          "SELECT row_id FROM asfound_results WHERE site_id = ? AND issue_id = ? AND run_hash = ?",
+        )
+        .all(site, issueId, expected.hash).length,
+      expected.results.length,
+    );
   });
 }
 
@@ -2101,9 +1840,9 @@ test("R8-D review: the version four upgrade preserves the legacy marker and back
     true,
   );
   assert.equal(adapter.migrationCalls, 2);
-  assert.equal(adapter.migrations.size, 21);
+  assert.equal(adapter.migrations.size, 23);
   await new Database(adapter).ensureSchema();
-  assert.equal(adapter.executedMigrations.length, 21);
+  assert.equal(adapter.executedMigrations.length, 23);
   assert.deepEqual(
     adapter.db
       .prepare("SELECT version FROM asfound_schema")
@@ -2122,7 +1861,7 @@ test("R8-D review: the version four upgrade retries an interrupted legacy backfi
     upgraded.ensureSchema(),
     /SQL acknowledgement interrupted/,
   );
-  assert.equal(adapter.migrations.size, 21);
+  assert.equal(adapter.migrations.size, 23);
   assert.equal(
     adapter.db
       .prepare(
@@ -2154,7 +1893,7 @@ test("R8-D review: the version four upgrade retries an interrupted legacy backfi
   assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "100"), [
     { hash: report.hash, owner: "legacy" },
   ]);
-  assert.equal(adapter.migrations.size, 21);
+  assert.equal(adapter.migrations.size, 23);
   assert.equal(
     adapter.calls.filter(({ statement }) =>
       statement.startsWith("UPDATE asfound_runs SET posting_state"),
@@ -2196,8 +1935,8 @@ for (const [version, migrationCount] of [
     const upgraded = new Database(adapter);
     await upgraded.ensureSchema();
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.migrations.size, 21);
-    assert.equal(adapter.executedMigrations.length, 21);
+    assert.equal(adapter.migrations.size, 23);
+    assert.equal(adapter.executedMigrations.length, 23);
     assert.deepEqual(await upgraded.getSettings("site-a"), settings);
     assert.deepEqual(await upgraded.listRecords("site-a"), [
       { record, issueId: "100", issueKey: "LAB-1", ready: true },
@@ -2212,7 +1951,6 @@ for (const [version, migrationCount] of [
     assert.deepEqual(await upgraded.listEvidenceClaims("site-a", "200"), [
       { hash: report.hash, owner: "legacy" },
     ]);
-    assert.deepEqual(await upgraded.pendingNotebookSync("site-a"), []);
     assert.deepEqual(await upgraded.listEvidenceSources("site-a", "200"), []);
     assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "200"), []);
     assert.deepEqual(
@@ -2274,7 +2012,7 @@ test("R8 renderer input migration retries safely after its acknowledgement is lo
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 21);
+  assert.equal(adapter.migrations.size, 23);
   assert.deepEqual(await upgraded.listEvidenceInputs("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -2471,7 +2209,7 @@ test("R8-D round ten: the confirmer migration retries safely after its acknowled
     /Migration acknowledgement interrupted/,
   );
   await upgraded.ensureSchema();
-  assert.equal(adapter.migrations.size, 21);
+  assert.equal(adapter.migrations.size, 23);
   assert.deepEqual(await upgraded.listEvidenceConfirmers("site-a", "100"), []);
   assert.equal(
     adapter.executedMigrations.filter(
@@ -2801,12 +2539,6 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
         })),
       );
       await database.putChecks(site, lab.checks!);
-      await database.queueNotebookSync(
-        site,
-        configured.projectId,
-        "b".repeat(64),
-        "30000",
-      );
       const failure = records.find(
         (record) =>
           record.kind === "calibration" && record.data.id === SAMPLE_FAILURE_ID,
@@ -2874,16 +2606,10 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
         }
       };
       const cold = new Database(adapter);
-      let remoteCalls = 0;
-      const remote = async () => {
-        remoteCalls++;
-        assert.fail("Preview attempted remote registration");
-      };
-      const service = new LabService(cold, jira, remote);
+      const service = new LabService(cold, jira);
       const readService = new LabService(
         new Database(adapter).readOnly(),
         user,
-        remote,
       );
       const resolver = createLabResolver({
         db: cold,
@@ -2923,7 +2649,6 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
                       await new LabService(
                         new Database(adapter).readOnly(),
                         jira,
-                        remote,
                       ).panelUnderLease(site, issueId)
                     ).revision
                   : "a".repeat(64),
@@ -2990,7 +2715,6 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
           await new LabService(
             new Database(adapter).readOnly(),
             jira,
-            remote,
           ).whatIf(site, issueId, input),
           expected,
         );
@@ -3012,7 +2736,6 @@ for (const recordsMode of ["jira", "forge-storage"] as const) {
       );
       assert.equal(adapter.migrationCalls, migrations);
       assert.equal(mutations, 0);
-      assert.equal(remoteCalls, 0);
       assert.ok(jiraCalls.every(({ method }) => method === "GET"));
     });
   }
@@ -3131,13 +2854,15 @@ test("sample event ledger migration retries after lost acknowledgement before ma
     /Migration acknowledgement interrupted/,
   );
   assert.equal(await database.getSampleEvents("site-a", "100"), undefined);
-  assert.equal(adapter.migrations.size, 21);
-  assert.deepEqual(adapter.executedMigrations.slice(-6), [
+  assert.equal(adapter.migrations.size, 23);
+  assert.deepEqual(adapter.executedMigrations.slice(-8), [
     "asfound_018_sample_events",
     "asfound_018_sample_events",
     "asfound_019_sample_choice",
     "asfound_020_sample_creating",
     "asfound_021_sample_operation",
+    "asfound_023_privacy_accounts",
+    "asfound_024_property_cleanup",
     "asfound_022_imported_cases",
   ]);
   assert.deepEqual(
@@ -3160,9 +2885,7 @@ async function caseFixture() {
   const jira = new Jira(async () => {
     throw new Error("Unexpected Jira work-item request");
   });
-  const service = new LabService(database, jira, async () => {
-    throw new Error("Unexpected remote registration");
-  });
+  const service = new LabService(database, jira);
   const readDb = database.readOnly();
   const user = {
     issue: jira.issue.bind(jira),

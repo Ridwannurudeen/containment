@@ -19,8 +19,8 @@ Short path through As-Found for a judge. The full, step-by-step text is the prop
 
 ## Optional
 
-Check the native Rovo agent, external text agent, MCP tools, Teamwork Graph and Impact separately on the release candidate. The virtual bench reading is preview-only. Use the local What-if input for the demonstration while the recorded check proposal handoff remains open in the [release checklist](checklist.md).
+Check native Rovo, MCP tools, Teamwork Graph and Impact separately on the release candidate. Ask **As-Found look-back** about a permitted failed Calibration and verify its current evidence hash and lot explanation. Its four actions compute and read evidence. Save, hold, approval and notice actions use the Forge interface. Use the local What-if input for a hypothetical check. Physical acquisition and an agent-generated recorded check are outside this release's demonstrated path.
 
 ## What the app sends out
 
-Steps 1 to 5 stay in Atlassian Forge and Jira, except calls to the external service at `asfound.gudman.xyz`: notebook registration and reconciliation (`/notebook-trust`) and, when saved look-backs write evidence to Jira, evidence-receipt lookups (`/evidence-receipts`) carrying the signed context and the work item ID. The service stores linkable identifiers, raw Jira anchor IDs and hashes in SQLite and keeps operational logs. It does not store full lab records. Details: [data-flows.md](../data-flows.md).
+Steps 1 to 5 use Atlassian Forge and Jira. Optional native Rovo and Teamwork Graph use Atlassian services. Authorized MCP clients receive the evidence returned to them, and print, download and attachment create copies at the destinations selected by the user. The retained `remote/` source is outside the judged release. Details are in [data-flows.md](../data-flows.md).

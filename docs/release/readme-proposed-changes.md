@@ -1,6 +1,31 @@
 # Owner-applied README and site guide replacements
 
-These replacements target the K2 candidate based on `e7d3e8a`. Paste the indicated block as the complete file. Replace bracketed owner fields before sharing and recheck UI labels, permissions, optional features and numerical results against the final production candidate. The README and site guide are owner-maintained files.
+These replacements target the K3 native-only candidate. Paste the indicated block as the complete file. Replace bracketed owner fields before sharing and recheck UI labels, permissions, optional features and numerical results against the final production candidate. The README and site guide are owner-maintained files.
+
+## Statements requiring the owner's replacement
+
+The line numbers below refer to the unchanged files in the K3 base. They identify current false release statements and obsolete release instructions, including pre-existing sample discrepancies. The replacement blocks below supply the native path.
+
+| File and lines | Statement to replace |
+| --- | --- |
+| `README.md:5,7–8` | Assignment, @mention and workflow invocation with automatic posting, the connector/endpoint/remote declaration and remote service as a release component. Native Rovo supplies four read-only actions. |
+| `README.md:13–42` | A2A task-state acknowledgment, system-token request reads, deterministic free-text parser, confirmation/replace/add conversation, streamed progress and remote postback/replay. Native tools operate on saved authorized records and return evidence. |
+| `README.md:43,45` | Chat Reset and automatic first-use sample seeding. An administrator explicitly configures and creates a sample, and Reset uses its confirmation flow. |
+| `README.md:58,61` | “Out of tolerance at release” as the current label and `POLICY_MODEL` as the saved-policy selector. Use current engine/UI verdict wording and the configured saved policy. |
+| `README.md:70–72` | Old sample values, 52/3/2 totals, customer names and lot 2292. The recommended v3 baseline is 49/8/8 with shipped B and C and unshipped GP-26Q4. |
+| `README.md:74–93` | VPS deployment as release setup, live host assumptions, in-memory task lifecycle, remote `DB_FILE` authority and fresh-database migration advice. Release setup uses native Forge and Jira. Former-service records need separate retention handling. |
+| `README.md:97` | “Keys are unchanged” and “only the agent's name and description change.” K3 removes connector modules and token scopes, changes persistence projections and adds privacy lifecycle behavior. A tested upgrade is required. |
+| `README.md:102–105` | Remote simulation and unsigned host probes as the release verification path. Retained remote tests are a repository regression gate. Use Forge build, manifest, tests, native staging and NOTICE gates. |
+| `README.md:110–114` | Connector invocation types, title-only trigger payload, GetTask/SubscribeToTask long-task behavior, remote token auth blocks and context middleware as current platform dependencies. They belong to historical remote source. |
+| `scripts/verify-site.md:3,6–9,13,31–32` | Earlier installation scope assumptions, mass-v2/thermal counts, full record/result Jira properties and release handshakes. Use the exact native candidate's roles and minimized properties, v3 numbers and configured policy. |
+| `scripts/verify-site.md:17–25` | Entire remote-door/restart checkpoint, notebook trust registration, system-token postback, remote contextual confirmation, streaming recovery, remote database inspection and allow-list rehearsal. Replace with native Rovo's four read-only tool checks and denied-user coverage. |
+| `scripts/verify-site.md:29,33,37,39` | No scope change, remote allow-list, authenticated notebook republication, FIT validation and 100-chunk ready-export capacity as native save prerequisites. Native saves use authorized persistence and revision checks. |
+| `scripts/verify-site.md:43,45,47` | Default `Released`, a manual first hold on lot 2292, and assigned-task fitness, bench and remote comment behavior. Configure starts at `Done`. The mass-v3 sample starts with the disclosed fictional hold on GP-26Q4. Use `check_fit_for_use` for recorded refusal reasons and the panel for human actions. Audit comments and actor-free containment markers have separate verification steps. |
+| `scripts/verify-site.md:53–55` | Installation instructions specify only a Jira administrator. Include the organization administrator for Graph consent while its scope ships. Configure still requires Jira administrator permission. |
+| `scripts/verify-site.md:68–79` | Remote signed health checks, systemd restart and remote TLS operations as release acceptance. The native candidate requires Forge/Jira readiness, authorization and workflow proofs. Historical service retirement is separately authorized. |
+| `scripts/verify-site.md:80–84` | Remote infrastructure disclosure as the current processing model. Publish the native policy with actual Atlassian locations, authorized client/export recipients and historical-data duties. |
+
+The former assignment/streaming/context-confirmation and bench paths have no native tool parity. Their release claims are withdrawn in these replacements. The native engine, investigation, human containment, saved comments and workflow paths provide the supported demonstration. Actual Rovo invocation, installation, permission parity, workflow and privacy API execution remain staging checks.
 
 ## Replace the entire `README.md`
 
@@ -21,14 +46,14 @@ The guide supplies a two-row correction. It keeps the totals and moves the revie
 
 ## Optional integrations
 
-- The Rovo agent can process a supported Jira assignment and return evidence. Availability depends on Rovo, the configured space and the external agent service. Agent processing and permitted write-back are described in the privacy policy.
+- The native Forge Rovo agent answers look-back, suspect-result, lot-verdict and recorded fitness-refusal questions from the evidence the asking person can access. Its four actions are read-only. Use the Forge interface for saving, holds, approvals and notice drafts.
 - Atlassian MCP exposes four read-only tools to authorized clients after site enablement. Teamwork Graph adds optional onset candidates to linked Jira evidence. Candidate dates are assumptions for exploration.
-- What-if and virtual bench readings preview results and leave saved evidence unchanged. A signed recorded reading from the local bridge can produce a proposal when site settings and permissions allow it. The handoff to Forge acceptance still needs verification.
+- What-if and hypothetical check inputs preview results and leave saved evidence unchanged. Physical acquisition and an agent-generated recorded proposal are outside this release's demonstrated path.
 - The Impact record can be printed, downloaded as HTML or attached to the Calibration with the appropriate Jira permissions.
 
 ## Components and verification
 
-`forge/` contains the Jira app, Custom UI, Forge SQL integration and workflow validator. `shared/` contains the deterministic engine and fixtures. `remote/` contains the Node 24 A2A service. Using Rovo is optional. Forge still contacts the service for notebook registration and reconciliation as part of normal setup, saves and Reset. The service uses SQLite for task recovery metadata, trusted notebook references and evidence deduplication, and logs operational events. Full working notebook data and conversation text are processed in memory. `bench-bridge/` contains the optional local serial reader and signing tool.
+`forge/` contains the Jira app, Custom UI, Forge SQL, native Rovo agent and actions, MCP tools and workflow validator. `shared/` contains the deterministic engine and fixtures. `remote/` retains historical A2A source outside the judged release. `bench-bridge/` retains the local serial reader and signing tool. The native release uses Forge and Jira without registering or publishing a notebook to the former service.
 
 To verify a checkout, use Node 24, the locked dependencies and the supported globally installed Forge CLI. Run `npm run build`, `npm run check:manifest` and `npm test` in `forge/`, then `npm test` in `remote/` and `bench-bridge/`, and `node scripts/check-notice.mjs` at the root. Cloud lint, administrator consent and real Jira transitions are checked in the [site verification guide](scripts/verify-site.md).
 
@@ -92,8 +117,7 @@ GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4
 | Feature | Setup and check | Fallback |
 | --- | --- | --- |
 | Native Rovo | Ask the Forge agent about a permitted failed Calibration. Confirm its answer cites current, caller-visible evidence and makes no write. | Look-back and Lab. |
-| External Rovo agent | In an assignment-capable space with Rovo access and a registered notebook, assign the failed Calibration to As-Found. Verify text replies, user authorization and any permitted handoff for Forge to post. | Native Rovo, Look-back and Lab. |
-| Bench check | On a fresh fictional baseline, send **As-found check BAL-01** in the external agent and reply **virtual** when asked. Inspect the simulated preview. With permitted write-back, a signed recorded check can produce a proposal. The remote writes `asfound-check-proposed`, while Forge discovery expects `asfound-check-proposal`. Claim acceptance only after the handoff is resolved and verified. | Use the local What-if input. |
+| Hypothetical check | Enter a hypothetical check in What-if and inspect the preview and its assumptions. Saved evidence stays unchanged. | Continue with the saved assessment. |
 | MCP | In Atlassian Administration, an administrator opens **Apps → Sites → your site → Connected apps → As-Found** and turns on the desired tools. In the external client, add `https://mcp.atlassian.com/forge/<appId>` using the UUID portion of the installed Forge app ID. Select your site in the OAuth consent flow. Pass the Calibration `issueId` to `run_lookback` as a string of digits. Call `explain_verdict` with that `issueId`, `hash` set to the returned `value.report.hash` and `lotId` set to `GP-26Q4`. Verify the live result and visibility. The separate Jira MCP enforcement check is in the [release transition sequence](#verify-the-actual-release-transition). | Look-back and Lab. |
 | Teamwork Graph | With applicable consent and user access, open the failed Calibration's **Look-back → Measurement timeline → Linked onset candidates**. Verify any Graph candidates are labeled, then check their dates and source work items. | Direct linked Jira evidence. |
 | Realtime | In two tabs, save a permitted edit and check the other tab can refresh to current data. | Use the visible manual Refresh. |
@@ -104,6 +128,6 @@ GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4
 Use approved staging and production environments and record candidate commit, installed version, times and sanitized pass/refusal evidence. Follow the [release checklist](../docs/release/checklist.md) for cloud lint, consent, non-contributor installation, outage, permission, recovery and release checks. Keep credentials, account IDs, tenant URLs and real work-item text out of evidence artifacts.
 
 - Run fresh and resumed setup with restricted permissions and slow SQL. Verify no duplicate records after interrupted creation, stale editor revisions fail, and the sample Reset keeps unrelated Jira items and standalone drafts. Reset only the disposable sample using the confirmation shown by Configure. Check the [data-flow inventory](../docs/data-flows.md) for residual data.
-- Validate the remote's allowed Forge IDs and runtime module context and prove authorized, denied and system-only outcomes on initial and resumed tasks. Recheck communications and write-back with the remote unavailable and then restored. Recovered tasks may re-read Jira and request context again. Verify persistent metadata and diagnostic logs against the policy, including issue keys and anchor IDs. Use the [signed health probe](probe.md) for service and authentication checks. Use staged maintenance for upgrades and recovery instead of clearing the state database to verify a new version.
-- Confirm local gates and cloud results separately. Confirm core behavior without Rovo, external MCP, Graph, Realtime or the VPS, with the actual validator where the claim requires it. Record optional features only after testing their separate prerequisites. The [release checklist](../docs/release/checklist.md) records the fallback for a shared workflow or missing second person and the criteria for final distribution.
+- Verify zero remote runtime calls on fresh and populated native installations. Inspect minimal Jira properties and reconciliation of legacy notebook chunks, configuration and actor-bearing copies. Verify account reporting, erasure and cleanup retries with synthetic records before distribution.
+- Confirm local gates and cloud results separately. Confirm core behavior with optional Rovo, external MCP, Graph and Realtime unavailable, with the actual validator where the claim requires it. Record optional features only after testing their separate prerequisites. The [release checklist](../docs/release/checklist.md) records the fallback for a shared workflow or missing second person and the criteria for final distribution.
 ````

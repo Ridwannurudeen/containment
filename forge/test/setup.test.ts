@@ -5,7 +5,6 @@ import type { WorkflowProtection } from "../src/containment.ts";
 import {
   Database,
   type MappedRecord,
-  type NotebookRegistration,
   type SqlAdapter,
   type SqlValue,
 } from "../src/database.ts";
@@ -103,8 +102,6 @@ function fixture(
   let renew = true;
   let acquisitions = 0;
   let linkTypes = [{ id: "102", name: "Relates" }];
-  const registrations: NotebookRegistration[] = [];
-  const pending: NotebookRegistration[] = [];
   let gateInstalled = false;
   let receipt: WorkflowProtection | undefined;
   let creating = false;
@@ -160,12 +157,6 @@ function fixture(
         calls.push({ action: "records", site });
         fail("records");
         return records;
-      },
-      async pendingNotebookSync(site, includeAcknowledged = false) {
-        assert.equal(site, "site-a");
-        await optionalWait;
-        fail("agent");
-        return includeAcknowledged ? registrations : pending;
       },
       async isSampleCreating(site) {
         assert.equal(site, "site-a");
@@ -228,8 +219,6 @@ function fixture(
     failure,
     project,
     failures,
-    registrations,
-    pending,
     installGate() {
       gateInstalled = true;
     },
@@ -315,15 +304,9 @@ describe("admin setup diagnostics", () => {
     }), (error) => error === refusal);
     assert.deepEqual(app.calls.map(({ action }) => action), ["sql", "lock", "settings", "records", "unlock"]);
   });
-  test("hanging optional probes leave core checks and lock cleanup usable, with immutable timeout results", async (t) => {
+  test("a hanging workflow probe leaves core checks and lock cleanup usable, with an immutable timeout result", async (t) => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
     const app = fixture();
-    app.registrations.push({
-      projectId: "100",
-      revision: "current",
-      anchorIssueId: "200",
-      generation: "ack",
-    });
     app.installGate();
     let resume!: () => void;
     app.pauseOptional(
@@ -338,35 +321,17 @@ describe("admin setup diagnostics", () => {
     t.mock.timers.tick(2500);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(app.calls.at(-1)?.action, "unlock");
-    t.mock.timers.tick(1000);
     const result = await running;
     assert.equal(result.ok, true);
     assert.equal(result.optional[0].ok, false);
-    assert.equal(result.optional[1].ok, false);
-    assert.equal(result.agentSync, "unverified");
-    assert.match(result.optional[0].message, /not confirmed.*retry/i);
-    assert.equal(result.optional[1].checked, false);
-    assert.match(result.optional[1].message, /could not be checked.*Self-test/i);
+    assert.equal(result.optional[0].checked, false);
+    assert.match(result.optional[0].message, /could not be checked.*Self-test/i);
     const before = structuredClone(result);
     const beforeCalls = app.calls.length;
     resume();
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(result, before);
     assert.equal(app.calls.length, beforeCalls);
-  });
-  test("creation still in progress suppresses an older acknowledged agent registration", async () => {
-    const app = fixture();
-    app.registrations.push({
-      projectId: "100",
-      revision: "previous",
-      anchorIssueId: "200",
-      generation: "ack",
-    });
-    app.creating();
-    const result = await app.run();
-    assert.equal(result.optional[0].ok, false);
-    assert.match(result.optional[0].message, /creation.*in progress/i);
-    assert.equal(result.agentSync, "pending");
   });
   test("optional integrations are reported separately from the five passing core checks", async () => {
     const app = fixture();
@@ -375,37 +340,24 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.checks.length, 5);
     assert.deepEqual(
       result.optional.map((check) => check.name),
-      ["Remote agent", "Workflow protection", "Teamwork Graph", "MCP"],
+      ["Workflow protection", "Teamwork Graph", "MCP"],
     );
     assert(result.optional.every((check) => !check.ok));
+    assert.equal(result.optional[1].checked, false);
     assert.equal(result.optional[2].checked, false);
-    assert.equal(result.optional[3].checked, false);
-    assert.match(result.optional[0].message, /not registered/);
-    assert.match(result.optional[1].message, /workflow editor/);
-    assert.match(result.optional[2].message, /not checked here.*linked Jira/i);
-    assert.match(result.optional[3].message, /not checked here.*Panel and Lab/i);
+    assert.match(result.optional[0].message, /workflow editor/);
+    assert.match(result.optional[1].message, /not checked here.*linked Jira/i);
+    assert.match(result.optional[2].message, /not checked here.*Panel and Lab/i);
   });
-  test("acknowledged current-project evidence and an inspected validator have independent readiness", async () => {
+  test("inspecting the installed validator alone cannot establish workflow protection", async () => {
     const app = fixture();
-    app.registrations.push({
-      projectId: "100",
-      revision: "current",
-      anchorIssueId: "200",
-      generation: "ack",
-    });
     app.installGate();
     const result = await app.run();
     assert.equal(result.ok, true);
-    assert.equal(result.optional[0].ok, true);
-    assert.equal(result.agentSync, "ready");
-    assert.match(
-      result.optional[0].message,
-      /acknowledged.*availability.*not checked/i,
-    );
+    assert.equal(result.optional[0].ok, false);
+    assert.match(result.optional[0].message, /workflow protection.*unverified/i);
     assert.equal(result.optional[1].ok, false);
-    assert.match(result.optional[1].message, /workflow protection.*unverified/i);
     assert.equal(result.optional[2].ok, false);
-    assert.equal(result.optional[3].ok, false);
   });
   for (const [coverage, transition, verified] of [
     ["current-workflow", "31", true],
@@ -418,40 +370,20 @@ describe("admin setup diagnostics", () => {
       app.recordRefusal(coverage, transition);
       const result = await app.run();
       assert.equal(result.ok, true);
-      assert.equal(result.optional[1].ok, verified);
+      assert.equal(result.optional[0].ok, verified);
       assert.match(
-        result.optional[1].message,
+        result.optional[0].message,
         verified ? /verified in Jira.*refused.*stayed "Held"/i : /workflow protection is unverified/i,
       );
     });
-  for (const state of ["pending", "revoked", "other project"] as const)
-    test(`${state} remote registration cannot report agent readiness`, async () => {
-      const app = fixture();
-      const registration = {
-        projectId: state === "other project" ? "999" : "100",
-        revision: state === "revoked" ? null : "current",
-        anchorIssueId: "200",
-        generation: "generation",
-      };
-      app.registrations.push(registration);
-      if (state === "pending") app.pending.push(registration);
-      const result = await app.run();
-      assert.equal(result.ok, true);
-      assert.equal(result.optional[0].ok, false);
-      assert.match(
-        result.optional[0].message,
-        state === "pending" ? /pending/ : /not registered/,
-      );
-    });
-  for (const action of ["agent", "validator"])
-    test(`${action} diagnostic failure preserves core readiness and sanitizes its response`, async () => {
-      const app = fixture();
-      app.failures.set(action, new Error("sensitive integration response"));
-      const result = await app.run();
-      assert.equal(result.ok, true);
-      assert.equal(result.optional[action === "agent" ? 0 : 1].ok, false);
-      assert.doesNotMatch(JSON.stringify(result), /sensitive integration response/);
-    });
+  test("a validator diagnostic failure preserves core readiness and sanitizes its response", async () => {
+    const app = fixture();
+    app.failures.set("validator", new Error("sensitive integration response"));
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.optional[0].ok, false);
+    assert.doesNotMatch(JSON.stringify(result), /sensitive integration response/);
+  });
   test("checks app capabilities, real graph links, safe property target and isolated SQL", async () => {
     const app = fixture();
     const result = await app.run();
@@ -1024,8 +956,8 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     assert.equal(response.ok, true);
     assert.equal(response.value.ok, true);
-    assert.equal(response.value.optional[1].ok, true);
-    assert.match(response.value.optional[1].message, /verified in Jira.*stayed "Held"/i);
+    assert.equal(response.value.optional[0].ok, true);
+    assert.match(response.value.optional[0].message, /verified in Jira.*stayed "Held"/i);
     assert.equal(peak, 4);
     assert.deepEqual(
       new Set(userCalls.filter((call) => call.startsWith("GET /rest/api/3/issue/"))
@@ -1041,20 +973,20 @@ describe("Forge SQL diagnostic round trip", () => {
     t.diagnostic(`Self-test took ${elapsed} simulated ms across ${calls.length} app and ${userCalls.length} user Jira requests`);
     const checkedGate = async () => (await runSelfTest()).response as typeof response;
     sqlite.prepare("DELETE FROM asfound_containment WHERE site_id = ?").run(site);
-    const absent = (await checkedGate()).value.optional[1];
+    const absent = (await checkedGate()).value.optional[0];
     assert.equal(absent.ok, false);
     assert.notEqual(absent.checked, false);
     assert.match(absent.message, /unverified.*Validator configured/i);
     workflow = "shared";
-    const shared = (await checkedGate()).value.optional[1];
+    const shared = (await checkedGate()).value.optional[0];
     assert.equal(shared.ok, false);
     assert.notEqual(shared.checked, false);
     assert.match(shared.message, /shared.*copy and associate/i);
     workflow = "hanging";
     const hanging = (await checkedGate()).value;
     assert.equal(hanging.ok, true);
-    assert.equal(hanging.optional[1].checked, false);
-    assert.match(hanging.optional[1].message, /could not be checked.*Self-test/i);
+    assert.equal(hanging.optional[0].checked, false);
+    assert.match(hanging.optional[0].message, /could not be checked.*Self-test/i);
     const previousAppCalls = calls.length;
     const refusal = { ok: false, error: "The requested evidence is unavailable." };
     browse = false;

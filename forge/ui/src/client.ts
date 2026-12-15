@@ -2,9 +2,6 @@ import type { TeamworkGraph } from "./graph.ts";
 
 export interface Client {
   request<T>(name: string, payload?: Record<string, unknown>): Promise<T>;
-  onAgentSync?(
-    listener: (state: "pending" | "ready" | "unverified") => void,
-  ): () => void;
   watch(
     onChange: () => void,
     onError: () => void,

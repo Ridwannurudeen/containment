@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SampleEvent } from "../../shared/sample-lab.ts";
-import {
-  notebookExport,
-  type NotebookIndex,
-  type NotebookSnapshot,
-} from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
 import {
@@ -55,7 +50,7 @@ export interface JiraIssue {
   };
   properties?: {
     asfound?: unknown;
-    "asfound-lookback"?: LookBackSummary;
+    "asfound-lookback"?: Pick<LookBackSummary, "hash">;
     "asfound-containment"?: unknown;
     "asfound-notice"?: unknown;
     "asfound-event"?: unknown;
@@ -74,7 +69,14 @@ export interface Project {
 
 export const SAMPLE_LABEL = "asfound-sample-v1";
 export const CHECK_PROPOSAL_LABEL = "asfound-check-proposal";
+export const PRIVATE_LOT_CUSTOMER = "asfound-private-customer";
 const segment = (id: string) => encodeURIComponent(id);
+
+function recordProperty(record: LabRecord): LabRecord {
+  return record.kind === "lot"
+    ? { ...record, data: { ...record.data, customer: PRIVATE_LOT_CUSTOMER } }
+    : record;
+}
 
 interface EventSetupEntry {
   event: SampleEvent;
@@ -734,7 +736,7 @@ export class Jira {
         summary: `${record.kind === "calibration" && record.data.result === "fail" ? "Failed calibration" : record.kind[0].toUpperCase() + record.kind.slice(1)}: ${record.data.id}`,
         labels: [SAMPLE_LABEL, identityLabel],
       },
-      properties: [{ key: "asfound", value: record }],
+      properties: [{ key: "asfound", value: recordProperty(record) }],
     });
   }
 
@@ -753,7 +755,7 @@ export class Jira {
     return true;
   }
 
-  async setEvidence(issueId: string, evidence: LookBackSummary): Promise<void> {
+  async setEvidence(issueId: string, evidence: Pick<LookBackSummary, "hash">): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(evidence), "utf8") > 32768)
       throw new Error(
         "Calibration evidence exceeds Jira's entity-property limit.",
@@ -761,12 +763,12 @@ export class Jira {
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/properties/asfound-lookback`,
       "PUT",
-      evidence,
+      { hash: evidence.hash },
     );
   }
 
   async setRecord(issueId: string, input: LabRecord): Promise<void> {
-    const record = parseRecord(input);
+    const record = recordProperty(parseRecord(input));
     if (Buffer.byteLength(JSON.stringify(record), "utf8") > 32768)
       throw new Error("Lab record exceeds Jira's entity-property limit.");
     await this.json(
@@ -822,6 +824,91 @@ export class Jira {
     );
   }
 
+  async reconcilePrivateProperties(issueId: string, projectId: string): Promise<void> {
+    let issue: JiraIssue;
+    try {
+      issue = await this.issue(issueId);
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 404) return;
+      throw error;
+    }
+    if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+      throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+    const marker = issue.properties?.["asfound-containment"];
+    if (marker !== undefined) {
+      const object = marker && typeof marker === "object" && !Array.isArray(marker) ? marker as Record<string, unknown> : {};
+      const valid = object.version === 1 && object.held === true &&
+        typeof object.lotId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(object.lotId) &&
+        typeof object.calibrationIssueId === "string" && /^\d{1,20}$/.test(object.calibrationIssueId) &&
+        typeof object.hash === "string" && /^[a-f0-9]{64}$/.test(object.hash) &&
+        typeof object.revision === "string" && /^[a-f0-9]{64}$/.test(object.revision) &&
+        typeof object.generation === "string" && /^[A-Za-z0-9-]{1,128}$/.test(object.generation) &&
+        typeof object.evidenceLink === "string" && /^\/browse\/[A-Za-z][A-Za-z0-9_]*-\d+$/.test(object.evidenceLink);
+      const kept = valid ? Object.fromEntries(Object.entries(object).filter(([key]) => [
+        "version", "held", "lotId", "calibrationIssueId", "hash", "revision", "generation", "evidenceLink",
+      ].includes(key))) : { version: 1, held: true };
+      if (!isDeepStrictEqual(marker, kept)) await this.setContainment(issueId, kept);
+    }
+    const evidence = issue.properties?.["asfound-lookback"];
+    if (evidence && typeof evidence.hash === "string" && /^[a-f0-9]{64}$/.test(evidence.hash))
+      await this.setEvidence(issueId, evidence);
+    const { keys } = await this.json<{ keys: { key: string }[] }>(
+      `/rest/api/3/issue/${segment(issueId)}/properties`,
+    );
+    for (const { key } of keys) {
+      if (
+        !/^asfound-notebook(?:-[a-f0-9]{64}-\d+)?$|^asfound-evidence-[a-f0-9]{64}(?:-\d+)?$/.test(key) &&
+        !(key === "asfound-lookback" && (!evidence || typeof evidence.hash !== "string" || !/^[a-f0-9]{64}$/.test(evidence.hash)))
+      ) continue;
+      try {
+        await this.json(`/rest/api/3/issue/${segment(issueId)}/properties/${segment(key)}`, "DELETE");
+      } catch (error: unknown) {
+        if (!(error instanceof JiraError && error.status === 404)) throw error;
+      }
+    }
+  }
+
+  async userMentionAccounts(issueId: string): Promise<string[]> {
+    const ownAccountId = await this.appAccountId();
+    const accounts = new Set<string>();
+    let startAt = 0;
+    for (;;) {
+      const page = await this.json<{
+        comments: { body: AdfNode; author?: { accountId?: string } }[];
+        total: number;
+      }>(`/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`);
+      const visit = (node: AdfNode) => {
+        if (node.type === "mention" && typeof node.attrs?.id === "string" && node.attrs.id !== "unknown") accounts.add(node.attrs.id);
+        node.content?.forEach(visit);
+      };
+      for (const comment of page.comments)
+        if (comment.author?.accountId === ownAccountId) visit(comment.body);
+      startAt += page.comments.length;
+      if (startAt >= page.total || !page.comments.length) return [...accounts].sort();
+    }
+  }
+
+  async eraseUserMentions(issueId: string, accountId: string): Promise<void> {
+    const ownAccountId = await this.appAccountId();
+    let startAt = 0;
+    for (;;) {
+      const page = await this.json<{
+        comments: { id: string; body: AdfNode; author?: { accountId?: string } }[];
+        total: number;
+      }>(`/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`);
+      for (const comment of page.comments) {
+        if (comment.author?.accountId !== ownAccountId) continue;
+        const scrub = (node: AdfNode): AdfNode => node.type === "mention" && node.attrs?.id === accountId
+          ? { type: "text", text: "Former user" }
+          : { ...node, ...(node.content ? { content: node.content.map(scrub) } : {}) };
+        const body = scrub(comment.body);
+        if (!isDeepStrictEqual(body, comment.body)) await this.updateEvidenceComment(issueId, comment.id, body);
+      }
+      startAt += page.comments.length;
+      if (startAt >= page.total || !page.comments.length) return;
+    }
+  }
+
   async addLabel(issueId: string, label: string): Promise<void> {
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
       update: { labels: [{ add: label }] },
@@ -871,41 +958,6 @@ export class Jira {
       },
       properties: [{ key: "asfound-notice", value: property }],
     });
-  }
-
-  async invalidateNotebook(anchorIssueId: string | null): Promise<void> {
-    if (anchorIssueId) {
-      try {
-        await this.json(
-          `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
-          "PUT",
-          { version: 1, ready: false } satisfies NotebookIndex,
-        );
-      } catch (error: unknown) {
-        if (!(error instanceof JiraError && error.status === 404)) throw error;
-      }
-    }
-  }
-
-  async publishNotebook(
-    anchorIssueId: string | null,
-    snapshot: NotebookSnapshot,
-    register?: (revision: string) => Promise<void>,
-  ): Promise<void> {
-    const { index, chunks } = notebookExport(snapshot);
-    if (!anchorIssueId) return;
-    for (const part of chunks)
-      await this.json(
-        `/rest/api/3/issue/${segment(anchorIssueId)}/properties/${segment(index.chunks[part.index])}`,
-        "PUT",
-        part,
-      );
-    await register?.(index.revision);
-    await this.json(
-      `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
-      "PUT",
-      index,
-    );
   }
 
   async removeSample(issueId: string, expected: LabRecord): Promise<void> {

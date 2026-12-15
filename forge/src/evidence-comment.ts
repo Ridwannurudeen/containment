@@ -49,7 +49,7 @@ export const SUMMARY_LIMIT = 16000;
 /** A complete remote comment is posted only up to this size, a margin below Jira's limit. */
 export const FULL_COMMENT_LIMIT = 30000;
 export const PANEL_POINTER =
-  "Complete evidence, every confirmer and all context and procedure citations are stored by As-Found: open the Look-back panel on this work item.";
+  "Open the Look-back panel on this work item to view evidence available under your Jira access.";
 export const TASK_REPLY_POINTER =
   "Shortened to fit Jira's comment limit. The complete evidence is in the As-Found agent's task reply.";
 
@@ -114,7 +114,7 @@ export function renderEvidenceSummary(
               content: [
                 {
                   type: "text",
-                  text: `${more} further confirmers are listed with the complete evidence.`,
+                  text: `${more} further confirmers were omitted from this comment.`,
                 },
               ],
             },
