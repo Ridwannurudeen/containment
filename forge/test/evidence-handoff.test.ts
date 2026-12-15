@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { putEvidenceHandoff } from "../../remote/src/jira.ts";
 import { renderEvidenceComment } from "../src/evidence-comment.ts";
 import {
   assembleHandoff,
@@ -61,21 +60,4 @@ test("a handoff above the overall bound is refused and a small one stays a singl
   const properties = handoffProperties(small);
   assert.equal(properties.length, 1);
   assert.deepEqual(properties[0].value, small);
-});
-
-test("the remote writer puts chunks before the receipt manifest", async () => {
-  const payload = large(70000);
-  const puts: string[] = [];
-  await putEvidenceHandoff(
-    async (input, init) => {
-      assert.equal(init?.method, "PUT");
-      puts.push(String(input).split("/properties/")[1]);
-      return new Response("", { status: 201 });
-    },
-    "https://fictional.invalid",
-    "token",
-    payload,
-  );
-  assert.ok(puts.length >= 3);
-  assert.equal(puts.at(-1), handoffProperty(handoffReceipt(payload)));
 });

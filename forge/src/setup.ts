@@ -26,12 +26,6 @@ export interface SetupResult {
   /** This build's engine against the frozen mass-v3 reference workbook. */
   reference: SetupCheck;
   optional: SetupCheck[];
-  agentSync: "pending" | "ready" | "unverified";
-}
-
-interface AgentCheck {
-  check: SetupCheck;
-  status: SetupResult["agentSync"];
 }
 
 type Notebook = Pick<
@@ -45,7 +39,6 @@ type Notebook = Pick<
   | "listMeasurements"
   | "listChecks"
   | "getSampleChoice"
-  | "pendingNotebookSync"
   | "isSampleCreating"
 >;
 type App = Pick<
@@ -158,12 +151,6 @@ export class SetupSelfTest {
     }));
     const optional: SetupCheck[] = [
       {
-        name: "Remote agent",
-        ok: false,
-        message:
-          "Save settings and finish sample creation to check the stored agent registration. Native Forge investigation remains available.",
-      },
-      {
         name: "Workflow protection",
         ok: false,
         checked: false,
@@ -185,15 +172,12 @@ export class SetupSelfTest {
           "MCP exposure is not checked here. A site administrator can enable the app's tools in Connected apps. Panel and Lab remain available.",
       },
     ];
-    const result = (
-      agentSync: SetupResult["agentSync"] = "unverified",
-    ): SetupResult => ({
+    const result = (): SetupResult => ({
       ok: reference.ok && checks.every((check) => check.ok),
       sampleReady,
       checks,
       reference,
       optional,
-      agentSync,
     });
     const set = (name: CheckName, ok: boolean, message: string) => {
       Object.assign(checks.find((check) => check.name === name)!, {
@@ -283,7 +267,7 @@ export class SetupSelfTest {
         // SQL latency do not spend the tail of the Forge invocation on coverage.
         const timeoutMs = 2500;
         const deadline = Date.now() + timeoutMs;
-        const unchecked = optional[1];
+        const unchecked = optional[0];
         gateCheck = probe<SetupCheck>(timeoutMs, unchecked, async () => {
           const [inspected, records] = await Promise.all([
             inspectGate(configured),
@@ -347,7 +331,7 @@ export class SetupSelfTest {
             project.projectTypeKey !== "software"
           )
             throw new SetupError(
-              "Choose a software space and save settings. Service-management spaces do not support the assignment journey.",
+              "Choose a Jira software space and save settings.",
             );
           if (
             !project.issueTypes?.some(
@@ -546,7 +530,7 @@ export class SetupSelfTest {
           "This check needs the lab operation lock. Resolve the SQL storage failure, then run the self-test again.",
         );
     } finally {
-      if (gateCheck) optional[1] = await gateCheck;
+      if (gateCheck) optional[0] = await gateCheck;
       if (locked) {
         try {
           await this.db.releaseLease(site, "sample", owner);
@@ -559,47 +543,6 @@ export class SetupSelfTest {
         }
       }
     }
-    if (!settings) return result();
-    const configured = settings;
-    const remote = await probe<AgentCheck>(
-      1000,
-      {
-        check: {
-          name: "Remote agent",
-          ok: false,
-          message:
-            "Agent registration was not confirmed. Retry this check after restoring SQL access. Native Forge investigation remains available.",
-        },
-        status: "unverified",
-      },
-      async () => {
-        const [creating, registrations, pending] = await Promise.all([
-          this.db.isSampleCreating(site),
-          this.db.pendingNotebookSync(site, true),
-          this.db.pendingNotebookSync(site),
-        ]);
-        const registration = registrations.find(
-          (entry) => entry.projectId === configured.projectId,
-        );
-        const syncing = creating || pending.length > 0;
-        const ok = Boolean(registration?.revision && !syncing);
-        return {
-          check: {
-            name: "Remote agent",
-            ok,
-            message: creating
-              ? "Sample creation is in progress. Resume it before synchronizing the agent. Native Forge investigation remains available."
-              : ok
-                ? "The current project's notebook registration was acknowledged. Live agent availability and Rovo assignment access are not checked here."
-                : syncing
-                  ? "Agent synchronization is pending. Native Forge investigation remains available while the stored revision is reconciled."
-                  : "The current project's completed notebook is not registered. Finish sample creation and retry synchronization. Native Forge investigation remains available.",
-          },
-          status: syncing ? "pending" : "ready",
-        };
-      },
-    );
-    optional[0] = remote.check;
-    return result(remote.status);
+    return result();
   }
 }

@@ -168,7 +168,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
       if (name.startsWith("save")) {
         if (flags.failSave)
           throw new Error(
-            "Notebook publication interrupted. Reload and retry saving.",
+            "Lab save interrupted. Reload and retry saving.",
           );
         if (payload?.revision !== snapshot().revision)
           throw new Error("The lab changed. Reload before saving.");
@@ -691,7 +691,7 @@ test("Escape cancels a queued print from its keyboard trigger", async (t) => {
 });
 
 for (const mode of ["lab", "panel"] as const)
-  test(`agent synchronization is visible in ${mode} while native evidence remains usable`, async () => {
+  test(`native ${mode} loads without subscribing to legacy remote synchronization`, async () => {
     const app = fixture();
     const listeners = new Set<
       (value: "pending" | "ready" | "unverified") => void
@@ -708,21 +708,13 @@ for (const mode of ["lab", "panel"] as const)
     const view = await act(async () =>
       render(<App mode={mode} client={app.client} />),
     );
-    assert.match(view.container.textContent!, /Agent synchronization is pending/);
+    assert.equal(listeners.size, 0);
+    assert.doesNotMatch(view.container.textContent!, /Agent synchronization/);
     assert.equal(
       (view.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled,
       false,
     );
     assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
-    await act(async () =>
-      listeners.forEach((listener) => listener("unverified")),
-    );
-    assert.match(
-      view.container.textContent!,
-      /Agent synchronization could not be verified/,
-    );
-    await act(async () => listeners.forEach((listener) => listener("ready")));
-    assert.doesNotMatch(view.container.textContent!, /Agent synchronization/);
     view.unmount();
     assert.equal(listeners.size, 0);
   });
@@ -1904,7 +1896,7 @@ test("failed publication leaves the current editor value available for retry", a
   fireEvent.click(view.getByRole("button", { name: "Save changes" }));
   assert.match(
     (await view.findByRole("alert")).textContent!,
-    /publication interrupted/,
+    /Lab save interrupted/,
   );
   assert.equal(
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,

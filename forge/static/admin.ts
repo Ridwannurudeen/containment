@@ -41,7 +41,7 @@ interface SelfTest {
   }[];
 }
 type Reply<T> =
-  | { ok: true; value: T; agentSync?: "pending" | "ready" | "unverified" }
+  | { ok: true; value: T }
   | { ok: false; error: string; pending?: "storage" };
 
 class StoragePendingError extends Error {}
@@ -81,7 +81,6 @@ const run = element<HTMLButtonElement>("run");
 const reset = element<HTMLButtonElement>("reset");
 const confirmation = element<HTMLInputElement>("confirmation");
 const status = element("status");
-const agentSync = element("agent-sync");
 const problem = element("problem");
 const errorText = element("error");
 const retry = element<HTMLButtonElement>("retry");
@@ -105,15 +104,6 @@ async function request<T>(
   if (!reply.ok) {
     if (reply.pending === "storage") throw new StoragePendingError(reply.error);
     throw new Error(reply.error);
-  }
-  if (reply.agentSync !== undefined) {
-    agentSync.hidden = reply.agentSync === "ready";
-    agentSync.textContent =
-      reply.agentSync === "pending"
-        ? "Agent synchronization is pending."
-        : reply.agentSync === "unverified"
-          ? "Agent synchronization could not be verified. Reload to check again."
-          : "";
   }
   return reply.value;
 }

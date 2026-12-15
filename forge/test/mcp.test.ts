@@ -93,6 +93,7 @@ function fixture(
   const measurements = sampleLab().measurements;
   const checks: AcceptedCheck[] = sampleLab().checks ?? [];
   const holds = new Map<string, ContainmentRecord>();
+  const pendingErasure = new Set<string>();
   const sql: string[] = [];
   const requests: string[] = [];
   let coldSchema = false;
@@ -109,7 +110,15 @@ function fixture(
       assert.match(statement, /^SELECT\b/);
       if (statement.includes("FROM asfound_schema"))
         return { rows: coldSchema ? [] : [{ version: parameters[0] }] };
+      if (statement === "SELECT name FROM __migrations") {
+        assert.deepEqual(parameters, []);
+        return { rows: [{ name: "asfound_023_privacy_accounts" }] };
+      }
       assert.equal(parameters[0], SITE);
+      if (statement.includes("FROM asfound_privacy_accounts")) {
+        assert.match(statement, /WHERE site_id = \? AND action IS NOT NULL/);
+        return { rows: [...pendingErasure].map((account_id) => ({ account_id })) };
+      }
       if (statement.includes("settings_json"))
         return { rows: [{ settings_json: JSON.stringify(settings) }] };
       if (statement.includes("SELECT resetting"))
@@ -166,13 +175,7 @@ function fixture(
     );
   });
   const user = new Jira(request);
-  const service = new LabService(
-    db,
-    user,
-    async () => assert.fail("Agent tool called remote registration"),
-    async () => assert.fail("Agent tool called remote evidence"),
-    SAMPLES["mass-v2"],
-  );
+  const service = new LabService(db, user, SAMPLES["mass-v2"]);
   const actions = createAgentActions({
     db,
     user,
@@ -198,6 +201,7 @@ function fixture(
     checks,
     failure,
     holds,
+    pendingErasure,
     sql,
     requests,
     service,
@@ -1006,6 +1010,7 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
     "stale",
     "same-person",
     "mirror",
+    "erasing",
     "current",
   ] as const) {
     const app = fixture();
@@ -1046,7 +1051,8 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
       };
       if (condition === "stale") state.hold!.revision = "b".repeat(64);
       app.holds.set(lot.issueId!, state);
-      if (condition === "current")
+      if (condition === "erasing") app.pendingErasure.add("private-approver");
+      if (condition === "current" || condition === "erasing")
         item.properties!["asfound-containment"] = {
           version: 1,
           held: true,
@@ -1055,8 +1061,6 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
           hash: run.report.hash,
           revision: run.revision,
           generation: "generation",
-          heldBy: "private-holder",
-          signedBy: "private-approver",
           evidenceLink: `/browse/${app.failure.issueKey}`,
         };
     }
@@ -1081,6 +1085,7 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
       stale: /stale evidence/,
       "same-person": /approval is missing/,
       mirror: /marker differs/,
+      erasing: /approval is missing/,
       current: /workflow gate must still check/,
     }[condition];
     assert.match(explanation.release.requirement, expected);
@@ -1109,7 +1114,7 @@ test("R11 GET-only Jira transport blocks every mutation before delegation", asyn
   assert.equal(calls, 1);
 });
 
-test("R11 manifest wires exactly four GET tools, one MCP server without identity or scope changes", () => {
+test("the native agent and MCP server share four GET tools and keep the app identity", () => {
   const require = createRequire(import.meta.url);
   const manifest = require("yaml").parse(
     readFileSync(
@@ -1158,9 +1163,7 @@ test("R11 manifest wires exactly four GET tools, one MCP server without identity
     manifest.app.id,
     "ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52",
   );
-  assert.equal(
-    manifest.modules["rovo:agentConnector"][0].key,
-    "asfound-balance",
-  );
-  assert.equal(manifest.modules.endpoint[0].key, "a2a-json-rpc");
+  assert.deepEqual(manifest.modules["rovo:agent"][0].actions, TOOLS);
+  assert.equal(manifest.modules["rovo:agentConnector"], undefined);
+  assert.equal(manifest.modules.endpoint, undefined);
 });

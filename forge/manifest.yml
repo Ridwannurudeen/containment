@@ -208,6 +208,9 @@ modules:
       handler: generated/forge/src/index.issueUpdated
     - key: lab-reconcile
       handler: generated/forge/src/index.reconcile
+    - key: lab-privacy
+      handler: generated/forge/src/index.reportPrivacy
+      timeoutSeconds: 25
   trigger:
     - key: asfound-calibration-updated
       function: lab-issue-updated
@@ -217,34 +220,12 @@ modules:
     - key: asfound-calibration-reconcile
       function: lab-reconcile
       interval: fiveMinute
+    - key: asfound-privacy-report
+      function: lab-privacy
+      interval: hour
   sql:
     - key: lab-notebook
       engine: mysql
-  rovo:agentConnector:
-    - key: asfound-balance
-      name: As-Found
-      description:
-        When a reference standard or instrument fails calibration, re-judges
-        every measurement it touched down the traceability chain and reports which
-        lots and customers need review.
-      productContexts:
-        - jira
-      protocols:
-        agent2Agent:
-          version: "1.0"
-          jsonRpcTransport:
-            endpoint: a2a-json-rpc
-            streaming: true
-  endpoint:
-    - key: a2a-json-rpc
-      remote: asfound-remote
-      route:
-        path: /a2a/json-rpc
-      auth:
-        appUserToken:
-          enabled: true
-        appSystemToken:
-          enabled: true
 resources:
   - key: asfound-agent-files
     path: agent
@@ -252,21 +233,6 @@ resources:
     path: static/lookback
   - key: lab-admin
     path: static/build
-remotes:
-  - key: asfound-remote
-    # BASE_URL: the public HTTPS host of the remote A2A service.
-    baseUrl: https://asfound.gudman.xyz
-    operations:
-      - compute
-      - storage
-      - other
-    storage:
-      inScopeEUD: true
-    auth:
-      appUserToken:
-        enabled: true
-      appSystemToken:
-        enabled: true
 permissions:
   content:
     styles:
@@ -280,7 +246,5 @@ permissions:
     - read:workflow:jira
     - read:project:jira
     - write:workflow:jira
-    - read:app-user-token
-    - read:app-system-token
     - read:graph:issue:jira
     - report:personal-data

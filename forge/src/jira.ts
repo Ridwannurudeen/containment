@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SampleEvent } from "../../shared/sample-lab.ts";
-import {
-  notebookExport,
-  type NotebookIndex,
-  type NotebookSnapshot,
-} from "./notebook.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
 import {
@@ -33,7 +28,7 @@ export interface JiraResponse {
 
 export type JiraTransport = (
   path: string,
-  options: { method: string; headers: Record<string, string>; body?: string },
+  options: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<JiraResponse>;
 
 export interface JiraIssue {
@@ -55,7 +50,7 @@ export interface JiraIssue {
   };
   properties?: {
     asfound?: unknown;
-    "asfound-lookback"?: LookBackSummary;
+    "asfound-lookback"?: Pick<LookBackSummary, "hash">;
     "asfound-containment"?: unknown;
     "asfound-notice"?: unknown;
     "asfound-event"?: unknown;
@@ -74,7 +69,14 @@ export interface Project {
 
 export const SAMPLE_LABEL = "asfound-sample-v1";
 export const CHECK_PROPOSAL_LABEL = "asfound-check-proposal";
+export const PRIVATE_LOT_CUSTOMER = "asfound-private-customer";
 const segment = (id: string) => encodeURIComponent(id);
+
+function recordProperty(record: LabRecord): LabRecord {
+  return record.kind === "lot"
+    ? { ...record, data: { ...record.data, customer: PRIVATE_LOT_CUSTOMER } }
+    : record;
+}
 
 interface EventSetupEntry {
   event: SampleEvent;
@@ -296,6 +298,14 @@ export class Jira {
     private readonly request: JiraTransport,
     private readonly identityScope: () => string = () => "",
   ) {}
+
+  withPrivacyDeadline(deadline: number, now: () => number): Jira {
+    return new Jira((path, options) => {
+      const remaining = deadline - now();
+      if (remaining <= 0) throw new DOMException("Privacy work slice ended.", "TimeoutError");
+      return this.request(path, { ...options, signal: AbortSignal.timeout(remaining) });
+    }, this.identityScope);
+  }
 
   private appAccountId(): Promise<string> {
     const scope = this.identityScope();
@@ -734,7 +744,7 @@ export class Jira {
         summary: `${record.kind === "calibration" && record.data.result === "fail" ? "Failed calibration" : record.kind[0].toUpperCase() + record.kind.slice(1)}: ${record.data.id}`,
         labels: [SAMPLE_LABEL, identityLabel],
       },
-      properties: [{ key: "asfound", value: record }],
+      properties: [{ key: "asfound", value: recordProperty(record) }],
     });
   }
 
@@ -753,7 +763,7 @@ export class Jira {
     return true;
   }
 
-  async setEvidence(issueId: string, evidence: LookBackSummary): Promise<void> {
+  async setEvidence(issueId: string, evidence: Pick<LookBackSummary, "hash">): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(evidence), "utf8") > 32768)
       throw new Error(
         "Calibration evidence exceeds Jira's entity-property limit.",
@@ -761,12 +771,12 @@ export class Jira {
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/properties/asfound-lookback`,
       "PUT",
-      evidence,
+      { hash: evidence.hash },
     );
   }
 
   async setRecord(issueId: string, input: LabRecord): Promise<void> {
-    const record = parseRecord(input);
+    const record = recordProperty(parseRecord(input));
     if (Buffer.byteLength(JSON.stringify(record), "utf8") > 32768)
       throw new Error("Lab record exceeds Jira's entity-property limit.");
     await this.json(
@@ -822,6 +832,83 @@ export class Jira {
     );
   }
 
+  async reconcilePrivateProperties(issueId: string, projectId: string, verifiedIssue?: JiraIssue): Promise<boolean> {
+    const issue = verifiedIssue ?? await this.issue(issueId);
+    if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+      throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+    const marker = issue.properties?.["asfound-containment"];
+    if (marker !== undefined) {
+      const object = marker && typeof marker === "object" && !Array.isArray(marker) ? marker as Record<string, unknown> : {};
+      const valid = object.version === 1 && object.held === true &&
+        typeof object.lotId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(object.lotId) &&
+        typeof object.calibrationIssueId === "string" && /^\d{1,20}$/.test(object.calibrationIssueId) &&
+        typeof object.hash === "string" && /^[a-f0-9]{64}$/.test(object.hash) &&
+        typeof object.revision === "string" && /^[a-f0-9]{64}$/.test(object.revision) &&
+        typeof object.generation === "string" && /^[A-Za-z0-9-]{1,128}$/.test(object.generation) &&
+        typeof object.evidenceLink === "string" && /^\/browse\/[A-Za-z][A-Za-z0-9_]*-\d+$/.test(object.evidenceLink);
+      const kept = valid ? Object.fromEntries(Object.entries(object).filter(([key]) => [
+        "version", "held", "lotId", "calibrationIssueId", "hash", "revision", "generation", "evidenceLink",
+      ].includes(key))) : { version: 1, held: true };
+      if (!isDeepStrictEqual(marker, kept)) await this.setContainment(issueId, kept);
+    }
+    const evidence = issue.properties?.["asfound-lookback"];
+    if (evidence && typeof evidence.hash === "string" && /^[a-f0-9]{64}$/.test(evidence.hash) && !isDeepStrictEqual(evidence, { hash: evidence.hash }))
+      await this.setEvidence(issueId, evidence);
+    const { keys } = await this.json<{ keys: { key: string }[] }>(
+      `/rest/api/3/issue/${segment(issueId)}/properties`,
+    );
+    const remove = keys.filter(({ key }) =>
+      /^asfound-notebook(?:-[a-f0-9]{64}-\d+)?$|^asfound-evidence-[a-f0-9]{64}(?:-\d+)?$/.test(key) ||
+      (key === "asfound-lookback" && (!evidence || typeof evidence.hash !== "string" || !/^[a-f0-9]{64}$/.test(evidence.hash))),
+    );
+    for (const { key } of remove.slice(0, 10)) {
+      try {
+        await this.json(`/rest/api/3/issue/${segment(issueId)}/properties/${segment(key)}`, "DELETE");
+      } catch (error: unknown) {
+        if (error instanceof JiraError && error.status === 404) return false;
+        throw error;
+      }
+    }
+    return remove.length <= 10;
+  }
+
+  async privacyCommentPage(
+    issueId: string, offset: number, accountId?: string, previousId?: string,
+  ): Promise<{ accounts: string[]; nextOffset?: number; previousId?: string }> {
+    const ownAccountId = await this.appAccountId();
+    const start = previousId === undefined ? offset : offset - 1;
+    const page = await this.json<{
+      comments: { id: string; body: AdfNode; author?: { accountId?: string }; visibility?: unknown }[];
+      total: number;
+    }>(`/rest/api/3/issue/${segment(issueId)}/comment?startAt=${start}&maxResults=${previousId === undefined ? 10 : 11}&orderBy=created`);
+    if (previousId !== undefined && page.comments[0]?.id !== previousId)
+      return { accounts: [], nextOffset: 0 };
+    const accounts = new Set<string>();
+    const nextOffset = start + page.comments.length;
+    const lastId = page.comments.at(-1)?.id;
+    if (nextOffset < page.total && (nextOffset <= offset || !lastId))
+      throw new Error("Jira returned an incomplete privacy comment page.");
+    const visit = (node: AdfNode): AdfNode => {
+      if (node.type === "mention" && typeof node.attrs?.id === "string") {
+        if (accountId === node.attrs.id) return { type: "text", text: "Former user" };
+        accounts.add(node.attrs.id);
+      }
+      return node.content ? { ...node, content: node.content.map(visit) } : node;
+    };
+    for (const comment of page.comments.slice(previousId === undefined ? 0 : 1)) {
+      if (comment.author?.accountId !== ownAccountId) continue;
+      const body = visit(comment.body);
+      if (accountId !== undefined && !isDeepStrictEqual(body, comment.body))
+        await this.updateEvidenceComment(
+          issueId,
+          comment.id,
+          body,
+          comment.visibility,
+        );
+    }
+    return { accounts: [...accounts].sort(), ...(nextOffset < page.total ? { nextOffset, previousId: lastId } : {}) };
+  }
+
   async addLabel(issueId: string, label: string): Promise<void> {
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
       update: { labels: [{ add: label }] },
@@ -873,47 +960,12 @@ export class Jira {
     });
   }
 
-  async invalidateNotebook(anchorIssueId: string | null): Promise<void> {
-    if (anchorIssueId) {
-      try {
-        await this.json(
-          `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
-          "PUT",
-          { version: 1, ready: false } satisfies NotebookIndex,
-        );
-      } catch (error: unknown) {
-        if (!(error instanceof JiraError && error.status === 404)) throw error;
-      }
-    }
-  }
-
-  async publishNotebook(
-    anchorIssueId: string | null,
-    snapshot: NotebookSnapshot,
-    register?: (revision: string) => Promise<void>,
-  ): Promise<void> {
-    const { index, chunks } = notebookExport(snapshot);
-    if (!anchorIssueId) return;
-    for (const part of chunks)
-      await this.json(
-        `/rest/api/3/issue/${segment(anchorIssueId)}/properties/${segment(index.chunks[part.index])}`,
-        "PUT",
-        part,
-      );
-    await register?.(index.revision);
-    await this.json(
-      `/rest/api/3/issue/${segment(anchorIssueId)}/properties/asfound-notebook`,
-      "PUT",
-      index,
-    );
-  }
-
-  async removeSample(issueId: string, expected: LabRecord): Promise<void> {
+  async removeSample(issueId: string, expected: LabRecord): Promise<boolean> {
     let issue: JiraIssue;
     try {
       issue = await this.issue(issueId);
     } catch (error: unknown) {
-      if (error instanceof JiraError && error.status === 404) return;
+      if (error instanceof JiraError && error.status === 404) return false;
       throw error;
     }
     const record = parseRecord(issue.properties?.asfound);
@@ -926,6 +978,7 @@ export class Jira {
         "Reset stopped: the work item no longer identifies this sample record.",
       );
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
+    return true;
   }
 
   async findComment(
@@ -963,11 +1016,9 @@ export class Jira {
     let startAt = 0;
     for (;;) {
       const page = await this.json<{
-        comments: {
-          id: string;
-          body: AdfNode;
+        comments: (EvidenceCommentRef & {
           author?: { accountType: string; accountId?: string };
-        }[];
+        })[];
         total: number;
       }>(
         `/rest/api/3/issue/${segment(issueId)}/comment?startAt=${startAt}&maxResults=100`,
@@ -980,6 +1031,9 @@ export class Jira {
           found.push({
             id: comment.id,
             body: comment.body,
+            ...(comment.visibility === undefined
+              ? {}
+              : { visibility: comment.visibility }),
           });
       startAt += page.comments.length;
       if (startAt >= page.total || page.comments.length === 0)
@@ -999,12 +1053,25 @@ export class Jira {
     issueId: string,
     id: string,
     body: AdfNode,
+    visibility?: unknown,
   ): Promise<void> {
     assertCommentWithinLimit(body);
+    if (visibility !== undefined) {
+      const audience = visibility && typeof visibility === "object"
+        ? visibility as Record<string, unknown>
+        : {};
+      if (
+        (audience.type !== "group" && audience.type !== "role") ||
+        ![audience.identifier, audience.value].some(
+          (entry) => typeof entry === "string" && entry.trim(),
+        )
+      )
+        throw new Error("The Jira comment audience could not be verified.");
+    }
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
       "PUT",
-      { body },
+      { body, ...(visibility === undefined ? {} : { visibility }) },
     );
   }
 

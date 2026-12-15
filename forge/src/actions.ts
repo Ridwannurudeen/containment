@@ -1,5 +1,5 @@
 import { canonical, type LookBackReport } from "../../shared/engine.ts";
-import { HELD_LABEL } from "./containment.ts";
+import { HELD_LABEL, mirror } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
 import type { Jira } from "./jira.ts";
@@ -280,23 +280,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
           const calibration = snapshot.records.find(
             (entry) => entry.issueId === hold.calibrationIssueId,
           );
-          const mirror = {
-            version: 1,
-            held: true,
-            lotId: state.lotId,
-            calibrationIssueId: hold.calibrationIssueId,
-            hash: hold.hash,
-            revision: hold.revision,
-            generation: hold.generation,
-            heldBy: hold.by,
-            signedBy: hold.signer,
-            evidenceLink: `/browse/${encodeURIComponent(calibration?.issueKey ?? "")}`,
-          };
+          const marker = mirror(state, `/browse/${encodeURIComponent(calibration?.issueKey ?? "")}`);
           requirement +=
             item.fields.labels.includes(HELD_LABEL) &&
             calibration?.issueKey &&
             canonical(item.properties?.["asfound-containment"]) ===
-              canonical(mirror)
+              canonical(marker)
               ? " Second-person approval is recorded; the workflow gate must still check current release eligibility."
               : " The Jira hold marker differs from the authoritative evidence; repair containment before release.";
         }

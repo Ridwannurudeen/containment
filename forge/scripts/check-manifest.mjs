@@ -32,6 +32,21 @@ const { tsParser } = cliRequire("@forge/lint/out/parse");
 const manifest = cliRequire("yaml").parse(
   await readFile("manifest.yml", "utf8"),
 );
+assert(manifest.modules["rovo:agent"]?.length, "The native Rovo agent is missing");
+assert(manifest.modules["rovo:mcp"]?.length, "The native MCP module is missing");
+assert(
+  manifest.permissions.scopes.includes("report:personal-data") &&
+    manifest.modules.scheduledTrigger?.some((trigger) =>
+      trigger.function === "lab-privacy" && trigger.interval === "hour"),
+  "The native release requires scheduled personal-data reporting",
+);
+assert(
+  !["rovo:agentConnector", "endpoint"].some((key) => Object.hasOwn(manifest.modules, key)) &&
+    !Object.hasOwn(manifest, "remotes") &&
+    !manifest.permissions.scopes.some((scope) => /^read:app-(?:user|system)-token$/.test(scope)),
+  "The native release declares a remote module, endpoint, host or token scope",
+);
+const remoteRuntime = /asfound\.gudman\.xyz|\b(?:invokeRemote|invokeRemoteResolver|withAgentSync|agentSync|publishNotebook|notebookExport|registerNotebook|retryNotebookSync|publishOnset|remoteRegister|remoteEvidence|queueNotebookSync|completeNotebookSync)\b|\/(?:notebook-trust|a2a\/json-rpc)|["']\/evidence-receipts["']|["'][^"']*\/remote\/src\//;
 const config = ts.readConfigFile("tsconfig.backend.json", ts.sys.readFile);
 assert(!config.error, "Could not read the backend compiler configuration");
 const backend = ts.parseJsonConfigFileContent(config.config, ts.sys, directory);
@@ -145,6 +160,11 @@ const files = (await readdir("src"))
   .filter((name) => name.endsWith(".ts"))
   .map((name) => `src/${name}`);
 files.push("static/admin.ts");
+assert.doesNotMatch(
+  await readFile("static/index.html", "utf8"),
+  remoteRuntime,
+  "The admin page includes retired remote runtime code",
+);
 files.push(
   ...(await readdir("ui/src", { recursive: true }))
     .filter((name) => /\.tsx?$/.test(name))
@@ -169,6 +189,7 @@ files.push(...linted);
 const inputs = await Promise.all(
   files.map(async (filepath) => {
     const code = await readFile(filepath, "utf8");
+    assert.doesNotMatch(code, remoteRuntime, `${filepath} includes retired remote runtime code`);
     const inspected =
       filepath === "src/jira.ts"
         ? `${code}\n${transportCalls.join("\n")}`
@@ -263,7 +284,7 @@ console.log(
   `No DOM-node equality asserts in ${domAsserts.checked} test files (self-check: ${domSelfCheck.samples} samples).`,
 );
 console.log(
-  `YAML/schema and ${linters.length} client-side Forge linters passed; ${transportCalls.length} transport calls checked against official public permission metadata; ${outbound} outbound requests; ${methods.length} missing handler exports detected by the self-check.`,
+  `YAML parsed and the native-only source gate passed; ${linters.length} client-side Forge linters ran; ${transportCalls.length} transport calls checked against official public permission metadata; ${outbound} outbound requests; ${methods.length} missing handler exports detected by the self-check.`,
 );
 console.log(
   "Cloud account/contributor checks, server-side lint and deprecated-runtime feature flags are not checked here. The owner ran cloud forge lint on 6 Dec after npm run build: 0 errors, 0 warnings, 1 approval (SYSTEM_USER_CHANGE_RULE).",

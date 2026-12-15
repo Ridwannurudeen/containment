@@ -27,7 +27,6 @@ import {
 import type {
   EvidenceConfirmer,
   EvidencePostClaim,
-  NotebookRegistration,
 } from "../src/database.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
@@ -376,11 +375,11 @@ function massV3() {
   const results = new Map<string, LookBackReport["results"]>();
   const claims = new Map<string, EvidencePostClaim>();
   const confirmers = new Map<string, EvidenceConfirmer>();
-  let pending: NotebookRegistration | undefined;
-  let remoteAttempts = 0;
-  let evidenceAttempts = 0;
   const db = {
     ...f.db,
+    async lotCustomerConflicts() {
+      return new Map();
+    },
     async isResetting() {
       return false;
     },
@@ -440,9 +439,6 @@ function massV3() {
         commentId,
       });
     },
-    async listEvidenceSources() {
-      return [];
-    },
     async listEvidenceInputs() {
       return [];
     },
@@ -453,35 +449,10 @@ function massV3() {
       for (const accountId of accountIds)
         confirmers.set(`${hash}:${accountId}`, { hash, accountId });
     },
-    async queueNotebookSync(
-      _site: string,
-      projectId: string,
-      revision: string | null,
-      anchorIssueId: string | null,
-    ) {
-      pending = {
-        projectId,
-        revision,
-        anchorIssueId,
-        generation: String(remoteAttempts),
-      };
-      return pending;
-    },
-    async pendingNotebookSync() {
-      return pending ? [pending] : [];
-    },
   } satisfies Partial<ConstructorParameters<typeof LabService>[0]>;
   const lab = new LabService(
     db as unknown as ConstructorParameters<typeof LabService>[0],
     f.jira,
-    async () => {
-      remoteAttempts++;
-      throw new Error("Remote unavailable");
-    },
-    async () => {
-      evidenceAttempts++;
-      throw new Error("Remote unavailable");
-    },
     sample,
   );
   const containment = new ContainmentService(db, f.jira, lab);
@@ -506,12 +477,6 @@ function massV3() {
     results,
     release,
     panelNow: () => lab.panelUnderLease(SITE, f.failure.issueId),
-    get remoteAttempts() {
-      return remoteAttempts;
-    },
-    get evidenceAttempts() {
-      return evidenceAttempts;
-    },
   };
 }
 
@@ -543,7 +508,7 @@ function outcomes(report: LookBackReport) {
   };
 }
 
-test("mass-v3 corrected export exercises the eight-step Jira approval sequence with the remote unavailable", async () => {
+test("mass-v3 corrected export exercises the native eight-step Jira approval sequence", async () => {
   const f = massV3();
   const start = await f.panelNow();
   const old = start.report!;
@@ -669,9 +634,7 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   await approve(revised, SIGNER);
   await releaseLot();
   assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Done");
-  assert.equal(await f.lab.agentSync(SITE), "pending");
-  assert(f.remoteAttempts > 0);
-  assert.equal(f.evidenceAttempts, 2);
+  assert(!f.calls.some(({ path }) => path.includes("/properties/asfound-notebook")));
   assert.equal(f.comments.get(f.lot.issueId!)?.length, 4);
   const evidenceHistory = f.comments.get(f.failure.issueId)!;
   assert.equal(evidenceHistory.length, 2);
@@ -1022,7 +985,7 @@ test("the panel resolver completes original notice history when the source has n
   const pending = await read();
   assert.deepEqual(pending.containment.historicalNoticeLots, [f.lot.id]);
   const reply = await invoke("recoverNotice", { lotId: f.lot.id, revision: pending.revision });
-  assert.deepEqual(reply, { ok: true, value: { lotId: f.lot.id }, agentSync: "pending" });
+  assert.deepEqual(reply, { ok: true, value: { lotId: f.lot.id } });
   assert.equal((await read()).containment.historicalNoticeLots, undefined);
   assert.equal(f.calls.filter(({ path, method }) => path === "/rest/api/3/issue" && method === "POST").length, 1);
   const notice = f.states.get(f.lot.issueId!)!.notice!;
@@ -2317,6 +2280,25 @@ async function releasedApproved(f: ReturnType<typeof fixture>) {
   issue.fields.status = { name: "Done" };
   return issue;
 }
+
+test("release refuses an approval invalidated by erasure during the Jira evidence read", async () => {
+  const f = fixture();
+  const issue = await releasedApproved(f);
+  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), true);
+  const readIssue = f.jira.issue.bind(f.jira);
+  f.jira.issue = async (id) => {
+    const result = await readIssue(id);
+    if (id === issue.id) {
+      const hold = f.states.get(id)!.hold!;
+      hold.by = "asfound-erased-holder";
+      hold.ready = false;
+      delete hold.signer;
+    }
+    return result;
+  };
+  assert.equal(await f.service.validateRelease(SITE, issue.id, "Done"), false);
+  assert.equal(f.states.get(issue.id)!.hold!.ready, false);
+});
 
 for (const [name, drift] of [
   [

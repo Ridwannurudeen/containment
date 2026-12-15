@@ -25,11 +25,11 @@ import type {
   Database,
   EvidenceRendererInput,
   MappedRecord,
-  NotebookRegistration,
 } from "./database.ts";
 import {
   Jira,
   JiraError,
+  PRIVATE_LOT_CUSTOMER,
   SAMPLE_LABEL,
   CHECK_PROPOSAL_LABEL,
   type JiraIssue,
@@ -46,8 +46,8 @@ import {
   matchesFixtureEvidence,
   matchesLotIssue,
 } from "./containment.ts";
-import { notebookAnchor, notebookExport } from "./notebook.ts";
 import {
+  evidenceCommentHasLinks,
   evidenceHash,
   evidenceConfirmers,
   evidenceInput,
@@ -429,21 +429,18 @@ type Notebook = Pick<
   | "releaseEvidencePost"
   | "listRunComments"
   | "listEvidenceClaims"
-  | "addEvidenceSource"
-  | "listEvidenceSources"
-  | "saveEvidenceInput"
   | "listEvidenceInputs"
   | "getEvidenceInput"
   | "saveEvidenceConfirmers"
   | "listEvidenceConfirmers"
   | "deleteEvidence"
+  | "lotCustomerConflicts"
+  | "preserveLotCustomerConflict"
+  | "clearLotCustomerConflict"
   | "putResults"
   | "leaseSecondsRemaining"
   | "acquireLease"
   | "releaseLease"
-  | "queueNotebookSync"
-  | "pendingNotebookSync"
-  | "completeNotebookSync"
   | "reset"
 > &
   Partial<
@@ -477,16 +474,6 @@ export class LabService {
   constructor(
     private readonly db: Notebook,
     private readonly jira: Jira,
-    private readonly remoteRegister?: (
-      site: string,
-      projectId: string,
-      revision: string | null,
-      anchorIssueId: string | null,
-    ) => Promise<void>,
-    private readonly remoteEvidence?: (
-      site: string,
-      issueId: string,
-    ) => Promise<string[]>,
     private readonly sample: Sample = DEFAULT_SAMPLE,
     private readonly optional: readonly SampleId[] = OPTIONAL_SAMPLES,
   ) {}
@@ -509,96 +496,6 @@ export class LabService {
     const get = this.db.getContainment?.bind(this.db);
     const put = this.db.putContainment?.bind(this.db);
     return get && put ? { getContainment: get, putContainment: put } : undefined;
-  }
-
-  private async attemptNotebookSync(
-    site: string,
-    registration: NotebookRegistration,
-  ): Promise<void> {
-    const register = this.remoteRegister;
-    if (!register) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const acknowledged = await Promise.race([
-        Promise.resolve()
-          .then(() =>
-            register(
-              site,
-              registration.projectId,
-              registration.revision,
-              registration.anchorIssueId,
-            ),
-          )
-          .then(
-            () => true,
-            () => false,
-          ),
-        new Promise<false>((resolve) => {
-          timer = setTimeout(() => resolve(false), 3000);
-        }),
-      ]);
-      if (acknowledged)
-        await this.db.completeNotebookSync(
-          site,
-          registration.projectId,
-          registration.generation,
-        );
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  private async registerNotebook(
-    site: string,
-    projectId: string,
-    revision: string | null,
-    anchorIssueId: string | null,
-  ): Promise<void> {
-    if (!this.remoteRegister) return;
-    const registration = await this.db.queueNotebookSync(
-      site,
-      projectId,
-      revision,
-      anchorIssueId,
-    );
-    await this.attemptNotebookSync(site, registration);
-  }
-
-  private async retryNotebookSync(
-    site: string,
-    includeAcknowledged = false,
-  ): Promise<void> {
-    const registrations = await this.db.pendingNotebookSync(
-      site,
-      includeAcknowledged,
-    );
-    const results = await Promise.allSettled(
-      registrations.map(async (registration) => {
-        const desired = includeAcknowledged
-          ? await this.db.queueNotebookSync(
-              site,
-              registration.projectId,
-              registration.revision,
-              registration.anchorIssueId,
-            )
-          : registration;
-        await this.attemptNotebookSync(site, desired);
-      }),
-    );
-    const failures = results.filter((result) => result.status === "rejected");
-    if (failures.length) throw failures[0].reason;
-  }
-
-  async agentSync(site: string, projectId?: string): Promise<"pending" | "ready"> {
-    const currentProject = (await this.db.getSettings(site))?.projectId;
-    if (!currentProject || (projectId && currentProject !== projectId)) return "ready";
-    const [creating, pending] = await Promise.all([
-      this.db.isSampleCreating(site),
-      this.db.pendingNotebookSync(site),
-    ]);
-    return creating || pending.some((entry) => entry.projectId === currentProject)
-      ? "pending"
-      : "ready";
   }
 
   async settings(site: string): Promise<SiteSettings> {
@@ -628,7 +525,7 @@ export class LabService {
       const project = await this.jira.project(settings.projectId);
       if (project.projectTypeKey !== "software")
         throw new Error(
-          "Choose a software space. Service-management spaces do not support the assignment journey.",
+          "Choose a Jira software space.",
         );
       if (
         !project.issueTypes?.some(
@@ -668,13 +565,7 @@ export class LabService {
         throw new Error(
           "Finish creating the sample lab before changing the policy or release status.",
         );
-      if (previous && previous.projectId !== settings.projectId)
-        await this.registerNotebook(site, previous.projectId, null, null);
-      const anchor = notebookAnchor(records);
-      await this.registerNotebook(site, settings.projectId, null, anchor);
-      await this.jira.invalidateNotebook(anchor);
       await this.db.saveSettings(site, settings);
-      await this.publishNotebook(site, settings);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -767,44 +658,6 @@ export class LabService {
           existing.find((entry) => identity(entry.record) === identity(record))
             ?.record ?? record,
       );
-      const anchor = notebookAnchor(existing);
-      const registration = (await this.db.pendingNotebookSync(site, true)).find(
-        (entry) => entry.projectId === settings.projectId,
-      );
-      const currentExport = registration?.revision
-        ? notebookExport({
-            settings,
-            records: existing,
-            measurements: await this.db.listMeasurements(site),
-            checks: await this.db.listChecks(site),
-          }).index.revision
-        : undefined;
-      if (
-        !registration ||
-        registration.revision === null ||
-        registration.revision !== currentExport
-      ) {
-        if (
-          registration?.anchorIssueId &&
-          registration.anchorIssueId !== anchor
-        )
-          await this.jira.invalidateNotebook(registration.anchorIssueId);
-        await this.jira.invalidateNotebook(anchor);
-        if (
-          registration?.revision ||
-          (!registration &&
-            existing.length &&
-            !activeOperation)
-        )
-          await this.registerNotebook(site, settings.projectId, null, anchor);
-        else if (!registration && this.remoteRegister)
-          await this.db.queueNotebookSync(
-            site,
-            settings.projectId,
-            null,
-            anchor,
-          );
-      }
       const next = records.find(
         (record) =>
           !existing.some(
@@ -1027,7 +880,6 @@ export class LabService {
             operation: operationId,
           };
       }
-      await this.publishNotebook(site, settings, undefined, true);
       await this.db.finishSampleCreation(site);
       return {
         done: true,
@@ -1110,9 +962,6 @@ export class LabService {
               : "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
           );
       }
-      const anchor = notebookAnchor(existing);
-      await this.registerNotebook(site, settings.projectId, null, anchor);
-      await this.jira.invalidateNotebook(anchor);
       if (!resetting || !generation)
         await this.db.setResetting(site, true, operation);
       const next = existing.at(-1);
@@ -1124,8 +973,10 @@ export class LabService {
               settings.projectId,
               this.eventStore(site),
             );
-          await this.jira.removeSample(next.issueId, next.record);
-          await this.db.deleteEvidence(site, next.issueId);
+          const removed = await this.jira.removeSample(next.issueId, next.record);
+          await this.db.deleteEvidence(
+            site, next.issueId, removed ? undefined : settings.projectId,
+          );
         }
         await this.db.deleteRecord(site, next.record.kind, next.record.data.id);
         return {
@@ -1197,81 +1048,6 @@ export class LabService {
     return recovered;
   }
 
-  private async publishNotebook(
-    site: string,
-    settings: SiteSettings,
-    snapshot?: LabSnapshot,
-    completingSample = false,
-  ): Promise<void> {
-    if (!completingSample && (await this.db.isSampleCreating(site))) return;
-    const [records, measurements, checks] = await Promise.all([
-      snapshot ? Promise.resolve(snapshot.records) : this.db.listRecords(site),
-      this.db.listMeasurements(site),
-      this.db.listChecks(site),
-    ]);
-    const held = sampleOf(records, this.sample);
-    const sample = held.lab();
-    if (
-      records.some((entry) => !entry.ready) ||
-      sampleRecords(held).some(
-        (expected) =>
-          !records.some(
-            (entry) => identity(entry.record) === identity(expected),
-          ),
-      ) ||
-      sample.measurements.some(
-        (expected) => !measurements.some((row) => row.id === expected.id),
-      ) ||
-      sample.checks?.some(
-        (expected) => !checks.some((row) => row.id === expected.id),
-      )
-    )
-      return;
-    const anchor = notebookAnchor(records);
-    await this.jira.publishNotebook(
-      anchor,
-      { settings, records, measurements, checks },
-      async (revision) => {
-        const desired = completingSample
-          ? (await this.db.pendingNotebookSync(site, true)).find(
-              (entry) =>
-                entry.projectId === settings.projectId &&
-                entry.revision === revision &&
-                entry.anchorIssueId === anchor,
-            )
-          : undefined;
-        if (!desired)
-          await this.registerNotebook(
-            site,
-            settings.projectId,
-            revision,
-            anchor,
-          );
-        else if (
-          (await this.db.pendingNotebookSync(site)).some(
-            (entry) => entry.generation === desired.generation,
-          )
-        )
-          await this.attemptNotebookSync(site, desired);
-        if (snapshot) {
-          let current: LabSnapshot;
-          try {
-            current = await this.readSnapshot(site);
-          } catch (cause: unknown) {
-            throw new NotebookConflictError(
-              "The lab changed or could not be rechecked. Reload before saving your edit.",
-              { cause },
-            );
-          }
-          if (current.revision !== snapshot.revision)
-            throw new NotebookConflictError(
-              "The lab changed. Reload before saving your edit.",
-            );
-        }
-      },
-    );
-  }
-
   private async notebook(
     site: string,
     settings: SiteSettings,
@@ -1325,9 +1101,21 @@ export class LabService {
           throw new Error(
             "A lab record has moved or its identity changed. Repair its mapping before running.",
           );
-        return { record, issue };
+        if (record.kind === "lot" && entry.record.kind === "lot" &&
+          record.data.customer !== PRIVATE_LOT_CUSTOMER && record.data.customer !== entry.record.data.customer)
+          throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
+        return {
+          record:
+            record.kind === "lot" && entry.record.kind === "lot"
+              ? { ...record, data: { ...record.data, customer: entry.record.data.customer } }
+              : record,
+          issue,
+        };
       }),
     );
+    const conflicts = await this.db.lotCustomerConflicts(site);
+    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
+      throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
     if (settings.recordsMode === "jira") {
       for (const { record, issue } of items) {
         for (const target of targets(record)) {
@@ -1470,7 +1258,6 @@ export class LabService {
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
-      await this.retryNotebookSync(site);
       return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
@@ -2525,25 +2312,7 @@ export class LabService {
     checks?: AcceptedCheck[],
     beforeChecks?: () => Promise<void>,
   ): Promise<LabSnapshot> {
-    const measurements = new Map(
-      (await this.db.listMeasurements(site)).map((row) => [row.id, row]),
-    );
-    for (const row of rows ?? []) measurements.set(row.id, row);
-    notebookExport({
-      settings: snapshot.settings,
-      records: snapshot.records,
-      measurements: [...measurements.values()],
-      checks: snapshot.lab.checks ?? [],
-    });
-    const anchor = notebookAnchor(snapshot.records);
     await verifySnapshot?.(snapshot);
-    await this.registerNotebook(
-      site,
-      snapshot.settings.projectId,
-      null,
-      anchor,
-    );
-    await this.jira.invalidateNotebook(anchor);
     await beforeChecks?.();
     const current = await this.readSnapshot(site);
     await verifySnapshot?.(current);
@@ -2625,7 +2394,6 @@ export class LabService {
       throw error;
     }
     try {
-      await this.publishNotebook(site, fresh.settings, fresh);
       let confirmed: LabSnapshot;
       try {
         confirmed = await this.readSnapshot(site);
@@ -2642,19 +2410,9 @@ export class LabService {
         );
       return confirmed;
     } catch (error: unknown) {
-      try {
-        if (error instanceof NotebookConflictError)
-          for (const check of checks ?? [])
-            await this.db.deleteCheck(site, check.id);
-        await this.registerNotebook(
-          site,
-          fresh.settings.projectId,
-          null,
-          notebookAnchor(fresh.records),
-        );
-      } finally {
-        await this.jira.invalidateNotebook(notebookAnchor(fresh.records));
-      }
+      if (error instanceof NotebookConflictError)
+        for (const check of checks ?? [])
+          await this.db.deleteCheck(site, check.id);
       throw error;
     }
   }
@@ -2737,6 +2495,57 @@ export class LabService {
         undefined,
         authorizeMirror,
       );
+    } finally {
+      await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
+  async legacyLotCustomer(
+    site: string,
+    issueId: string,
+    authorize: (projectId: string, issueId: string) => Promise<JiraIssue>,
+    resolution?: { use: "jira" | "sql"; version: string },
+  ) {
+    const owner = randomUUID();
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      throw new Error("Another lab operation is running. Retry shortly.");
+    try {
+      const settings = await this.settings(site);
+      const issue = await authorize(settings.projectId, issueId);
+      if (issue.id !== issueId || issue.fields.project.id !== settings.projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
+        throw new EvidenceUnavailable();
+      const mapped = (await this.db.listRecords(site)).find((entry) => entry.issueId === issueId && entry.ready);
+      const record = parseRecord(issue.properties?.asfound);
+      if (mapped?.record.kind !== "lot" || record.kind !== "lot" || record.data.id !== mapped.record.data.id)
+        throw new EvidenceUnavailable();
+      const saved = (await this.db.lotCustomerConflicts(site)).get(issueId);
+      if (saved && (saved.projectId !== settings.projectId || saved.lotId !== record.data.id))
+        throw new EvidenceUnavailable();
+      const rawCustomer = record.data.customer !== PRIVATE_LOT_CUSTOMER ? record.data.customer : undefined;
+      const current = rawCustomer !== undefined && (saved ||
+        (settings.recordsMode === "jira" && rawCustomer !== mapped.record.data.customer))
+        ? { projectId: settings.projectId, lotId: record.data.id, jiraCustomer: rawCustomer,
+          sqlCustomer: saved?.sqlCustomer ?? mapped.record.data.customer }
+        : saved;
+      if (!current) {
+        if (resolution) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+        return;
+      }
+      const previous = saved && saved.jiraCustomer !== current.jiraCustomer ? saved : null;
+      const version = createHash("sha256").update(canonical({ current, previous })).digest("hex");
+      if (!resolution) return { ...current, previous, version };
+      if (resolution.version !== version) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+      if (rawCustomer !== undefined) {
+        const fresh = await this.jira.issue(issueId);
+        if (fresh.id !== issueId || fresh.fields.project.id !== settings.projectId ||
+          !fresh.fields.labels.includes(SAMPLE_LABEL) || canonical(parseRecord(fresh.properties?.asfound)) !== canonical(record))
+          throw new Error("The lot customer conflict changed. Reload before resolving it.");
+        await this.db.preserveLotCustomerConflict(site, issueId, current, previous ?? undefined);
+        await this.jira.setRecord(issueId, settings.recordsMode === "jira" ? record : mapped.record);
+      }
+      const customer = resolution.use === "jira" ? current.jiraCustomer : current.sqlCustomer;
+      await this.db.putRecord(site, { ...mapped.record, data: { ...mapped.record.data, customer } }, issueId, mapped.issueKey, true);
+      await this.db.clearLotCustomerConflict(site, issueId);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -2902,11 +2711,6 @@ export class LabService {
     }
     const evidence = {
       hash: report.hash,
-      policy: report.policy,
-      counts: report.counts,
-      lots: report.lots,
-      customers: report.customers,
-      assumptions: report.assumptions,
     };
     if (
       canonical(issue.properties?.["asfound-lookback"]) !== canonical(evidence)
@@ -2920,7 +2724,7 @@ export class LabService {
     return report;
   }
 
-  /** Queued remote evidence is merged even after the failure was corrected. */
+  /** Reconcile previously published evidence even after the failure was corrected. */
   private async recoverEvidence(
     site: string,
     settings: SiteSettings,
@@ -2928,26 +2732,6 @@ export class LabService {
   ): Promise<void> {
     if (settings.writeBack === "system")
       await this.writeEvidence(site, issueId);
-  }
-
-  private async evidenceReceipts(
-    site: string,
-    issueId: string,
-  ): Promise<string[]> {
-    if (!this.remoteEvidence) return [];
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      // An unavailable remote leaves its receipts pending, without blocking
-      // Forge's own summary. A missing reply never grants POST permission.
-      return await Promise.race([
-        this.remoteEvidence(site, issueId).catch(() => []),
-        new Promise<string[]>((resolve) => {
-          timer = setTimeout(() => resolve([]), 3000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   private async writeEvidence(
@@ -2961,45 +2745,6 @@ export class LabService {
       const hash = evidenceHash(comment.body)!;
       groups.set(hash, [...(groups.get(hash) ?? []), comment]);
     }
-    const sources = new Set<string>();
-    const registered = await this.db.listEvidenceSources(site, issueId);
-    const receipts = new Set([
-      ...registered.map((source) => source.receipt),
-      ...(await this.evidenceReceipts(site, issueId)),
-    ]);
-    for (const receipt of receipts) {
-      const payload = await this.jira.evidenceHandoff(issueId, receipt);
-      const stored = registered.find((source) => source.receipt === receipt);
-      if (!payload) {
-        if (stored)
-          throw new Error(
-            "A saved evidence source is missing from Jira. Restore it before merging evidence.",
-          );
-        continue; // The remote registered the digest before its property PUT.
-      }
-      if (
-        payload.issueId !== issueId ||
-        handoffReceipt(payload) !== receipt ||
-        (stored && payload.hash !== stored.hash)
-      )
-        throw new Error("Evidence handoff identity or receipt does not match.");
-      await this.db.addEvidenceSource(site, issueId, payload.hash, receipt);
-      if (payload.revision !== "0".repeat(64)) {
-        const input = evidenceInput(payload.body);
-        await this.db.saveEvidenceInput(site, issueId, {
-          hash: payload.hash,
-          receipt,
-          ...input,
-        });
-      }
-      await this.db.saveEvidenceConfirmers(
-        site,
-        issueId,
-        payload.hash,
-        evidenceConfirmers(payload.body),
-      );
-      sources.add(payload.hash);
-    }
     // Every confirmer in an owned comment is stored before any comment is
     // rewritten or deleted, so recovery never depends on comment text.
     for (const comment of comments)
@@ -3009,7 +2754,6 @@ export class LabService {
         evidenceHash(comment.body)!,
         evidenceConfirmers(comment.body),
       );
-    const savedInputs = await this.db.listEvidenceInputs(site, issueId);
     const savedConfirmers = await this.db.listEvidenceConfirmers(site, issueId);
     // Comment ids saved by earlier versions become acknowledged claims, so an
     // invisible comment is pending rather than a licence to post again.
@@ -3029,8 +2773,6 @@ export class LabService {
     const claims = await this.db.listEvidenceClaims(site, issueId);
     const hashes = new Set([
       ...groups.keys(),
-      ...sources,
-      ...savedInputs.map((input) => input.hash),
       ...claims.map((claim) => claim.hash),
       ...(report ? [report.hash] : []),
     ]);
@@ -3038,24 +2780,25 @@ export class LabService {
     let activePending = false;
     for (const hash of hashes) {
       const entries = groups.get(hash) ?? [];
-      const inputs = savedInputs.filter((input) => input.hash === hash);
+      const claim = claims.find((entry) => entry.hash === hash);
+      const preserveOriginals = entries.some(
+        ({ body, visibility }) => visibility !== undefined || evidenceCommentHasLinks(body),
+      );
       let body: ReturnType<typeof renderEvidenceSummary> | undefined;
-      if (entries.length !== 1 || inputs.length || sources.has(hash)) {
+      if (entries.length !== 1 && !preserveOriginals) {
         const saved = await this.db.getRun(site, issueId, hash);
-        let base: EvidenceText | undefined = inputs[0];
         if (saved) {
           const [headline, ...rest] = summary(saved.report).split("\n");
-          base = { headline, evidence: rest.join("\n") };
-        }
-        if (base)
+          const visible = new Set(entries.flatMap(({ body }) => evidenceConfirmers(body)));
           body = renderEvidenceSummary({
-            ...base,
+            headline,
+            evidence: rest.join("\n"),
             confirmers: savedConfirmers
-              .filter((entry) => entry.hash === hash)
+              .filter((entry) => entry.hash === hash && visible.has(entry.accountId))
               .map((entry) => entry.accountId),
             pointer: PANEL_POINTER,
           });
-        else if (entries.length > 1)
+        } else if (entries.length > 1)
           throw new Error(
             "Stored evidence records are missing. Restore them before duplicate recovery.",
           );
@@ -3065,12 +2808,12 @@ export class LabService {
         const primary = entries[0];
         if (body && canonical(body) !== canonical(primary.body))
           await this.jira.updateEvidenceComment(issueId, primary.id, body);
-        for (const duplicate of entries.slice(1))
-          await this.jira.removeEvidenceComment(issueId, duplicate.id);
-        commentId = primary.id;
+        if (!preserveOriginals)
+          for (const duplicate of entries.slice(1))
+            await this.jira.removeEvidenceComment(issueId, duplicate.id);
+        commentId = preserveOriginals ? claim?.commentId ?? primary.id : primary.id;
         await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
       } else {
-        const claim = claims.find((entry) => entry.hash === hash);
         // Invisible acknowledged comments and unknown POSTs never permit a create.
         if (claim) {
           if (hash === report?.hash) activePending = true;
@@ -3106,16 +2849,6 @@ export class LabService {
   }
 
   async reconcile(site: string): Promise<void> {
-    const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
-      throw new Error(
-        "Lab setup or another operation is running; retry shortly.",
-      );
-    try {
-      await this.retryNotebookSync(site, true);
-    } finally {
-      await this.db.releaseLease(site, "sample", owner);
-    }
     const records = await this.db.listRecords(site);
     const failures: unknown[] = [];
     for (const entry of records) {

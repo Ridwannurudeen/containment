@@ -1,37 +1,27 @@
-# Remote agent release decision
+﻿# Native-only release decision
 
-**Recommended: keep if staging passes the three-principal proof.** The assignment connector adds a Jira-native entry point. Rehearse the exact candidate with an authorized assignee, a user denied mapped evidence and an invocation with only system credentials. Capture initial and same-actor resumed replies, denial without evidence or writes, context re-entry and one permitted Forge-owned evidence post across a retry. Also prove native Rovo separately. If the connector fails its proof, remove it from the release.
+The owner selected native Forge plus native Rovo on 15 December 2026. K3 removes the external agent connector, endpoint, remote declaration, app-token scopes, runtime registration and receipt callbacks, notebook export publication, and synchronization status.
 
-Ranges refer to K2. Match the named sections after integration.
+`remote/` remains historical source outside the judged Forge release. Its test suite is retained as a repository regression gate. Its service deployment, A2A tasks, streaming, recovery, remote chat, signed health monitor and bench acquisition are outside the release. See the [native judge guide](judge-guide.md) and [manifest status](manifest-truth.md).
 
-## Keep
+## Native capabilities and claim changes
 
-- Retain `forge/manifest.yml:223–247,255–269,283–284` and the current authenticated registration and receipt callbacks at `forge/src/index.ts:898–936`. The manifest already declares text-only A2A, the two token scopes, all three remote purposes and in-scope stored end-user data.
-- Enter the staging evidence and remote artifact ID in `docs/release/checklist.md:10–15,23,28–31,35–40,53–54`. Confirm the signed health check, exact allowed Forge IDs, approved host, consent, outages and no duplicate write-back. Finish deployment-specific disclosures and retention/deletion verification in `docs/data-flows.md:42–59`, `docs/privacy-policy-draft.md:17–19,30–42` and `docs/terms-draft.md:17–23`. Update the external agent instructions at `docs/release/judge-guide.md:20–26` and `docs/release/readme-proposed-changes.md:24,31,94–96,107` from the observed results.
-
-## Remove
-
-| Files and ranges | Change |
+| Previous capability or claim | Native release path |
 | --- | --- |
-| `forge/manifest.yml:223–247,255–269,283–284` | Delete the connector, A2A endpoint, remote declaration and both app-token scopes. Retain the native Rovo agent and skill, MCP, Graph, SQL, validator and reconcile trigger. |
-| `forge/src/index.ts:1–5,64–66,84–104,133–140,284–286,361–370,427,648,678,707,736,774–787,877,898–936` | Remove `invokeRemote`, its callbacks and `agentSync` response wrappers. Return existing values via the normal success envelope, preserving authorization, errors and persisted actions. |
-| `forge/src/service.ts:27,42,409–411,441–457,479–567,636–642,735–772,995,1078–1080,1165–1238,1425,2302–2320,2401–2433,2707–2725,2739–2776,2882–2904`; `forge/src/jira.ts:4–8,876–909`; `forge/src/notebook.ts:1–84`; `forge/src/database.ts:48–54,185–194,806–856` | Stop export, registration, re-registration and remote receipt reads. Preserve revision checks, rollback, published history and app-owned comment reconciliation. Retire live sync bookkeeping without undoing existing migrations. Preserve any export constants still imported by the dormant remote parser. Inventory and invalidate existing ready indexes on the supported upgrade and remove owned stale chunks through verified cleanup. |
-| `forge/src/setup.ts:19–43,101–137,445–522`; `forge/static/admin.ts:42–44,69,94–101`; `forge/static/index.html:19–27`; `forge/ui/src/client.ts:5–8`, `bridge.ts:12–47`, `App.tsx:47–49,225,243,598–605` | Remove remote readiness and sync status. Keep core Self-test, reference rows, validator probe, normal saves, Realtime and manual refresh. |
-| `forge/test/agent.test.ts:108–135`, `mcp.test.ts:1157–1165`, `setup.test.ts:254–351`, `admin.test.ts:145–202,285–361,409–426,475–487,790–834`, `admin-ui.test.ts:60,146,790–899`, `lab-resolver.test.ts:516,725–764,912–944`, `containment.test.ts:639,812`, `read-auth.test.ts:40–42`; `forge/test/service.test.ts:285–334,503–614,755–836,1595–1627,1890–1902`, `database.test.ts:1145–1441,2116,2705,2778–2916`, `containment.test.ts:357–487`, `evidence-visibility.test.ts:77,182`, `agent.test.ts:321–326`, `mcp.test.ts:169–174`; `forge/ui/test/bridge.test.ts:39–79`, `components.test.tsx:690–721` | Update scope, fixture and readiness assertions and constructor fixtures where a removed LabService callback was supplied. Prove fresh and upgraded native installs make no remote calls and correctly preserve current and historical evidence and approvals. Keep the remote package and its tests as inactive source. `forge/test/evidence-handoff.test.ts:10,66–81` still exercises the old handoff format. |
-| `docs/data-flows.md:21,35–59`, `docs/privacy-policy-draft.md:7–19,30–42,46–52`, `docs/terms-draft.md:9,17–23`, `docs/release/manifest-truth.md:3–7`, `judge-guide.md:20–26`, `checklist.md:8–16,23,28–31,35–40,53–56`, `readme-proposed-changes.md:24,26,31,94–96,107–108` | Remove current connector and remote egress instructions, preserve accurate prior-version retention, and carry the edits into the owner-maintained `README.md:5–45,74–114` and `scripts/verify-site.md:3–9,19–25,33,47,68–84`. Keep authorized MCP client and user export disclosures. Present the bench as local or preview-only unless a shipping handoff exists. |
+| Calculate a failed calibration's look-back and explain affected results | Look-back and Lab use the deterministic shared engine. Native Rovo and MCP call `run_lookback`, `list_suspect_results` and `explain_verdict` against caller-visible evidence. |
+| Refuse an instrument with failed, suspect or expired calibration ancestry | `check_fit_for_use` returns recorded refusal reasons at an assessment time. Missing expiry cannot establish fitness. The action takes no physical reading. |
+| Save evidence and post a Jira summary | Human-authorized Forge operations and platform reconciliation maintain the saved assessment and app-owned summary according to the saved write-back mode. Native Rovo actions are read-only. |
+| Hold, approve, draft a notice, reject stale approval | Authorized human actions in the Forge panel and the Jira workflow validator. The actual transition requires staging proof. |
+| Assignment, @mention or workflow-added external teammate | Removed from release instructions. Native agent availability must be demonstrated through its supported Rovo entry point on the exact candidate. Connector-specific invocation claims are withdrawn. |
+| Context-confirmation conversation and confirmed remote Jira post | Removed from the judged feature claims. Historical evidence remains subject to access and privacy reconciliation. |
+| A2A task polling, streaming and restart recovery | Removed from release claims. Native Rovo owns its platform conversation behavior. |
+| Signed bench input or virtual reply in the external task | Removed from release claims. What-if offers a local hypothetical input. `bench-bridge/` is retained source and its tests continue. A shipping acquisition-to-acceptance path is unproven. |
+| Existing structured check proposal acceptance | The separately authorized Forge path may review an existing supported Jira proposal. This establishes no native proposal generator or bench connection. |
 
-### Test changes for the constructor and persistence cut
+## Upgrade and former service data
 
-After removing `remoteRegister` and `remoteEvidence` in `forge/src/service.ts:445–454`, use `new LabService(db, jira, sample?, optional?)`. Remove arguments three and four wherever supplied, and move existing sample and optional-sample arguments forward. Preserve the injected `V3` and the amendment assertions in `forge/test/amend.test.ts:195–201`. The constructor census also includes `forge/src/index.ts:898–937` and `forge/test/agent.test.ts:321–327`, `containment.test.ts:451–463`, `database.test.ts:2778–2895`, `evidence-visibility.test.ts:182–188`, `mcp.test.ts:169–175`, and the `service.test.ts` groups below.
+Verify populated upgrades preserve authorized notebook records, saved assessments, amendments and release safety while reconciling old notebook indexes, chunks and actor-bearing properties. Record interrupted cleanup and retry outcomes in the release evidence.
 
-| `forge/test/service.test.ts` ranges | Change |
-| --- | --- |
-| 285–334, 482–998, 1248–1273, 1287–1803, 1874–1903 | Remove sync queue fixture methods and remote-only assertions about timeouts, acknowledgment, retry and revocation. Retain native setup, policy, stale editor, reset, interrupted creation and containment assertions. Keep the thermal fixture at 688 and the shared sample at 1256–1262. |
-| 2643–2698, 2860–3032, 3083–3171, 3281–3635, 3862–3982, 5890–5917 | Remove index publication, remote limits and pending-sync assertions when those paths are cut. Retain native save, stale-write, recovery and side-effect-free preview coverage. |
-| 4103–4151, 4441–4558, 4616–4696, 4782–4817, 4862–4920, 5181–5255 | Remove live receipt-fetch callbacks. Seed registered evidence sources where keeping historical handoff and populated-upgrade coverage. This includes the receipt recovery and chunking calls at 4682–4684 and 4889–4891. Keep native comment-reconciliation and recovery checks. |
-| 5360–5435, 5460–5478, 5534–5611, 5671–5737, 5739–5863, 6475–6514, 6927–7177, 7372–7396 | Shift sample and optional-sample arguments, including the populated-upgrade calls at 5368 and 5581 and the thermal call at 5677. Preserve the fixture, edition-change, ownership and historical data assertions. |
-| 6339–6370, 6516–6818 | Remove registration callback fixtures and adapt the race probes to the surviving native write boundaries. Preserve stale proposal and conditional transition assertions. |
+Removing the connector does not erase a previously deployed service's SQLite, process memory, logs, backups or user-held copies. Before retiring an earlier service, the owner must arrange its historical retention and deletion duties and record the outcome. K3 performs no operation on that service. Current release disclosures distinguish those prior-version records from the native application.
 
-Clean up imports, fixture variables and callback counters orphaned by the cut. For the final removal candidate, run `tsc --noEmit` from `forge/` using its installed compiler and configuration, then run the offline gates. Verify native fresh create and populated upgrade, including amendment, saved approvals, and recovery of existing Jira evidence.
-
-Before retiring the service, reconcile pending authenticated receipts. With owner authorization, use the `POST /data-deletion` installation route in `remote/src/server.ts` where applicable and verify state, logs and backups under the approved retention policy. Record the upgraded Forge version and check that kept historical evidence is still readable.
+Teamwork Graph remains in this candidate. Its separate [staging decision](graph-keep-or-drop.md) still applies.
