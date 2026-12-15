@@ -12,7 +12,7 @@ import {
 import { createAdminResolver, trustedSite } from "../src/index.ts";
 import { StoragePendingError, type MappedRecord } from "../src/database.ts";
 import { JiraError, type Jira, type JiraIssue } from "../src/jira.ts";
-import { parseSettings, type SiteSettings } from "../src/records.ts";
+import { LEGACY_RELEASE_STATUS, parseSettings, type SiteSettings } from "../src/records.ts";
 import { sampleRecords } from "../src/service.ts";
 
 const settings: SiteSettings = {
@@ -192,14 +192,19 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
     },
-    async verifyGate(site) {
-      calls.push({ name: "verify-gate", site });
-      return { verified: false, message: "Workflow protection is unverified." };
+    async verifyGate(site, access, target) {
+      calls.push({ name: "verify-gate", site, input: {
+        settings: access.settings,
+        issues: [...access.issues.keys()],
+        target,
+      } });
+      return { verified: true, message: "Workflow protection verified." };
     },
     async selfTest(site) {
       calls.push({ name: "self-test", site });
       return {
         ok: true,
+        sampleReady: true,
         checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
         reference: { name: "Reference arithmetic", ok: true, message: "Ready" },
         optional: [],
@@ -366,6 +371,7 @@ describe("admin invocation boundary", () => {
         agentSync: "ready",
         value: {
           ok: true,
+          sampleReady: true,
           checks: [{ name: "SQL storage", ok: true, message: "Ready" }],
           reference: { name: "Reference arithmetic", ok: true, message: "Ready" },
           optional: [],
@@ -471,6 +477,26 @@ describe("admin invocation boundary", () => {
       error: "The requested evidence is unavailable.",
     });
     assert(!app.calls.some((call) => call.name === "configure"));
+  });
+  test("release verification dispatches once with trusted context and refuses a hidden mapping", async () => {
+    const app = fixture();
+    const payload = {
+      generation: await resetGeneration(app), projectId: "100", issueTypeId: "101",
+      releaseStatus: LEGACY_RELEASE_STATUS,
+    };
+    assert.deepEqual(await app.invoke("verifyReleaseGate", {}), {
+      ok: false, error: "Reload Setup to confirm the current sample before checking release protection.",
+    });
+    assert.deepEqual(await app.invoke("verifyReleaseGate", payload), {
+      ok: true, value: { verified: true, message: "Workflow protection verified." },
+    });
+    app.hideIssue("200");
+    assert.deepEqual(await app.invoke("verifyReleaseGate", payload), {
+      ok: false, error: "The requested evidence is unavailable.",
+    });
+    assert.deepEqual(app.calls.filter(({ name }) => name === "verify-gate"), [
+      { name: "verify-gate", site: "site-a", input: { settings, issues: ["200"], target: payload } },
+    ]);
   });
   test("an administrator can confirm the full legacy generation despite a deleted mapping", async () => {
     const app = fixture();

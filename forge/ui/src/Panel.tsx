@@ -1112,15 +1112,23 @@ export function Panel({
   if (data.lotContext) {
     const lot = data.lotContext;
     const source = lot.sources.find((entry) => entry.heldSource);
+    const review = lot.sources.some(({ readings }) => readings.length > 0)
+      ? "Review the current sources below."
+      : "Ask a qualified person to review the recorded hold before release.";
     const approval = {
       none: "No hold or second-person approval is recorded.",
       awaiting: "The hold needs approval from a different person.",
       current:
         "Second-person approval is current for the held source calibration.",
-      stale:
-        "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.",
+      stale: lot.holdRenewalAvailable
+        ? "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
+        : `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`,
       repair:
-        "The held marker or approval write needs repair. Open the source calibration and use Repair hold.",
+        "The Jira hold needs repair. Open the source calibration and use Repair hold.",
+      "resume-approval":
+        "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
+      "approval-interrupted":
+        "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
     }[lot.approval];
     return (
       <>
@@ -1344,9 +1352,9 @@ export function Panel({
         }}
         lotsNote={
           <p className="muted">
-            Holds and notices use the saved policy, {ONSETS[data.report.policy]}
-            . A lot flagged in this look-back is refused at release until it
-            is held and a different person approves the current evidence. The
+            Holds and notices use the saved policy, {ONSETS[data.report.policy]}.
+            A flagged lot needs a hold and a different person's approval of
+            the current evidence before release. The
             approval records who checked the evidence in Jira; the app does not
             make the quality decision. Notices are drafts for a human to send.
           </p>

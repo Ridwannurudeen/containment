@@ -172,6 +172,7 @@ test("lot panel distinguishes current approval, changed evidence and a damaged h
   const changed = (await f.service.panel("site", f.lot.issueId, f.access))
     .lotContext;
   assert.equal(changed?.approval, "stale");
+  assert.equal(changed?.holdRenewalAvailable, true);
   assert.deepEqual(changed?.changes, [
     "The saved-policy look-back changed.",
     "The notebook records or settings changed.",
@@ -185,6 +186,47 @@ test("lot panel distinguishes current approval, changed evidence and a damaged h
   );
 });
 
+test("lot panel validates a renewed marker against the mapped key and links to the live source key", async () => {
+  const f = fixture();
+  const source = f.issues.get(f.failure.issueId)!;
+  source.key = "RENAMED-17";
+  f.snapshot.failures[0].issueKey = source.key;
+  f.snapshot.revision = snapshotRevision(f.snapshot);
+  f.approve();
+
+  const lot = (await f.service.panel("site", f.lot.issueId, f.access)).lotContext;
+  assert.equal(lot?.approval, "current");
+  assert.equal(lot?.sources[0].approvedSource, true);
+  assert.equal(lot?.sources[0].issueId, f.failure.issueId);
+  assert.equal(lot?.sources[0].issueKey, "RENAMED-17");
+});
+
+test("an interrupted approval belongs to its reviewer even before Jira confirms the updated marker", async () => {
+  const f = fixture();
+  f.approve();
+  const state = f.states.get(f.lot.issueId)!;
+  const issue = f.issues.get(f.lot.issueId)!;
+  state.hold!.ready = false;
+  issue.properties!["asfound-containment"] = {};
+  const reviewer = await f.service.panel("site", f.lot.issueId, {
+    ...f.access,
+    actor: "reviewer",
+  });
+  const other = await f.service.panel("site", f.lot.issueId, {
+    ...f.access,
+    actor: "other",
+  });
+  assert.equal(reviewer.lotContext?.approval, "resume-approval");
+  assert.equal(other.lotContext?.approval, "approval-interrupted");
+  assert.equal(reviewer.lotContext?.sources[0].approvedSource, false);
+  assert.equal(other.lotContext?.sources[0].approvedSource, false);
+  issue.fields.labels = [SAMPLE_LABEL];
+  assert.equal((await f.service.panel("site", f.lot.issueId, {
+    ...f.access,
+    actor: "reviewer",
+  })).lotContext?.approval, "repair");
+});
+
 test("lot panel preserves the authorized held source after it stops failing", async () => {
   const f = fixture();
   f.approve();
@@ -195,13 +237,34 @@ test("lot panel preserves the authorized held source after it stops failing", as
   assert.equal(lot?.sources[0].issueKey, f.failure.issueKey);
   assert.equal(lot?.sources[0].readings.length, 0);
   assert.equal(lot?.approval, "stale");
-  f.access.readIssue = async () => {
-    throw new EvidenceUnavailable();
+  assert.equal(lot?.holdRenewalAvailable, false);
+  const readIssue = f.access.readIssue;
+  f.reads.length = 0;
+  f.access.readIssue = async (id) => {
+    if (id === f.failure.issueId) {
+      f.reads.push(id);
+      throw new EvidenceUnavailable();
+    }
+    return readIssue(id);
   };
   await assert.rejects(
     f.service.panel("site", f.lot.issueId, f.access),
     /requested evidence is unavailable/,
   );
+  assert.deepEqual(f.reads, [f.lot.issueId, f.failure.issueId]);
+});
+
+test("lot panel cannot renew a hold when its source still fails but the lot leaves its report", async () => {
+  const f = fixture();
+  f.approve();
+  f.snapshot.lab.measurements = f.snapshot.lab.measurements.filter(({ lot }) => lot !== "GP-26Q4");
+  f.snapshot.revision = snapshotRevision(f.snapshot);
+
+  const lot = (await f.service.panel("site", f.lot.issueId, f.access)).lotContext;
+  assert.equal(lot?.approval, "stale");
+  assert.equal(lot?.holdRenewalAvailable, false);
+  assert.equal(lot?.sources[0].issueKey, f.failure.issueKey);
+  assert.equal(lot?.sources[0].readings.length, 0);
 });
 
 test("lot panel requires repair when the native lot identity changes despite a current human approval", async () => {

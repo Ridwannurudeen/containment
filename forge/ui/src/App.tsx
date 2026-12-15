@@ -58,6 +58,7 @@ export function App({
   const saveOrigin = useRef<Element | null>(null);
   const continuation = useRef<HTMLButtonElement>(null);
   const navigationOrigin = useRef<HTMLElement | null>(null);
+  const lotNavigationRequest = useRef<number>();
   const containmentOrigin = useRef<Element | null>(null);
   const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
@@ -79,8 +80,11 @@ export function App({
       : data
         ? "Updating lab…"
         : "Loading lab…";
+  const currentNavigation = lotNavigationRequest.current === undefined ||
+    lotNavigationRequest.current === requestId.current;
+  const navigationProblem = currentNavigation ? navigationError : undefined;
   const progress =
-    opening || pendingAction || (loading ? loadMessage : status?.message);
+    (currentNavigation && opening) || pendingAction || (loading ? loadMessage : status?.message);
 
   useEffect(() => {
     if (busy || status?.savedRevision === undefined) return;
@@ -97,12 +101,12 @@ export function App({
   useEffect(() => {
     if (
       !opening &&
-      navigationError &&
+      navigationProblem &&
       (document.activeElement === navigationOrigin.current ||
         document.activeElement === document.body)
     )
       retryNavigation.current?.focus();
-  }, [navigationError, opening]);
+  }, [navigationProblem, opening]);
 
   useLayoutEffect(() => {
     // A rejected write is reported beside its lot. If the keyboard is still on the
@@ -124,16 +128,18 @@ export function App({
   }
 
   function clearContainment() {
-    setData((current) =>
-      current && "containment" in current
-        ? { ...current, containment: undefined }
-        : current,
-    );
+    setData((current) => {
+      if (current && "lotContext" in current && current.lotContext)
+        return undefined;
+      if (current && "containment" in current)
+        return { ...current, containment: undefined };
+      return current;
+    });
   }
 
   async function load(preserveStatus = false, onLoaded?: () => void) {
     const sequence = ++requestId.current;
-    // Containment state is shown only from a snapshot read after the last write.
+    // Lot evidence and containment decisions require a fresh authorized snapshot.
     if (mode === "panel") clearContainment();
     setLoading(true);
     if (!containment.unresolved) setError("");
@@ -249,6 +255,9 @@ export function App({
   async function open(issueKey?: string, retry = false) {
     if (navigating.current || saving.current) return;
     if (!retry) {
+      lotNavigationRequest.current = issueKey && panel?.lotContext
+        ? requestId.current
+        : undefined;
       const focused = document.activeElement;
       navigationOrigin.current = focused instanceof HTMLElement ? focused : null;
       setNavigationError(undefined);
@@ -553,16 +562,16 @@ export function App({
             )}
           </div>
         )}
-        {navigationError && (
+        {navigationProblem && (
           <div className="problem" role="alert">
-            <p>{navigationError.message}</p>
+            <p>{navigationProblem.message}</p>
             <button
               type="button"
               ref={retryNavigation}
               aria-disabled={Boolean(opening || pendingAction)}
-              onClick={() => void open(navigationError.issueKey, true)}
+              onClick={() => void open(navigationProblem.issueKey, true)}
             >
-              {navigationError.issueKey
+              {navigationProblem.issueKey
                 ? "Retry opening work item"
                 : "Retry opening Lab"}
             </button>

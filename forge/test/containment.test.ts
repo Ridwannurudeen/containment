@@ -34,6 +34,7 @@ import { LEGACY_RELEASE_STATUS } from "../src/records.ts";
 import { WorkflowSetup } from "../src/workflow.ts";
 import {
   LabService,
+  legacyResetGeneration,
   sampleRecords,
   type LabSnapshot,
   type PanelSnapshot,
@@ -120,6 +121,12 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
   const db = {
     async getSettings() {
       return panel.settings;
+    },
+    async getSampleOperation(_site: string, _includeInactive = false) {
+      return undefined;
+    },
+    async isResetting() {
+      return false;
     },
     async listRecords() {
       return records;
@@ -344,6 +351,9 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     guards,
     get leaseRequests() {
       return leaseRequests;
+    },
+    expireSampleLease() {
+      leases.delete("sample");
     },
     get creates() {
       return creates;
@@ -630,15 +640,13 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert.equal(refusal.result, false);
   assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
   for (const identity of [
+    f.failure.issueId,
     old.hash,
     revised.report!.hash,
     start.revision,
     revised.revision,
   ])
-    assert(
-      refusal.errorMessage?.includes(identity),
-      `missing evidence identity ${identity}`,
-    );
+    assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed evidence identity");
   const run = (await f.lab.run(SITE, f.failure.issueId))!;
   assert.equal(run.hash, revised.report!.hash);
   assert.deepEqual(f.results.get(f.failure.issueId), run.results);
@@ -671,7 +679,7 @@ test("mass-v3 corrected export exercises the eight-step Jira approval sequence w
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
 
-for (const outcome of ["refused", "unrelated error", "changed status", "changed workflow", "partial coverage"] as const)
+for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST"] as const)
   test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
     const f = massV3();
     const start = await f.panelNow();
@@ -681,7 +689,17 @@ for (const outcome of ["refused", "unrelated error", "changed status", "changed 
     const item = f.issues.get(f.lot.issueId!)!;
     Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
     assert.equal(item.fields.status.name, "Held");
+    if (outcome === "refused") {
+      const state = f.states.get(item.id)!;
+      state.workflowProtection = {
+        scope: JSON.stringify([settings.projectId, settings.issueTypeId, "done"]),
+        receipt: { transitionId: "32", transition: "Release", status: "Held", checkedAt: "2026-12-12T12:00:00Z", coverageId: "legacy", releaseStatus: "Done" },
+      };
+      assert.equal(await f.containment.workflowProtection(SITE, settings, start.records), undefined);
+    }
     f.enableRelease(async (id) => {
+      if (outcome === "matching static error")
+        return { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED };
       if (outcome === "unrelated error")
         return { result: false, errorMessage: "Fill in a required field." };
       if (outcome === "changed status") {
@@ -721,20 +739,57 @@ for (const outcome of ["refused", "unrelated error", "changed status", "changed 
           }),
         };
       }
+      if (outcome === "refused" && path.endsWith("/transitions") && options.method === "GET") {
+        await assert.rejects(
+          f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER),
+          /another operation is running/i,
+        );
+        await assert.rejects(
+          f.lab.configure(SITE, { ...settings, releaseStatus: "Another status" }, settings.recordsMode),
+          /another operation is running/i,
+        );
+        await assert.rejects(f.lab.resetSample(SITE), /setup or reset is already running/i);
+      }
+      if (outcome === "ambiguous POST" && path.endsWith("/transitions") && options.method === "POST")
+        throw new Error("Jira transition response interrupted");
       return f.transport(path, options);
     });
     const result = await f.containment.verifyWorkflowProtection(
-      SITE, settings,
+      SITE, {
+        projectId: settings.projectId, issueTypeId: settings.issueTypeId, releaseStatus: "Done",
+        generation: outcome === "stale tab" ? "0".repeat(64) : legacyResetGeneration(await f.db.listRecords()),
+      },
       { verifySnapshot: async () => {}, readIssue: (id) => f.jira.issue(id) },
       () => workflow.inspect(input),
-      (issueId, coverage) => workflow.observeReleaseRefusal(input, issueId, coverage, RELEASE_APPROVAL_REQUIRED),
+      (_settings, issueId, coverage, beforePost) => workflow.observeReleaseRefusal(input, issueId, coverage, beforePost),
     );
     assert.equal(result.verified, outcome === "refused");
     const posts = f.calls.filter(({ path, method, body }) =>
       path.endsWith("/transitions") && method === "POST" &&
       JSON.stringify(body) === JSON.stringify({ transition: { id: "32" } }),
     );
-    assert.equal(posts.length, outcome === "partial coverage" ? 0 : 1);
+    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST"].includes(outcome) ? 0 : 1);
+    if (outcome === "stale tab") {
+      assert.equal(reads, 0);
+      assert.match(result.message, /Reload Setup/);
+    }
+    if (outcome === "ambiguous POST") {
+      assert.match(result.message, /did not confirm the check outcome/);
+      assert.equal((await f.release()).result, false);
+      await assert.rejects(
+        f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER),
+        /another operation is running/i,
+      );
+      f.expireSampleLease();
+      await assert.rejects(
+        f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER),
+        /reset the fictional sample/i,
+      );
+      f.panel.settings.releaseStatus = "Another status";
+      assert.equal((await f.release()).result, false, "a delayed Jira request must still be refused");
+    } else {
+      assert.equal(f.states.get(item.id)?.releaseCheck, undefined);
+    }
     const proof = await f.containment.workflowProtection(SITE, settings, start.records);
     if (outcome === "refused") {
       assert.equal(proof?.status, "Held");
@@ -853,11 +908,9 @@ test("the Jira validator explains why approval expires when its calibration is c
   const refusal = await f.release();
   assert.equal(refusal.result, false);
   assert(refusal.errorMessage);
-  assert(refusal.errorMessage.includes(
-    `Reviewed evidence: calibration ${f.failure.issueId}, look-back ${hash}, Lab revision ${reviewed.revision}.`,
-  ), refusal.errorMessage);
-  assert.match(refusal.errorMessage, /no current failed calibration/i);
-  assert(refusal.errorMessage.includes(current.revision));
+  assert.match(refusal.errorMessage, /^Review the source calibration and the held lot/);
+  for (const identity of [f.failure.issueId, hash, reviewed.revision, current.revision])
+    assert(!refusal.errorMessage.includes(identity), "workflow refusal exposed evidence identity");
   assert.match(refusal.errorMessage, /binds approval to evidence identity/);
   assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
 });
@@ -894,11 +947,26 @@ test("the native lot panel resolves its decision using trusted Jira context and 
   assert.equal(reply.value.lotContext?.lotId, f.lot.id);
   assert.equal(reply.value.lotContext?.sources[0].issueKey, f.failure.issueKey);
   assert.equal(reply.value.lotContext?.sources[0].readings.length, 7);
+  const start = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+  await f.lab.saveMeasurements(SITE, start.revision, swap(start, "GP-BAL01-03", "GP-BAL01-20"));
+  const revised = await f.panelNow();
   denySource = true;
   assert.deepEqual(await read(), {
     ok: false,
     error: "The requested evidence is unavailable.",
   });
+  const validate = createReleaseValidator({ appContext: () => ({}), jira: f.jira, containment: f.containment });
+  const refusal = await validate({
+    context: { cloudId: SITE, accountId: HOLDER },
+    issue: { id: f.lot.issueId },
+    transition: { to: { id: "42" } },
+  });
+  assert.equal(refusal.result, false);
+  assert.match(refusal.errorMessage!, /^Reload the source Look-back/);
+  for (const identity of [f.failure.issueId, start.report!.hash, revised.report!.hash, start.revision, revised.revision])
+    assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed restricted evidence identity");
 });
 
 test("the panel resolver completes original notice history when the source has no current failure", async () => {
@@ -2632,8 +2700,8 @@ test("release refuses a flagged lot with no hold and allows a clear lot", async 
     ),
     false,
   );
-  assert.match(reasons[0], /GP-26Q4 is flagged/);
-  assert.match(reasons[0], /second-person approval/);
+  assert.match(reasons[0], /ask a different person to approve/);
+  assert.doesNotMatch(reasons[0], /GP-26Q4/);
   const clear = f.panel.lots.find(({ id }) => id === "GP-26Q1")!;
   assert.equal(f.report.held.includes("GP-26Q1"), false);
   assert.equal(await f.release("Done", clear.issueId!), true);
@@ -2949,7 +3017,8 @@ test("an interrupted approval stays on the approval path for the person who star
     ({ lotId }) => lotId === "GP-26Q4",
   )!;
   assert.equal(other.maySign, false);
-  assert.doesNotMatch(other.reason ?? "", /already has second-person approval/);
+  assert.equal(other.gate, "awaiting-approval");
+  assert.match(other.reason!, /finish that interrupted approval/);
 });
 
 test("another person's interrupted approval is not described as recorded approval", async () => {

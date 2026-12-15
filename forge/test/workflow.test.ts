@@ -626,3 +626,21 @@ test("inspection directs shared workflows with incomplete coverage to manual set
   assert.match(result.message, /shared.*manually/i);
   assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
 });
+
+for (const mode of ["shared", "usage unavailable"] as const)
+  for (const action of ["inspect", "install"] as const)
+    test(`${action} gives editable-copy guidance for a read-only workflow (${mode})`, async () => {
+      const app = fixture();
+      app.edit({ isEditable: false });
+      app.usages(mode === "shared" ? {
+        "": { workflowId: "workflow-a", projects: { values: [{ id: input.projectId }, { id: "999" }] } },
+      } : {});
+      const result = await app.setup[action](input);
+      assert.equal(result.installed, false);
+      assert.match(result.message, /read-only/i);
+      assert.match(result.message, /shared|exclusive use could not be established/i);
+      assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
+      assert.match(result.message, /every release transition/i);
+      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
+      assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+    });

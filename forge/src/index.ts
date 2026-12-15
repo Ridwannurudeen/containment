@@ -16,9 +16,14 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
-import { ContainmentService, RELEASE_APPROVAL_REQUIRED } from "./containment.ts";
+import {
+  ContainmentService,
+  REFRESH_RELEASE_CHECK,
+  RELEASE_APPROVAL_REQUIRED,
+  type ReleaseCheckTarget,
+} from "./containment.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
-import { SetupSelfTest, type SetupResult } from "./setup.ts";
+import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
   LEGACY_RELEASE_STATUS,
   parseMeasurement,
@@ -31,7 +36,6 @@ import {
   LabService,
   legacyResetGeneration,
   sampleOf,
-  sampleRecords,
   type FullEvidence,
 } from "./service.ts";
 
@@ -73,8 +77,8 @@ interface AdminDependencies {
   installGate(site: string): Promise<{ message: string }>;
   verifyGate?(site: string, access: Awaited<ReturnType<typeof authorizeLabRead>> & {
     settings: SiteSettings;
-  }): Promise<{ verified: boolean; message: string }>;
-  selfTest(site: string): Promise<SetupResult>;
+  }, target: ReleaseCheckTarget): Promise<{ verified: boolean; message: string }>;
+  selfTest(site: string, verifyMappings: (settings: SiteSettings, records: MappedRecord[]) => Promise<void>): Promise<SetupResult>;
   resetItemRetired?(id: string): Promise<boolean>;
 }
 
@@ -227,35 +231,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       dependencies.db.getSampleOperation(site),
     ]);
     const creating = operation !== undefined;
-    const sample =
-      choice && Object.hasOwn(SAMPLES, choice)
-        ? SAMPLES[choice as SampleId]
-        : sampleOf(records);
+    const sample = configuredSample(choice, records);
     const failure = records.find(
       (entry) =>
         entry.record.kind === "calibration" &&
         entry.record.data.id === sample.failureId &&
         entry.ready,
     );
-    const expected = sample.lab();
     const ready =
       !creating &&
       !resetting &&
       !resetRequired &&
-      sampleRecords(sample).every((record) =>
-        records.some(
-          (entry) =>
-            entry.ready &&
-            entry.record.kind === record.kind &&
-            entry.record.data.id === record.data.id,
-        ),
-      ) &&
-      expected.measurements.every((row) =>
-        measurements.some((stored) => stored.id === row.id),
-      ) &&
-      (expected.checks ?? []).every((row) =>
-        checks.some((stored) => stored.id === row.id),
-      );
+      sampleInputsReady(sample, records, measurements, checks);
     return {
       settings,
       projects,
@@ -362,19 +349,30 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await configuredAccess(site);
     return dependencies.installGate(site);
   });
-  define("verifyReleaseGate", async (site) => {
+  define("verifyReleaseGate", async (site, input) => {
     const access = await configuredAccess(site);
     if (!dependencies.verifyGate)
       throw new Error("Release verification is unavailable.");
-    return dependencies.verifyGate(site, access);
+    const { generation, projectId, issueTypeId, releaseStatus } = payloadObject(input);
+    if (
+      typeof generation !== "string" || !(operationId.test(generation) || /^[a-f0-9]{64}$/.test(generation)) ||
+      typeof projectId !== "string" || !/^\d+$/.test(projectId) ||
+      typeof issueTypeId !== "string" || !/^\d+$/.test(issueTypeId) ||
+      typeof releaseStatus !== "string" || !releaseStatus.trim() || releaseStatus.length > 255
+    ) throw new Error(REFRESH_RELEASE_CHECK);
+    return dependencies.verifyGate(site, access, { generation, projectId, issueTypeId, releaseStatus });
   });
   define(
     "selfTest",
     async (site) => {
       const settings = await dependencies.db.getSettings(site);
-      if (settings)
-        await authorizeLabRead(dependencies.db, dependencies.user, site, settings);
-      return dependencies.selfTest(site);
+      const access = settings && await authorizeLabRead(dependencies.db, dependencies.user, site, settings);
+      return dependencies.selfTest(site, async (current, records) => {
+        const authorized = access && settings?.projectId === current.projectId
+          ? access
+          : await authorizeLabRead(dependencies.db, dependencies.user, site, current);
+        await authorized.verifyRecords(records);
+      });
     },
     ({ agentSync, ...value }) => ({ ok: true, value, agentSync }),
   );
@@ -536,7 +534,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           investigation || isContainment || name === "storedEvidence",
         );
         const { records, readIssue, verifySnapshot } = access;
-        const evidence = { ...access, jira: dependencies.user };
+        const evidence = { ...access, actor, jira: dependencies.user };
         const authorizeTarget = async (
           issueId: string,
           action: "edit" | "transition" | "link",
@@ -983,14 +981,13 @@ export const handler = createAdminResolver({
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
   selectable: SELECTABLE_SAMPLES,
   prepareStorage: () => storagePreparation.ensureSchema(),
-  selfTest: (site) => setup.run(site),
-  async verifyGate(site, access) {
-    const input = workflowInput(access.settings);
+  selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
+  async verifyGate(site, access, target) {
     return containment.verifyWorkflowProtection(
-      site, access.settings, access,
-      () => workflows.inspect(input),
-      (issueId, coverage) => workflows.observeReleaseRefusal(
-        input, issueId, coverage, RELEASE_APPROVAL_REQUIRED,
+      site, target, access,
+      (settings) => workflows.inspect(workflowInput(settings)),
+      (settings, issueId, coverage, beforePost) => workflows.observeReleaseRefusal(
+        workflowInput(settings), issueId, coverage, beforePost,
       ),
     );
   },
@@ -1087,6 +1084,7 @@ export function createReleaseValidator(dependencies: {
         (reason) => {
           staleReason = reason;
         },
+        targetId,
       );
       return result
         ? { result: true }

@@ -19,6 +19,7 @@ import {
 } from "./records.ts";
 import type { ReleaseObservation, WorkflowSetupResult } from "./workflow.ts";
 import {
+  legacyResetGeneration,
   sampleRecords,
   type LabService,
   type LabSnapshot,
@@ -138,10 +139,14 @@ function staleApproval(
   calibrationIssueId: string,
   snapshot: PanelSnapshot,
 ): string {
+  return `${staleApprovalGuidance(snapshot)} ${changedEvidence(reviewed, calibrationIssueId, snapshot)}`;
+}
+
+function staleApprovalGuidance(snapshot: PanelSnapshot): string {
   const next = snapshot.report
     ? "Reload the source Look-back and confirm a current hold before second-person approval."
     : "Review the source calibration and the held lot before attempting release again.";
-  return `${next} The gate binds approval to evidence identity and does not judge materiality. ${changedEvidence(reviewed, calibrationIssueId, snapshot)}`;
+  return `${next} The gate binds approval to evidence identity and does not judge materiality.`;
 }
 
 type Coverage = NonNullable<WorkflowSetupResult["coverage"]>;
@@ -150,6 +155,22 @@ export interface WorkflowProtection extends ReleaseObservation {
   coverageId: string;
   releaseStatus: string;
 }
+
+export interface ReleaseCheckTarget {
+  generation: string;
+  projectId: string;
+  issueTypeId: string;
+  releaseStatus: string;
+}
+
+export const REFRESH_RELEASE_CHECK =
+  "Reload Setup to confirm the current sample before checking release protection.";
+
+const refusalWithReference = (reference: string) =>
+  `${RELEASE_APPROVAL_REQUIRED} Verification reference ${reference}.`;
+
+const UNCONFIRMED_RELEASE_CHECK =
+  "Jira did not confirm the check outcome. Review the fictional lot's history, then reset the fictional sample before checking release again.";
 
 export function approvedLotEvidence(snapshot: PanelSnapshot, lotId: string) {
   return {
@@ -184,7 +205,12 @@ export interface ContainmentRecord {
     reviewedLot?: ReturnType<typeof approvedLotEvidence>;
   };
   notice?: NoticeDraft;
-  workflowProtection?: { scope: string; receipt: WorkflowProtection };
+  workflowProtection?: { scope: string; receipt: WorkflowProtection; correlated?: true };
+  releaseCheck?: {
+    reference: string;
+    statusId: string;
+    holdGeneration: string;
+  };
 }
 
 function noticeProperty(state: ContainmentRecord, notice: NoticeIdentity) {
@@ -269,6 +295,8 @@ function historicalNotice(
 type Store = Pick<
   Database,
   | "getSettings"
+  | "getSampleOperation"
+  | "isResetting"
   | "listRecords"
   | "getContainment"
   | "putContainment"
@@ -403,10 +431,10 @@ async function view(
       if (!value.maySign)
         value.reason = !actor
           ? "Approval needs a signed-in person."
-          : hold.by === actor
-            ? "You placed this hold, so a different person must approve it."
-            : !hold.ready
-              ? "Another person started approving this hold and must finish that interrupted approval."
+          : !hold.ready
+            ? "Another person started approving this hold and must finish that interrupted approval."
+            : hold.by === actor
+              ? "You placed this hold, so a different person must approve it."
               : "This hold already has second-person approval from someone else.";
     }
   }
@@ -499,7 +527,7 @@ export class ContainmentService {
     );
     if (!calibration?.issueKey)
       throw new Error("The calibration has no evidence work-item link.");
-    const evidenceLink = `/browse/${encodeURIComponent(calibration.issueKey)}`;
+    const evidenceLink = evidenceLinkOf(calibration.issueKey);
     const issue =
       lotId === undefined ? undefined : await this.lotIssue(snapshot, lotId);
     return { snapshot, report: snapshot.report, issue, evidenceLink };
@@ -565,26 +593,22 @@ export class ContainmentService {
             const calibration = snapshot.records.find(
               (entry) => entry.issueId === hold.calibrationIssueId,
             );
+            const matching = matchesEvidence(hold, calibrationIssueId, snapshot);
+            const heldKey = calibration?.issueKey;
+            const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (
-              !calibration?.issueKey ||
-              !issue.fields.labels.includes(HELD_LABEL) ||
+              !heldKey || !labeled ||
               canonical(issue.properties?.["asfound-containment"]) !==
-                canonical(
-                  mirror(
-                    state,
-                    `/browse/${encodeURIComponent(calibration.issueKey)}`,
-                  ),
-                )
+                canonical(mirror(state, evidenceLinkOf(heldKey)))
             ) {
               value.approved = false;
-              if (hold.ready || hold.signer !== actor) {
+              if (!heldKey || !labeled || !matching || hold.ready || !hold.signer || hold.signer === hold.by) {
                 value.gate = "repair";
                 value.maySign = false;
                 value.reason =
                   "The Jira held marker no longer matches the saved hold. Use Repair hold.";
               }
             }
-            const matching = matchesEvidence(hold, calibrationIssueId, snapshot);
             const fixture = await this.keepsFixtureHolder(
               hold, issue, snapshot, lot.id, calibrationIssueId,
             );
@@ -602,6 +626,10 @@ export class ContainmentService {
               } else if (!hold.signer) {
                 value.reason += " A different person from the holder must approve it.";
               }
+            }
+            if (state.releaseCheck) {
+              value.maySign = false;
+              value.reason = UNCONFIRMED_RELEASE_CHECK;
             }
           }
           return { value, historicalLot };
@@ -785,6 +813,7 @@ export class ContainmentService {
       await authorize?.(issue!.id, "edit");
       const state = await this.db.getContainment(site, issue!.id);
       await verifyDecisionSources(access, state, calibrationIssueId);
+      if (state?.releaseCheck) throw new Error(UNCONFIRMED_RELEASE_CHECK);
       const hold = state?.hold;
       if (!state || !hold)
         throw new Error(
@@ -1122,93 +1151,117 @@ export class ContainmentService {
     );
     if (!fixture?.ready || !fixture.issueId) return;
     const recorded = (await this.db.getContainment(site, fixture.issueId))?.workflowProtection;
-    if (recorded?.scope === protectionScope(settings)) return recorded.receipt;
+    if (recorded?.correlated && recorded.scope === protectionScope(settings))
+      return recorded.receipt;
   }
 
   async verifyWorkflowProtection(
     site: string,
-    settings: SiteSettings,
+    target: ReleaseCheckTarget,
     access: EvidenceAccess,
-    inspect: () => Promise<WorkflowSetupResult>,
-    observe: (issueId: string, coverage: Coverage) => Promise<ReleaseObservation | string>,
+    inspect: (settings: SiteSettings) => Promise<WorkflowSetupResult>,
+    observe: (
+      settings: SiteSettings,
+      issueId: string,
+      coverage: Coverage,
+      beforePost: (transition: Coverage["transitions"][number]) => Promise<string>,
+    ) => Promise<ReleaseObservation | string>,
   ): Promise<{ verified: boolean; message: string }> {
     const unverified = (reason: string) => ({
       verified: false,
       message: `Workflow protection is unverified. ${reason}`,
     });
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "workflow-proof", owner, 300)))
-      return unverified("A release verification is already running.");
+    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+      return unverified("Lab setup or another operation is running; retry shortly.");
+    let awaitingJira = false;
+    let candidate: ContainmentRecord | undefined;
     try {
-      const inspection = await inspect();
+      const [settings, records, generation, creating, resetting] = await Promise.all([
+        this.db.getSettings(site),
+        this.db.listRecords(site),
+        this.db.getSampleOperation(site, true),
+        this.db.getSampleOperation(site),
+        this.db.isResetting(site),
+      ]);
+      if (
+        !settings || creating || resetting ||
+        target.generation !== (generation ?? legacyResetGeneration(records)) ||
+        target.projectId !== settings.projectId ||
+        target.issueTypeId !== settings.issueTypeId ||
+        target.releaseStatus !== (settings.releaseStatus ?? LEGACY_RELEASE_STATUS)
+      ) return unverified(REFRESH_RELEASE_CHECK);
+
+      const inspection = await inspect(settings);
       const coverage = inspection.coverage;
       if (!inspection.installed || !coverage) return unverified(inspection.message);
-      const candidate = await this.locked(site, async () => {
-        const records = await this.db.listRecords(site);
-        const mapped = records.find(({ record }) =>
-          record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT,
-        );
-        if (!mapped?.ready || !mapped.issueId) return;
-        const state = await this.db.getContainment(site, mapped.issueId);
-        if (!state?.hold?.ready || state.hold.signer || state.hold.by !== FIXTURE_HOLDER)
-          return;
-        const { hold } = state;
-        const { snapshot, evidenceLink } = await this.current(
-          site, hold.calibrationIssueId, FIXTURE_HOLD_LOT, undefined, false, undefined, access,
-        );
-        const issue = await access.readIssue(mapped.issueId);
-        if (
-          !snapshot.failures.some(({ id, issueId }) =>
-            id === SAMPLES["mass-v3"].failureId && issueId === hold.calibrationIssueId,
-          ) ||
-          !matchesEvidence(hold, hold.calibrationIssueId, snapshot) ||
-          protectionScope(snapshot.settings) !== protectionScope(settings) ||
-          !issue.fields.labels.includes(HELD_LABEL) ||
-          !matchesLotIssue(issue, settings.projectId, FIXTURE_HOLD_LOT) ||
-          canonical(issue.properties?.["asfound-containment"]) !== canonical(mirror(state, evidenceLink)) ||
-          !await this.keepsFixtureHolder(hold, issue, snapshot, FIXTURE_HOLD_LOT, hold.calibrationIssueId)
-        ) return;
-        if (state.workflowProtection) {
-          delete state.workflowProtection;
-          await this.db.putContainment(site, state);
-        }
-        return { issueId: issue.id, generation: hold.generation };
-      });
-      if (!candidate)
-        return unverified("Open the fictional mass-v3 lot and repair its current, unapproved sample hold before testing release.");
+      const ineligible = unverified("Open the fictional mass-v3 lot and repair its current, unapproved sample hold before testing release.");
+      const mapped = records.find(({ record }) =>
+        record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT,
+      );
+      if (!mapped?.ready || !mapped.issueId) return ineligible;
+      const state = await this.db.getContainment(site, mapped.issueId);
+      if (state?.releaseCheck) return unverified(UNCONFIRMED_RELEASE_CHECK);
+      if (!state?.hold?.ready || state.hold.signer || state.hold.by !== FIXTURE_HOLDER)
+        return ineligible;
+      const { hold } = state;
+      const { snapshot, evidenceLink } = await this.current(
+        site, hold.calibrationIssueId, FIXTURE_HOLD_LOT, undefined, false, undefined, access,
+      );
+      const issue = await access.readIssue(mapped.issueId);
+      if (
+        !snapshot.failures.some(({ id, issueId }) =>
+          id === SAMPLES["mass-v3"].failureId && issueId === hold.calibrationIssueId,
+        ) ||
+        !matchesEvidence(hold, hold.calibrationIssueId, snapshot) ||
+        protectionScope(snapshot.settings) !== protectionScope(settings) ||
+        !issue.fields.labels.includes(HELD_LABEL) ||
+        !matchesLotIssue(issue, settings.projectId, FIXTURE_HOLD_LOT) ||
+        canonical(issue.properties?.["asfound-containment"]) !== canonical(mirror(state, evidenceLink)) ||
+        !await this.keepsFixtureHolder(hold, issue, snapshot, FIXTURE_HOLD_LOT, hold.calibrationIssueId)
+      ) return ineligible;
 
-      // Jira invokes the validator during this POST. Do not hold the sample lease.
-      const observation = await observe(candidate.issueId, coverage);
+      candidate = state;
+      // The validator reads this private check without acquiring the sample lease.
+      const observation = await observe(settings, issue.id, coverage, async ({ statusId }) => {
+        const reference = randomUUID();
+        state.releaseCheck = { reference, statusId, holdGeneration: hold.generation };
+        delete state.workflowProtection;
+        await this.db.putContainment(site, state);
+        awaitingJira = true;
+        return refusalWithReference(reference);
+      });
+      awaitingJira = false;
       if (typeof observation === "string") return unverified(observation);
-      const currentWorkflow = await inspect();
+      const currentWorkflow = await inspect(settings);
       if (!currentWorkflow.installed || currentWorkflow.coverage?.id !== coverage.id)
         return unverified("The workflow changed during the check. Inspect the current configuration before retrying.");
-      return await this.locked(site, async () => {
-        const [currentSettings, state] = await Promise.all([
-          this.db.getSettings(site),
-          this.db.getContainment(site, candidate.issueId),
-        ]);
-        if (
-          !currentSettings || protectionScope(currentSettings) !== protectionScope(settings) ||
-          !state?.hold?.ready || state.hold.signer || state.hold.generation !== candidate.generation
-        )
-          return unverified("The lab or sample hold changed during the check. Refresh setup before retrying.");
-        state.workflowProtection = {
-          scope: protectionScope(settings),
-          receipt: {
-            ...observation,
-            coverageId: coverage.id,
-            releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
-          },
-        };
-        await this.db.putContainment(site, state);
-        return {
-          verified: true,
-          message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" on the fictional lot, and its status stayed "${observation.status}". Validator coverage checked on all ${coverage.transitions.length} configured release transitions.`,
-        };
-      });
+      state.workflowProtection = {
+        correlated: true,
+        scope: protectionScope(settings),
+        receipt: { ...observation, coverageId: coverage.id, releaseStatus: target.releaseStatus },
+      };
+      delete state.releaseCheck;
+      await this.db.putContainment(site, state);
+      return {
+        verified: true,
+        message: `Workflow protection verified in Jira. The validator refused "${observation.transition}" on the fictional lot, and its status stayed "${observation.status}". Validator coverage checked on all ${coverage.transitions.length} configured release transitions.`,
+      };
+    } catch (error: unknown) {
+      if (!awaitingJira) throw error;
+      // Leave the issue-specific refusal in place until Reset removes the issue.
+      return unverified(`${UNCONFIRMED_RELEASE_CHECK} Sample operations may be paused for up to five minutes.`);
     } finally {
-      await this.db.releaseLease(site, "workflow-proof", owner);
+      if (!awaitingJira) {
+        try {
+          if (candidate?.releaseCheck) {
+            delete candidate.releaseCheck;
+            await this.db.putContainment(site, candidate);
+          }
+        } finally {
+          await this.db.releaseLease(site, "sample", owner);
+        }
+      }
     }
   }
 
@@ -1217,7 +1270,22 @@ export class ContainmentService {
     lotIssueId: string,
     targetStatus: string,
     onStale?: (reason: string) => void,
+    targetStatusId?: string,
   ): Promise<boolean> {
+    if (targetStatusId) {
+      const state = await this.db.getContainment(site, lotIssueId);
+      const check = state?.releaseCheck;
+      if (check?.statusId === targetStatusId) {
+        const hold = state?.hold;
+        onStale?.(
+          hold?.ready && !hold.signer && hold.by === FIXTURE_HOLDER &&
+          hold.generation === check.holdGeneration
+            ? refusalWithReference(check.reference)
+            : UNCONFIRMED_RELEASE_CHECK,
+        );
+        return false;
+      }
+    }
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
     const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
@@ -1409,7 +1477,7 @@ export class ContainmentService {
       // No hold, so no approval: a lot flagged in the saved report is refused.
       const flaggedIn = await this.flaggedBy(site, lotIssueId);
       if (flaggedIn.length) {
-        onStale?.(unapprovedFlagged(flaggedIn[0].lotId));
+        onStale?.(unapprovedFlagged);
         return false;
       }
       return true;
@@ -1434,12 +1502,12 @@ export class ContainmentService {
       true,
     ).catch((error: unknown) => {
       if (!onStale || !(error instanceof NoCurrentFailure)) throw error;
-      onStale(staleApproval(hold, hold.calibrationIssueId, error.snapshot));
+      onStale(staleApprovalGuidance(error.snapshot));
     });
     if (!current) return false;
     const { snapshot, issue, evidenceLink } = current;
     if (!matchesEvidence(hold, hold.calibrationIssueId, snapshot)) {
-      onStale?.(staleApproval(hold, hold.calibrationIssueId, snapshot));
+      onStale?.(staleApprovalGuidance(snapshot));
       return false;
     }
     if (!snapshot.report?.lots.some((lot) => lot.lot === state.lotId))
@@ -1467,7 +1535,7 @@ export class ContainmentService {
       ({ calibrationIssueId }) => calibrationIssueId !== hold.calibrationIssueId,
     );
     if (others.length) {
-      onStale?.(unapprovedFlagged(others[0].lotId));
+      onStale?.(unapprovedFlagged);
       return false;
     }
     return true;
@@ -1508,9 +1576,8 @@ export class ContainmentService {
   }
 }
 
-function unapprovedFlagged(lotId: string): string {
-  return `Open the source calibration Look-back panel. Hold the lot and ask a different person to approve the current evidence. Lot ${lotId} is flagged in the current saved look-back and has no current second-person approval.`;
-}
+const unapprovedFlagged =
+  "Open the source calibration Look-back panel. Hold the lot and ask a different person to approve the current evidence.";
 
 /** The comment of a hold placed by the fictional sample technician. */
 function fixtureHoldComment(
@@ -1523,7 +1590,7 @@ function fixtureHoldComment(
 }
 
 /** The Jira link to the calibration that holds the evidence of a lot hold. */
-const evidenceLinkOf = (issueKey: string) =>
+export const evidenceLinkOf = (issueKey: string) =>
   `/browse/${encodeURIComponent(issueKey)}`;
 
 /**

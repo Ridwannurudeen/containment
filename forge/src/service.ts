@@ -41,6 +41,7 @@ import {
   startFixtureHold,
   HELD_LABEL,
   approvedLotEvidence,
+  evidenceLinkOf,
   mirror,
   matchesFixtureEvidence,
   matchesLotIssue,
@@ -256,7 +257,15 @@ export interface LotContext {
   lotId: string;
   status: string;
   held: boolean;
-  approval: "none" | "awaiting" | "current" | "stale" | "repair";
+  approval:
+    | "none"
+    | "awaiting"
+    | "current"
+    | "stale"
+    | "repair"
+    | "resume-approval"
+    | "approval-interrupted";
+  holdRenewalAvailable: boolean;
   fictionalHolder: boolean;
   changes: string[];
   sources: {
@@ -274,6 +283,7 @@ export interface PanelView extends PanelSnapshot, EvidencePage {
 }
 
 export interface EvidenceVisibility {
+  actor?: string;
   issues: ReadonlyMap<string, JiraIssue>;
   readIssue(id: string): Promise<JiraIssue>;
   verifySnapshot(value: LabSnapshot): Promise<void>;
@@ -1549,16 +1559,20 @@ export class LabService {
           approvedSource: false,
         });
       }
-      const heldSource = sources.find((source) => source.heldSource);
       const heldReport = hold && sourceReports.get(hold.calibrationIssueId);
+      const holdRenewalAvailable = !!heldReport?.lots.some((lot) => lot.lot === lotId);
       const current =
         !!hold &&
-        !!heldReport &&
+        holdRenewalAvailable &&
         hold.revision === snapshot.revision &&
-        heldReport.hash === hold.hash;
+        heldReport?.hash === hold.hash;
+      const heldLabel = issue.fields.labels.includes(HELD_LABEL);
       const hasMarker =
-        issue.fields.labels.includes(HELD_LABEL) ||
+        heldLabel ||
         Object.hasOwn(issue.properties ?? {}, "asfound-containment");
+      const heldKey = hold && snapshot.records.find(
+        (entry) => entry.issueId === hold.calibrationIssueId && entry.record.kind === "calibration",
+      )?.issueKey;
       let validLot = false;
       if (hold && issue.properties?.asfound !== undefined) {
         try {
@@ -1570,16 +1584,9 @@ export class LabService {
       }
       const marker =
         !!hold &&
-        !!heldSource &&
-        validLot &&
-        issue.fields.labels.includes(HELD_LABEL) &&
+        !!heldKey &&
         canonical(issue.properties?.["asfound-containment"]) ===
-          canonical(
-            mirror(
-              state!,
-              `/browse/${encodeURIComponent(heldSource.issueKey)}`,
-            ),
-          );
+          canonical(mirror(state!, evidenceLinkOf(heldKey)));
       const fixture =
         !hold ||
         hold.by !== FIXTURE_HOLDER ||
@@ -1591,17 +1598,16 @@ export class LabService {
             { ...view, report: heldReport ?? null },
             hold.calibrationIssueId,
           ));
-      const approval: LotContext["approval"] = !hold
-        ? hasMarker
-          ? "repair"
-          : "none"
-        : !current
-          ? "stale"
-          : !hold.ready || !marker || !fixture
-            ? "repair"
-            : hold.signer && hold.signer !== hold.by
-              ? "current"
-              : "awaiting";
+      let approval: LotContext["approval"] = hasMarker ? "repair" : "none";
+      if (hold) {
+        const secondPerson = hold.signer && hold.signer !== hold.by;
+        if (!current) approval = "stale";
+        else if (!validLot || !heldLabel || !heldKey || !fixture) approval = "repair";
+        else if (!hold.ready && secondPerson)
+          approval = hold.signer === access?.actor ? "resume-approval" : "approval-interrupted";
+        else if (!hold.ready || !marker) approval = "repair";
+        else approval = secondPerson ? "current" : "awaiting";
+      }
       if (approval !== "current")
         for (const source of sources) source.approvedSource = false;
       const changes: string[] = [];
@@ -1640,6 +1646,7 @@ export class LabService {
           status: issue.fields.status.name,
           held: !!hold,
           approval,
+          holdRenewalAvailable,
           fictionalHolder: hold?.by === FIXTURE_HOLDER,
           changes,
           sources,

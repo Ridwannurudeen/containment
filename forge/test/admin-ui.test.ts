@@ -118,6 +118,7 @@ async function fixture(
             ok: true,
             value: {
               ok: !flags.needsFix,
+              sampleReady: sample.ready,
               checks: names.map((entry, index) => ({
                 name: entry,
                 ok: !flags.needsFix || index !== 2,
@@ -305,27 +306,42 @@ test("a fresh site requires an explicit space choice before loading types or sav
   assert.equal(f.calls.includes("saveSettings"), false);
 });
 
-test("investigation readiness keeps workflow protection visibly unverified", async () => {
+test("investigation readiness keeps unchecked workflow protection separate", async () => {
   const f = await fixture();
   f.button.click();
   await f.settled();
   assert.match(f.status.textContent!, /Investigation ready/);
   assert.match(
     f.document.getElementById("gate-protection")!.textContent!,
-    /Workflow protection is unverified/,
+    /Run Self-test to check workflow protection/,
   );
   assert.equal(f.calls.includes("verifyReleaseGate"), false);
+});
+
+test("passing core checks cannot announce readiness for an unfinished sample", async () => {
+  const f = await fixture(true, undefined, {}, {
+    count: 18, ready: false, creating: true, id: "mass-v3",
+  }, (name) => name === "selfTest"
+    ? { ok: true, value: { ok: true, sampleReady: false, checks: [] } }
+    : undefined);
+  f.button.click();
+  await f.settled();
+  assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
+  assert.match(f.status.textContent!, /Core setup self-test passed.*Finish Create sample lab/);
+  assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, true);
 });
 
 test("workflow verification is explicit, reports its recorded result and clears on settings edits", async () => {
   const f = await fixture(
     true,
     undefined,
-    {},
-    { count: 18, ready: true, id: "mass-v3" },
+    { releaseStatus: "Done" },
+    { count: 18, ready: true, id: "mass-v3", generation: "visible-generation" },
     (name, payload) => {
       if (name !== "verifyReleaseGate") return undefined;
-      assert.equal(payload, undefined);
+      assert.deepEqual({ ...(payload as Record<string, unknown>) }, {
+        generation: "visible-generation", projectId: "1", issueTypeId: "2", releaseStatus: "Done",
+      });
       return {
         ok: true,
         value: {
@@ -359,7 +375,7 @@ test("workflow verification is explicit, reports its recorded result and clears 
   assert.equal(verify.disabled, true);
   assert.match(
     f.document.getElementById("gate-protection")!.textContent!,
-    /Workflow protection is unverified/,
+    /Run Self-test to check workflow protection/,
   );
 });
 
@@ -367,6 +383,7 @@ for (const sample of [
   { count: 18, ready: false, id: "mass-v3" },
   { count: 18, ready: true, id: "mass-v3", resetting: true },
   { count: 16, ready: true, id: "mass-v2" },
+  { count: 18, ready: true, id: "mass-v3", generation: "" },
 ])
   test(`workflow verification needs the completed mass-v3 sample (${JSON.stringify(sample)})`, async () => {
     const f = await fixture(true, undefined, {}, sample);
@@ -407,7 +424,7 @@ test("Retry after an ambiguous workflow verification only reloads setup", async 
   assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
   assert.match(
     f.document.getElementById("gate-protection")!.textContent!,
-    /Workflow protection is unverified/,
+    /Run Self-test to check workflow protection/,
   );
 });
 
@@ -418,6 +435,7 @@ test("self-test restores the workflow protection receipt independently of invest
           ok: true,
           value: {
             ok: true,
+            sampleReady: true,
             checks: [],
             optional: [
               {
@@ -437,6 +455,39 @@ test("self-test restores the workflow protection receipt independently of invest
     f.document.getElementById("gate-protection")!.textContent!,
     /^Workflow protection verified\. Jira refused/,
   );
+});
+
+test("reopened Setup points an administrator to the saved refusal after sample approval", async () => {
+  const receipt = "Workflow protection verified in Jira on 2026-12-15. The fictional lot stayed Held.";
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name === "verifyReleaseGate") assert.fail("An approved sample cannot replay the check.");
+    if (name !== "selfTest") return;
+    return {
+      ok: true,
+      value: {
+        ok: true, sampleReady: true, checks: [],
+        optional: [{ name: "Workflow protection", ok: true, message: receipt }],
+      },
+    };
+  });
+  const protection = f.document.getElementById("gate-protection")!;
+  assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
+  assert.doesNotMatch(protection.textContent!, /install/i);
+  f.button.click();
+  await f.settled();
+  assert.equal(protection.textContent, receipt);
+  f.mutation.run = async (name) => {
+    assert.equal(name, "runLookBack");
+    return { ok: true, value: { counts: {}, policy: "step", hash: "fictional" } };
+  };
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
+  f.button.click();
+  await f.settled();
+  assert.equal(protection.textContent, receipt);
+  assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
+  assert.equal(f.calls.includes("verifyReleaseGate"), false);
 });
 
 test("saved settings are restored rather than preselected", async () => {

@@ -29,6 +29,7 @@ interface Progress {
 }
 interface SelfTest {
   ok: boolean;
+  sampleReady: boolean;
   checks: { name: string; ok: boolean; message: string }[];
   /** This build's engine against the frozen reference workbook. */
   reference?: { name: string; ok: boolean; message: string };
@@ -153,6 +154,7 @@ function controls(): void {
     !state?.settings ||
     dirty ||
     !state.sample.ready ||
+    !state.sample.generation ||
     state.sample.id !== "mass-v3" ||
     !!state.sample.resetting ||
     !!state.sample.resetRequired;
@@ -233,7 +235,7 @@ function sampleState(): void {
 
 function clearSelfTest(): void {
   gateProtection.textContent =
-    "Workflow protection is unverified. Install the validator on every release transition, then verify it on the held sample lot.";
+    "Run Self-test to check workflow protection and any recorded Jira refusal.";
   selfTestResults.hidden = true;
   selfTestResults.replaceChildren();
   optionalChecks.hidden = true;
@@ -512,6 +514,9 @@ installGate.addEventListener("click", () => {
   }, "Installing release gate…");
 });
 verifyGate.addEventListener("click", () => {
+  const settings = state?.settings;
+  const generation = state?.sample.generation;
+  if (verifyGate.disabled || !settings || !generation) return;
   let attempted = false;
   void action(async () => {
     if (attempted) {
@@ -522,6 +527,12 @@ verifyGate.addEventListener("click", () => {
     clearSelfTest();
     const result = await request<{ verified: boolean; message: string }>(
       "verifyReleaseGate",
+      {
+        generation,
+        projectId: settings.projectId,
+        issueTypeId: settings.issueTypeId,
+        releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+      },
     );
     gateProtection.textContent = result.message;
     status.textContent = "";
@@ -558,9 +569,11 @@ selfTest.addEventListener("click", () => {
     optionalResults.hidden = optionalChecks.hidden;
     selfTestResults.hidden = false;
     selfTestResults.focus();
-    status.textContent = result.ok
-      ? "Investigation ready. Core setup self-test passed."
-      : "Setup needs attention. Follow the fixes below, then run Self-test again.";
+    status.textContent = !result.ok
+      ? "Setup needs attention. Follow the fixes below, then run Self-test again."
+      : result.sampleReady
+        ? "Investigation ready. Core setup self-test passed."
+        : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
   }, "Checking lab setup…");
 });
 
