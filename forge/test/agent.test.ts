@@ -105,13 +105,18 @@ test("w2-a prompt is a declared resource file", () => {
   assert(read(file).trim().length > 500);
 });
 
-test("w2-a remote connector, endpoint, remote and scopes are unchanged by the native agent", () => {
-  assert.equal(
-    manifest.modules["rovo:agentConnector"][0].key,
-    "asfound-balance",
-  );
+test("the release manifest retains the connector and declares its remote data and scopes", () => {
+  const connector = manifest.modules["rovo:agentConnector"][0];
+  assert.equal(connector.key, "asfound-balance");
+  assert.equal(connector.protocols.agent2Agent.extensions, undefined);
   assert.equal(manifest.modules.endpoint[0].key, "a2a-json-rpc");
   assert.equal(manifest.remotes[0].key, "asfound-remote");
+  assert.deepEqual(manifest.remotes[0].operations, [
+    "compute",
+    "storage",
+    "other",
+  ]);
+  assert.equal(manifest.remotes[0].storage?.inScopeEUD, true);
   assert.deepEqual(manifest.permissions.scopes, [
     "read:app-data:jira",
     "write:app-data:jira",
@@ -124,8 +129,18 @@ test("w2-a remote connector, endpoint, remote and scopes are unchanged by the na
     "read:app-user-token",
     "read:app-system-token",
     "read:graph:issue:jira",
+    "report:personal-data",
   ]);
   assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, TOOLS);
+});
+
+test("the native skill and MCP tools have documented Rovo discovery metadata", () => {
+  const metadata = manifest.app.rovo;
+  assert(metadata);
+  assert.equal(metadata.tag, "asfound");
+  assert(metadata.description.length > 0 && metadata.description.length <= 100);
+  const keywords = metadata.keywords.join("");
+  assert(keywords.length > 0 && keywords.length <= 50);
 });
 
 test("w2-a prompt carries the required refusals and scope limits", () => {

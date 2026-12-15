@@ -1,5 +1,7 @@
 # Checkpoint 4: the remote door
 
+Historical checkpoint. See [current data flows](data-flows.md) for notebook registration, retained identifiers, write-back and Reset.
+
 The remote service reads the current Jira notebook for each task. Assignment and workflow assignment take the Calibration's `asfound` property, including its recorded value, uncertainty, coverage, comparison point and adjustment boundary. A sentence is parsed only in chat. Both doors call the shared `reportForCalibration`/engine source; no metrology arithmetic changes here.
 
 ## Reading the notebook

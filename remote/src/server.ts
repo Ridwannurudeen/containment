@@ -16,7 +16,6 @@ import express, {
   type Request,
 } from "express";
 import type * as jose from "jose";
-import { A2UI_EXTENSION } from "./a2ui.js";
 import { AsFoundAgent } from "./agent.js";
 import { AGENT_NAME } from "./brand.js";
 import {
@@ -96,14 +95,7 @@ export const agentCard: AgentCard = {
   capabilities: {
     streaming: true,
     pushNotifications: false,
-    extensions: [
-      {
-        uri: A2UI_EXTENSION,
-        description: "A2UI cards on questions; plain text otherwise",
-        required: false,
-        params: undefined,
-      },
-    ],
+    extensions: [],
   },
   securitySchemes: {},
   securityRequirements: [],
@@ -114,7 +106,7 @@ export const agentCard: AgentCard = {
       id: "look-back",
       name: "Calibration look-back",
       description:
-        "Reads a failed-calibration work item, confirms it with the user, re-judges every affected measurement under ILAC G8 with stated drift-onset models, and posts the evidence on the work item.",
+        "Reads a failed Calibration and computes look-back evidence using recorded decision rules and the saved policy. Where configured and permitted, the agent queues evidence for Forge to post in Jira.",
       tags: ["calibration", "metrology", "quality"],
       examples: [],
       inputModes: [],

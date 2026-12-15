@@ -63,14 +63,6 @@ import {
 } from "./bench.js";
 import { convert } from "../../shared/units.ts";
 import { Jira } from "../../forge/src/jira.ts";
-import {
-  A2UI_EXTENSION,
-  a2uiDeclared,
-  type Card,
-  cardAnswer,
-  cardParts,
-  isA2uiPart,
-} from "./a2ui.js";
 
 /** Jira data is read only as the person who started the task. */
 const NO_READER =
@@ -94,6 +86,15 @@ export interface InvocationData {
   comment?: { id?: string };
   automation?: { prompt?: string };
 }
+
+const INVOCATION_FIELDS = new Set([
+  "userAccountId",
+  "agentAccountId",
+  "invocationType",
+  "issue",
+  "comment",
+  "automation",
+]);
 
 export interface AgentOptions {
   taskStore: TaskStore;
@@ -158,10 +159,6 @@ interface Session {
   confirmedBy?: string;
   measurementInstrumentId?: string;
   bench?: { challenge: string; snapshot: string };
-  /** The client declared A2UI on its latest request. */
-  a2ui: boolean;
-  /** The card on the open question; replies are checked against it. */
-  card?: Card;
   canceled: boolean;
   done: Promise<void>;
   finish: () => void;
@@ -183,10 +180,21 @@ export function messageText(message: Message): string {
     .trim();
 }
 
+function invocationPart(part: Part): InvocationData | undefined {
+  if (part.content?.$case !== "data") return undefined;
+  const value: unknown = part.content.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const fields = Object.keys(value);
+  if (fields.length && fields.every((field) => INVOCATION_FIELDS.has(field)))
+    return value as InvocationData;
+  return undefined;
+}
+
 export function invocationData(message: Message): InvocationData | undefined {
   for (const part of message.parts) {
-    if (part.content?.$case === "data" && !isA2uiPart(part))
-      return part.content.value as InvocationData;
+    const data = invocationPart(part);
+    if (typeof data?.invocationType === "string" || typeof data?.issue?.fields?.key === "string")
+      return data;
   }
   return undefined;
 }
@@ -629,7 +637,6 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
     existing.ctx = rc.context;
-    existing.a2ui = a2uiDeclared(rc);
     // Tokens belong to this turn: a follow-up without the person's token must not reuse the last one.
     if (user?.userToken !== existing.userToken) {
       existing.userToken = user?.userToken;
@@ -646,19 +653,17 @@ export class AsFoundAgent implements AgentExecutor {
       return;
     }
 
-    // A click that matches no open card answers nothing, even with label text.
-    const clicked = rc.userMessage.parts.some(isA2uiPart);
-    const answer =
-      cardAnswer(rc.userMessage, existing.card) ??
-      (clicked ? "" : messageText(rc.userMessage));
-    if (!answer && clicked && existing.task.status) {
+    const answer = messageText(rc.userMessage);
+    const hasUnsupportedPart = rc.userMessage.parts.some(
+      (part) => part.content?.$case !== "text" && !invocationPart(part),
+    );
+    if (
+      (!answer || hasUnsupportedPart) &&
+      existing.task.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED
+    ) {
+      const { state, message } = existing.task.status;
       await this.publishTask(bus, existing);
-      await this.publishStatus(
-        bus,
-        existing,
-        existing.task.status.state,
-        messageText(existing.task.status.message as Message),
-      );
+      await this.publishStatus(bus, existing, state, messageText(message!));
       return;
     }
     await this.publishTask(
@@ -675,7 +680,7 @@ export class AsFoundAgent implements AgentExecutor {
           bus,
           existing,
           TaskState.TASK_STATE_INPUT_REQUIRED,
-          "This task had Space Instructions or Relevant Context before the restart. Re-send the same context before continuing; it was not stored here.",
+          "Re-send the same context (Space Instructions or Relevant Context) to continue this restored task.",
         );
         return;
       }
@@ -780,7 +785,7 @@ export class AsFoundAgent implements AgentExecutor {
           bus,
           existing,
           TaskState.TASK_STATE_INPUT_REQUIRED,
-          "Re-enter the original failure request; chat text is never stored here.",
+          "This task survived a restart. Re-enter the original request to continue.",
         );
         return;
       }
@@ -947,6 +952,8 @@ export class AsFoundAgent implements AgentExecutor {
     resumeRunning = false,
   ): Promise<void> {
     const data = invocationData(rc.userMessage);
+    const invocationType = data?.invocationType;
+    const issueKey = data?.issue?.fields?.key;
     let finish = () => {};
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -974,8 +981,8 @@ export class AsFoundAgent implements AgentExecutor {
         metadata: {},
       },
       ctx: rc.context,
-      invocationType: data?.invocationType,
-      issueKey: restoredIssue ?? data?.issue?.fields?.key,
+      invocationType: typeof invocationType === "string" ? invocationType : undefined,
+      issueKey: restoredIssue ?? (typeof issueKey === "string" ? issueKey : undefined),
       openFailures: [],
       cloudId: user?.fit.context?.cloudId ?? "",
       requestedAt: restoredAt ?? new Date().toISOString(),
@@ -985,7 +992,6 @@ export class AsFoundAgent implements AgentExecutor {
       principal:
         typeof user?.fit.principal === "string" ? user.fit.principal : undefined,
       actor: this.options.taskStore instanceof DurableTaskStore ? taskActor(rc.context) : undefined,
-      a2ui: a2uiDeclared(rc),
       canceled: false,
       done,
       finish,
@@ -1149,7 +1155,7 @@ export class AsFoundAgent implements AgentExecutor {
         bus,
         session,
         TaskState.TASK_STATE_INPUT_REQUIRED,
-        "This chat task survived a restart. Re-enter the failure request; chat text is never stored on this service.",
+        "This task survived a restart. Re-enter the original request to continue.",
       );
       return;
     }
@@ -2429,98 +2435,10 @@ export class AsFoundAgent implements AgentExecutor {
     };
   }
 
-  /** A card for the open question, mirroring the replies executeTurn accepts. */
-  private cardFor(session: Session): Card | undefined {
-    const surfaceId = `asfound-${crypto.randomUUID()}`;
-    const stop = { label: "Stop", value: "no" };
-    const approval = (id: string, name: string, description: string): Card => ({
-      kind: "approval",
-      surfaceId,
-      tool: { id, name, description },
-    });
-    const lookBack = approval(
-      "run-look-back",
-      "Run the look-back",
-      "Re-judge every measurement the failed calibration touched and post the evidence on the work item.",
-    );
-    if (session.requiredContextHash || session.phase === "reenter-chat")
-      return undefined;
-    if (session.bench)
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "BAL-01 as-found check",
-        options: [
-          { label: "Virtual reading (fictional simulation)", value: "virtual" },
-          stop,
-        ],
-      };
-    if (session.notebook?.calibration) return lookBack;
-    if (session.measurementInstrumentId)
-      return approval(
-        "check-measurement",
-        `Check ${session.measurementInstrumentId} records`,
-        "Check the current instrument records for this measurement.",
-      );
-    if (session.phase === "select-instrument")
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "Which instrument failed?",
-        options: [
-          ...(session.selection?.ids ?? []).map((id) => ({
-            label: id,
-            value: id,
-          })),
-          stop,
-        ],
-      };
-    if (session.phase === "select-clause")
-      return {
-        kind: "choice",
-        surfaceId,
-        label: "Which failure to use?",
-        options: [
-          ...(session.selection?.clauses ?? []).map((clause, i) => ({
-            label: `${i + 1}. ${clause}`,
-            value: String(i + 1),
-          })),
-          stop,
-        ],
-      };
-    if (session.phase === "confirm-reset")
-      return approval(
-        "reset-sample-lab",
-        "Reset the sample lab",
-        "Restore the starting data for this site and clear its recorded look-backs.",
-      );
-    if (!session.failure) return undefined;
-    if (!session.openFailures.length) return lookBack;
-    return {
-      kind: "choice",
-      surfaceId,
-      label: "Another failure of this item is on record",
-      options: [
-        { label: "Replace the earlier record", value: "replace" },
-        { label: "Add as a further as-found", value: "add" },
-        stop,
-      ],
-    };
-  }
-
   private setStatus(session: Session, state: TaskState, text: string): void {
-    const message = this.agentMessage(session, text);
-    session.card =
-      state === TaskState.TASK_STATE_INPUT_REQUIRED && session.a2ui
-        ? this.cardFor(session)
-        : undefined;
-    if (session.card) {
-      message.parts.push(...cardParts(session.card));
-      session.ctx.addActivatedExtension(A2UI_EXTENSION);
-    }
     session.task.status = {
       state,
-      message,
+      message: this.agentMessage(session, text),
       timestamp: new Date().toISOString(),
     };
     this.options.log({
