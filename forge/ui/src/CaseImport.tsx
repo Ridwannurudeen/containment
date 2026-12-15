@@ -30,6 +30,7 @@ function CaseComparison({
     ["Instrument", (side) => side.instrumentId],
     ["Calibration paths", (side) => side.paths.map((path) => path.join(" → ")).join(", ")],
     ["Lot", (side) => side.lot],
+    ["Customer", (side) => side.customer ?? "None"],
     ["Shipment", (side) => side.shipped ? "Shipped" : "Unshipped"],
     ["Reporting error b", (side) => `${side.bias} ${side.unit}`],
     ["Corrected v − b", (side) => `${side.corrected} ${side.unit}`],
@@ -486,14 +487,45 @@ export function CaseImport({
       const value = await client.request<T>(name, payload);
       if (current === sequence.current) await apply(value);
     } catch (problem: unknown) {
-      if (current === sequence.current)
+      if (current === sequence.current) {
         fail(
           problem instanceof Error
             ? problem.message
             : "The case request failed. Retry after checking the fields.",
         );
+        if (name === "createCaseReview") {
+          try {
+            const value = await client.request<CaseView>("openCase", {
+              caseId: payload.caseId,
+              calibrationId: payload.calibrationId,
+            });
+            if (current === sequence.current) applyReview(value);
+          } catch (refreshProblem: unknown) {
+            if (current === sequence.current)
+              setRefreshError(refreshProblem instanceof Error
+                ? refreshProblem.message
+                : "The saved case could not be refreshed.");
+          }
+        }
+      }
     } finally {
       if (current === sequence.current) setBusy("");
+    }
+  }
+
+  function applyReview(value: CaseView) {
+    if (saved && value.calibrationId !== saved.calibrationId) {
+      selectCase(saved.caseId, saved.calibrationId, true);
+      return;
+    }
+    setSaved(value);
+    setAcknowledged(undefined);
+    setRefreshError("");
+    if (saved?.revision !== value.revision) {
+      setPreview((current) =>
+        current?.caseId === value.caseId ? undefined : current,
+      );
+      setAmendment(undefined);
     }
   }
 
@@ -916,7 +948,7 @@ export function CaseImport({
                               Open {review.state} Jira review
                             </button>
                           )}
-                          {review.jiraStalePending && (
+                          {review.state === "stale" && (
                             <button
                               type="button"
                               disabled={!!busy || !!refreshError}
@@ -924,10 +956,12 @@ export function CaseImport({
                                 "syncStaleCaseReview",
                                 { caseId: saved.caseId, revision: saved.revision, reviewRevision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
                                 "Updating stale review in Jira…",
-                                () => selectCase(saved.caseId, saved.calibrationId, true),
+                                applyReview,
                               )}
                             >
-                              {review.hasIssue ? "Retry Jira stale label" : "Check stale Jira review"}
+                              {review.hasIssue
+                                ? review.jiraStalePending ? "Retry Jira stale label" : "Check Jira stale label"
+                                : "Check stale Jira review"}
                             </button>
                           )}
                           {review.state === "pending" && (
@@ -938,7 +972,7 @@ export function CaseImport({
                                 "checkCaseReview",
                                 { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
                                 "Checking Jira review…",
-                                () => selectCase(saved.caseId, saved.calibrationId, true),
+                                applyReview,
                               )}
                             >
                               Check Jira review
@@ -977,8 +1011,15 @@ export function CaseImport({
                             },
                             "Confirming Jira review…",
                             (value) => {
-                              setSaved(value);
-                              setStatus("Jira review confirmed.");
+                              applyReview(value);
+                              const stale = value.reviews?.some((review) =>
+                                review.revision === saved.revision &&
+                                review.calibrationId === saved.calibrationId &&
+                                review.reportHash === saved.report?.hash &&
+                                review.state === "stale");
+                              setStatus(stale
+                                ? "Jira review confirmed as stale because the case changed."
+                                : "Jira review confirmed.");
                             },
                           );
                         }}

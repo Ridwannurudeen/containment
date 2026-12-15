@@ -396,7 +396,7 @@ export class Jira {
         permission === "EDIT_ISSUES"
           ? "Edit work items permission is required for this lab."
           : permission === "CREATE_ISSUES"
-            ? "Create work items permission is required to mirror this failed calibration."
+            ? "Create work items permission is required for this lab."
             : permission === "LINK_ISSUES"
               ? "Link work items permission is required."
               : permission === "ADD_COMMENTS"
@@ -771,23 +771,18 @@ export class Jira {
   async findCaseReview(projectId: string, claimLabel: string) {
     if (!/^\d+$/.test(projectId) || !/^asfound-case-review-[0-9a-f-]{36}$/.test(claimLabel))
       throw new Error("The Jira review claim could not be verified.");
-    const { issues } = await this.json<{ issues: JiraIssue[] }>(
+    const { issues } = await this.json<{ issues: Pick<JiraIssue, "id">[] }>(
       "/rest/api/3/search/jql",
       "POST",
       {
         jql: `project = ${projectId} AND labels = "${claimLabel}"`,
-        fields: ["project", "labels", "description"],
+        fields: ["project"],
         maxResults: 2,
       },
     );
     if (issues.length > 1)
       throw new Error("Multiple Jira work items match this review claim.");
-    const issue = issues[0];
-    if (issue && (issue.fields.project.id !== projectId ||
-      !issue.fields.labels.includes("asfound-case-review") ||
-      !issue.fields.labels.includes(claimLabel)))
-      throw new Error("The Jira review claim could not be verified.");
-    return issue;
+    return issues[0];
   }
 
   async link(from: JiraIssue, to: string, typeId: string): Promise<boolean> {

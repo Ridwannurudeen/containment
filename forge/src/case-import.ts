@@ -148,6 +148,7 @@ interface CaseArithmetic {
   reading: number;
   unit: string;
   lot: string;
+  customer?: string;
   shipped: boolean;
   at: string;
   bias: string;
@@ -773,7 +774,7 @@ function compareCases(
     ] as const;
     return {
       instrumentId: row.instrumentId, paths: row.paths,
-      reading: row.value, unit: row.unit, lot: row.lot, shipped: row.shipped,
+      reading: row.value, unit: row.unit, lot: row.lot, customer: row.customer, shipped: row.shipped,
       at: row.at, bias: range(model.bias), corrected: range([...corrected]),
       uncertainty: range(model.U), coverage: range(model.interval),
       limits: range([row.lower, row.upper]),
@@ -1127,8 +1128,11 @@ export function createCaseHandlers({
             return current;
           };
           const recoverReviewIssue = async (review: CaseReview) => {
-            const issue = await reviewJira.findCaseReview(projectId, review.label);
-            if (!issue) throw new Error("Jira has yet to confirm this review. Check again if the work item appears.");
+            const candidate = await reviewJira.findCaseReview(projectId, review.label);
+            if (!candidate) throw new Error("Jira has yet to confirm this review. Check again if the work item appears.");
+            if (typeof candidate.id !== "string" || !/^\d+$/.test(candidate.id))
+              throw new Error("The Jira review claim could not be verified.");
+            const issue = await readEvidenceIssue(reviewJira, projectId, candidate.id);
             const description = issue.fields.description as AdfNode | undefined;
             const lines = Array.isArray(description?.content) ? description.content.flatMap((node) =>
               node?.type === "paragraph" && Array.isArray(node.content) &&
@@ -1142,21 +1146,24 @@ export function createCaseHandlers({
               `Failed calibration: ${review.calibrationId}`,
               `Assessment evidence: ${review.reportHash}`,
             ].every((line) => lines.includes(line)) ||
-                typeof issue.id !== "string" || !/^\d+$/.test(issue.id))
+                !Array.isArray(issue.fields.labels) ||
+                !issue.fields.labels.includes("asfound-case-review") ||
+                !issue.fields.labels.includes(review.label))
               throw new Error("The Jira work item does not match the saved review evidence.");
-            return issue.id;
+            return issue;
           };
           const syncStale = async (review: CaseReview, current: typeof saved) => {
-            if (review.jiraStale) return;
-            const issueId = review.issueId ?? await recoverReviewIssue(review);
-            const issue = await readEvidenceIssue(reviewJira, projectId, issueId);
+            const issue = review.issueId
+              ? await readEvidenceIssue(reviewJira, projectId, review.issueId)
+              : await recoverReviewIssue(review);
             await user.requirePermission(projectId, "EDIT_ISSUES", issue.id);
             await verifySpace();
             if (!issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL))
               await reviewJira.addLabel(issue.id, CASE_REVIEW_STALE_LABEL);
+            if (review.jiraStale) return;
             await replace(
               current, parseCase(current.json), current.revision,
-              current.reviews.map((entry) => entry.label === review.label ? { ...entry, issueId, jiraStale: true } : entry),
+              current.reviews.map((entry) => entry.label === review.label ? { ...entry, issueId: issue.id, jiraStale: true } : entry),
             );
           };
           if (name === "syncStaleCaseReview") {
@@ -1191,7 +1198,7 @@ export function createCaseHandlers({
               throw new Error("This review claim is no longer available. Reload the case before creating a new review.");
             let issueId: string;
             if (claim) {
-              issueId = await recoverReviewIssue(claim);
+              ({ id: issueId } = await recoverReviewIssue(claim));
             } else {
               const href = await reviewJira.caseLabUrl(projectId, labPath);
               const affected = report.results.filter(flagged);
@@ -1230,9 +1237,17 @@ export function createCaseHandlers({
                 if (!current.reviews.some((entry) => entry.label === claimLabel)) throw error;
               }
               const discardClaim = async () => {
-                const current = await refreshSaved();
-                await replace(current, parseCase(current.json), current.revision,
-                  current.reviews.filter((entry) => entry.label !== claimLabel || entry.issueId));
+                for (let attempt = 0; attempt < 3; attempt++) {
+                  const current = await readDb.getImportedCase(site, projectId, caseId);
+                  if (!current) return;
+                  const reviews = current.reviews.filter((entry) => entry.label !== claimLabel || entry.issueId);
+                  if (reviews.length === current.reviews.length) return;
+                  const { json } = await verifySpace();
+                  if (await db.updateImportedCase(
+                    site, projectId, parseCase(current.json), current, current.revision, json, reviews,
+                  )) return;
+                }
+                throw new Error("The case kept changing after Jira rejected the review. Reload the case before retrying.");
               };
               try {
                 ({ id: issueId } = await reviewJira.createCaseReview(
@@ -1248,13 +1263,17 @@ export function createCaseHandlers({
               throw new Error("Jira did not confirm the review work item. Check for the existing review before retrying.");
             const claimLabel = claim.label;
             let current = await refreshSaved();
-            const reviews = current.reviews.map((entry) =>
-              entry.label === claimLabel ? { ...entry, issueId } : entry);
-            const currentDocument = parseCase(current.json);
-            await replace(current, currentDocument, current.revision, reviews);
-            current = await refreshSaved();
-            const confirmed = current.reviews.find((entry) => entry.label === claimLabel);
-            if (confirmed && confirmed.revision !== current.revision) {
+            let confirmed = current.reviews.find((entry) => entry.label === claimLabel);
+            if (!confirmed || (confirmed.issueId && confirmed.issueId !== issueId))
+              throw new Error("The saved Jira review claim changed. Reload the case before continuing.");
+            if (!confirmed.issueId) {
+              const reviews = current.reviews.map((entry) =>
+                entry.label === claimLabel ? { ...entry, issueId } : entry);
+              await replace(current, parseCase(current.json), current.revision, reviews);
+              current = await refreshSaved();
+              confirmed = current.reviews.find((entry) => entry.label === claimLabel);
+            }
+            if (confirmed && confirmed.revision !== current.revision && !confirmed.jiraStale) {
               await syncStale(confirmed, current);
               current = await refreshSaved();
             }
@@ -1283,8 +1302,10 @@ export function createCaseHandlers({
           let current = saved.reviews.some((entry) => entry.revision === saved.revision)
             ? await refreshSaved()
             : { ...saved, revision };
-          for (const review of saved.reviews.filter((entry) => entry.revision === saved.revision && entry.issueId)) {
+          for (const { label } of saved.reviews.filter((entry) => entry.revision === saved.revision)) {
             if (Date.now() - startedAt >= STALE_SYNC_BUDGET_MS) break;
+            const review = current.reviews.find((entry) => entry.label === label);
+            if (!review || review.jiraStale) continue;
             try {
               await syncStale(review, current);
             } catch (error: unknown) {
