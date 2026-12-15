@@ -2689,6 +2689,7 @@ export class LabService {
     }
     const evidence = {
       hash: report.hash,
+      calculationSemanticsVersion: report.calculationSemanticsVersion,
       policy: report.policy,
       counts: report.counts,
       lots: report.lots,

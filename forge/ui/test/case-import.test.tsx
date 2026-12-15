@@ -7,7 +7,7 @@ import { App } from "../src/App.tsx";
 import { CaseImport } from "../src/CaseImport.tsx";
 import type { Client } from "../src/client.ts";
 import { Lab } from "../src/Lab.tsx";
-import { LookBack } from "../src/Panel.tsx";
+import { Arithmetic, LookBack } from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
@@ -111,7 +111,6 @@ function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {})
     },
     "step",
     failure,
-    { decisionArithmetic: "decimal" },
   );
   const preview: CasePreview = {
     caseId: "pressure-review",
@@ -366,6 +365,24 @@ test("saved case arithmetic shows a verdict-critical correction smaller than a n
   assert.equal(app.saved.report?.results[0].models.step.verdict, "fails");
   assert.match(arithmetic.textContent!, /Acceptance limits: 99 to 100 kPa/);
   assert.match(arithmetic.textContent!, /Corrected value 100\.00000000000000001 kPa/);
+});
+
+test("rounded corrections are marked without rounding the printed decision limits", () => {
+  const row = fixture().saved.report!.results[0];
+  row.lower = 0.1;
+  row.upper = 1.1333333333333333;
+  row.decisionRule = { kind: "guarded", guardBand: 0.2 };
+  row.models.step.arithmetic = "approximate";
+  row.models.step.corrected = [1.3333333333333333, 1.3333333333333333];
+  const view = render(<Arithmetic row={row} model="step" imported />);
+  const text = view.getByRole("region", { name: "P-M1" }).textContent!;
+  assert.match(text, /Acceptance limits: 0\.3 to 0\.9333333333333333 kPa/);
+  assert.match(text, /Failure limits: -0\.1 to 1\.3333333333333333 kPa/);
+  assert.match(text, /Corrected value ≈1\.3333333333333333 kPa/);
+  view.rerender(<Arithmetic row={row} model="step" />);
+  const nativeText = view.getByRole("region", { name: "P-M1" }).textContent!;
+  assert.match(nativeText, /Acceptance limits: 0\.3 to 0\.933333333333 kPa/);
+  assert.match(nativeText, /Corrected value ≈1\.33333333333 kPa/);
 });
 
 test("the saved case header preserves the recorded as-found value and uncertainty", async () => {

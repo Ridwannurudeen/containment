@@ -4,6 +4,7 @@ import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
   draftNoticeText,
+  finishFixtureHold,
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
@@ -2589,6 +2590,68 @@ test("an approved fixture hold needs a new approval after it is repaired", async
   assert.equal(await f.release(), false);
   await f.service.sign(SITE, f.failure.issueId, "GP-26Q4", f.report.hash, JUDGE, undefined, f.panel.revision);
   assert.equal(await f.release(), true);
+});
+
+test("legacy calculation approvals go stale and require a new approval", async () => {
+  const f = v3Fixture();
+  const issueId = f.lot.issueId!;
+  assert.equal(await f.place(), true);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  const state = f.states.get(issueId)!;
+  const hold = state.hold!;
+  assert.equal(await f.release(), true);
+
+  // Model a persisted, signed hold and Jira mirror from before the upgrade.
+  const legacyGeneration = hold.generation;
+  delete hold.calculationSemanticsVersion;
+  hold.hash = "8".repeat(64);
+  const issue = f.issues.get(issueId)!;
+  issue.properties!["asfound-containment"] = mirror(state, `/browse/${f.failure.issueKey}`);
+  const legacy = structuredClone(state);
+  const stale = (await f.service.snapshot(SITE, f.failure.issueId, JUDGE)).holds.find(
+    ({ lotId }) => lotId === f.lot.id,
+  )!;
+  assert.equal(stale.gate, "stale");
+  assert.equal(stale.approved, false);
+  assert.equal(stale.maySign, false);
+  const reason = /calculation semantics changed from version 1 to version 2/i;
+  assert.match(stale.reason!, reason);
+  let releaseReason: string | undefined;
+  assert.equal(await f.service.validateRelease(SITE, issueId, "Done", (value) => {
+    releaseReason = value;
+  }), false);
+  assert.match(releaseReason!, reason);
+  for (const hash of [hold.hash, f.report.hash])
+    await assert.rejects(
+      f.service.sign(SITE, f.failure.issueId, f.lot.id, hash, JUDGE, undefined, f.panel.revision),
+      reason,
+    );
+  assert.deepEqual(f.states.get(issueId), legacy);
+
+  const repaired = await f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(repaired.fictionalHolder, true);
+  assert.notEqual(repaired.generation, legacyGeneration);
+  const current = f.states.get(issueId)!.hold!;
+  assert.equal(current.calculationSemanticsVersion, 2);
+  assert.equal(current.signer, undefined);
+  assert.equal(await f.release(), false);
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(await f.release(), true);
+});
+
+test("sample create leaves an interrupted legacy hold for explicit repair", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  const state = f.states.get(f.lot.issueId!)!;
+  delete state.hold!.calculationSemanticsVersion;
+  state.hold!.ready = false;
+  const requests = f.calls.length;
+  assert.equal(await finishFixtureHold(
+    { db: f.db, jira: f.jira }, SITE, state, f.failure.issueKey, f.panel.settings.projectId,
+  ), false);
+  assert.equal(f.calls.length, requests);
+  assert.equal(state.hold!.ready, false);
 });
 
 test("a solo judge loads the corrected evidence, repairs the hold, approves it and releases", async () => {

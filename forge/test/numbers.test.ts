@@ -156,6 +156,35 @@ describe("authoritative mass-v3 numbers", () => {
     }
   });
 
+  test("the published evidence hashes match the versioned reports", () => {
+    const baseLab = sample.lab();
+    const reports = new Map([
+      ["Baseline", reportForCalibration(baseLab, failure.data, policy)],
+      [
+        "July 14 preview",
+        reportForCalibration(baseLab, failure.data, policy, {
+          pinnedOnset: event.at,
+        }),
+      ],
+      [
+        "Corrected export",
+        reportForCalibration(corrected().lab, failure.data, policy),
+      ],
+    ]);
+    const hashes = table(
+      "Evidence hashes after the calculation upgrade",
+      ["Scenario", "Earlier hash", "Version 2 hash"],
+    );
+    assert.deepEqual([...hashes.keys()], [...reports.keys()]);
+    for (const [scenario, report] of reports) {
+      const [earlier, current] = hashes.get(scenario)!;
+      assert.match(earlier, /^`[a-f0-9]{64}`$/);
+      assert.notEqual(earlier, current);
+      assert.equal(current, `\`${report.hash}\``);
+      assert.equal(report.calculationSemanticsVersion, 2);
+    }
+  });
+
   test("the corrected export swaps the recorded values of GP-BAL01-03 and GP-BAL01-20 only", () => {
     const original = sample.lab().measurements;
     const { lab, rows } = corrected();

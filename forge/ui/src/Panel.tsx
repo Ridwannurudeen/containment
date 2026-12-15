@@ -546,12 +546,9 @@ export function Arithmetic({
   const band = rule.kind === "guarded" ? rule.guardBand : 0;
   const format = imported ? String : number;
   const limit = (value: number, offset: number) => {
-    if (!imported || row.models[model].arithmetic === "approximate") {
-      const position = value + offset;
-      return { position, label: format(position) };
-    }
-    const label = decimalSumText(value, offset);
-    return { position: Number(label), label };
+    const exact = decimalSumText(value, offset);
+    const position = Number(exact);
+    return { position, label: imported ? exact : format(position) };
   };
   const acceptanceLower = limit(row.lower, band);
   const acceptanceUpper = limit(row.upper, -band);
@@ -564,8 +561,9 @@ export function Arithmetic({
         )
       : [row.lower, row.upper];
   const correctedRange = (result: ModelResult) => {
-    if (!imported || result.arithmetic === "approximate")
-      return range(result.corrected, format);
+    if (result.arithmetic === "approximate")
+      return `≈${range(result.corrected, format)}`;
+    if (!imported) return range(result.corrected, format);
     const low = decimalSumText(row.value, -result.bias[1]);
     const high = decimalSumText(row.value, -result.bias[0]);
     return low === high ? low : `${low} to ${high}`;
@@ -655,8 +653,8 @@ export function Arithmetic({
         Acceptance limits: {acceptanceLower.label} to{" "}
         {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
         {failureLower.label} to {failureUpper.label} {row.unit}.
-        Overall verdict also considers bounded coverage and the original release
-        decision.
+        Overall verdict also considers the bounded correction and the original
+        release decision.
       </p>
       <IntervalStrip
         row={row}

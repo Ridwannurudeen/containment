@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonical, type LookBackReport } from "../../shared/engine.ts";
+import {
+  CALCULATION_SEMANTICS_VERSION,
+  canonical,
+  type LookBackReport,
+} from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
 import type { Database } from "./database.ts";
 import {
@@ -83,6 +87,10 @@ interface EvidenceIdentity {
   revision: string;
 }
 
+interface HoldIdentity extends EvidenceIdentity {
+  calculationSemanticsVersion?: number;
+}
+
 class NoCurrentFailure extends Error {
   constructor(readonly snapshot: PanelSnapshot) {
     super("Open a failed calibration with current engine evidence.");
@@ -115,6 +123,24 @@ function matchesEvidence(
   );
 }
 
+function matchesHoldEvidence(
+  hold: HoldIdentity | undefined,
+  calibrationIssueId: string,
+  snapshot: PanelSnapshot,
+): boolean {
+  return (
+    hold?.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
+    matchesEvidence(hold, calibrationIssueId, snapshot)
+  );
+}
+
+export function calculationUpgradeReason(hold: HoldIdentity): string {
+  const version = hold.calculationSemanticsVersion ?? 1;
+  return version === CALCULATION_SEMANTICS_VERSION
+    ? ""
+    : `Calculation semantics changed from version ${version} to version ${CALCULATION_SEMANTICS_VERSION}. Review the recalculated evidence. `;
+}
+
 function changedEvidence(
   reviewed: EvidenceIdentity,
   calibrationIssueId: string,
@@ -133,18 +159,19 @@ function staleApproval(
   reviewed: EvidenceIdentity,
   calibrationIssueId: string,
   snapshot: PanelSnapshot,
+  upgradeReason = "",
 ): string {
   const next = snapshot.report
     ? "Reload the source Look-back and confirm a current hold before second-person approval."
     : "Review the source calibration and the held lot before attempting release again.";
-  return `${changedEvidence(reviewed, calibrationIssueId, snapshot)} ${next} The gate binds approval to evidence identity and does not judge materiality.`;
+  return `${upgradeReason}${changedEvidence(reviewed, calibrationIssueId, snapshot)} ${next} The gate binds approval to evidence identity and does not judge materiality.`;
 }
 
 export interface ContainmentRecord {
   version: 1;
   lotId: string;
   lotIssueId: string;
-  hold?: EvidenceIdentity & {
+  hold?: HoldIdentity & {
     generation: string;
     by: string;
     signer?: string;
@@ -332,7 +359,7 @@ async function view(
   actor?: string,
 ): Promise<LotContainmentView> {
   const hold = state?.hold;
-  const current = matchesEvidence(hold, calibrationIssueId, snapshot);
+  const current = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
   const value: LotContainmentView = {
     lotId,
     held: !!hold,
@@ -358,8 +385,7 @@ async function view(
     if (value.approved) value.gate = "approved";
     else if (!current) {
       value.gate = "stale";
-      value.reason =
-        "The evidence changed after this hold was placed. Use Repair hold to place a new hold on the current evidence.";
+      value.reason = `${calculationUpgradeReason(hold)}The evidence changed after this hold was placed. Use Repair hold to place a new hold on the current evidence.`;
     } else if (!hold.ready && !hold.signer) {
       value.gate = "repair";
       value.reason =
@@ -546,11 +572,14 @@ export class ContainmentService {
               if (hold.ready || hold.signer !== actor) {
                 value.gate = "repair";
                 value.maySign = false;
-                value.reason =
-                  "The Jira held marker no longer matches the saved hold. Use Repair hold.";
+                value.reason = `${calculationUpgradeReason(hold)}The Jira held marker no longer matches the saved hold. Use Repair hold.`;
               }
             }
-            const matching = matchesEvidence(hold, calibrationIssueId, snapshot);
+            const matching = matchesHoldEvidence(
+              hold,
+              calibrationIssueId,
+              snapshot,
+            );
             const fixture = await this.keepsFixtureHolder(
               hold, issue, snapshot, lot.id, calibrationIssueId,
             );
@@ -626,7 +655,7 @@ export class ContainmentService {
         expectedRevision,
         access,
       );
-      const { snapshot, issue, evidenceLink } = current;
+      const { snapshot, report, issue, evidenceLink } = current;
       await authorize?.(issue!.id, "edit");
       const transitions = await this.jira.transitions(issue!.id);
       const target = transitions.find((entry) =>
@@ -648,7 +677,11 @@ export class ContainmentService {
       const fixtureHold = await this.keepsFixtureHolder(
         state.hold, issue!, snapshot, lotId, calibrationIssueId,
       );
-      const matching = matchesEvidence(state.hold, calibrationIssueId, snapshot);
+      const matching = matchesHoldEvidence(
+        state.hold,
+        calibrationIssueId,
+        snapshot,
+      );
       // The fixture is not a Jira account: only an interrupted write on the same
       // evidence is resumed. A finished hold gets a new generation and no approval.
       if (
@@ -661,6 +694,7 @@ export class ContainmentService {
           calibrationIssueId,
           hash: expectedHash,
           revision: snapshot.revision,
+          calculationSemanticsVersion: report.calculationSemanticsVersion,
           generation: randomUUID(),
           by: fixtureHold ? FIXTURE_HOLDER : actor,
           ready: false,
@@ -760,6 +794,11 @@ export class ContainmentService {
         throw new Error(
           "A different person must give the second-person approval.",
         );
+      const upgradeReason = calculationUpgradeReason(hold);
+      if (upgradeReason)
+        throw new Error(
+          staleApproval(hold, calibrationIssueId, snapshot, upgradeReason),
+        );
       if (expectedRevision !== undefined) {
         const reviewed = {
           calibrationIssueId,
@@ -771,7 +810,7 @@ export class ContainmentService {
             staleApproval(reviewed, calibrationIssueId, snapshot),
           );
       }
-      if (!matchesEvidence(hold, calibrationIssueId, snapshot))
+      if (!matchesHoldEvidence(hold, calibrationIssueId, snapshot))
         throw new Error(staleApproval(hold, calibrationIssueId, snapshot));
       if (expectedHash !== snapshot.report?.hash)
         throw new Error("The evidence changed. Reload before approving.");
@@ -814,7 +853,7 @@ export class ContainmentService {
         undefined,
         access,
       );
-      if (!matchesEvidence(hold, calibrationIssueId, fresh.snapshot))
+      if (!matchesHoldEvidence(hold, calibrationIssueId, fresh.snapshot))
         throw new Error(
           staleApproval(hold, calibrationIssueId, fresh.snapshot),
         );
@@ -1299,12 +1338,26 @@ export class ContainmentService {
       true,
     ).catch((error: unknown) => {
       if (!onStale || !(error instanceof NoCurrentFailure)) throw error;
-      onStale(staleApproval(hold, hold.calibrationIssueId, error.snapshot));
+      onStale(
+        staleApproval(
+          hold,
+          hold.calibrationIssueId,
+          error.snapshot,
+          calculationUpgradeReason(hold),
+        ),
+      );
     });
     if (!current) return false;
     const { snapshot, issue, evidenceLink } = current;
-    if (!matchesEvidence(hold, hold.calibrationIssueId, snapshot)) {
-      onStale?.(staleApproval(hold, hold.calibrationIssueId, snapshot));
+    if (!matchesHoldEvidence(hold, hold.calibrationIssueId, snapshot)) {
+      onStale?.(
+        staleApproval(
+          hold,
+          hold.calibrationIssueId,
+          snapshot,
+          calculationUpgradeReason(hold),
+        ),
+      );
       return false;
     }
     if (!snapshot.report?.lots.some((lot) => lot.lot === state.lotId))
@@ -1429,7 +1482,7 @@ export async function startFixtureHold(
   };
   if (state.hold) {
     if (state.hold.by !== FIXTURE_HOLDER || state.hold.ready) return undefined;
-    return matchesEvidence(state.hold, calibrationIssueId, snapshot)
+    return matchesHoldEvidence(state.hold, calibrationIssueId, snapshot)
       ? state
       : undefined;
   }
@@ -1437,6 +1490,7 @@ export async function startFixtureHold(
     calibrationIssueId,
     hash: report.hash,
     revision: snapshot.revision,
+    calculationSemanticsVersion: report.calculationSemanticsVersion,
     generation: randomUUID(),
     by: FIXTURE_HOLDER,
     ready: false,
@@ -1459,7 +1513,13 @@ export async function finishFixtureHold(
 ): Promise<boolean> {
   const { db, jira } = deps;
   const hold = state.hold;
-  if (!hold || hold.by !== FIXTURE_HOLDER || hold.ready) return false;
+  if (
+    !hold ||
+    hold.by !== FIXTURE_HOLDER ||
+    hold.ready ||
+    hold.calculationSemanticsVersion !== CALCULATION_SEMANTICS_VERSION
+  )
+    return false;
   const issue = await jira.issue(state.lotIssueId);
   if (!matchesLotIssue(issue, projectId, state.lotId))
     throw new Error(

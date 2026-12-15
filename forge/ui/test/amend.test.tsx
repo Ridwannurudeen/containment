@@ -88,7 +88,9 @@ function fixture(comparisonReady = Promise.resolve()) {
     ],
   };
   const data = labView(snapshot);
-  const report = (data.lookBacks[0] as { report: { hash: string } }).report;
+  const assessment = data.lookBacks[0];
+  assert(assessment && "report" in assessment);
+  const { report } = assessment;
   const q4 = records.find(
     (entry) =>
       entry.record.kind === "lot" && entry.record.data.id === "GP-26Q4",
@@ -104,6 +106,7 @@ function fixture(comparisonReady = Promise.resolve()) {
           calibrationIssueId: snapshot.failures[0].issueId,
           hash: report.hash,
           revision: snapshot.revision,
+          calculationSemanticsVersion: report.calculationSemanticsVersion,
           generation: "g1",
           by: "person-a",
           signer: "person-b",

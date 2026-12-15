@@ -231,8 +231,14 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const initial = app.snapshot();
   const initialReport = initial.report!;
   const journey = within(view.getByRole("navigation", { name: "Investigation" }));
+  const beforeOpeningLab = app.calls.length;
   fireEvent.click(journey.getByRole("button", { name: "Edit lab" }));
-  assert.equal(app.calls.at(-1)?.name, "openLab");
+  await waitFor(() =>
+    assert.deepEqual(
+      app.calls.slice(beforeOpeningLab).filter((call) => call.name === "openLab"),
+      [{ name: "openLab" }],
+    ),
+  );
   view.unmount();
 
   view = render(<App mode="lab" client={app.client} />);
@@ -266,11 +272,14 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   await act(async () => app.watchers.forEach((onChange) => onChange()));
   assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
   assert.ok(document.activeElement === returnButton);
+  const beforeOpeningCalibration = app.calls.length;
   fireEvent.click(returnButton);
-  assert.deepEqual(app.calls.at(-1), {
-    name: "openIssue",
-    payload: { key: initial.failures[0].issueKey },
-  });
+  await waitFor(() =>
+    assert.deepEqual(
+      app.calls.slice(beforeOpeningCalibration).filter((call) => call.name === "openIssue"),
+      [{ name: "openIssue", payload: { key: initial.failures[0].issueKey } }],
+    ),
+  );
   assert.deepEqual(app.snapshot().report!.counts, initialReport.counts);
   assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
   view.unmount();
@@ -805,7 +814,7 @@ test("measurement drill-down displays the exact engine arithmetic and retained r
       cells.map((cell) => cell.textContent),
       [
         textRange([-result.bias[1], -result.bias[0]]),
-        textRange(result.corrected),
+        `${result.arithmetic === "approximate" ? "≈" : ""}${textRange(result.corrected)}`,
         textRange(result.U, (value) =>
           value.toLocaleString("en-GB", { maximumSignificantDigits: 2 }),
         ),
@@ -902,7 +911,7 @@ test("each result shows its coverage interval against the limits for every onset
         : `${number(result.corrected[0])} to ${number(result.corrected[1])}`;
     assert.equal(
       rows[index].querySelector(".sr-only")!.textContent,
-      `Corrected value ${corrected} ${row.unit}; coverage interval ${number(result.interval[0])} to ${number(result.interval[1])} ${row.unit}.`,
+      `Corrected value ${result.arithmetic === "approximate" ? "≈" : ""}${corrected} ${row.unit}; coverage interval ${number(result.interval[0])} to ${number(result.interval[1])} ${row.unit}.`,
     );
   });
 });

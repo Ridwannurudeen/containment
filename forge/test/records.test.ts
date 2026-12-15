@@ -228,8 +228,14 @@ describe("versioned sample properties", () => {
       assumptions,
     };
     assert.deepEqual(parseEvidence(lookBackSummary), lookBackSummary);
+    const versioned = { ...lookBackSummary, calculationSemanticsVersion: 2 };
+    assert.deepEqual(parseEvidence(versioned), versioned);
     for (const change of [
       { hash: "unverified" },
+      { calculationSemanticsVersion: 0 },
+      { calculationSemanticsVersion: 1.5 },
+      { calculationSemanticsVersion: "2" },
+      { calculationSemanticsVersion: Number.MAX_SAFE_INTEGER + 1 },
       { policy: "unknown" },
       { counts: { ...counts, "now fails": -1 } },
       { counts: { ...counts, "now fails": 0.5 } },

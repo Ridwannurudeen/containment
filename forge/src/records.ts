@@ -28,7 +28,7 @@ export interface Lot {
 export type LookBackSummary = Pick<
   LookBackReport,
   "hash" | "policy" | "counts" | "lots" | "customers" | "assumptions"
->;
+> & Partial<Pick<LookBackReport, "calculationSemanticsVersion">>;
 
 export type AcceptedCheck = InterimCheck & {
   source?: string;
@@ -229,6 +229,7 @@ function instrument(input: unknown): Instrument {
 export function parseEvidence(input: unknown): LookBackSummary {
   const value = object(input, [
     "hash",
+    "calculationSemanticsVersion",
     "policy",
     "counts",
     "lots",
@@ -237,6 +238,15 @@ export function parseEvidence(input: unknown): LookBackSummary {
   ]);
   const hash = text(value.hash, "hash", 64);
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid hash");
+  const calculationSemanticsVersion =
+    value.calculationSemanticsVersion === undefined
+      ? undefined
+      : number(value.calculationSemanticsVersion, "calculation semantics version", 1);
+  if (
+    calculationSemanticsVersion !== undefined &&
+    !Number.isSafeInteger(calculationSemanticsVersion)
+  )
+    throw new Error("Invalid calculation semantics version");
   const countsValue = object(value.counts, OVERALL);
   const counts = Object.fromEntries(
     OVERALL.map((verdict) => {
@@ -277,6 +287,9 @@ export function parseEvidence(input: unknown): LookBackSummary {
   );
   return {
     hash,
+    ...(calculationSemanticsVersion === undefined
+      ? {}
+      : { calculationSemanticsVersion }),
     policy: choice(value.policy, ["step", "linear", "bounded"], "policy"),
     counts,
     lots,

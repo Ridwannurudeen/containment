@@ -7,8 +7,13 @@ import {
   type Lab,
   type Measurement,
   type Model,
+  type Overall,
+  type Verdict,
 } from "../../shared/engine.ts";
 import { sampleLabV3, SAMPLE_V3_FAILURE } from "../../shared/sample-lab.ts";
+import { createCaseHandlers, type CaseDocument, type CaseView } from "../src/case-import.ts";
+import { reportForCalibration } from "../src/core.ts";
+import type { SiteSettings } from "../src/records.ts";
 
 function boundaryLab(overrides: Partial<Measurement> = {}): Lab {
   return {
@@ -22,6 +27,7 @@ function boundaryLab(overrides: Partial<Measurement> = {}): Lab {
         result: "pass",
         asFound: 0,
         asFoundU: 0,
+        adjusted: false,
       },
     ],
     measurements: [
@@ -60,14 +66,211 @@ function assess(
     asFound,
     asFoundU: 0,
   };
-  return lookBack(
-    lab,
-    { ...failure, dateSource: "test" },
-    policy,
-    failure,
-    { decisionArithmetic: "decimal" },
-  );
+  return reportForCalibration(lab, failure, policy);
 }
+
+async function throughBothPaths(lab: Lab, asFound: number) {
+  const [reset] = lab.calibrations;
+  const [measurement] = lab.measurements;
+  const { id, instrumentId, at, value, lot, lower, upper, U, decisionRule } =
+    measurement;
+  const { customer, shipped } = measurement;
+  assert.ok(customer);
+  assert.equal(shipped, true);
+  const unit = lab.instruments.find(({ id }) => id === instrumentId)!.unit;
+  const failure: Calibration = {
+    ...reset,
+    id: "FAILED-CALIBRATION",
+    at: "2026-03-01T00:00:00.000Z",
+    result: "fail",
+    asFound,
+    adjusted: false,
+  };
+  const document: CaseDocument = {
+    version: 1,
+    caseId: "release-boundary",
+    title: "Release boundary",
+    instruments: lab.instruments,
+    calibrations: [...lab.calibrations, failure].map((row) => ({
+      ...row,
+      unit: lab.instruments.find(({ id }) => id === row.instrumentId)!.unit,
+      k: row.k ?? 2,
+      adjusted: row.adjusted ?? false,
+    })),
+    lots: [
+      {
+        id: lot,
+        shipped,
+        customer,
+        specifications: [{ instrumentId, unit, lower, upper, U, k: 2, decisionRule }],
+      },
+    ],
+    measurements: [{ id, instrumentId, unit, at, value, lot }],
+    evidence: [],
+  };
+  const settings: SiteSettings = {
+    projectId: "100",
+    issueTypeId: "101",
+    linkTypeId: "102",
+    policy: "step",
+    writeBack: "none",
+    recordsMode: "forge-storage",
+  };
+  const getImportedCase = async () => ({
+    json: JSON.stringify(document),
+    policy: settings.policy,
+    sourceDigest: "fixture-source",
+    revision: "saved-revision",
+  });
+  const handlers = createCaseHandlers({
+    readDb: {
+      getImportedCase,
+      getSettingsSnapshot: async () => ({
+        settings,
+        json: JSON.stringify(settings),
+      }),
+      listImportedCases: async () => ({ cases: [] }),
+    },
+    db: {
+      getImportedCase,
+      async insertImportedCase() {
+        assert.fail("opening a case cannot insert it");
+      },
+      async updateImportedCase() {
+        assert.fail("opening a case cannot update it");
+      },
+    },
+    user: { requirePermission: async () => {} },
+    appContext: () => ({}),
+  });
+  const opened = await handlers.openCase({
+    context: {
+      cloudId: "boundary-site",
+      accountId: "test-reviewer",
+      extension: { project: { id: settings.projectId } },
+    },
+    payload: { caseId: document.caseId },
+  });
+  assert.ok(opened.ok, !opened.ok ? opened.error : undefined);
+  const { report: imported } = opened.value as CaseView;
+  assert.ok(imported);
+  const native = reportForCalibration(lab, failure, settings.policy);
+  return { imported, native };
+}
+
+// Integer thousandths place each fixture input exactly.
+const boundaryFixtures = [
+  ["mass", "mg", 100_000_000, 99_900_000, 100_100_000, 200],
+  ["pressure", "kPa", 100_000, 97_000, 101_000, 100],
+  ["voltage", "V", 100, 0, 300, 25],
+] as const satisfies readonly (
+  readonly [name: string, unit: string, reading: number, lower: number, upper: number, band: number]
+)[];
+
+const overallByStep: Record<Verdict, Overall> = {
+  conforms: "still conforms",
+  fails: "now fails",
+  indeterminate: "indeterminate",
+};
+
+for (const [name, unit, reading, lower, upper, band] of boundaryFixtures) {
+  const boundaries = [
+    ["simple lower", lower, 0, ["fails", "conforms", "conforms"]],
+    ["simple upper", upper, 0, ["conforms", "conforms", "fails"]],
+    ["guarded outer lower", lower - band, band, ["fails", "indeterminate", "indeterminate"]],
+    ["guarded inner lower", lower + band, band, ["indeterminate", "conforms", "conforms"]],
+    ["guarded inner upper", upper - band, band, ["conforms", "conforms", "indeterminate"]],
+    ["guarded outer upper", upper + band, band, ["indeterminate", "indeterminate", "fails"]],
+  ] as const;
+  for (const [label, limit, guardBand, expected] of boundaries) {
+    const positions = ["just below", "exactly at", "just above"];
+    for (const [index, position] of positions.entries()) {
+      test(`${name} ${position} the ${label} limit agrees through both paths`, async () => {
+        const corrected = limit + index - 1;
+        const lab = boundaryLab({
+          value: reading / 1000,
+          lower: lower / 1000,
+          upper: upper / 1000,
+          U: 0.05,
+          decisionRule: guardBand
+            ? { kind: "guarded", guardBand: guardBand / 1000 }
+            : { kind: "simple" },
+        });
+        lab.instruments[0].unit = unit;
+        const { imported, native } = await throughBothPaths(
+          lab,
+          (reading - corrected) / 1000,
+        );
+        const [row] = imported.results;
+        const verdict = expected[index];
+        assert.equal(row.originallyConforming, true);
+        assert.equal(row.models.step.verdict, verdict);
+        assert.deepEqual(row.models.step.corrected, [
+          corrected / 1000,
+          corrected / 1000,
+        ]);
+        assert.deepEqual(row.models.step.interval, [
+          (corrected - 50) / 1000,
+          (corrected + 50) / 1000,
+        ]);
+        assert.equal(row.overall, overallByStep[verdict]);
+        assert.deepEqual(native.results[0].models.step, row.models.step);
+        assert.equal(native.results[0].overall, row.overall);
+        assert.deepEqual(native.customers, imported.customers);
+      });
+    }
+  }
+}
+
+test("a recurring span correction above the inclusive limit fails through both paths", async () => {
+  const lab = boundaryLab({ value: 1, upper: 1.3333333333333333 });
+  lab.calibrations[0].link = "relative";
+  lab.calibrations[0].point = 3;
+  const { imported, native } = await throughBothPaths(lab, -1);
+  for (const report of [imported, native]) {
+    const [row] = report.results;
+    // The rounded display is at the limit, but the exact correction is 4/3.
+    assert.deepEqual(row.models.step.corrected, [
+      1.3333333333333333,
+      1.3333333333333333,
+    ]);
+    assert.equal(row.models.step.verdict, "fails");
+    assert.equal(row.madeWorse, true);
+    assert.equal(row.overall, "now fails");
+    assert.deepEqual(report.customers, [
+      { customer: "Voltage Works", lots: ["VOLT-01"] },
+    ]);
+  }
+});
+
+test("an offset converted from grams retains the displacement after adding the milligram residual", async () => {
+  const lab = boundaryLab({ value: 100, lower: 98, upper: 100 });
+  const [reset] = lab.calibrations;
+  lab.instruments = [
+    { id: "MASS-REFERENCE", unit: "g", nominal: 1, kind: "standard" },
+    { id: reset.instrumentId, unit: "mg", kind: "instrument" },
+  ];
+  lab.calibrations = [
+    { ...reset, id: "REFERENCE-PASS", instrumentId: "MASS-REFERENCE" },
+    {
+      ...reset,
+      at: "2026-01-15T00:00:00.000Z",
+      standardId: "MASS-REFERENCE",
+      adjusted: true,
+      asLeft: 1.0000000000000004,
+      asLeftU: 0,
+    },
+  ];
+  // Exact conversion gives 1.0000000000000005 mg before the signed residual.
+  const { imported, native } = await throughBothPaths(lab, 0.0010000000000000005);
+  for (const report of [imported, native]) {
+    const [row] = report.results;
+    assert.deepEqual(row.models.step.bias, [-1e-16, -1e-16]);
+    assert.deepEqual(row.models.step.corrected, [100, 100]);
+    assert.equal(row.models.step.verdict, "fails");
+    assert.equal(row.overall, "now fails");
+  }
+});
 
 test("decimal correction accepts the inclusive limit and distinguishes adjacent specifications", () => {
   for (const [upper, verdict] of [
@@ -232,9 +435,10 @@ test("linear interpolation recovers a terminating bias from a recurring time fra
   assert.equal(row.overall, "indeterminate");
 });
 
-test("the established mass-v3 route retains its evidence identity", () => {
+test("mass-v3 evidence uses a new identity after the arithmetic upgrade", () => {
   const report = lookBack(sampleLabV3(), SAMPLE_V3_FAILURE);
-  assert.equal(
+  assert.equal(report.calculationSemanticsVersion, 2);
+  assert.notEqual(
     report.hash,
     "67bae0f42988dd7d692f02ad1cb14e5f74f0f523318f2d00bc7c4601fd66c15f",
   );

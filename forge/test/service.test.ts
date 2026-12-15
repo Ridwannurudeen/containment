@@ -5346,6 +5346,31 @@ test("R8-D round ten: the panel keeps showing stored evidence after a policy swi
   assert.match(panel.evidence[0].computed!, /Policy: step/);
 });
 
+test("calculation upgrade revalidates saved evidence while preserving the legacy run", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const preview = (await service.panel(SITE, issueId)).report!;
+  const legacy = { ...preview, hash: "8".repeat(64) };
+  Reflect.deleteProperty(legacy, "calculationSemanticsVersion");
+  await db.saveRun(SITE, issueId, legacy);
+  const { hash, policy, counts, lots, customers, assumptions } = legacy;
+  const issue = fake.issues.get(issueId)!;
+  issue.properties!["asfound-lookback"] = { hash, policy, counts, lots, customers, assumptions };
+
+  const { report } = await service.panel(SITE, issueId);
+  assert.equal(report!.hash, preview.hash);
+  assert.notEqual(report!.hash, legacy.hash);
+  assert.equal(report!.calculationSemanticsVersion, 2);
+  assert.deepEqual(report!.counts, legacy.counts);
+
+  const current = (await service.run(SITE, issueId))!;
+  assert.equal(current.hash, report!.hash);
+  const summary = issue.properties!["asfound-lookback"]!;
+  assert.equal(summary.hash, current.hash);
+  assert.equal(summary.calculationSemanticsVersion, 2);
+  assert.deepEqual((await db.getRun(SITE, issueId, legacy.hash))?.report, legacy);
+  assert.deepEqual((await db.getRun(SITE, issueId, current.hash))?.report, current);
+});
+
 async function untilDone(step: () => Promise<{ done: boolean }>) {
   for (let i = 0; i < 30; i++) if ((await step()).done) return;
   assert.fail("sample operation did not finish");
