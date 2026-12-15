@@ -3,23 +3,28 @@ import api, { __getRuntime } from "@forge/api";
 import { sql as forgeSql } from "@forge/sql";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   canonical,
   type LookBackReport,
   type Model,
 } from "../../shared/engine.ts";
-import { sampleLab, SAMPLES } from "../../shared/sample-lab.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
-import type { ContainmentRecord } from "../src/containment.ts";
+import {
+  evidenceLinkOf,
+  FIXTURE_HOLDER,
+  mirror,
+  type ContainmentRecord,
+} from "../src/containment.ts";
 import { reportForCalibration } from "../src/core.ts";
 import {
   Database,
   type MappedRecord,
   type SqlAdapter,
 } from "../src/database.ts";
-import { Jira, type JiraIssue } from "../src/jira.ts";
+import { Jira, SAMPLE_LABEL, type JiraIssue } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import type { InstallationContext } from "../src/read-auth.ts";
 import type { AcceptedCheck, SiteSettings } from "../src/records.ts";
@@ -48,7 +53,9 @@ const TOOLS: AgentTool[] = [
 function fixture(
   policy: Model = "step",
   mode: SiteSettings["recordsMode"] = "jira",
+  sample: keyof typeof SAMPLES = "mass-v2",
 ) {
+  const definition = SAMPLES[sample];
   const settings: SiteSettings = {
     projectId: "100",
     issueTypeId: "101",
@@ -58,7 +65,7 @@ function fixture(
     recordsMode: mode,
     releaseStatus: "Done",
   };
-  const records: MappedRecord[] = sampleRecords(SAMPLES["mass-v2"]).map(
+  const records: MappedRecord[] = sampleRecords(definition).map(
     (record, index) => ({
       record,
       ready: true,
@@ -67,7 +74,7 @@ function fixture(
     }),
   );
   const failure = records.find(
-    (entry) => entry.record.data.id === SAMPLE_FAILURE_ID,
+    (entry) => entry.record.data.id === definition.failureId,
   )!;
   const items = new Map<string, JiraIssue>(
     records.map((entry) => [
@@ -78,7 +85,7 @@ function fixture(
         fields: {
           project: { id: settings.projectId },
           status: { name: "Open" },
-          labels: [],
+          labels: [SAMPLE_LABEL],
           issuelinks: records
             .filter((row) => row.record.kind === "instrument")
             .map((row) => ({
@@ -90,8 +97,9 @@ function fixture(
       },
     ]),
   );
-  const measurements = sampleLab().measurements;
-  const checks: AcceptedCheck[] = sampleLab().checks ?? [];
+  const lab = definition.lab();
+  const measurements = lab.measurements;
+  const checks: AcceptedCheck[] = lab.checks ?? [];
   const holds = new Map<string, ContainmentRecord>();
   const sql: string[] = [];
   const requests: string[] = [];
@@ -171,15 +179,15 @@ function fixture(
     user,
     async () => assert.fail("Agent tool called remote registration"),
     async () => assert.fail("Agent tool called remote evidence"),
-    SAMPLES["mass-v2"],
+    definition,
   );
   const actions = createAgentActions({
     db,
     user,
     service: {
-      async readSnapshot(site, issues) {
+      async readSnapshot(site, issues, readIssue) {
         onSnapshot?.();
-        return service.readSnapshot(site, issues);
+        return service.readSnapshot(site, issues, readIssue);
       },
     },
     now: () => "2026-12-11T12:00:00.000Z",
@@ -490,8 +498,7 @@ test("each MCP and action invocation uses caller access and conceals inaccessibl
   }
 });
 
-test("registered MCP and action exports enforce runtime principal access and return their own tool result", async (context) => {
-  const app = fixture();
+function registerTestRuntime(context: TestContext, app: ReturnType<typeof fixture>) {
   const runtime = {
     aaid: "ordinary-reader",
     appContext: {
@@ -566,8 +573,17 @@ test("registered MCP and action exports enforce runtime principal access and ret
       return statement;
     },
   );
-  const input = { issueId: app.failure.issueId };
-  const { report } = success<{ report: LookBackReport }>(
+  return { runtime, principalBrowse };
+}
+
+test("registered MCP and action exports enforce runtime principal access and return their own tool result", async (context) => {
+  const app = fixture();
+  const { runtime, principalBrowse } = registerTestRuntime(context, app);
+  const input = { issueId: app.failure.issueKey };
+  const { report, continuationHash } = success<{
+    report: LookBackReport;
+    continuationHash: string;
+  }>(
     await agentRunLookback(input, {
       ...CONTEXT,
       principal: { accountId: runtime.aaid },
@@ -588,7 +604,7 @@ test("registered MCP and action exports enforce runtime principal access and ret
     [agentRunLookback, input, { report, saved: false }],
     [
       agentListSuspectResults,
-      input,
+      { ...input, hash: continuationHash },
       {
         hash: report.hash,
         results: expectedSuspects,
@@ -597,7 +613,7 @@ test("registered MCP and action exports enforce runtime principal access and ret
     ],
     [
       agentExplainVerdict,
-      { ...input, hash: report.hash, measurementId: row.measurementId },
+      { ...input, hash: continuationHash, measurementId: row.measurementId },
       {
         hash: report.hash,
         results: [row],
@@ -1046,19 +1062,10 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
       };
       if (condition === "stale") state.hold!.revision = "b".repeat(64);
       app.holds.set(lot.issueId!, state);
-      if (condition === "current")
-        item.properties!["asfound-containment"] = {
-          version: 1,
-          held: true,
-          lotId: state.lotId,
-          calibrationIssueId: app.failure.issueId,
-          hash: run.report.hash,
-          revision: run.revision,
-          generation: "generation",
-          heldBy: "private-holder",
-          signedBy: "private-approver",
-          evidenceLink: `/browse/${app.failure.issueKey}`,
-        };
+      if (condition === "current" || condition === "unsigned" || condition === "stale")
+        item.properties!["asfound-containment"] = mirror(
+          state, evidenceLinkOf(app.failure.issueKey!),
+        );
     }
     const explanation = success<{
       release: { held: boolean; requirement: string };
@@ -1085,6 +1092,153 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
     }[condition];
     assert.match(explanation.release.requirement, expected);
   }
+});
+
+test("w2-r a Jira key follows amended evidence and renewed approval independently", async (context) => {
+  const app = fixture("step", "jira", "mass-v3");
+  const { runtime } = registerTestRuntime(context, app);
+  const caller = { ...CONTEXT, principal: { accountId: runtime.aaid } };
+  const calibration = app.items.get(app.failure.issueId!)!;
+  const issueKey = "LIVE-27";
+  calibration.key = issueKey;
+  const input = { issueId: issueKey.toLowerCase() };
+  const lotId = "GP-26Q4";
+  const lot = app.records.find((row) => row.record.data.id === lotId)!;
+  const item = app.items.get(lot.issueId!)!;
+  item.fields.labels.push("asfound-held");
+  const run = async () => success<{
+    issueKey: string;
+    revision: string;
+    continuationHash: string;
+    report: LookBackReport;
+    changedReadings: {
+      measurementId: string; lot: string; before: number; after: number; unit: string;
+    }[];
+  }>(await agentRunLookback(input, caller));
+  const explain = async (evidence: Awaited<ReturnType<typeof run>>) => success<{
+    issueKey: string;
+    revision: string;
+    release: { approvalState: string; issueKey: string; fictionalHolder: boolean };
+  }>(await agentExplainVerdict({
+    ...input, hash: evidence.continuationHash, lotId,
+  }, caller));
+  const approve = (evidence: Awaited<ReturnType<typeof run>>, generation: string) => {
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId,
+      lotIssueId: item.id,
+      hold: {
+        calibrationIssueId: app.failure.issueId!,
+        hash: evidence.report.hash,
+        revision: evidence.revision,
+        generation,
+        by: FIXTURE_HOLDER,
+        signer: "private-signer",
+        ready: true,
+      },
+    };
+    app.holds.set(item.id, state);
+    // Existing Jira markers use the persisted evidence link.
+    item.properties!["asfound-containment"] = mirror(
+      state, evidenceLinkOf(app.failure.issueKey!),
+    );
+    return state;
+  };
+  const baseline = await run();
+  assert.equal(baseline.issueKey, issueKey);
+  assert.deepEqual(baseline.changedReadings, []);
+  approve(baseline, "original");
+  const original = await explain(baseline);
+  assert.equal(original.issueKey, issueKey);
+  assert.equal(original.release.issueKey, item.key);
+  assert.equal(original.release.approvalState, "current");
+  assert.equal(original.release.fictionalHolder, true);
+  assert(!JSON.stringify(original).includes("private-"));
+
+  app.measurements.find((row) => row.id === "GP-BAL01-03")!.value = 100015;
+  app.measurements.find((row) => row.id === "GP-BAL01-20")!.value = 100034;
+  const corrected = await run();
+  assert.notEqual(corrected.revision, baseline.revision);
+  assert.notEqual(corrected.report.hash, baseline.report.hash);
+  assert.deepEqual(corrected.report.counts, baseline.report.counts);
+  assert.deepEqual(baseline.report.customers.map((row) => row.customer), [
+    "Fictional Customer B", "Fictional Customer C",
+  ]);
+  assert.deepEqual(corrected.report.customers.map((row) => row.customer), [
+    "Fictional Customer C",
+  ]);
+  assert.deepEqual(corrected.changedReadings, [
+    { measurementId: "GP-BAL01-03", lot: "GP-26Q2", before: 100034, after: 100015, unit: "mg" },
+    { measurementId: "GP-BAL01-20", lot: lotId, before: 100015, after: 100034, unit: "mg" },
+  ]);
+  assert.match((await agentExplainVerdict({
+    ...input, hash: baseline.report.hash, lotId,
+  }, caller)).error!, /evidence changed/);
+  assert.equal((await explain(corrected)).release.approvalState, "expired");
+
+  const renewed = approve(corrected, "renewed");
+  const sameEvidence = await run();
+  assert.deepEqual(sameEvidence, corrected);
+  assert.equal((await explain(sameEvidence)).release.approvalState, "current");
+  const otherCalibration = app.records.find(
+    (row) => row.record.kind === "calibration" && row !== app.failure,
+  )!;
+  app.holds.set(item.id, {
+    ...renewed,
+    hold: { ...renewed.hold!, calibrationIssueId: otherCalibration.issueId! },
+  });
+  assert.equal((await explain(sameEvidence)).release.approvalState, "different-source");
+  app.holds.set(item.id, renewed);
+  item.properties!["asfound-containment"] = { ...mirror(
+    renewed, evidenceLinkOf(app.failure.issueKey!),
+  ), signedBy: "different-from-sql" };
+  assert.equal((await explain(sameEvidence)).release.approvalState, "repair");
+  item.properties!["asfound-containment"] = mirror(
+    renewed, evidenceLinkOf(app.failure.issueKey!),
+  );
+  app.settings.releaseStatus = "Closed";
+  const changedSettings = await run();
+  assert.notEqual(changedSettings.revision, sameEvidence.revision);
+  assert.equal(changedSettings.report.hash, sameEvidence.report.hash);
+  assert.notEqual(changedSettings.continuationHash, sameEvidence.continuationHash);
+  for (const hash of [sameEvidence.continuationHash, sameEvidence.report.hash]) {
+    for (const [tool, extra] of [
+      [agentListSuspectResults, {}],
+      [agentExplainVerdict, { lotId }],
+    ] as const)
+      assert.match((await tool({
+        ...input, hash, ...extra,
+      }, caller)).error!, /evidence changed/);
+  }
+  assert.equal((await explain(changedSettings)).release.approvalState, "expired");
+
+  app.measurements.find((row) => row.id === "GP-BAL01-20")!.value += 1;
+  const outsideFixture = await run();
+  assert.deepEqual(outsideFixture.changedReadings, []);
+  approve(outsideFixture, "outside-fixture");
+  assert.equal((await explain(outsideFixture)).release.approvalState, "repair");
+  app.hide(item.id);
+  for (const [tool, extra] of [
+    [agentRunLookback, {}],
+    [agentListSuspectResults, { hash: corrected.continuationHash }],
+    [agentExplainVerdict, { hash: corrected.continuationHash, lotId }],
+  ] as const)
+    assert.deepEqual(await tool({ ...input, ...extra }, caller), {
+      ok: false,
+      error: "The requested evidence is unavailable.",
+    });
+});
+
+test("w2-r only a live, unique failed Calibration Jira key resolves", async () => {
+  const app = fixture();
+  const failure = app.items.get(app.failure.issueId!)!;
+  failure.key = "CURRENT-17";
+  const other = app.items.get(app.records[0].issueId!)!;
+  for (const key of [app.failure.issueKey, other.key, "MISSING-1"])
+    assert.equal((await app.invoke("run_lookback", { issueId: key })).ok, false);
+  assert.equal((await app.invoke("run_lookback", { issueId: failure.key })).ok, true);
+  other.key = failure.key;
+  assert.equal((await app.invoke("run_lookback", { issueId: failure.key })).ok, false);
 });
 
 test("R11 GET-only Jira transport blocks every mutation before delegation", async () => {

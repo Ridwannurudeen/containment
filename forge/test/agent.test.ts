@@ -164,7 +164,7 @@ test("w2-a prompt carries the required refusals and scope limits", () => {
   assert(!claimsReadingReachesJira(prompt), "Prompt must not claim readings reach Jira");
   for (const word of [/omit/i, /null/, /64-character/])
     assert(word.test(prompt), `Prompt must tell the model about: ${word}`);
-  assert(/numeric[^.]*issue ID of the failed Calibration/i.test(prompt), "Prompt needs the numeric Calibration issue id for containment");
+  assert(/Jira key[^.]*failed Calibration/i.test(prompt), "Prompt needs the visible Calibration key for containment");
 });
 
 function claimsReadingReachesJira(text: string) {
@@ -204,8 +204,26 @@ test("w2-a skill repeats the refusals", () => {
     read(`${skill.source.dir}/SKILL.md`).replace(/\r\n/g, "\n"),
   );
   const section = (lot?.[1] ?? "").replace(/\s+/g, " ");
-  assert(/numeric[^.]*issue ?id/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs issueId and hash from run_lookback");
-  assert(/(never|not)[^.]*(lot|issue key)/i.test(section), "lot playbook must not use a lot id or key as the issue id");
+  assert(/Jira key/i.test(section) && /run_lookback/.test(section) && /hash/.test(section) && /explain_verdict/.test(section), "lot playbook needs the Calibration key and hash from run_lookback");
+  assert(/(never|not)[^.]*lot.s Jira key/i.test(section), "lot playbook must not use a lot key for the Calibration");
+});
+
+test("w2-r prompt and skill require fresh evidence, citations and separate approval", () => {
+  for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
+    const text = read(file).replace(/\s+/g, " ");
+    for (const rule of [
+      /every turn/i,
+      /cite[^.]*Jira key/i,
+      /cite[^.]*changed reading/i,
+      /revision[^.]*release\.approvalState/i,
+      /contradict/i,
+      /stop[^.]*hidden|hidden[^.]*stop/i,
+    ]) assert.match(text, rule, file);
+  }
+  for (const key of ["run_lookback", "list_suspect_results", "explain_verdict"]) {
+    const action = manifest.modules.action.find((entry: { key: string }) => entry.key === key);
+    assert.match(action.inputs.issueId.description, /Jira key/i);
+  }
 });
 
 test("w2-a the containment starter names a failed calibration", () => {

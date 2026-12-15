@@ -22,7 +22,7 @@ modules:
   rovo:agent:
     - key: asfound-agent
       name: As-Found look-back
-      description: Answers calibration look-back and containment questions from the evidence the asking person can already see in Jira. Reads only; saves and posts nothing.
+      description: Reads current calibration evidence by Jira key and explains changed readings and lot approval state to the asking person. Saves and posts nothing.
       prompt: resource:asfound-agent-files;prompt.md
       conversationStarters:
         - Which results now fail after this calibration failure?
@@ -66,13 +66,13 @@ modules:
       name: Run look-back
       function: lab-agent-lookback
       actionVerb: GET
-      description: Compute current evidence for a failed Calibration using the saved onset policy. Saves and posts nothing. Returns the evidence hash for subsequent explanations.
+      description: Compute current evidence by failed Calibration Jira key using the saved onset policy. Return the key, revision, readings and continuationHash for follow-up tools.
       inputs:
         issueId:
           title: Calibration issue ID
           type: string
           required: true
-          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+          description: Visible Jira key of the mapped failed Calibration in the configured lab, such as LAB-7.
     - key: list_suspect_results
       name: List suspect results
       function: lab-agent-suspects
@@ -83,12 +83,12 @@ modules:
           title: Calibration issue ID
           type: string
           required: true
-          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+          description: Visible Jira key of the mapped failed Calibration in the configured lab, such as LAB-7.
         hash:
           title: Evidence hash
           type: string
           required: false
-          description: Current evidence hash. Required for every page after the initial page.
+          description: Current continuationHash from run_lookback. Required for every page after the initial page.
         offset:
           title: Result offset
           type: string
@@ -98,18 +98,18 @@ modules:
       name: Explain verdict
       function: lab-agent-explain
       actionVerb: GET
-      description: Explain one measurement or lot from current engine evidence, including recorded hold and second-person approval requirements. Does not authorize or execute release.
+      description: Explain a reading or lot from current evidence by Calibration Jira key. Return the lot's recorded approval state separately from the evidence revision. Does not authorize or execute release.
       inputs:
         issueId:
           title: Calibration issue ID
           type: string
           required: true
-          description: Numeric Jira issue ID of a mapped failed Calibration in the configured lab.
+          description: Visible Jira key of the mapped failed Calibration in the configured lab, such as LAB-7.
         hash:
           title: Evidence hash
           type: string
           required: true
-          description: Current evidence hash returned by run_lookback or list_suspect_results.
+          description: Current continuationHash returned by run_lookback.
         measurementId:
           title: Measurement ID
           type: string
