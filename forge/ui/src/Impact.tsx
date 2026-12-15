@@ -335,7 +335,7 @@ export function ImpactRecord({
 
 /** The record's content, rendered only from the hashed data. */
 function RecordBody({
-  record: { report, unit, holds, evidence },
+  record: { report, unit, holds, evidence, withdrawals },
   hash,
 }: {
   record: ImpactRecordData;
@@ -482,6 +482,26 @@ function RecordBody({
             </li>
           ))}
         </ul>
+      )}
+      {withdrawals && (
+        <section>
+          <h3>Withdrawn customer drafts</h3>
+          {withdrawals.map(({ lotId, issueKey, issueId, customer, original, superseding }) => (
+            <div key={issueId}>
+              <p>{customer} · {lotId} · {issueKey}</p>
+              <dl>
+                <dt>Original Lab revision</dt>
+                <dd className="hash">{original.revision}</dd>
+                <dt>Original look-back hash</dt>
+                <dd className="hash">{original.hash}</dd>
+                <dt>Superseding Lab revision</dt>
+                <dd className="hash">{superseding.revision}</dd>
+                <dt>Superseding look-back hash</dt>
+                <dd className="hash">{superseding.hash}</dd>
+              </dl>
+            </div>
+          ))}
+        </section>
       )}
       <h3>Assumptions</h3>
       <ul>

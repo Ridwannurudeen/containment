@@ -351,7 +351,7 @@ export function App({
     }
   }
 
-  async function contain(action: ContainmentAction, lotId: string) {
+  async function contain(action: ContainmentAction, lotId: string, noticeIssueId?: string) {
     if (busy || saving.current || containment.unresolved) return;
     const current = panel;
     if (!current?.containment) return;
@@ -379,7 +379,9 @@ export function App({
           ? `Recording approval for ${lotId}…`
           : action === "recoverNotice"
             ? `Resuming notice for ${lotId}…`
-            : `Drafting notice for ${lotId}…`,
+            : action === "withdrawNotice"
+              ? `Withdrawing draft for ${lotId}…`
+              : `Drafting notice for ${lotId}…`,
     );
     setError("");
     setStatus(undefined);
@@ -387,6 +389,7 @@ export function App({
       await client.request(action, {
         lotId,
         ...(!recovering ? { hash: report!.hash } : {}),
+        ...(noticeIssueId ? { noticeIssueId } : {}),
         revision,
       });
       await publish();
@@ -420,6 +423,8 @@ export function App({
         setStatus({
           message: "Customer notice drafted for human review and sending.",
         });
+      if (action === "withdrawNotice" && lot?.withdrawals?.some(({ issueId }) => issueId === noticeIssueId))
+        setStatus({ message: "Customer notice withdrawn. The Jira draft and its edits are preserved." });
       if (
         recovering &&
         next.containment &&
@@ -723,7 +728,7 @@ export function App({
                   }
                 : undefined
             }
-            onContainment={(action, lotId) => void contain(action, lotId)}
+            onContainment={(action, lotId, noticeIssueId) => void contain(action, lotId, noticeIssueId)}
             onOnset={(action, input) => void changeOnset(action, input)}
             containmentFeedback={containmentFeedback}
             impact={{

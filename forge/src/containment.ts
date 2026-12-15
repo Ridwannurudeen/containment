@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonical, flagged, type LookBackReport } from "../../shared/engine.ts";
-import { MASS_V3_CORRECTIONS, SAMPLES } from "../../shared/sample-lab.ts";
+import { canonical, flagged, NO_CUSTOMER, type LookBackReport } from "../../shared/engine.ts";
+import { MASS_V3_CORRECTIONS, massV3Correction, SAMPLES } from "../../shared/sample-lab.ts";
 import type { Database } from "./database.ts";
 import {
   Jira,
@@ -32,6 +32,7 @@ import {
 export const HELD_LABEL = "asfound-held";
 export const UNAPPROVED_LABEL = "asfound-release-unapproved";
 const SUPERSEDED_NOTICE_LABEL = "asfound-notice-superseded";
+const WITHDRAWN_NOTICE_LABEL = "asfound-notice-withdrawn";
 
 /**
  * The fixture holder of the sample lot hold. It is not a Jira account: the
@@ -68,11 +69,17 @@ function matchesFixtureEvidence(
   const current = sampleContent(snapshot.lab.measurements.map(parseMeasurement));
   if (current === sampleContent(lab.measurements.map(parseMeasurement))) return true;
   if (sample !== SAMPLES["mass-v3"]) return false;
-  const corrections = new Map(MASS_V3_CORRECTIONS);
-  const corrected = lab.measurements.map((row) =>
-    parseMeasurement({ ...row, value: corrections.get(row.id) ?? row.value }),
-  );
-  return current === sampleContent(corrected);
+  const savedOnset = (snapshot.lab.calibrations.find(
+    ({ id }) => id === failure?.id,
+  ) as OnsetCalibration | undefined)?.savedOnset;
+  return [MASS_V3_CORRECTIONS, savedOnset && massV3Correction(savedOnset.date)].some((entries) => {
+    if (!entries) return false;
+    const corrections = new Map(entries);
+    const corrected = lab.measurements.map((row) =>
+      parseMeasurement({ ...row, value: corrections.get(row.id) ?? row.value }),
+    );
+    return current === sampleContent(corrected);
+  });
 }
 
 /** Lots with a flagged measurement in the report, shipped or not. */
@@ -87,6 +94,19 @@ interface EvidenceIdentity {
   calibrationIssueId: string;
   hash: string;
   revision: string;
+}
+
+export interface NoticeWithdrawal {
+  issueId: string;
+  issueKey: string;
+  customer: string;
+  original: EvidenceIdentity;
+  superseding: EvidenceIdentity;
+}
+
+interface StoredWithdrawal extends NoticeWithdrawal {
+  label: string;
+  ready: boolean;
 }
 
 class NoCurrentFailure extends Error {
@@ -107,6 +127,12 @@ interface NoticeDraft extends NoticeIdentity {
   ready: boolean;
   issueId?: string;
   supersedes?: NoticeReference;
+  /** Shipped customer named in the draft and flagged for this lot at creation. */
+  flaggedCustomer?: string;
+}
+
+function flagsShipment(report: LookBackReport, lotId: string, customer: string) {
+  return report.customers.some((group) => group.customer === customer && group.lots.includes(lotId));
 }
 
 function matchesEvidence(
@@ -157,6 +183,7 @@ export interface ContainmentRecord {
     ready: boolean;
   };
   notice?: NoticeDraft;
+  withdrawals?: StoredWithdrawal[];
   /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
   onset?: OnsetState;
 }
@@ -189,6 +216,16 @@ function matchesNoticeIssue(
   );
 }
 
+function withdrawalEvidence({ original, superseding }: NoticeWithdrawal) {
+  return { version: 1, original, superseding };
+}
+
+function matchesWithdrawal(issue: JiraIssue, state: ContainmentRecord, entry: StoredWithdrawal, projectId: string) {
+  return matchesNoticeIssue(issue, state, { ...entry.original, issueId: entry.issueId, label: entry.label }, projectId) &&
+    issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) &&
+    canonical(issue.properties?.["asfound-notice-withdrawal"]) === canonical(withdrawalEvidence(entry));
+}
+
 /**
  * Where a lot stands at the release gate for the evidence on screen.
  * `clear`: not flagged, no hold. `no-hold`: flagged, release refused until a
@@ -219,6 +256,8 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
+  obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean };
+  withdrawals?: NoticeWithdrawal[];
 }
 
 export interface OnsetEffect {
@@ -333,7 +372,9 @@ function historicalNotice(
   if (
     notice?.calibrationIssueId === calibrationIssueId &&
     (notice.pending || notice.issueId) &&
-    !snapshot.report?.lots.some((lot) => lot.lot === lotId)
+    (!snapshot.report?.lots.some((lot) => lot.lot === lotId) ||
+      (!notice.ready && notice.flaggedCustomer !== undefined &&
+        !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer)))
   )
     return notice;
 }
@@ -436,6 +477,7 @@ async function view(
   snapshot: PanelSnapshot,
   jira: Jira,
   actor?: string,
+  access?: EvidenceAccess,
 ): Promise<LotContainmentView> {
   const hold = state?.hold;
   const current = matchesEvidence(hold, calibrationIssueId, snapshot);
@@ -483,13 +525,35 @@ async function view(
     }
   }
   const notice = state?.notice;
+  const withdrawals = (await Promise.all(
+    (state?.withdrawals ?? []).map(async (entry) => {
+      if (entry.original.calibrationIssueId !== calibrationIssueId || !(await visibleTo(access, entry.issueId)))
+        return undefined;
+      if (!entry.ready) {
+        try {
+          if (!matchesWithdrawal(await jira.issue(entry.issueId), state!, entry, snapshot.settings.projectId))
+            return undefined;
+        } catch (error: unknown) {
+          if (error instanceof JiraError && error.status === 404) return undefined;
+          throw error;
+        }
+      }
+      const { label: _label, ready: _ready, ...receipt } = entry;
+      return receipt;
+    }),
+  )).filter((entry) => entry !== undefined);
+  if (withdrawals.length) value.withdrawals = withdrawals;
   if (
     !state ||
     !notice?.ready ||
     !notice.issueId ||
-    !matchesEvidence(notice, calibrationIssueId, snapshot)
+    notice.calibrationIssueId !== calibrationIssueId ||
+    withdrawals.some(({ issueId }) => issueId === notice.issueId)
   )
     return value;
+  const pending = state.withdrawals?.some(({ issueId }) => issueId === notice.issueId);
+  const active = !pending && matchesEvidence(notice, calibrationIssueId, snapshot);
+  if (!active && !(await visibleTo(access, notice.issueId))) return value;
   try {
     const issue = await jira.issue(notice.issueId);
     if (
@@ -501,8 +565,20 @@ async function view(
         snapshot.settings.projectId,
       )
     ) {
-      value.noticeIssueId = issue.id;
-      value.noticeIssueKey = issue.key;
+      if (active && !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)) {
+        value.noticeIssueId = issue.id;
+        value.noticeIssueKey = issue.key;
+      } else if (snapshot.report && !active) {
+        value.obsoleteNotice = {
+          issueId: issue.id,
+          issueKey: issue.key,
+          mayWithdraw: pending && issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)
+            ? true
+            : !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) &&
+              notice.flaggedCustomer !== undefined &&
+              !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer),
+        };
+      }
     }
   } catch (error: unknown) {
     if (!(error instanceof JiraError && error.status === 404)) throw error;
@@ -638,6 +714,7 @@ export class ContainmentService {
             snapshot,
             this.jira,
             actor,
+            access,
           );
           if (state?.hold && lot.issueId) {
             const { hold } = state;
@@ -846,7 +923,7 @@ export class ContainmentService {
         );
       state.hold.ready = true;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
     });
   }
 
@@ -950,7 +1027,7 @@ export class ContainmentService {
         );
       hold.ready = true;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
     });
   }
 
@@ -998,7 +1075,22 @@ export class ContainmentService {
           );
       };
       const prior = state.notice;
-      if (!matchesEvidence(prior, calibrationIssueId, snapshot)) {
+      const withdrawal = state.withdrawals?.find(({ issueId }) => issueId === prior?.issueId);
+      let withdrawn = withdrawal?.ready;
+      if (withdrawal && !withdrawn) {
+        await access?.readIssue(withdrawal.issueId);
+        withdrawn = matchesWithdrawal(await this.jira.issue(withdrawal.issueId), state, withdrawal, snapshot.settings.projectId);
+      }
+      const customer = report.results.find((row) => row.lot === lotId)?.customer ?? NO_CUSTOMER;
+      const flaggedCustomer = flagsShipment(report, lotId, customer) ? customer : undefined;
+      if (
+        prior?.flaggedCustomer !== undefined &&
+        prior.calibrationIssueId === calibrationIssueId &&
+        !flagsShipment(report, lotId, prior.flaggedCustomer) &&
+        (!withdrawn || flaggedCustomer === undefined)
+      )
+        throw new Error("Review the obsolete draft from the Look-back panel.");
+      if (withdrawal || !matchesEvidence(prior, calibrationIssueId, snapshot)) {
         if (prior && !prior.ready && (prior.pending || prior.issueId)) {
           // A potentially successful Jira write keeps its original evidence and target.
           await this.writeNotice(site, state, prior, snapshot, authorize);
@@ -1036,6 +1128,7 @@ export class ContainmentService {
           text: draftNoticeText(report, lotId, evidenceLink),
           pending: false,
           ready: false,
+          ...(flaggedCustomer === undefined ? {} : { flaggedCustomer }),
           ...(supersedes ? { supersedes } : {}),
         };
       }
@@ -1045,7 +1138,90 @@ export class ContainmentService {
       notice.ready = true;
       notice.pending = false;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
+    });
+  }
+
+  async withdrawNotice(
+    site: string,
+    calibrationIssueId: string,
+    lotId: string,
+    noticeIssueId: string,
+    expectedHash: string,
+    expectedRevision: string,
+    authorize: (issueId: string) => Promise<void>,
+    access: EvidenceAccess,
+  ): Promise<{ lotId: string }> {
+    return this.locked(site, async () => {
+      const { snapshot, report, issue } = await this.current(
+        site, calibrationIssueId, lotId, expectedHash, true, expectedRevision, access,
+      );
+      await authorize(issue!.id);
+      const state = await this.db.getContainment(site, issue!.id);
+      await verifyDecisionSources(access, state, calibrationIssueId);
+      const notice = state?.notice;
+      let withdrawal = state?.withdrawals?.find(({ issueId }) => issueId === noticeIssueId);
+      if (
+        !state ||
+        (withdrawal?.original.calibrationIssueId !== calibrationIssueId &&
+          (notice?.issueId !== noticeIssueId || notice.calibrationIssueId !== calibrationIssueId || !notice.ready))
+      )
+        throw new Error("Choose the obsolete draft from the current Look-back panel.");
+      await authorize(noticeIssueId);
+      if (withdrawal?.ready) return { lotId };
+      const reference = withdrawal
+        ? { ...withdrawal.original, label: withdrawal.label, issueId: noticeIssueId }
+        : { ...notice!, issueId: noticeIssueId };
+      const draft = await this.noticeIssue(state, reference, snapshot.settings.projectId);
+      const marked = draft.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
+      const customer = withdrawal?.customer ?? notice?.flaggedCustomer;
+      if (customer === undefined)
+        throw new Error("The draft's original flagged shipment association could not be verified.");
+      if (!marked) {
+        if (notice?.issueId !== noticeIssueId || draft.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
+          throw new Error("This draft has a replacement. Refresh the Look-back panel.");
+        if (matchesEvidence(notice, calibrationIssueId, snapshot) || flagsShipment(report, lotId, customer))
+          throw new Error("This draft's shipment still needs review on the current evidence.");
+      }
+      const starting = !withdrawal;
+      if (!withdrawal) {
+        if (marked) throw new Error("This draft is marked withdrawn without an As-Found withdrawal record.");
+        withdrawal = {
+          issueId: draft.id,
+          issueKey: draft.key,
+          label: reference.label,
+          customer,
+          original: { calibrationIssueId, hash: reference.hash, revision: reference.revision },
+          superseding: { calibrationIssueId, hash: report.hash, revision: snapshot.revision },
+          ready: false,
+        };
+        (state.withdrawals ??= []).push(withdrawal);
+        await this.db.putContainment(site, state);
+      }
+      // Keep the Jira projection usable after sample Reset. Only opaque evidence
+      // identifiers leave app storage, and the edit never includes draft text.
+      if (marked && !matchesWithdrawal(draft, state, withdrawal, snapshot.settings.projectId))
+        throw new Error("The Jira withdrawal evidence does not match the saved withdrawal.");
+      if (!marked) {
+        try {
+          await this.jira.markNoticeWithdrawn(draft.id, withdrawalEvidence(withdrawal));
+        } catch (error: unknown) {
+          // A confirmed refusal of the first edit has no Jira side effect.
+          // An uncertain write retains the identity so a retry can reconcile it.
+          if (starting && error instanceof JiraError && [400, 401, 403, 404, 422, 429].includes(error.status)) {
+            state.withdrawals = state.withdrawals!.filter(({ issueId }) => issueId !== draft.id);
+            if (!state.withdrawals.length) delete state.withdrawals;
+            await this.db.putContainment(site, state);
+          }
+          throw error;
+        }
+        const saved = await this.jira.issue(draft.id);
+        if (!matchesWithdrawal(saved, state, withdrawal, snapshot.settings.projectId))
+          throw new Error("Could not verify the Jira withdrawal. Refresh and retry.");
+      }
+      withdrawal.ready = true;
+      await this.db.putContainment(site, state);
+      return { lotId };
     });
   }
 
@@ -1174,7 +1350,7 @@ export class ContainmentService {
       { ...notice, issueId },
       settings.projectId,
     );
-    if (issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
+    if (issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL) || issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL))
       throw new Error(
         "This notice was superseded. Refresh the Look-back panel before drafting.",
       );

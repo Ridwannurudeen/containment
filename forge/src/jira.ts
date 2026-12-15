@@ -59,6 +59,7 @@ export interface JiraIssue {
     "asfound-lookback"?: LookBackSummary;
     "asfound-containment"?: unknown;
     "asfound-notice"?: unknown;
+    "asfound-notice-withdrawal"?: unknown;
     "asfound-event"?: unknown;
     "asfound-event-setup"?: unknown;
     "asfound-check-proposal"?: unknown;
@@ -451,7 +452,7 @@ export class Jira {
 
   issue(id: string): Promise<JiraIssue> {
     return this.json(
-      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-event,asfound-event-setup,asfound-check-proposal`,
+      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal`,
     );
   }
 
@@ -826,6 +827,13 @@ export class Jira {
   async addLabel(issueId: string, label: string): Promise<void> {
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
       update: { labels: [{ add: label }] },
+    });
+  }
+
+  async markNoticeWithdrawn(issueId: string, evidence: unknown): Promise<void> {
+    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
+      update: { labels: [{ add: "asfound-notice-withdrawn" }] },
+      properties: [{ key: "asfound-notice-withdrawal", value: evidence }],
     });
   }
 

@@ -19,6 +19,7 @@ import type {
 import type {
   ContainmentView,
   GateStatus,
+  LotContainmentView,
   OnsetView,
 } from "../../src/containment.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
@@ -34,6 +35,7 @@ export type ContainmentAction =
   | "holdLot"
   | "draftNotice"
   | "recoverNotice"
+  | "withdrawNotice"
   | "signRelease";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
@@ -1077,7 +1079,9 @@ export function LookBack({
         {tally("fails")} fail, {tally("indeterminate")} undetermined
       </p>
       {investigationState.preview && (
-        <p className="preview-label">
+        <p className="preview-label" aria-live="polite">
+          Requiring review: {report.results.filter(needsReview).length}
+          {" to "}{investigationState.preview.report.results.filter(needsReview).length}.{" "}
           Timeline and arithmetic: preview, not saved. Saved lot decisions
           remain below.
         </p>
@@ -1086,7 +1090,7 @@ export function LookBack({
         {imported
           ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
           : savedOnset
-          ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
+            ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
             : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
       </p>
       <div className="lookback-grid">
@@ -1228,7 +1232,7 @@ export function Panel({
   data: PanelData;
   openIssue(key: string): void;
   busy?: boolean;
-  onContainment?(action: ContainmentAction, lotId: string): void;
+  onContainment?(action: ContainmentAction, lotId: string, noticeIssueId?: string): void;
   /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
   onOnset?(
     action: "proposeOnset" | "approveOnset",
@@ -1247,13 +1251,60 @@ export function Panel({
   const historyTitle = useId();
   const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
+  const actionsBlocked = busy || Boolean(impact?.blocked);
+  const noticesWithoutRows = data.containment?.holds.filter(
+    ({ lotId, obsoleteNotice, withdrawals }) =>
+      (obsoleteNotice || withdrawals?.length) &&
+      !data.report?.lots.some((lot) => lot.lot === lotId),
+  ) ?? [];
+  function noticeHistory({ lotId, obsoleteNotice, withdrawals }: LotContainmentView) {
+    return (
+      <>
+        {obsoleteNotice && (
+          <>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => openIssue(obsoleteNotice.issueKey)}
+            >
+              Open obsolete draft {obsoleteNotice.issueKey}
+            </button>
+            {obsoleteNotice.mayWithdraw && (
+              <button
+                type="button"
+                disabled={!onContainment}
+                aria-disabled={actionsBlocked || !onContainment}
+                onClick={() => {
+                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId);
+                }}
+              >
+                Withdraw draft {obsoleteNotice.issueKey}
+              </button>
+            )}
+          </>
+        )}
+        {withdrawals?.map(({ issueId, issueKey }) => (
+          <button
+            key={issueId}
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={() => openIssue(issueKey)}
+          >
+            Open withdrawn draft {issueKey}
+          </button>
+        ))}
+      </>
+    );
+  }
   // A failure for a lot with no row (a historical notice, or no current report) is shown on its own.
   const looseFeedback =
     containmentFeedback &&
     !data.report?.lots.some((lot) => lot.lot === containmentFeedback.lotId)
       ? containmentFeedback.content
       : undefined;
-  const historicalNotices = historicalLots.length > 0 && (
+  const historicalNotices = (historicalLots.length > 0 || noticesWithoutRows.length > 0) && (
     <section aria-labelledby={historyTitle}>
       <h2 id={historyTitle}>Historical notices</h2>
       <div className="actions">
@@ -1266,6 +1317,11 @@ export function Panel({
           >
             Resume notice for {lotId}
           </button>
+        ))}
+        {noticesWithoutRows.map((state) => (
+          <div key={state.lotId} className="actions">
+            {noticeHistory(state)}
+          </div>
         ))}
       </div>
     </section>
@@ -1310,7 +1366,9 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
-          const actionsBlocked = busy || Boolean(impact?.blocked);
+          const clearedDraft = state?.obsoleteNotice?.mayWithdraw ||
+            (!state?.noticeIssueId && state?.withdrawals?.length &&
+              !data.report!.customers.some((group) => group.lots.includes(lotId)));
           return (
             <>
               {state?.gate && (
@@ -1353,7 +1411,7 @@ export function Panel({
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
-                <button
+                {!clearedDraft && <button
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
                   disabled={!onContainment || !state}
@@ -1363,7 +1421,7 @@ export function Panel({
                   }}
                 >
                   Draft notice
-                </button>
+                </button>}
                 {state?.held && (
                   <button
                     type="button"
@@ -1395,6 +1453,7 @@ export function Panel({
                     Open draft {state.noticeIssueKey}
                   </button>
                 )}
+                {state && noticeHistory(state)}
               </div>
               {state?.held &&
                 !state.maySign &&

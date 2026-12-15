@@ -435,7 +435,7 @@ interface LabDependencies {
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
   > &
-    Partial<Pick<ContainmentService, "proposeOnset" | "approveOnset">>;
+    Partial<Pick<ContainmentService, "proposeOnset" | "approveOnset" | "withdrawNotice">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
@@ -470,6 +470,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     "holdLot",
     "draftNotice",
     "recoverNotice",
+    "withdrawNotice",
     "signRelease",
     "proposeOnset",
     "approveOnset",
@@ -492,6 +493,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           "holdLot",
           "draftNotice",
           "recoverNotice",
+          "withdrawNotice",
           "signRelease",
         ].includes(name);
         const isOnset = name === "proposeOnset" || name === "approveOnset";
@@ -736,7 +738,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           );
           if (!lot?.issueId)
             throw new Error("Choose a mapped lot from the current look-back.");
-          await authorizeTarget(lot.issueId, "edit");
+          if (name !== "withdrawNotice") await authorizeTarget(lot.issueId, "edit");
           const revision = input.revision;
           if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
             throw new Error(
@@ -757,6 +759,21 @@ export function createLabResolver(dependencies: LabDependencies) {
             throw new Error(
               "Choose a lot from the current look-back and refresh its evidence.",
             );
+          if (name === "withdrawNotice") {
+            if (typeof input.noticeIssueId !== "string" || !/^\d+$/.test(input.noticeIssueId))
+              throw new Error("Choose the obsolete draft from the current Look-back panel.");
+            if (!dependencies.containment.withdrawNotice)
+              throw new Error("Draft withdrawal is unavailable.");
+            const value = await dependencies.containment.withdrawNotice(
+              site, panelIssueId!, input.lotId, input.noticeIssueId, input.hash, revision,
+              async (id) => {
+                await readIssue(id);
+                await dependencies.user.requirePermission(settings.projectId, "EDIT_ISSUES", id);
+              },
+              access,
+            );
+            return await withAgentSync(value, site, dependencies.service, settings.projectId);
+          }
           if (name === "draftNotice")
             await dependencies.user.requirePermission(
               settings.projectId,

@@ -1569,6 +1569,97 @@ test("Hold, second-person approval and draft navigation use the saved policy evi
   ]);
 });
 
+test("the panel withdraws the selected obsolete draft and exports both evidence revisions", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  const original = { calibrationIssueId: "10011", hash: "a".repeat(64), revision: "b".repeat(64) };
+  const draft = { issueId: "10099", issueKey: "LAB-99" };
+  let withdrawn = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "withdrawNotice") {
+      app.calls.push({ name, payload });
+      withdrawn = true;
+      return {} as T;
+    }
+    const result = await request<T>(name, payload);
+    if (name === "panelSnapshot") {
+      const panel = result as PanelData;
+      const q2 = panel.containment!.holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+      if (!withdrawn) q2.obsoleteNotice = { ...draft, mayWithdraw: true };
+      else q2.withdrawals = [{
+        ...draft, customer: "Fictional Customer B", original,
+        superseding: { calibrationIssueId: "10011", hash: panel.report!.hash, revision: panel.revision },
+      }];
+    }
+    return result;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const button = await view.findByRole("button", { name: "Withdraw draft LAB-99" });
+  assert(view.getByRole("button", { name: "Open obsolete draft LAB-99" }));
+  fireEvent.click(button);
+  assert(await view.findByText("Customer notice withdrawn. The Jira draft and its edits are preserved."));
+  const shown = app.snapshot();
+  assert.deepEqual(app.calls.filter(({ name }) => name === "withdrawNotice"), [{
+    name: "withdrawNotice",
+    payload: { lotId: "GP-26Q2", noticeIssueId: "10099", hash: shown.report!.hash, revision: shown.revision },
+  }]);
+  assert(view.getByRole("button", { name: "Open withdrawn draft LAB-99" }));
+  fireEvent.click(view.getByText("Show the record", { exact: true }));
+  const withdrawal = await view.findByRole("heading", { name: "Withdrawn customer drafts" });
+  const text = withdrawal.parentElement!.textContent!;
+  assert.match(text, /Fictional Customer B.*GP-26Q2.*LAB-99/);
+  assert(text.includes(original.revision));
+  assert(text.includes(shown.revision));
+  const before = impactRecord(shown.report!, "mg", shown.containment!.holds, []);
+  const q2 = shown.containment!.holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  q2.withdrawals = [{
+    ...draft, customer: "Fictional Customer B", original,
+    superseding: { calibrationIssueId: "10011", hash: shown.report!.hash, revision: shown.revision },
+  }];
+  const after = impactRecord(shown.report!, "mg", shown.containment!.holds, []);
+  assert(!canonical(before).includes(original.revision));
+  assert(canonical(after).includes(original.revision));
+  assert(canonical(after).includes(shown.revision));
+});
+
+test("the timeline previews July on corrected mass evidence and Clear preview makes no write", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  const july = {
+    issueKey: "LAB-77", date: "2026-07-14T09:00:00.000Z",
+    summary: "An adhesive asset label was applied to REF-100G.",
+    dateSource: "asfound-event", source: "jira-link",
+  };
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "onsetCandidates") return { onsetCandidates: [july], checkProposals: [] } as T;
+    if (name === "whatIf") {
+      app.calls.push({ name, payload });
+      const data = app.snapshot();
+      const calibration = data.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId)!;
+      const report = reportForCalibration(data.lab, calibration, "step", { pinnedOnset: july.date });
+      return { saved: false, ranking: [], report } as T;
+    }
+    return request<T>(name, payload);
+  };
+  const before = app.snapshot();
+  await app.client.request("saveMeasurements", {
+    revision: before.revision,
+    rows: parseMeasurementCsv(correctedExport(before.lab)!, before.records.map(({ record }) => record)),
+  });
+  app.calls.length = 0;
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Pin onset to LAB-77" }));
+  const clear = await view.findByRole("button", { name: "Clear preview" });
+  assert.match(view.container.textContent!, /Applied onset: 2026-07-14T09:00:00.000Z/);
+  assert.match(view.container.textContent!, /Requiring review: 16 to 11/);
+  fireEvent.click(clear);
+  assert(!view.queryByRole("button", { name: "Clear preview" }));
+  assert.doesNotMatch(view.container.textContent!, /Applied onset: 2026-07-14T09:00:00.000Z/);
+  assert.doesNotMatch(view.container.textContent!, /Requiring review: 16 to 11/);
+  assert.equal(app.calls.filter(({ name }) => name === "whatIf").length, 1);
+  assert(!app.calls.some(({ name }) => ["saveMeasurements", "proposeOnset", "approveOnset"].includes(name)));
+});
+
 test("a rejected hold reports the failure beside the focused lot and Refresh never repeats the write", async () => {
   const app = fixture("mass-v3");
   app.flags.failContainment = true;

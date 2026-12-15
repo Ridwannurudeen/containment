@@ -1,5 +1,5 @@
 import type { LookBackReport } from "../../../shared/engine.ts";
-import type { LotContainmentView } from "../../src/containment.ts";
+import type { LotContainmentView, NoticeWithdrawal } from "../../src/containment.ts";
 import type { EvidenceText } from "../../src/evidence-comment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import type { EvidenceLoader } from "./Panel.tsx";
@@ -31,6 +31,7 @@ export interface ImpactRecordData {
   unit: string;
   holds: RecordHold[];
   evidence: CompleteEvidence[];
+  withdrawals?: (NoticeWithdrawal & { lotId: string })[];
 }
 
 /**
@@ -99,6 +100,11 @@ export function impactRecord(
   holds: (RecordHold | LotContainmentView)[],
   evidence: CompleteEvidence[],
 ): ImpactRecordData {
+  const withdrawals = holds.flatMap((hold) =>
+    "withdrawals" in hold
+      ? (hold.withdrawals ?? []).map((entry) => ({ ...entry, lotId: hold.lotId }))
+      : [],
+  );
   return {
     format: RECORD_FORMAT,
     report,
@@ -125,6 +131,7 @@ export function impactRecord(
         confirmers: [...entry.confirmers].sort(),
       })),
     ),
+    ...(withdrawals.length ? { withdrawals: byCanonical(withdrawals) } : {}),
   };
 }
 

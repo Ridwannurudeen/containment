@@ -1,12 +1,7 @@
 import type { Lab } from "../../../shared/engine.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
-import { MASS_V3_CORRECTIONS, SAMPLES } from "../../../shared/sample-lab.ts";
+import { massV3Correction, SAMPLES } from "../../../shared/sample-lab.ts";
 import { CSV_HEADER } from "./csv.ts";
-
-const MASS_V3_ONSET_CORRECTIONS: readonly (readonly [id: string, value: number])[] = [
-  ["GP-BAL03-03", 99964],
-  ["GP-BAL03-06", 100055],
-];
 
 /**
  * The corrected export as CSV import text, built from this lab's own rows, or
@@ -16,15 +11,13 @@ export function correctedExport(lab: Lab): string | undefined {
   const savedOnset = (lab.calibrations.find(
     (row) => row.id === "CAL-REF100G-NOV-FAILED",
   ) as OnsetCalibration | undefined)?.savedOnset;
-  if (savedOnset && savedOnset.date !== "2026-07-14T09:00:00.000Z")
-    return undefined;
-  const corrections = savedOnset ? MASS_V3_ONSET_CORRECTIONS : MASS_V3_CORRECTIONS;
-  const instrument = savedOnset ? "BAL-03" : "BAL-01";
+  const corrections = massV3Correction(savedOnset?.date);
+  if (!corrections) return undefined;
   const original = SAMPLES["mass-v3"].lab();
   const rows = corrections.map(([id, value]) => {
     const row = lab.measurements.find((entry) => entry.id === id);
     const sample = original.measurements.find((entry) => entry.id === id)!;
-    return row && row.instrumentId === instrument &&
+    return row && row.instrumentId === sample.instrumentId &&
       row.value === sample.value && row.at === sample.at && row.lot === sample.lot
       ? { ...row, value } : undefined;
   });
