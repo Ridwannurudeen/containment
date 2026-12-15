@@ -137,6 +137,29 @@ test("lot panel keeps a historical source discoverable with no affected readings
   assert.doesNotMatch(result.container.textContent!, /repair the hold/i);
 });
 
+test("the lot shows a current approval beside an outstanding independent source", () => {
+  const snapshot = data();
+  const lot = snapshot.lotContext!;
+  lot.approval = "current";
+  lot.releaseBlocked = true;
+  lot.sources[0].approval = "current";
+  lot.sources.push({
+    ...lot.sources[0],
+    issueId: "19999",
+    issueKey: "LAB-NEW",
+    calibrationId: "SECOND-FAILURE",
+    approvedSource: false,
+    approval: "awaiting",
+  });
+  const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+  assert(view.getByText("Release requirements are outstanding."));
+  assert(within(view.getByRole("region", { name: `Source calibration ${lot.sources[0].calibrationId}` }))
+    .getByText("Current approval covers this source."));
+  assert(within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }))
+    .getByText("A different person needs to approve this source."));
+  assert.match(view.container.textContent!, /refuses release pending manual review/);
+});
+
 test("a lot with a historical hold directs the viewer to its current review source", () => {
   const snapshot = data();
   const lot = snapshot.lotContext!;

@@ -1085,10 +1085,14 @@ test("the native lot panel resolves its decision using trusted Jira context and 
   await f.lab.saveMeasurements(SITE, start.revision, swap(start, "GP-BAL01-03", "GP-BAL01-20"));
   const revised = await f.panelNow();
   denySource = true;
-  assert.deepEqual(await read(), {
-    ok: false,
-    error: "The requested evidence is unavailable.",
-  });
+  const restricted = await read() as { ok: boolean; value: PanelView & {
+    lotContext?: { releaseBlocked?: boolean };
+  } };
+  assert.equal(restricted.ok, true);
+  assert.deepEqual(restricted.value.lotContext?.sources, []);
+  assert.equal(restricted.value.lotContext?.releaseBlocked, true);
+  for (const identity of [f.failure.issueId, f.failure.issueKey, start.report!.hash, revised.revision])
+    assert(!JSON.stringify(restricted).includes(identity), "lot panel exposed restricted evidence identity");
   const validate = createReleaseValidator({ appContext: () => ({}), jira: f.jira, containment: f.containment });
   const refusal = await validate({
     context: { cloudId: SITE, accountId: HOLDER },
@@ -3189,7 +3193,9 @@ test("an unrelated sample-labelled failure cannot inherit the fictional hold", a
   f.panel.report = reportForCalibration(f.panel.lab, second.record.data, "step");
   const held = await f.service.hold(SITE, second.issueId, f.lot.id, f.panel.report.hash, JUDGE);
   assert.equal(held.fictionalHolder, false);
-  assert.equal(f.states.get(f.lot.issueId!)!.hold!.by, JUDGE);
+  const state = f.states.get(f.lot.issueId!)!;
+  assert.equal(state.hold!.by, FIXTURE_HOLDER);
+  assert.equal(state.additionalHolds?.[0]?.by, JUDGE);
   await assert.rejects(
     f.service.sign(SITE, second.issueId, f.lot.id, f.panel.report.hash, JUDGE),
     /different person/,
@@ -3313,7 +3319,7 @@ test("another person's interrupted approval is not described as recorded approva
   assert.match(other.reason!, /interrupted approval/);
 });
 
-test("a lot flagged by two failed calibrations needs one lab read and the approval of the flagging calibration only", async () => {
+test("each of two flagging calibrations must be independently approved before release", async () => {
   const f = v3Fixture();
   const second = structuredClone(f.panel.records.find(({ issueId }) => issueId === f.failure.issueId)!);
   // A second failed calibration (its own id) over the same lab data.
@@ -3345,6 +3351,101 @@ test("a lot flagged by two failed calibrations needs one lab read and the approv
   reads = 0;
   assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
   assert.equal(reads, 1, "one lab read for an approved lot");
+  const secondReport = reportForCalibration(f.panel.lab, second.record.data, "step");
+  await service.hold(SITE, second.issueId, "GP-26Q4", secondReport.hash, JUDGE, undefined, f.panel.revision);
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
+  await assert.rejects(
+    service.sign(SITE, second.issueId, "GP-26Q4", secondReport.hash, JUDGE, undefined, f.panel.revision),
+    /different person/,
+  );
+  await service.sign(SITE, second.issueId, "GP-26Q4", secondReport.hash, HOLDER, undefined, f.panel.revision);
+  reads = 0;
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), true);
+  assert.equal(reads, 1, "one lab read for both approvals");
+  assert.equal((await service.snapshot(SITE, f.failure.issueId)).holds.find(({ lotId }) => lotId === "GP-26Q4")?.approved, true);
+  const state = f.states.get(f.lot.issueId!)!;
+  const firstGeneration = state.hold!.generation;
+  const secondHold = state.additionalHolds![0];
+  assert.notEqual(firstGeneration, secondHold.generation);
+  assert.equal(secondHold.signer, HOLDER);
+  secondHold.hash = "0".repeat(64);
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), false);
+  await service.hold(SITE, second.issueId, "GP-26Q4", secondReport.hash, JUDGE, undefined, f.panel.revision);
+  await service.sign(SITE, second.issueId, "GP-26Q4", secondReport.hash, HOLDER, undefined, f.panel.revision);
+  assert.equal(f.states.get(f.lot.issueId!)?.hold?.generation, firstGeneration);
+  assert.equal(await service.validateRelease(SITE, f.lot.issueId!, "Done"), true);
+});
+
+test("the lot resolver lists authorized approvals while an omitted cause still blocks release", async () => {
+  const f = massV3();
+  const second = structuredClone(f.failure);
+  assert.equal(second.record.kind, "calibration");
+  if (second.record.kind !== "calibration") throw new Error("fixture");
+  second.issueId = "29999";
+  second.issueKey = "LAB-9999";
+  second.record.data.id = "PRIVATE-CALIBRATION";
+  f.panel.records.push(second);
+  const original = f.issues.get(f.failure.issueId)!;
+  f.issues.set(second.issueId, {
+    ...structuredClone(original),
+    id: second.issueId,
+    key: second.issueKey,
+    properties: { asfound: second.record },
+  });
+  const first = await f.panelNow();
+  const other = await f.lab.panelUnderLease(SITE, second.issueId);
+  assert(first.report && other.report);
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, first.report.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, first.report.hash, SIGNER);
+
+  let restricted = false;
+  const resolver = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: f.containment,
+    user: {
+      async issue(id) {
+        if (restricted && id === second.issueId)
+          throw new JiraError(403, "Restricted calibration");
+        return f.jira.issue(id);
+      },
+      async requirePermission() {},
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  const read = async () => {
+    const reply = await resolver({
+      call: { functionKey: "panelSnapshot", payload: {} },
+      context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
+    }, { principal: { accountId: HOLDER } }) as { ok: boolean; value: PanelView };
+    assert(reply.ok, JSON.stringify(reply));
+    return reply.value;
+  };
+  const full = await read();
+  assert.equal(full.lotContext?.sources.find(({ issueId }) => issueId === f.failure.issueId)?.approval, "current");
+  assert.equal(full.lotContext?.sources.find(({ issueId }) => issueId === second.issueId)?.approval, "none");
+  assert.equal(full.lotContext?.releaseBlocked, true);
+  restricted = true;
+  const visible = await read();
+  assert.deepEqual(visible.lotContext?.sources.map(({ issueId, approval }) => [issueId, approval]),
+    [[f.failure.issueId, "current"]]);
+  assert.equal(visible.lotContext?.releaseBlocked, true);
+  for (const identity of [second.issueId, second.issueKey, second.record.data.id, other.report.hash])
+    assert(!JSON.stringify(visible).includes(identity), "hidden evidence escaped the lot projection");
+  assert.equal((await f.release()).result, false);
+
+  await f.containment.hold(SITE, second.issueId, f.lot.id, other.report.hash, SIGNER);
+  await f.containment.sign(SITE, second.issueId, f.lot.id, other.report.hash, HOLDER);
+  assert.equal((await f.release()).result, true);
+  const cleared = await read();
+  assert.equal(cleared.lotContext?.releaseBlocked, false);
+  assert.deepEqual(cleared.lotContext?.sources, visible.lotContext?.sources);
+  assert.doesNotMatch(JSON.stringify(f.issues.get(f.lot.issueId!)?.properties?.["asfound-containment"]), /calibrationIssueId|hash|revision|evidenceLink/);
 });
 
 // Lane o: a saved onset adopted from a linked Jira ticket.

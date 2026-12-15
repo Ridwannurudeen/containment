@@ -894,7 +894,10 @@ export class Jira {
         typeof object.revision === "string" && /^[a-f0-9]{64}$/.test(object.revision) &&
         typeof object.generation === "string" && /^[A-Za-z0-9-]{1,128}$/.test(object.generation) &&
         typeof object.evidenceLink === "string" && /^\/browse\/[A-Za-z][A-Za-z0-9_]*-\d+$/.test(object.evidenceLink);
-      const kept = valid ? Object.fromEntries(Object.entries(object).filter(([key]) => [
+      const privateMarker = object.version === 2 && object.held === true &&
+        typeof object.generation === "string" && /^[A-Za-z0-9-]{1,128}$/.test(object.generation);
+      const kept = privateMarker ? { version: 2, held: true, generation: object.generation }
+        : valid ? Object.fromEntries(Object.entries(object).filter(([key]) => [
         "version", "held", "lotId", "calibrationIssueId", "hash", "revision", "generation", "evidenceLink",
       ].includes(key))) : { version: 1, held: true };
       if (!isDeepStrictEqual(marker, kept)) await this.setContainment(issueId, kept);

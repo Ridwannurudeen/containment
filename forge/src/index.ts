@@ -523,8 +523,22 @@ export function createLabResolver(dependencies: LabDependencies) {
           settings,
           panelIssueId,
           investigation || isContainment || isOnset || name === "storedEvidence",
+          undefined,
+          name === "panelSnapshot",
         );
         const { records, readIssue, verifySnapshot } = access;
+        if (access.lotOnly) {
+          if (payload != null && payloadObject(payload).evidenceCursor !== undefined)
+            throw new EvidenceUnavailable();
+          const value = await dependencies.service
+            .panel(site, panelIssueId!, undefined, undefined, { readIssue, actor })
+            .catch((error: unknown) => {
+              if (error instanceof JiraError && error.status === 429) throw error;
+              throw new EvidenceUnavailable(error);
+            });
+          const protection = await dependencies.containment.workflowProtection?.(site, settings, records);
+          return { ok: true, value: { ...value, ...(protection ? { protection } : {}) } };
+        }
         const evidence = { ...access, actor, jira: dependencies.user };
         const authorizeTarget = async (
           issueId: string,

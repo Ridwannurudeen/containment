@@ -1392,12 +1392,21 @@ export function Panel({
               ? "Hold recorded."
               : lot.approval === "repair"
                 ? "Jira hold marker needs repair."
+              : lot.releaseBlocked
+                ? "Review required."
                 : "No hold recorded."}
           </p>
           {lot.fictionalHolder && (
             <p>Held by the fictional sample technician.</p>
           )}
-          <p>{approval}</p>
+          {(lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
+          {lot.releaseBlocked !== undefined && (
+            <p className="gate">
+              {lot.releaseBlocked
+                ? "Release requirements are outstanding."
+                : "The current evidence satisfies the release requirements."}
+            </p>
+          )}
           {lot.changes.length > 0 && (
             <ul>
               {lot.changes.map((change) => (
@@ -1406,9 +1415,9 @@ export function Panel({
             </ul>
           )}
           <p className="muted">{protectionText(data.protection)}</p>
-          {source && <p>Hold source {source.calibrationId}.</p>}
+          {source && lot.sources.length === 1 && <p>Hold source {source.calibrationId}.</p>}
         </header>
-        {lot.sources.length === 0 && (
+        {lot.sources.length === 0 && !lot.releaseBlocked && (
           <p>
             No readings require review under the saved policy,{" "}
             {ONSETS[data.settings.policy]}.
@@ -1420,12 +1429,19 @@ export function Panel({
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             <h2>{entry.calibrationId}</h2>
+            <p>{entry.readingsUnavailable
+              ? "Saved readings are unavailable in this view."
+              : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
-              {entry.readings.length} readings require review under the saved
-              policy, {ONSETS[data.settings.policy]}.
-            </p>
-            <p>
-              {entry.approvedSource && lot.approval === "current"
+              {entry.approval ? {
+                none: "Place a hold and ask a different person to approve this source.",
+                awaiting: "A different person needs to approve this source.",
+                current: "Current approval covers this source.",
+                stale: "Review this source again. Its hold or approval is for older evidence.",
+                repair: "Repair this source's hold before approval.",
+                "resume-approval": "Open this source and use Approve release to finish.",
+                "approval-interrupted": "The person who started approving this source must finish.",
+              }[entry.approval] : entry.approvedSource && lot.approval === "current"
                 ? "Current approval covers this source."
                 : entry.readings.length
                   ? "This source requires current hold and approval review before release."
@@ -1472,6 +1488,12 @@ export function Panel({
             )}
           </section>
         ))}
+        {lot.releaseBlocked !== undefined && (
+          <p className="muted">
+            Every outstanding cause needs current second-person approval. If the gate cannot
+            verify a hold against current evidence, it refuses release pending manual review.
+          </p>
+        )}
       </>
     );
   }
