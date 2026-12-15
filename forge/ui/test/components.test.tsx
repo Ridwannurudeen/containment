@@ -231,8 +231,9 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   const initial = app.snapshot();
   const initialReport = initial.report!;
   const journey = within(view.getByRole("navigation", { name: "Investigation" }));
+  const start = app.calls.length;
   fireEvent.click(journey.getByRole("button", { name: "Edit lab" }));
-  assert.equal(app.calls.at(-1)?.name, "openLab");
+  assert.equal(app.calls.slice(start).filter((call) => call.name === "openLab").length, 1);
   view.unmount();
 
   view = render(<App mode="lab" client={app.client} />);
@@ -266,11 +267,12 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   await act(async () => app.watchers.forEach((onChange) => onChange()));
   assert.ok(view.getByRole("button", { name: "Return to failed calibration" }) === returnButton);
   assert.ok(document.activeElement === returnButton);
+  const returnStart = app.calls.length;
   fireEvent.click(returnButton);
-  assert.deepEqual(app.calls.at(-1), {
-    name: "openIssue",
-    payload: { key: initial.failures[0].issueKey },
-  });
+  assert.deepEqual(
+    app.calls.slice(returnStart).filter((call) => call.name === "openIssue"),
+    [{ name: "openIssue", payload: { key: initial.failures[0].issueKey } }],
+  );
   assert.deepEqual(app.snapshot().report!.counts, initialReport.counts);
   assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
   view.unmount();

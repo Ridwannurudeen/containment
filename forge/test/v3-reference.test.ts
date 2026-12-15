@@ -77,11 +77,18 @@ interface Pair {
   removedCustomers: string[];
   addedCustomers: string[];
 }
+interface CensusPair extends Pair {
+  verdictsChanged: boolean;
+  removedFlagged: string[];
+  addedFlagged: string[];
+  category: string;
+  report: ReferenceReport;
+}
 
 const directory = new URL("../../../../docs/validation/", import.meta.url);
 const generate = fileURLToPath(new URL("reference/generate.mjs", directory));
 const runReference = (mode: string) =>
-  execFileSync(process.execPath, [generate, mode], { encoding: "utf8" });
+  execFileSync(process.execPath, [generate, mode], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const reference: ReferencePackage = JSON.parse(runReference("--json"));
 const sample = SAMPLES["mass-v3"];
 const lab = sample.lab();
@@ -286,4 +293,106 @@ test("the independent swap census preserves the plan cohort and the wider counts
   assert.ok(control?.sameTotals);
   assert.equal(control.reviewChanged, false);
   assert.equal(control.customersChanged, false);
+});
+
+test("all 151 eligible exchanges match the independent reference row by row", () => {
+  const pairs: CensusPair[] = JSON.parse(runReference("--census"));
+  assert.equal(pairs.length, 151);
+  assert.equal(new Set(pairs.map(({ left, right }) => `${left}/${right}`)).size, 151);
+  const baselineReport = reportForCalibration(lab, calibration.data, "step");
+  const eligible = baselineReport.results.filter((row) => row.instrumentId === "BAL-01");
+  const pairKey = (left: string, right: string) => [left, right].sort().join("/");
+  assert.deepEqual(
+    pairs.map(({ left, right }) => pairKey(left, right)).sort(),
+    eligible.flatMap((left, index) => eligible.slice(index + 1)
+      .filter((right) => left.lot !== right.lot)
+      .map((right) => pairKey(left.measurementId, right.measurementId))).sort(),
+    "the reference enumerates the exact eligible unordered pair set from the engine baseline",
+  );
+  const categories: Record<string, number> = {};
+  for (const pair of pairs) {
+    assert.ok(pair.bothInScope && pair.crossLot, `${pair.left}/${pair.right}`);
+    const expected = pair.report;
+    const left = lab.measurements.find((row) => row.id === pair.left)!;
+    const right = lab.measurements.find((row) => row.id === pair.right)!;
+    const measurements = lab.measurements.map((row) => ({
+      ...row,
+      value: row.id === left.id ? right.value : row.id === right.id ? left.value : row.value,
+    }));
+    assert.deepEqual(measurements, expected.rows.map(referenceInput));
+    const report = reportForCalibration({ ...lab, measurements }, calibration.data, "step");
+    const byId = new Map(report.results.map((row) => [row.measurementId, row]));
+    assert.deepEqual([...byId.keys()].sort(), expected.rows.filter((row) => row.inScope).map((row) => row.id).sort());
+    for (const row of expected.rows) {
+      if (!row.inScope) continue;
+      const actual = byId.get(row.id)!;
+      const label = `${pair.left}/${pair.right}: ${row.id}`;
+      assert.equal(verdicts[actual.overall], row.verdict, label);
+      assert.deepEqual([actual.lot, actual.customer, actual.shipped], [row.lot, row.customer, row.shipped], label);
+      for (const [observed, predicted] of [
+        [actual.models.step.bias[0], row.stepBias],
+        [actual.models.step.bias[1], row.stepBias],
+        [actual.models.step.corrected[0], row.stepCorrected],
+        [actual.models.step.corrected[1], row.stepCorrected],
+        [actual.models.step.U[0], row.stepSpanU],
+        [actual.models.step.U[1], row.stepSpanU],
+        [actual.models.bounded.corrected[0], row.boundedLow],
+        [actual.models.bounded.corrected[1], row.boundedHigh],
+      ]) assert.ok(Math.abs(observed - predicted) <= 1e-8, label);
+    }
+    assert.deepEqual(expected.counts, { conform: 49, fail: 8, indeterminate: 8, "out of scope": 6 });
+    assert.deepEqual(report.counts, { "still conforms": 49, "now fails": 8, indeterminate: 8, "not made worse": 0, "not accepted at release": 0 });
+    const flaggedRows = report.results.filter(flagged);
+    assert.deepEqual(flaggedRows.map((row) => row.measurementId).sort(), expected.flagged);
+    const flaggedReferenceRows = expected.rows.filter((row) => expected.flagged.includes(row.id));
+    assert.deepEqual(report.customers, expected.shippedCustomers.map((customer) => ({
+      customer,
+      lots: [...new Set(flaggedReferenceRows
+        .filter((row) => row.shipped && row.customer === customer).map((row) => row.lot))].sort(),
+    })));
+    assert.deepEqual(report.held, [...new Set(flaggedReferenceRows
+      .filter((row) => !row.shipped).map((row) => row.lot))].sort());
+    for (const [lot, count] of Object.entries(expected.byLot)) {
+      assert.equal(flaggedRows.filter((row) => row.lot === lot).length, count);
+    }
+    const baseline = reference.results.baseline;
+    const changedVerdicts = expected.rows.some((row, index) => row.verdict !== baseline.rows[index].verdict);
+    assert.equal(pair.verdictsChanged, changedVerdicts);
+    assert.deepEqual(pair.removedFlagged, baseline.flagged.filter((id) => !expected.flagged.includes(id)));
+    assert.deepEqual(pair.addedFlagged, expected.flagged.filter((id) => !baseline.flagged.includes(id)));
+    assert.equal(pair.sameTotals, true);
+    assert.equal(pair.reviewChanged, baseline.flagged.join() !== expected.flagged.join());
+    assert.equal(pair.customersChanged, baseline.shippedCustomers.join() !== expected.shippedCustomers.join());
+    const category = pair.customersChanged ? "Different shipped customers"
+      : pair.reviewChanged ? "Different flagged IDs, same customers"
+        : changedVerdicts ? "Same flagged IDs, different verdicts" : "Same individual verdicts";
+    assert.equal(pair.category, category);
+    categories[category] = (categories[category] ?? 0) + 1;
+  }
+  assert.deepEqual(categories, {
+    "Same individual verdicts": 97,
+    "Different flagged IDs, same customers": 36,
+    "Different shipped customers": 16,
+    "Same flagged IDs, different verdicts": 2,
+  });
+});
+
+test("the three named exchanges reproduce B's fail, indeterminate and conform outcomes", () => {
+  const pairs: CensusPair[] = JSON.parse(runReference("--census"));
+  for (const [right, corrected, verdict, customers] of [
+    ["GP-BAL01-18", 100109.0232, "fail", ["Fictional Customer B", "Fictional Customer C"]],
+    ["GP-BAL01-14", 100100.016, "indeterminate", ["Fictional Customer B", "Fictional Customer C"]],
+    ["GP-BAL01-20", 100095.012, "conform", ["Fictional Customer C"]],
+  ] as const) {
+    const pair = pairs.find((row) => row.left === "GP-BAL01-03" && row.right === right)!;
+    assert.ok(pair, right);
+    const reading = pair.report.rows.find((row) => row.id === "GP-BAL01-03");
+    assert.ok(reading?.inScope);
+    assert.ok(Math.abs(reading.stepCorrected - corrected) <= 1e-8, right);
+    assert.equal(reading.verdict, verdict, right);
+    assert.deepEqual(pair.report.shippedCustomers, customers, right);
+  }
+  assert.match(runReference("--check-census"), /^Verified 151-exchange census/);
+  const markdown = readFileSync(new URL("reference/swap-census.md", directory), "utf8");
+  assert.equal(markdown.split("\n").filter((line) => /^\| GP-BAL01-\d\d ↔ GP-BAL01-\d\d \|/.test(line)).length, 151);
 });

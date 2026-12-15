@@ -10,6 +10,10 @@ The plan's cross-lot experiment reproduces **151 pairs preserving the verdict to
 
 Run `node docs/validation/reference/generate.mjs --swaps` from the repository root for the result of every pair. Filter to `bothInScope && crossLot` for the plan's cohort. The output shows total preservation, whether each set changed, and the names of any customers added or removed.
 
+The [complete 151-exchange table](reference/swap-census.md) records both exchanged readings, their Step corrected masses and verdicts, the totals, every flagged ID, lot counts and shipped customers for each eligible trial. Reproduce it from the independent input transcription with `node docs/validation/reference/generate.mjs --write-census` and verify its exact contents with `node docs/validation/reference/generate.mjs --check-census`. The `--census` mode returns the full reference report for every trial as JSON.
+
+The Forge reference test independently enumerates the unordered cross-lot BAL-01 pairs from the engine's baseline results and checks that the reference covers precisely that set. It compares all 10,721 row positions, including 906 out-of-scope positions, plus every verdict, flagged ID, lot and customer result. For the 9,815 in-scope positions it also checks Step bias, corrected mass, span uncertainty and the Bounded endpoints within 0.00000001 mg. The [uncertainty comparison](comparison.md) explains the reference's additive and span conventions. Human assessment of the physical assumptions remains part of G3.
+
 ## Results
 
 | Lot pairing | Eligible | Totals preserved | Flagged IDs changed | Shipped customers changed |
@@ -18,6 +22,26 @@ Run `node docs/validation/reference/generate.mjs --swaps` from the repository ro
 | Q2 ↔ Q4 | 21 | 21 | 8 | 6 |
 | Q3 ↔ Q4 | 91 | 91 | 28 | 0 |
 | All | **151** | **151** | **52** | **16** |
+
+| Consequence | Exchanges |
+| --- | ---: |
+| Same individual verdicts | 97 |
+| Same flagged IDs, different verdicts | 2 |
+| Different flagged IDs, same customers | 36 |
+| Different shipped customers | 16 |
+| Total | **151** |
+
+## Three outcomes for Customer B's reading
+
+Each trial begins again from the original saved Step evidence. The two values are exchanged while IDs, timestamps, instrument assignments and lots are retained.
+
+| Exchange | GP-BAL01-03 corrected mass (mg) | Verdict | Shipped customers needing review |
+| --- | ---: | --- | --- |
+| 03 ↔ 18 | 100109.0232 | Fail | B, C |
+| 03 ↔ 14 | 100100.016 | Indeterminate | B, C |
+| 03 ↔ 20 | 100095.012 | Conform | C |
+
+All three retain 49 conforming, 8 failing and 8 indeterminate readings. The solo route's canonical corrected export remains 03 ↔ 20. The challenge offers these and every eligible exchange as a preview. Its results describe the proposed evidence before an explicit correction is saved. Every eligible pair contains different recorded values and changes evidence identity, including pairs whose verdicts stay the same. The application evaluates the prospective approval effect against actual recorded holds and approvals.
 
 Q2 has one flagged reading, `GP-BAL01-03`. In all 16 customer-changing pairs, its high value moves to a previously conforming Q3 or Q4 reading, and a lower value moves to Q2. Customer B leaves the list. Customer C stays on the list because Q3 also has flagged readings from other instruments. The plan's six Q2/Q4 pairs count the customer-changing direction, from Q2 into Q4. Two other pairs move a flag in the reverse direction while B remains under review.
 
