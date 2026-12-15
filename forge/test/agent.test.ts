@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type LookBackReport } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions, type AgentTool } from "../src/actions.ts";
+import { HELD_LABEL, mirror, type ContainmentRecord } from "../src/containment.ts";
 import {
   Database,
   type MappedRecord,
@@ -245,6 +246,7 @@ function fixture() {
   const lab = SAMPLE.lab();
   const measurements = lab.measurements;
   const checks = lab.checks ?? [];
+  const containment = new Map<string, ContainmentRecord>();
   const sql: string[] = [];
   const requests: string[] = [];
   let browse = true;
@@ -281,7 +283,10 @@ function fixture() {
         return {
           rows: checks.map((row) => ({ row_json: JSON.stringify(row) })),
         };
-      if (statement.includes("FROM asfound_containment")) return { rows: [] };
+      if (statement.includes("FROM asfound_containment")) {
+        const state = containment.get(String(parameters[1]));
+        return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
+      }
       assert.fail(`Unexpected SQL ${statement}`);
     },
   };
@@ -319,6 +324,7 @@ function fixture() {
   const installation: InstallationContext = {};
   return {
     records,
+    containment,
     items,
     failure,
     sql,
@@ -374,6 +380,47 @@ test("w2-a every agent action returns caller-visible evidence, saves nothing, an
   assert(app.sql.every((statement) => /^SELECT\b/.test(statement)));
   assert(!app.requests.some((path) => /comment|myself|transition/.test(path)));
 });
+
+test("native look-back waits for repair of an invalid legacy lot guard band", async () => {
+  const app = fixture();
+  const lot = app.records.find(({ record }) =>
+    record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+  )!;
+  const record = structuredClone(lot.record);
+  assert(record.kind === "lot");
+  const spec = record.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+  spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+  app.items.get(lot.issueId!)!.properties!.asfound = record;
+  const result = await app.invoke("run_lookback", { issueId: app.failure.issueId });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /guard band exceeds/);
+});
+
+for (const failures of [true, false])
+  test(`native fit check waits for guard-band repair with ${failures ? "later" : "no"} failures`, async () => {
+    const app = fixture();
+    const lot = app.records.find(({ record }) =>
+      record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+    )!;
+    const record = structuredClone(lot.record);
+    assert(record.kind === "lot");
+    const spec = record.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+    spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+    app.items.get(lot.issueId!)!.properties!.asfound = record;
+    if (!failures)
+      for (const entry of app.records) {
+        if (entry.record.kind !== "calibration") continue;
+        entry.record.data.result = "pass";
+        app.items.get(entry.issueId!)!.properties!.asfound = structuredClone(entry.record);
+      }
+    const result = await app.invoke("check_fit_for_use", {
+      instrumentId: "BAL-01",
+      at: "2026-10-15T00:00:00.000Z",
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /guard band exceeds/);
+    assert.equal(result.value, undefined);
+  });
 
 test("w2-a a caller without Browse, or with a hidden or moved item, gets an error and no evidence from any agent action", async () => {
   for (const denial of ["browse", "hidden", "moved"] as const) {
@@ -444,6 +491,52 @@ test("w2-a explain_verdict by lot returns the release requirement for a permitte
     assert.equal(reply.ok, false, denial);
     assert.equal(reply.value, undefined, denial);
     assert(!EVIDENCE.test(JSON.stringify(reply)), `${denial} leaked ${JSON.stringify(reply)}`);
+  }
+});
+
+test("explain_verdict identifies earlier calculation semantics before describing a release approval", async () => {
+  const app = fixture();
+  const calibrationIssueId = app.failure.issueId!;
+  const run = await app.invoke("run_lookback", { issueId: calibrationIssueId });
+  assert.equal(run.ok, true, run.error);
+  const { report, revision } = run.value as { report: LookBackReport; revision: string };
+  const lotId = report.results[0].lot;
+  const lotIssueId = app.records.find(
+    ({ record }) => record.kind === "lot" && record.data.id === lotId,
+  )!.issueId!;
+  const lot = app.items.get(lotIssueId)!;
+  lot.fields.labels.push(HELD_LABEL);
+
+  for (const [version, holdHash, expected] of [
+    [undefined, report.hash, /calculation semantics changed from version 1 to version 2/i],
+    [1, "a".repeat(64), /calculation semantics changed from version 1 to version 2/i],
+    [report.calculationSemanticsVersion, "a".repeat(64), /different or stale evidence/i],
+    [report.calculationSemanticsVersion, report.hash, /second-person approval is recorded/i],
+  ] as const) {
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId,
+      lotIssueId,
+      hold: {
+        calibrationIssueId,
+        hash: holdHash,
+        revision,
+        calculationSemanticsVersion: version,
+        generation: "held-generation",
+        by: "reviewer-one",
+        signer: "reviewer-two",
+        ready: true,
+      },
+    };
+    app.containment.set(lotIssueId, state);
+    lot.properties!["asfound-containment"] = mirror(state, `/browse/${app.failure.issueKey}`);
+    const reply = await app.invoke("explain_verdict", { issueId: calibrationIssueId, hash: report.hash, lotId });
+    assert.equal(reply.ok, true, reply.error);
+    const { release } = reply.value as { release: { held: boolean; requirement: string } };
+    assert.equal(release.held, true);
+    assert.match(release.requirement, expected);
+    if (version !== report.calculationSemanticsVersion)
+      assert.doesNotMatch(release.requirement, /approval is recorded/i);
   }
 });
 

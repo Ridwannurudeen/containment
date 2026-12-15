@@ -1,22 +1,26 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { balanceSwaps, exchangeCensus, scenarios } from "./calculate.mjs";
-import { adjustments, failure, lots, observations, onset } from "./sample.mjs";
+import { adjustments, amendment, failure, lots, observations, onset, onsetAmendment } from "./sample.mjs";
 
 const results = scenarios();
 
 function expectedMarkdown() {
-  const { baseline, july, corrected } = results;
-  const tally = (label, pick) => `| ${label} | ${Object.values(results).map(pick).join(" | ")} |`;
+  const { baseline, july, corrected, onsetAmended, onsetFirstPair } = results;
+  const columns = [baseline, july, corrected, onsetAmended];
+  const tally = (label, pick, shown = columns) => `| ${label} | ${shown.map(pick).join(" | ")} |`;
   return [
     "# Frozen mass-v3 reference answers",
     "",
-    "Computed from the transcribed inputs and the published rules before the comparison to the application.",
-    "All three runs use Step. The July 14 run assumes a hypothetical onset, and the corrected run starts",
-    "again from the unpinned policy with two values exchanged. See the [recheck guide](README.md) for",
-    "the arithmetic and the [failure, observations and adjustments](reference/sample.mjs) for the inputs.",
+    "The first three runs were computed from the transcribed inputs and published rules and frozen in",
+    "`cc89553` before the application comparison. The saved-onset amendment was added in `231fe30`.",
+    "All four runs use Step. The July 14 run assumes a hypothetical onset, and the corrected run starts",
+    "again from the unpinned policy with two values exchanged. The last run saves the July 14 onset (the",
+    "date of a linked ticket, approved by a second person) and then exchanges the values of two weighings",
+    "taken after it. See the [recheck guide](README.md) for the arithmetic and the",
+    "[failure, observations and adjustments](reference/sample.mjs) for the inputs.",
     "",
-    "| Figure | Saved Step | July 14 preview | Corrected export |",
-    "| --- | ---: | ---: | ---: |",
+    "| Figure | Saved Step | July 14 preview | Corrected export | July 14 saved, amended export |",
+    "| --- | ---: | ---: | ---: | ---: |",
     tally("Recorded measurements", ({ rows }) => rows.length),
     tally("In scope", ({ rows }) => rows.filter(({ inScope }) => inScope).length),
     ...Object.keys(baseline.counts).map((verdict) => tally(verdict, ({ counts }) => counts[verdict])),
@@ -29,10 +33,26 @@ function expectedMarkdown() {
     "The six out-of-scope readings were taken after the REF-B adjustment and before the June",
     "REF-100G adjustment. They have no verdict within this look-back.",
     "",
-    "| Measurement | In scope | Saved Step | July 14 preview | Corrected export | Corrected export value (mg) |",
-    "| --- | --- | --- | --- | --- | ---: |",
+    `With the July 14 onset saved, the first exchange (${amendment.join(" and ")}) preserves every verdict.`,
+    "Every in-scope BAL-01 reading conforms because the June adjustment came before the label.",
+    `The saved-onset run exchanges ${onsetAmendment.join(" and ")}, two BAL-03 weighings after the label`,
+    "in different lots. This keeps the totals and moves one flagged result from lot GP-26Q3 into",
+    "the held lot GP-26Q4.",
+    "",
+    "| Figure | July 14 saved, first exchange | July 14 saved, amended export |",
+    "| --- | ---: | ---: |",
+    ...Object.keys(baseline.counts).map((verdict) =>
+      tally(verdict, ({ counts }) => counts[verdict], [onsetFirstPair, onsetAmended])),
+    tally("Require review", ({ flagged }) => flagged.length, [onsetFirstPair, onsetAmended]),
+    ...lots.map(({ lot }) => tally(lot, ({ byLot }) => byLot[lot], [onsetFirstPair, onsetAmended])),
+    tally("Flagged IDs that differ from the July 14 saved onset", ({ flagged }) =>
+      flagged.filter((id) => !july.flagged.includes(id)).length +
+      july.flagged.filter((id) => !flagged.includes(id)).length, [onsetFirstPair, onsetAmended]),
+    "",
+    "| Measurement | In scope | Saved Step | July 14 preview | Corrected export | Corrected export value (mg) | July 14 saved, amended export | Amended value (mg) |",
+    "| --- | --- | --- | --- | --- | ---: | --- | ---: |",
     ...baseline.rows.map((row, i) =>
-      `| ${row.id} | ${row.inScope ? "yes" : "no"} | ${row.verdict} | ${july.rows[i].verdict} | ${corrected.rows[i].verdict} | ${corrected.rows[i].value} |`),
+      `| ${row.id} | ${row.inScope ? "yes" : "no"} | ${row.verdict} | ${july.rows[i].verdict} | ${corrected.rows[i].verdict} | ${corrected.rows[i].value} | ${onsetAmended.rows[i].verdict} | ${onsetAmended.rows[i].value} |`),
     "",
   ].join("\n");
 }
@@ -60,6 +80,7 @@ function workbookCsv() {
     "july_verdict", "corrected_value_mg", "corrected_verdict", "step_span_uncertainty_mg",
     "july_step_additive_uncertainty_mg", "july_step_span_uncertainty_mg",
     "corrected_step_additive_uncertainty_mg", "corrected_step_span_uncertainty_mg",
+    "onset_amended_value_mg", "onset_amended_verdict",
   ], results.baseline.rows.map((row, i) => [
     row.id, row.instrument, row.at, row.value, row.lot, row.shipped, row.customer,
     row.lower, row.upper, row.U, row.k, row.guard, row.verdict, row.reason,
@@ -68,6 +89,7 @@ function workbookCsv() {
     results.july.rows[i].verdict, results.corrected.rows[i].value, results.corrected.rows[i].verdict,
     round(row.stepSpanU), round(results.july.rows[i].stepU), round(results.july.rows[i].stepSpanU),
     round(results.corrected.rows[i].stepU), round(results.corrected.rows[i].stepSpanU),
+    results.onsetAmended.rows[i].value, results.onsetAmended.rows[i].verdict,
   ]));
 }
 
@@ -111,7 +133,7 @@ function censusMarkdown(pairs) {
 const [, , mode = "--check"] = process.argv;
 switch (mode) {
   case "--json":
-    console.log(JSON.stringify({ results, failure, onset, observations, adjustments }));
+    console.log(JSON.stringify({ results, failure, onset, onsetAmendment, observations, adjustments }));
     break;
   case "--swaps":
     console.log(JSON.stringify(balanceSwaps(), null, 2));
@@ -136,6 +158,7 @@ switch (mode) {
       "v3-reference.csv": workbookCsv(),
       "original-export.csv": exportCsv(results.baseline),
       "corrected-export.csv": exportCsv(results.corrected),
+      "onset-amended-export.csv": exportCsv(results.onsetAmended),
     };
     for (const [file, contents] of Object.entries(artifacts)) {
       const path = new URL(`../${file}`, import.meta.url);

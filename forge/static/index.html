@@ -21,10 +21,10 @@
         <h2 id="start-title">Start here</h2>
         <ol class="steps">
           <li>
-            <strong>Install.</strong> Ask a Jira administrator to use the
-            supplied installation link and approve the app permissions. Open
-            Manage apps, then this app's Configure page. No developer account or
-            contributor access is needed.
+            <strong>Install.</strong> Ask an organization administrator to use
+            the supplied installation link and approve the app permissions. Open
+            Manage apps, then this app's Configure page. Configuration requires
+            Administer Jira. No developer account or contributor access is needed.
           </li>
           <li>
             <strong>Create the sample lab.</strong> Choose a software space and
@@ -35,57 +35,69 @@
             remains unverified until that check passes.
           </li>
           <li>
-            <strong>Fail a calibration.</strong> The sample already includes a
-            failed reference. To record a new failure, open Lab in the saved
-            space, select a calibration, set Result to Fail and save. You can
-            also move its work item to an existing Failed status.
+            <strong>Draft Customer B's notice.</strong> Use Open failed
+            calibration below and open its Look-back panel. Of 71 measurements,
+            65 are in scope. Step shows 49 conforming, 8 failing and 8
+            indeterminate, with 16 needing review and customers B and C listed.
+            Use Review containment and choose Draft notice for GP-26Q2.
+            Open the draft. Leave it unsent.
           </li>
           <li>
-            <strong>Watch the look-back.</strong> In Lab, open the calibration
-            you just failed using its Open button, then open its Look-back
-            panel. For the sample reference, use Open failed calibration below.
-            Use Explore onset to compare onset assumptions and select a
-            measurement to inspect the arithmetic. Edit a value in Lab and save
-            to update the panel; use Refresh if live updates are unavailable.
-          </li>
-          <li>
-            <strong>Approve the held lot.</strong> In the Look-back panel, use
-            Review containment. On the sample, lot GP-26Q4 is already held by
-            the fictional sample technician. First try the release transition
-            on that lot in Jira. With verified workflow protection, a flagged
-            lot is refused until a different
-            person approves the current evidence. You are that second person,
-            so then choose Approve release. Leave the lot unreleased, so step 7
-            can show the gate refuse again.
+            <strong>Approve the original hold.</strong> Beside Customer B's
+            draft, GP-26Q4 is held by the fictional sample technician. Try the
+            release transition in Jira. With verified workflow protection,
+            release is refused until a different person approves the current
+            evidence. Back in Look-back, choose Approve release for GP-26Q4 as
+            the second person. Leave the lot unreleased so you can test the
+            gate after the correction.
           </li>
           <li>
             <strong>Load the corrected export.</strong> Use Edit lab, open CSV
-            import, and choose Load corrected export, then Preview import. The
-            preview compares saved and proposed evidence before anything is
-            written. Import the two corrected measurements, then use Return to
-            failed calibration.
+            import, and choose Load corrected export, then Preview import.
+            The export exchanges the readings for GP-BAL01-03 and GP-BAL01-20.
+            Compare the saved and proposed evidence, choose Import 2 measurements,
+            then use Return to failed calibration.
           </li>
           <li>
-            <strong>Watch the gate refuse again.</strong> The verdict totals
-            stay the same. The corrected readings change which lots and
-            customers need review. With verified workflow protection, the gate
-            refuses release because the
-            earlier approval covers older evidence. Use Repair hold. On the
-            corrected sample, the fictional technician holds the lot again.
-            Choose Approve release on the current evidence, then try the
-            release transition. The As-Found gate now permits release. Jira
-            still applies its other workflow rules. On real data, a new hold
-            on changed evidence belongs to the person placing it. Repairing a
-            Jira marker on the same evidence keeps the original holder. A
-            different person must approve a new human hold.
+            <strong>Check release and withdraw the draft.</strong> Totals stay at
+            49 conforming, 8 failing and 8 indeterminate. GP-26Q2 remains in
+            the investigation. Customer B leaves review, Customer C remains,
+            and GP-26Q4 gains a failure, going from 7 to 8 results needing
+            review. Try the Jira transition. With verified workflow protection,
+            the original approval is stale and release is refused. Open B's
+            obsolete draft and choose Withdraw draft in Look-back. Reopen it
+            to see the withdrawal label and the preserved edits.
           </li>
           <li>
-            <strong>Keep the impact record.</strong> Use Impact record at the
-            top of the Look-back panel. Choose Print, Download or Attach to
-            this work item. The record carries the look-back, containment and
-            approval state and the stored evidence, with an evidence hash.
+            <strong>Re-hold, approve and release.</strong> Use Repair hold for
+            GP-26Q4. On the corrected sample, the fictional technician holds the
+            lot again. Choose Approve release, then try the release transition.
+            The As-Found gate now permits release. Jira still applies its other
+            workflow rules. On real data, a new hold on changed evidence belongs
+            to the person placing it. Repairing a Jira marker on the same
+            evidence keeps the original holder. A different person approves a
+            new human hold. Use Impact record to see the withdrawal and both
+            revisions. Choose Print, Download or Attach to this work item.
+          </li>
+          <li>
+            <strong>Preview 14 July.</strong> On the measurement timeline,
+            choose the numbered marker for the linked 14 July asset-tag ticket.
+            Review falls
+            from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate.
+            The date is a hypothesis. Choose Clear preview to return to the
+            saved assessment. Nothing is saved.
           </li>
         </ol>
+        <p>
+          To record a new failure, open Lab in the saved space, select a
+          calibration, set Result to Fail and save. You can also move its work
+          item to an existing Failed status. In Lab, open the calibration you
+          just failed using its Open button, then open its Look-back panel.
+          Use Explore onset to compare model assumptions and select a
+          measurement to inspect the arithmetic.
+          After the numbered path, you can edit a value in Lab and save to
+          update the panel; use Refresh if live updates are unavailable.
+        </p>
         <button id="self-test" type="button" disabled>Self-test</button>
         <ol
           id="self-test-results"

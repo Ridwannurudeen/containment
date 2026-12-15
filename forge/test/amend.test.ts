@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Request } from "@forge/resolver";
-import type { Measurement } from "../../shared/engine.ts";
+import { canonical, type Measurement } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
   compareAmendment,
@@ -95,6 +96,18 @@ function lotIssue(snapshot: LabSnapshot, lotId: string) {
   )!.issueId!;
 }
 
+test("a legacy lot guard band requiring repair blocks the reading exchange", () => {
+  const snapshot = v3Snapshot();
+  const lot = snapshot.records.find(({ record }) =>
+    record.kind === "lot" && record.data.specifications.some(({ decisionRule }) => decisionRule.kind === "guarded"),
+  )!.record;
+  assert(lot.kind === "lot");
+  const spec = lot.data.specifications.find(({ decisionRule }) => decisionRule.kind === "guarded")!;
+  spec.decisionRule = { kind: "guarded", guardBand: spec.upper - spec.lower };
+  snapshot.guardBandRepairs = [{ lotId: lot.data.id, instrumentId: spec.instrumentId }];
+  assert.throws(() => compareAmendment(snapshot, ["GP-BAL01-03", "GP-BAL01-20"], new Map(), undefined, "exchange"), /guard band exceeds/);
+});
+
 /** A signed, current Q4 hold bound to the saved evidence. */
 function approvedQ4(snapshot: LabSnapshot): Map<string, ContainmentRecord> {
   const calibration = snapshot.lab.calibrations.find(
@@ -113,6 +126,7 @@ function approvedQ4(snapshot: LabSnapshot): Map<string, ContainmentRecord> {
           calibrationIssueId: snapshot.failures[0].issueId,
           hash: report.hash,
           revision: snapshot.revision,
+          calculationSemanticsVersion: report.calculationSemanticsVersion,
           generation: "g1",
           by: "person-a",
           signer: "person-b",
@@ -203,6 +217,30 @@ function savedNotebook() {
   );
   return { site, service, containment, holds, jira, records };
 }
+
+test("a native CSV preview from before the calculation upgrade requires renewed review before saving", async () => {
+  const { site, service } = savedNotebook();
+  const original = await service.readSnapshot(site);
+  const { settings, lab, records, failures } = original;
+  const legacyRevision = createHash("sha256")
+    .update(canonical({ settings, lab, records, failures }))
+    .digest("hex");
+  const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+  await assert.rejects(
+    service.saveMeasurements(site, legacyRevision, rows),
+    /lab changed.*reload/i,
+  );
+  const current = await service.readSnapshot(site);
+  assert.deepEqual(current.lab, original.lab);
+  assert.notEqual(current.revision, legacyRevision);
+  const reviewed = compareAmendment(current, rows, new Map());
+  const saved = await service.saveMeasurements(site, reviewed.revision, rows);
+  assert.notEqual(saved.revision, current.revision);
+  assert.equal(
+    saved.lab.measurements.find((row) => row.id === rows[0].id)?.value,
+    rows[0].value,
+  );
+});
 
 test("restoring the signed evidence predicts the same approval as the release gate", async () => {
   const { site, service, containment, holds, jira } = savedNotebook();
@@ -506,6 +544,56 @@ test("the preview retains the signed lot hold when its source calibration passes
     },
   ]);
 });
+
+for (const version of [undefined, 1])
+  test(`the preview expires a hold with calculation semantics ${version ?? "missing"}`, async () => {
+    const { site, service, containment, holds, jira, records } = savedNotebook();
+    const snapshot = await service.readSnapshot(site);
+    const issueId = lotIssue(snapshot, "GP-26Q4");
+    const state = approvedQ4(snapshot).get(issueId)!;
+    const hold = state.hold!;
+    if (version === undefined) delete hold.calculationSemanticsVersion;
+    else hold.calculationSemanticsVersion = version;
+    holds.set(issueId, state);
+    const issues = new Map([[issueId, await jira.issue(issueId)]]);
+    const saved = snapshot.lab.measurements.find(
+      (row) => row.id === "GP-BAL01-03",
+    )!;
+    const preview = compareAmendment(snapshot, [saved], holds, issues);
+    const [failure] = failuresOf(preview);
+    assert.equal(failure.savedHash, hold.hash);
+    assert.equal(failure.proposedHash, hold.hash);
+    assert.equal(
+      await containment.validateRelease(site, issueId, LEGACY_RELEASE_STATUS),
+      false,
+    );
+    const stale = "Requires renewed review (calculation semantics changed)";
+    assert.deepEqual(row(failure, "Existing GP-26Q4 approval"), {
+      kind: "approval",
+      label: "Existing GP-26Q4 approval",
+      saved: stale,
+      proposed: stale,
+      changed: false,
+    });
+    assert.equal(failure.renewal, false);
+
+    const source = records.find(
+      (entry) => entry.issueId === snapshot.failures[0].issueId,
+    )!;
+    assert(source.record.kind === "calibration");
+    source.record.data.result = "pass";
+    const passed = await service.readSnapshot(site);
+    const unmatched = compareAmendment(passed, [saved], holds, issues);
+    assert.deepEqual(unmatched.unmatchedApprovals, [
+      {
+        kind: "approval",
+        label: `Existing GP-26Q4 approval (${source.issueKey})`,
+        saved: stale,
+        proposed: stale,
+        changed: false,
+      },
+    ]);
+  });
 
 test("review flags can change without changing individual verdict labels or totals", () => {
   const snapshot = v3Snapshot();

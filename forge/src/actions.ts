@@ -1,11 +1,11 @@
 import { canonical, type LookBackReport } from "../../shared/engine.ts";
-import { HELD_LABEL, mirror } from "./containment.ts";
+import { calculationUpgradeReason, HELD_LABEL, mirror } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import type { Database } from "./database.ts";
 import type { Jira } from "./jira.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "./read-auth.ts";
 import { LEGACY_RELEASE_STATUS, parseWhatIf } from "./records.ts";
-import type { LabService, LabSnapshot } from "./service.ts";
+import { GUARD_BAND_REPAIR, type LabService, type LabSnapshot } from "./service.ts";
 
 export type AgentTool =
   | "check_fit_for_use"
@@ -104,11 +104,14 @@ export function createAgentActions(dependencies: ActionDependencies) {
       tool === "check_fit_for_use" ? undefined : (value.issueId as string),
       tool !== "check_fit_for_use",
     );
+    // The caller's read covers the ticket behind a saved onset too.
     const snapshot = await dependencies.service.readSnapshot(
       site,
       access.issues,
+      access.readIssue,
     );
     await access.verifySnapshot(snapshot);
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error("Finish saving the lab before reading its evidence.");
     const base = { saved: false, evidenceNote, revision: snapshot.revision };
@@ -262,13 +265,20 @@ export function createAgentActions(dependencies: ActionDependencies) {
       if (marked || hold) {
         requirement =
           "Release needs second-person approval of current evidence by someone other than the person who placed the hold.";
+        const sameLotAndCalibration =
+          state?.lotId === value.lotId &&
+          state.lotIssueId === mapped.issueId &&
+          hold?.calibrationIssueId === value.issueId;
+        const upgradeReason = hold && sameLotAndCalibration
+          ? calculationUpgradeReason(hold)
+          : "";
         if (!hold)
           requirement +=
             " The Jira hold marker has no authoritative SQL hold; repair containment before release.";
+        else if (upgradeReason)
+          requirement += ` ${upgradeReason}Repair the hold and obtain a new second-person approval.`;
         else if (
-          state.lotId !== value.lotId ||
-          state.lotIssueId !== mapped.issueId ||
-          hold.calibrationIssueId !== value.issueId ||
+          !sameLotAndCalibration ||
           hold.hash !== evidence.hash ||
           hold.revision !== snapshot.revision
         )

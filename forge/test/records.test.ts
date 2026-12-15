@@ -12,6 +12,7 @@ import {
   parseSettings,
   parseWhatIf,
 } from "../src/records.ts";
+import { onsetKey } from "../src/onset-key.ts";
 
 const lab = sampleLab();
 const calibration = lab.calibrations.find(
@@ -228,8 +229,14 @@ describe("versioned sample properties", () => {
       assumptions,
     };
     assert.deepEqual(parseEvidence(lookBackSummary), lookBackSummary);
+    const versioned = { ...lookBackSummary, calculationSemanticsVersion: 2 };
+    assert.deepEqual(parseEvidence(versioned), versioned);
     for (const change of [
       { hash: "unverified" },
+      { calculationSemanticsVersion: 0 },
+      { calculationSemanticsVersion: 1.5 },
+      { calculationSemanticsVersion: "2" },
+      { calculationSemanticsVersion: Number.MAX_SAFE_INTEGER + 1 },
       { policy: "unknown" },
       { counts: { ...counts, "now fails": -1 } },
       { counts: { ...counts, "now fails": 0.5 } },
@@ -498,4 +505,16 @@ test("preview and proposal denominators exclude subnormal coverage and nonpositi
     parseCheckProposal({ ...proposal, k: 1e-12, point: 1e-12 }).point,
     1e-12,
   );
+});
+
+test("the onset key fits the 128-character containment column for every calibration id", () => {
+  for (const length of [1, 40, 114, 115, 128]) {
+    const id = "c".repeat(length);
+    const key = onsetKey(id);
+    assert(key.length <= 128, String(length));
+    assert(key.startsWith("asfound-onset:"));
+    assert.equal(key, onsetKey(id));
+  }
+  assert.notEqual(onsetKey("c".repeat(127) + "a"), onsetKey("c".repeat(127) + "b"));
+  assert.equal(onsetKey("CAL-1"), "asfound-onset:CAL-1");
 });
