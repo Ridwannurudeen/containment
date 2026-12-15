@@ -911,7 +911,13 @@ test("R12 impact attachment hashes the refusal receipt and withdrawal evidence w
   const parsed = verifyDocument(document);
   assert.deepEqual(Reflect.get(parsed, "protection"), protection);
   assert.deepEqual(Reflect.get(parsed, "withdrawals"), [{ original, superseding }]);
-  assert(files[0].name.endsWith(`-${sha256(document.querySelector("pre.canonical")!.textContent!)}.html`));
+  const sharedHash = sha256(document.querySelector("pre.canonical")!.textContent!);
+  assert(files[0].name.endsWith(`-${sharedHash}.html`));
+  const success = await record.findByText(/Attached to this work item/);
+  assert.match(success.textContent!, /The shared file omits draft details/);
+  assert.equal(success.querySelector(".hash")?.textContent, sharedHash);
+  const localHashLabel = record.getByText("Record evidence hash (SHA-256)");
+  assert.notEqual(localHashLabel.nextElementSibling!.textContent, sharedHash);
   const body = document.querySelector("article")!.textContent!;
   for (const { hash, revision } of [original, superseding]) {
     assert(body.includes(hash));

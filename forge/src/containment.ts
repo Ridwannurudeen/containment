@@ -5,6 +5,7 @@ import {
   canonical,
   flagged,
   NO_CUSTOMER,
+  PinnedOnsetError,
   type LookBackReport,
 } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, massV3Correction, SAMPLES } from "../../shared/sample-lab.ts";
@@ -17,6 +18,7 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
+import type { NotebookPublication } from "./notebook.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
@@ -151,6 +153,26 @@ function flagsShipment(report: LookBackReport, lotId: string, customer: string) 
   return report.customers.some((group) => group.customer === customer && group.lots.includes(lotId));
 }
 
+const UNVERIFIED_NOTICE_ASSOCIATION =
+  "The draft's original flagged shipment association could not be verified. Open the draft and reconcile it manually in Jira.";
+
+type OriginalNoticeRun = (issueId: string, hash: string) => ReturnType<Database["getRun"]>;
+
+/** A missing association is unverified. Null means the original report confirms it was unflagged. */
+async function noticeCustomer(
+  notice: NoticeDraft,
+  lotId: string,
+  originalRun?: OriginalNoticeRun,
+): Promise<string | null | undefined> {
+  if (notice.flaggedCustomer !== undefined) return notice.flaggedCustomer;
+  const saved = await originalRun?.(notice.calibrationIssueId, notice.hash);
+  if (!saved || saved.report.hash !== notice.hash) return undefined;
+  const customer = saved.report.results.find((row) => row.lot === lotId)?.customer;
+  if (customer === undefined || notice.text.split("\n", 3)[2] !== `Customer: ${customer}. Lot: ${lotId}.`)
+    return undefined;
+  return flagsShipment(saved.report, lotId, customer) ? customer : null;
+}
+
 function matchesEvidence(
   identity: EvidenceIdentity | undefined,
   calibrationIssueId: string,
@@ -274,6 +296,8 @@ export interface ContainmentRecord {
     holdGeneration: string;
   };
   withdrawals?: StoredWithdrawal[];
+  /** Progress on the project-keyed saved-onset notebook migration row. */
+  notebookMigration?: NotebookPublication;
   /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
   onset?: OnsetState;
 }
@@ -346,7 +370,7 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
-  obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean };
+  obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean; withdrawalReason?: string };
   withdrawals?: NoticeWithdrawal[];
 }
 
@@ -453,20 +477,22 @@ function onsetEffect(
   };
 }
 
-function historicalNotice(
+async function historicalNotice(
   snapshot: PanelSnapshot,
   calibrationIssueId: string,
   lotId: string,
   notice: NoticeDraft | undefined,
+  originalRun?: OriginalNoticeRun,
 ) {
-  if (
-    notice?.calibrationIssueId === calibrationIssueId &&
-    (notice.pending || notice.issueId) &&
-    (!snapshot.report?.lots.some((lot) => lot.lot === lotId) ||
-      (!notice.ready && notice.flaggedCustomer !== undefined &&
-        !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer)))
-  )
-    return notice;
+  if (notice?.calibrationIssueId !== calibrationIssueId || (!notice.pending && !notice.issueId))
+    return undefined;
+  const customer = !notice.ready && snapshot.report && !matchesEvidence(notice, calibrationIssueId, snapshot)
+    ? await noticeCustomer(notice, lotId, originalRun)
+    : undefined;
+  const shipmentCleared = typeof customer === "string" && snapshot.report !== null &&
+    !flagsShipment(snapshot.report, lotId, customer);
+  if (!snapshot.report?.lots.some((lot) => lot.lot === lotId) || shipmentCleared)
+    return { notice, shipmentCleared };
 }
 
 type Store = Pick<
@@ -482,7 +508,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
->;
+> & Partial<Pick<Database, "getRun">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -577,6 +603,7 @@ async function view(
   jira: Jira,
   actor?: string,
   access?: EvidenceAccess,
+  originalRun?: OriginalNoticeRun,
 ): Promise<LotContainmentView> {
   const hold = state?.hold;
   const current = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
@@ -649,7 +676,7 @@ async function view(
     withdrawals.some(({ issueId }) => issueId === notice.issueId)
   )
     return value;
-  const pending = state.withdrawals?.some(({ issueId }) => issueId === notice.issueId);
+  const pending = state.withdrawals?.find(({ issueId }) => issueId === notice.issueId);
   const active = !pending && matchesEvidence(notice, calibrationIssueId, snapshot);
   if (!active && !(await visibleTo(access, notice.issueId))) return value;
   try {
@@ -667,14 +694,15 @@ async function view(
         value.noticeIssueId = issue.id;
         value.noticeIssueKey = issue.key;
       } else if (snapshot.report && !active) {
+        const marked = issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
+        const customer = pending?.customer ?? await noticeCustomer(notice, lotId, originalRun);
         value.obsoleteNotice = {
           issueId: issue.id,
           issueKey: issue.key,
-          mayWithdraw: pending && issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)
-            ? true
-            : !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) &&
-              notice.flaggedCustomer !== undefined &&
-              !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer),
+          mayWithdraw: marked
+            ? pending !== undefined
+            : typeof customer === "string" && !flagsShipment(snapshot.report, lotId, customer),
+          ...(!marked && customer === undefined ? { withdrawalReason: UNVERIFIED_NOTICE_ASSOCIATION } : {}),
         };
       }
     }
@@ -794,16 +822,17 @@ export class ContainmentService {
             ? await this.db.getContainment(site, lot.issueId)
             : undefined;
           await verifyDecisionSources(access, state, calibrationIssueId);
-          const historical = historicalNotice(
+          const historical = await historicalNotice(
             snapshot,
             calibrationIssueId,
             lot.id,
             state?.notice,
+            this.db.getRun?.bind(this.db, site),
           );
           const historicalLot =
-            historical && !historical.ready ? lot.id : undefined;
-          if (historical && !historical.ready && historical.issueId)
-            await access?.readIssue(historical.issueId);
+            historical && !historical.notice.ready ? lot.id : undefined;
+          if (historical && !historical.notice.ready && historical.notice.issueId)
+            await access?.readIssue(historical.notice.issueId);
           if (!snapshot.report) return { historicalLot };
           const value = await view(
             state,
@@ -813,6 +842,7 @@ export class ContainmentService {
             this.jira,
             actor,
             access,
+            this.db.getRun?.bind(this.db, site),
           );
           if (state?.hold && lot.issueId) {
             const { hold } = state;
@@ -1025,7 +1055,7 @@ export class ContainmentService {
         );
       state.hold.ready = true;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
     });
   }
 
@@ -1136,7 +1166,7 @@ export class ContainmentService {
         );
       hold.ready = true;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
     });
   }
 
@@ -1192,10 +1222,13 @@ export class ContainmentService {
       }
       const customer = report.results.find((row) => row.lot === lotId)?.customer ?? NO_CUSTOMER;
       const flaggedCustomer = flagsShipment(report, lotId, customer) ? customer : undefined;
+      const priorCustomer = prior?.calibrationIssueId === calibrationIssueId && !matchesEvidence(prior, calibrationIssueId, snapshot)
+        ? await noticeCustomer(prior, lotId, this.db.getRun?.bind(this.db, site))
+        : prior?.flaggedCustomer;
       if (
-        prior?.flaggedCustomer !== undefined &&
-        prior.calibrationIssueId === calibrationIssueId &&
-        !flagsShipment(report, lotId, prior.flaggedCustomer) &&
+        prior?.calibrationIssueId === calibrationIssueId &&
+        typeof priorCustomer === "string" &&
+        !flagsShipment(report, lotId, priorCustomer) &&
         (!withdrawn || flaggedCustomer === undefined)
       )
         throw new Error("Review the obsolete draft from the Look-back panel.");
@@ -1247,7 +1280,7 @@ export class ContainmentService {
       notice.ready = true;
       notice.pending = false;
       await this.db.putContainment(site, state);
-      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access);
+      return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
     });
   }
 
@@ -1283,9 +1316,11 @@ export class ContainmentService {
         : { ...notice!, issueId: noticeIssueId };
       const draft = await this.noticeIssue(state, reference, snapshot.settings.projectId);
       const marked = draft.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
-      const customer = withdrawal?.customer ?? notice?.flaggedCustomer;
+      const customer = withdrawal?.customer ?? await noticeCustomer(notice!, lotId, this.db.getRun?.bind(this.db, site));
       if (customer === undefined)
-        throw new Error("The draft's original flagged shipment association could not be verified.");
+        throw new Error(UNVERIFIED_NOTICE_ASSOCIATION);
+      if (customer === null)
+        throw new Error("The original evidence does not flag this draft's shipment.");
       if (!marked) {
         if (notice?.issueId !== noticeIssueId || draft.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
           throw new Error("This draft has a replacement. Refresh the Look-back panel.");
@@ -1362,22 +1397,20 @@ export class ContainmentService {
       await authorize(issue.id, "link");
       const state = await this.db.getContainment(site, issue.id);
       await verifyDecisionSources(access, state, calibrationIssueId);
-      const notice = historicalNotice(
+      const historical = await historicalNotice(
         snapshot,
         calibrationIssueId,
         lotId,
         state?.notice,
+        this.db.getRun?.bind(this.db, site),
       );
-      if (!state || !notice)
+      if (!state || !historical)
         throw new Error(
           "There is no interrupted historical notice for this lot. Refresh the Look-back panel.",
         );
+      const { notice, shipmentCleared } = historical;
       if (!notice.ready) {
         if (notice.issueId) await access?.readIssue(notice.issueId);
-        const shipmentCleared = snapshot.report !== null &&
-          notice.flaggedCustomer !== undefined &&
-          !matchesEvidence(notice, calibrationIssueId, snapshot) &&
-          !flagsShipment(snapshot.report, lotId, notice.flaggedCustomer);
         await this.writeNotice(site, state, notice, snapshot, authorize, shipmentCleared);
         // Post-write verification: the evidence must still be readable and unchanged.
         const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
@@ -1944,6 +1977,13 @@ export class ContainmentService {
     // A proposal whose ticket the caller cannot read is not shown to them.
     if (!proposal || !(await visibleTo(access, proposal.issueId)))
       return undefined;
+    let effect: OnsetEffect;
+    try {
+      effect = onsetEffect(snapshot, calibrationIssueId, proposal.date);
+    } catch (error) {
+      if (error instanceof PinnedOnsetError) return undefined;
+      throw error;
+    }
     const resuming = onset?.approval && onset.approval.phase !== "complete";
     const maySign = !!actor && proposal.by !== actor &&
       (!resuming || onset.applied?.approvedBy === actor);
@@ -1966,7 +2006,7 @@ export class ContainmentService {
                   ? "You proposed this onset, so a different person must approve it."
                   : "The person who approved this onset must finish applying it.",
             }),
-        effect: onsetEffect(snapshot, calibrationIssueId, proposal.date),
+        effect,
       },
     };
   }
@@ -2134,10 +2174,6 @@ export class ContainmentService {
       // permissions that move needs, and only when such a hold exists.
       const fixture = proposal.by === FIXTURE_HOLDER &&
         await this.authorizeFixtureRebind(site, snapshot, authorize, access);
-      await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot);
-      const phase = this.lab.publishOnsetNotebookUnderLease
-        ? "publish"
-        : fixture ? "hold" : "complete";
       const applied = {
         date: proposal.date,
         issueId: proposal.issueId,
@@ -2145,6 +2181,13 @@ export class ContainmentService {
         proposedBy: proposal.by,
         approvedBy: actor,
       };
+      await this.lab.invalidateOnsetNotebookUnderLease?.(site, snapshot, {
+        calibrationId: found.failure.id,
+        onset: applied,
+      });
+      const phase = this.lab.publishOnsetNotebookUnderLease
+        ? "publish"
+        : fixture ? "hold" : "complete";
       const fixtureRevision = fixture ? snapshotRevision({
         ...snapshot,
         lab: {

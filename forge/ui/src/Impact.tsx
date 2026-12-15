@@ -287,8 +287,10 @@ export function ImpactRecord({
       </p>
       {attachedNow && (
         <p role="status">
-          Attached to this work item as an HTML file holding the record and its
-          record evidence hash.
+          Attached to this work item as an HTML file.{" "}
+          {ready?.attachment && "The shared file omits draft details. "}
+          Attachment evidence hash (SHA-256){" "}
+          <span className="hash">{attached.hash}</span>
         </p>
       )}
       {attached?.status === "failed" && <p role="alert">{attached.message}</p>}

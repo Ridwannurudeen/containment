@@ -53,6 +53,7 @@ import {
 import {
   notebookAnchor,
   notebookExport,
+  notebookReset,
   notebookSequence,
   type NotebookPublication,
   type NotebookSavedOnsets,
@@ -566,21 +567,52 @@ export class LabService {
     site: string,
     registration: NotebookRegistration,
     savedOnsets?: NotebookSavedOnsets,
+    deadline = Date.now() + 3000,
   ): Promise<void> {
+    const desired = await this.acknowledgeNotebookReset(site, registration, deadline);
+    if (desired && await this.sendNotebookRegistration(
+      site, desired, notebookSequence(desired.generation), deadline, savedOnsets,
+    ))
+      await this.db.completeNotebookSync(site, desired.projectId, desired.generation);
+  }
+
+  private async acknowledgeNotebookReset(
+    site: string, registration: NotebookRegistration, deadline: number,
+  ): Promise<NotebookRegistration | undefined> {
+    const reset = notebookReset(registration.generation);
+    if (!reset || reset.sequence === notebookSequence(registration.generation))
+      return registration;
+    const cancellation = { ...registration, revision: null, anchorIssueId: null };
+    if (!(await this.sendNotebookRegistration(site, cancellation, reset.sequence, deadline)))
+      return undefined;
+    // Checkpoint the Reset before trying the pin. A lost pin acknowledgement
+    // must retry the pin itself, since the remote would now reject the old Reset.
+    await this.db.completeNotebookSync(site, registration.projectId, registration.generation, reset.generation);
+    return { ...registration, generation: reset.generation };
+  }
+
+  private async sendNotebookRegistration(
+    site: string,
+    { projectId, revision, anchorIssueId }: NotebookRegistration,
+    sequence: number,
+    deadline: number,
+    savedOnsets?: NotebookSavedOnsets,
+  ): Promise<boolean> {
     const register = this.remoteRegister;
-    if (!register) return;
+    const remaining = deadline - Date.now();
+    if (!register || remaining <= 0) return false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const acknowledged = await Promise.race([
+      return await Promise.race([
         Promise.resolve()
           .then(() =>
             register(
               site,
-              registration.projectId,
-              registration.revision,
-              registration.anchorIssueId,
+              projectId,
+              revision,
+              anchorIssueId,
               savedOnsets?.length ? savedOnsets : undefined,
-              notebookSequence(registration.generation),
+              sequence,
             ),
           )
           .then(
@@ -588,15 +620,9 @@ export class LabService {
             () => false,
           ),
         new Promise<false>((resolve) => {
-          timer = setTimeout(() => resolve(false), 3000);
+          timer = setTimeout(() => resolve(false), remaining);
         }),
       ]);
-      if (acknowledged)
-        await this.db.completeNotebookSync(
-          site,
-          registration.projectId,
-          registration.generation,
-        );
     } finally {
       clearTimeout(timer);
     }
@@ -624,27 +650,55 @@ export class LabService {
     includeAcknowledged = false,
   ): Promise<void> {
     if (!this.remoteRegister) return;
-    const registrations = await this.db.pendingNotebookSync(
-      site,
-      includeAcknowledged,
-    );
+    const pending = await this.db.pendingNotebookSync(site);
+    const registrations = includeAcknowledged
+      ? await this.db.pendingNotebookSync(site, true)
+      : pending;
+    const store = this.containmentStore();
     const results = await Promise.allSettled(
-      registrations.map(async (registration) => {
+      registrations.map(async (queued) => {
+        const deadline = notebookReset(queued.generation) ? Date.now() + 3000 : undefined;
+        const registration = deadline === undefined
+          ? queued
+          : await this.acknowledgeNotebookReset(site, queued, deadline);
+        if (!registration) return;
         let onsets: NotebookSavedOnsets = [];
         if (registration.revision && registration.anchorIssueId) {
           const settings = await this.db.getSettings(site);
           if (settings?.projectId === registration.projectId) {
             const records = await this.db.listRecords(site);
             onsets = await this.notebookOnsets(site, records);
-            if (onsets.length) {
+            if (onsets.length && store) {
               const index = await this.jira.notebookIndex(registration.anchorIssueId);
               if (index?.version !== 2 || !index.ready || index.revision !== registration.revision) {
                 // The legacy pin cannot describe the saved onset. Keep the
                 // old index unreadable even if publishing is interrupted.
-                await this.jira.invalidateNotebook(registration.anchorIssueId);
-                await this.publishOnsetNotebookUnderLease(site, await this.readSnapshot(site));
+                if (index?.ready !== false)
+                  await this.jira.invalidateNotebook(registration.anchorIssueId);
+                const desired = pending.some((entry) => entry.projectId === registration.projectId)
+                  ? registration
+                  : await this.db.queueNotebookSync(
+                      site, registration.projectId, registration.revision, registration.anchorIssueId,
+                    );
+                const key = `notebook-migration:${settings.projectId}`;
+                const migration = await store.getContainment(site, key);
+                const progress = await this.publishOnsetNotebookUnderLease(
+                  site, await this.readSnapshot(site), migration?.notebookMigration ?? null,
+                );
+                if (progress) {
+                  await store.putContainment(site, {
+                    version: 1, lotId: "notebook-migration", lotIssueId: key,
+                    notebookMigration: progress,
+                  });
+                  return;
+                }
+                if (migration?.notebookMigration)
+                  await store.putContainment(site, { ...migration, notebookMigration: undefined });
                 const migrated = (await this.db.pendingNotebookSync(site)).find(
-                  (entry) => entry.projectId === settings.projectId,
+                  (entry) =>
+                    entry.projectId === settings.projectId &&
+                    entry.revision !== null &&
+                    entry.generation !== desired.generation,
                 );
                 if (migrated) await this.attemptNotebookSync(site, migrated, onsets);
                 return;
@@ -660,7 +714,7 @@ export class LabService {
               registration.anchorIssueId,
             )
           : registration;
-        await this.attemptNotebookSync(site, desired, onsets);
+        await this.attemptNotebookSync(site, desired, onsets, deadline);
       }),
     );
     const failures = results.filter((result) => result.status === "rejected");
@@ -844,6 +898,15 @@ export class LabService {
         );
       }
       const operationId = activeOperation ?? owner;
+      if (this.remoteRegister && !activeOperation && !existing.length) {
+        const prior = (await this.db.pendingNotebookSync(site)).find(
+          (entry) => entry.projectId === settings.projectId,
+        );
+        // A pre-upgrade Reset left an anchorless null when it finished offline.
+        // Retain that intent before Create can replace it with a new pin.
+        if (prior?.revision === null && prior.anchorIssueId === null && !notebookReset(prior.generation))
+          await this.db.queueNotebookSync(site, settings.projectId, null, null, true);
+      }
       if (!activeOperation)
         await this.db.setSampleChoice(site, sampleId, operationId);
       const records = sampleRecords(sample).map(
@@ -1250,7 +1313,12 @@ export class LabService {
           );
       }
       const anchor = notebookAnchor(existing);
-      await this.registerNotebook(site, settings.projectId, null, anchor);
+      if (this.remoteRegister) {
+        const cancellation = await this.db.queueNotebookSync(
+          site, settings.projectId, null, null, true,
+        );
+        await this.attemptNotebookSync(site, cancellation);
+      }
       await this.jira.invalidateNotebook(anchor);
       if (!resetting || !generation)
         await this.db.setResetting(site, true, operation);
@@ -1353,9 +1421,29 @@ export class LabService {
     return onsets;
   }
 
+  private async onsetNotebookData(site: string, { settings, records }: LabSnapshot) {
+    const [measurements, checks, savedOnsets] = await Promise.all([
+      this.db.listMeasurements(site),
+      this.db.listChecks(site),
+      this.notebookOnsets(site, records),
+    ]);
+    return { settings, records, measurements, checks, savedOnsets };
+  }
+
   /** The caller holds the lab lease for the whole approval and publication. */
-  async invalidateOnsetNotebookUnderLease(site: string, snapshot: LabSnapshot) {
+  async invalidateOnsetNotebookUnderLease(
+    site: string,
+    snapshot: LabSnapshot,
+    proposed: NotebookSavedOnsets[number],
+  ) {
     const anchor = notebookAnchor(snapshot.records);
+    if (!anchor) throw new Error("The notebook has no calibration to publish.");
+    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+    const data = await this.onsetNotebookData(site, snapshot);
+    notebookExport({
+      ...data,
+      savedOnsets: [...data.savedOnsets.filter(({ calibrationId }) => calibrationId !== proposed.calibrationId), proposed],
+    });
     await this.jira.invalidateNotebook(anchor);
     if (this.remoteRegister)
       await this.db.queueNotebookSync(site, snapshot.settings.projectId, null, anchor);
@@ -1363,9 +1451,10 @@ export class LabService {
 
   async publishOnsetNotebookUnderLease(
     site: string,
-    { settings, records, guardBandRepairs }: LabSnapshot,
+    snapshot: LabSnapshot,
     progress?: NotebookPublication | null,
   ) {
+    const { settings, records, guardBandRepairs } = snapshot;
     const anchor = notebookAnchor(records);
     if (!anchor) throw new Error("The notebook has no calibration to publish.");
     if (guardBandRepairs?.length) {
@@ -1373,14 +1462,9 @@ export class LabService {
         await this.db.queueNotebookSync(site, settings.projectId, null, anchor);
       throw new Error(GUARD_BAND_REPAIR);
     }
-    const [measurements, checks, savedOnsets] = await Promise.all([
-      this.db.listMeasurements(site),
-      this.db.listChecks(site),
-      this.notebookOnsets(site, records),
-    ]);
     let revision: string | undefined;
     const next = await this.jira.publishNotebook(
-      anchor, { settings, records, measurements, checks, savedOnsets },
+      anchor, await this.onsetNotebookData(site, snapshot),
       async (value) => { revision = value; }, progress,
     );
     if (revision && this.remoteRegister)
@@ -1859,6 +1943,7 @@ export class LabService {
       const holdRenewalAvailable = !!heldReport?.lots.some((lot) => lot.lot === lotId);
       const current =
         !!hold &&
+        hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
         holdRenewalAvailable &&
         hold.revision === snapshot.revision &&
         heldReport?.hash === hold.hash;
@@ -1908,6 +1993,8 @@ export class LabService {
         for (const source of sources) source.approvedSource = false;
       const changes: string[] = [];
       if (hold?.signer) {
+        const upgrade = calculationUpgradeReason(hold);
+        if (upgrade) changes.push(upgrade.trimEnd());
         if (!heldReport)
           changes.push("The source is no longer a failed calibration.");
         else if (hold.hash !== heldReport.hash)

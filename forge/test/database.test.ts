@@ -22,7 +22,7 @@ import {
   type CaseView,
 } from "../src/case-import.ts";
 import { createLabResolver, createReleaseValidator } from "../src/index.ts";
-import { notebookSequence } from "../src/notebook.ts";
+import { notebookReset, notebookSequence } from "../src/notebook.ts";
 import {
   Database,
   claimMigrationLedger,
@@ -1246,6 +1246,33 @@ describe("W1 cold database preparation", () => {
 });
 
 describe("durable notebook registration outbox", () => {
+  test("holds a Reset across cold replacement and checkpoints cancellation separately", async () => {
+    const { adapter, database } = fixture();
+    const site = "site-a";
+    const project = "10000";
+    const reset = await database.queueNotebookSync(site, project, null, null, true);
+    await database.reset(site);
+    const cold = new Database(adapter);
+    const replacement = await cold.queueNotebookSync(site, project, "b".repeat(64), "200");
+    const barrier = notebookReset(replacement.generation);
+    assert.ok(barrier);
+    assert.equal(barrier.sequence, notebookSequence(reset.generation));
+    assert.ok(notebookSequence(replacement.generation) > barrier.sequence);
+
+    await database.completeNotebookSync(site, project, reset.generation);
+    assert.deepEqual(await new Database(adapter).pendingNotebookSync(site), [replacement]);
+    await cold.completeNotebookSync(site, project, replacement.generation, barrier.generation);
+    assert.deepEqual(await new Database(adapter).pendingNotebookSync(site), [
+      { ...replacement, generation: barrier.generation },
+    ]);
+
+    await database.completeNotebookSync(site, project, replacement.generation);
+    assert.equal((await new Database(adapter).pendingNotebookSync(site)).length, 1);
+    await database.completeNotebookSync(site, project, barrier.generation);
+    assert.deepEqual(await new Database(adapter).pendingNotebookSync(site), []);
+    assert.equal(notebookReset((await cold.queueNotebookSync(site, project, "c".repeat(64), "300")).generation), undefined);
+  });
+
   test("persists registration and revocation intents across cold database instances", async () => {
     const { adapter, database } = fixture();
     assert.deepEqual(await database.pendingNotebookSync("site-a"), []);

@@ -1027,6 +1027,7 @@ function assumptionsFor(
 }
 
 export class CalibrationError extends Error {}
+export class PinnedOnsetError extends CalibrationError {}
 
 export function validateCalibrations(lab: Lab): void {
   for (const calibration of lab.calibrations) {
@@ -1226,7 +1227,7 @@ export function lookBack(
       (reset && pin <= ms(reset.at)) ||
       pin > ms(failure.at)
     )
-      throw new CalibrationError(
+      throw new PinnedOnsetError(
         "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
       );
   }

@@ -17,7 +17,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError } from "./jira.ts";
-import { NOTEBOOK_ONSETS_HEADER } from "./notebook.ts";
+import { NOTEBOOK_ONSETS_HEADER, type NotebookSavedOnsets } from "./notebook.ts";
 import {
   ContainmentService,
   REFRESH_RELEASE_CHECK,
@@ -51,6 +51,31 @@ import {
   type InstallationContext,
 } from "./read-auth.ts";
 export { trustedSite } from "./read-auth.ts";
+
+export async function registerRemoteNotebook(
+  _site: string,
+  projectId: string,
+  revision: string | null,
+  anchorIssueId: string | null,
+  savedOnsets?: NotebookSavedOnsets,
+  sequence?: number,
+): Promise<void> {
+  const message =
+    "The notebook transport could not be verified. Retry the action.";
+  const response = await invokeRemote("asfound-remote", {
+    path: "/notebook-trust",
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets, sequence }),
+  }).catch(() => {
+    throw new Error(message);
+  });
+  if (
+    !response.ok ||
+    (savedOnsets?.length && response.headers.get(NOTEBOOK_ONSETS_HEADER) !== "2")
+  )
+    throw new Error(message);
+}
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -1000,23 +1025,7 @@ const user = new Jira((path, options) =>
 const service = new LabService(
   db,
   jira,
-  async (...[, projectId, revision, anchorIssueId, savedOnsets, sequence]) => {
-    const message =
-      "The notebook transport could not be verified. Retry the action.";
-    const response = await invokeRemote("asfound-remote", {
-      path: "/notebook-trust",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, revision, anchorIssueId, savedOnsets, sequence }),
-    }).catch(() => {
-      throw new Error(message);
-    });
-    if (
-      !response.ok ||
-      (savedOnsets?.length && response.headers.get(NOTEBOOK_ONSETS_HEADER) !== "2")
-    )
-      throw new Error(message);
-  },
+  registerRemoteNotebook,
   async (_site, issueId) => {
     const response = await invokeRemote("asfound-remote", {
       path: "/evidence-receipts",

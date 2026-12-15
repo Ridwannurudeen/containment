@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
@@ -319,9 +320,14 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
       return response(value, 201);
     }
     if (options.method === "PUT") {
-      for (const change of (body as { update: { labels: { add: string }[] } })
-        .update.labels)
+      const { update, properties } = body as {
+        update: { labels: { add: string }[] };
+        properties?: { key: string; value: unknown }[];
+      };
+      for (const change of update.labels)
         issue.fields.labels.push(change.add);
+      if (properties)
+        issue.properties = { ...issue.properties, ...Object.fromEntries(properties.map(({ key, value }) => [key, value])) };
       if (faults.label) {
         faults.label = false;
         throw new Error("Label acknowledgement interrupted");
@@ -553,6 +559,109 @@ function outcomes(report: LookBackReport) {
     ),
   };
 }
+
+test("the published evidence hashes match the saved Lab, July preview and corrected CSV", async () => {
+  const f = massV3();
+  const failureId = f.failure.issueId;
+  const baseline = await f.panelNow();
+  const event = SAMPLES["mass-v3"].events.find(({ kind }) => kind === "asset tag")!;
+  const preview = await f.lab.whatIf(SITE, failureId, { pinnedOnset: event.at });
+  assert.equal(preview.saved, false);
+  assert.equal((await f.panelNow()).revision, baseline.revision);
+  const doc = readFileSync(new URL("../../../../docs/numbers.md", import.meta.url), "utf8");
+  const csv = /\n## Corrected export\n[\s\S]*?```csv\n([\s\S]*?)```/.exec(doc)?.[1];
+  assert.ok(csv);
+  await f.lab.saveMeasurements(SITE, baseline.revision, parseMeasurementCsv(csv, baseline.records.map(({ record }) => record)));
+  const corrected = await f.panelNow();
+  assert.notEqual(corrected.revision, baseline.revision);
+  const published = doc.split("\n## Evidence hashes after the calculation upgrade\n")[1]?.split("\n## ")[0];
+  assert.ok(published);
+  for (const [scenario, report] of [
+    ["Baseline", baseline.report],
+    ["July 14 preview", preview.report],
+    ["Corrected export", corrected.report],
+  ] as const) {
+    assert.ok(report);
+    const row = published.split("\n").find((line) => line.startsWith(`| ${scenario} |`));
+    assert.equal(row?.match(/`([a-f0-9]{64})`\s*\|$/)?.[1], report.hash, scenario);
+    assert.equal(report.calculationSemanticsVersion, 2);
+  }
+});
+
+test("a legacy Customer B draft can be withdrawn only with its matching original evidence", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  const draft = await f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access);
+  const state = f.states.get(lot.issueId!)!;
+  delete state.notice!.flaggedCustomer;
+  const issue = f.issues.get(draft.noticeIssueId!)!;
+  const edited = { type: "doc", version: 1, content: [] };
+  issue.fields.description = edited;
+  await f.lab.saveMeasurements(SITE, before.revision, swap(before, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  const obsolete = async () => (await f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access))
+    .holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice;
+  const withdraw = () => f.containment.withdrawNotice(SITE, issueId, lotId, issue.id, corrected.report!.hash, corrected.revision, async () => {}, access);
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
+  await assert.rejects(withdraw(), /could not be verified/);
+  assert(!issue.fields.labels.includes("asfound-notice-withdrawn"));
+  f.runs.set(before.report!.hash, { report: corrected.report! });
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  f.runs.set(before.report!.hash, { report: before.report! });
+  assert.equal((await obsolete())?.mayWithdraw, true);
+  assert.equal((await obsolete())?.withdrawalReason, undefined);
+  await assert.rejects(
+    f.containment.draftNotice(SITE, issueId, lotId, corrected.report!.hash, HOLDER, undefined, corrected.revision, access),
+    /review the obsolete draft/i,
+  );
+  await withdraw();
+  await withdraw();
+  assert.equal(issue.fields.labels.filter((label) => label === "asfound-notice-withdrawn").length, 1);
+  assert.deepEqual(issue.fields.description, edited);
+  assert.deepEqual(issue.properties?.["asfound-notice-withdrawal"], {
+    version: 1,
+    original: { calibrationIssueId: issueId, hash: before.report!.hash, revision: before.revision },
+    superseding: { calibrationIssueId: issueId, hash: corrected.report!.hash, revision: corrected.revision },
+  });
+});
+
+test("an interrupted legacy Customer B draft can be recovered after verified shipment clearance", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  f.faults.create = true;
+  await assert.rejects(
+    f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access),
+    /create acknowledgement interrupted/i,
+  );
+  const state = f.states.get(lot.issueId!)!;
+  assert.equal(state.notice?.pending, true);
+  delete state.notice!.flaggedCustomer;
+  const issue = [...f.issues.values()].find((item) => item.properties?.["asfound-notice"])!;
+  const edited = { type: "doc", version: 1, content: [] };
+  issue.fields.description = edited;
+  await f.lab.saveMeasurements(SITE, before.revision, swap(before, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  assert(corrected.report!.lots.some(({ lot }) => lot === lotId));
+  const snapshot = () => f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access);
+  assert.equal((await snapshot()).historicalNoticeLots, undefined);
+  f.runs.set(before.report!.hash, { report: before.report! });
+  assert.deepEqual((await snapshot()).historicalNoticeLots, [lotId]);
+  await f.containment.recoverNotice(SITE, issueId, lotId, corrected.revision, async () => {}, access);
+  const draft = (await snapshot()).holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice;
+  assert.equal(draft?.issueId, issue.id);
+  assert.equal(draft?.mayWithdraw, true);
+  assert.equal([...f.issues.values()].filter((item) => item.properties?.["asfound-notice"]).length, 1);
+  assert.deepEqual(issue.fields.description, edited);
+});
 
 test("mass-v3 corrected export exercises the eight-step Jira approval sequence with the remote unavailable", async () => {
   const f = massV3();

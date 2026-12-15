@@ -1638,6 +1638,22 @@ test("the panel withdraws the selected obsolete draft and exports both evidence 
   assert(canonical(after).includes(shown.revision));
 });
 
+test("the panel guides manual review of an obsolete draft without verified shipment evidence", () => {
+  const data = fixture("mass-v3").snapshot();
+  const q2 = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  const draft = {
+    issueId: "10099",
+    issueKey: "LAB-99",
+    mayWithdraw: false,
+    withdrawalReason: "The draft's original flagged shipment association could not be verified. Open the draft and reconcile it manually in Jira.",
+  };
+  q2.obsoleteNotice = draft;
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  assert(view.getByRole("button", { name: "Open obsolete draft LAB-99" }));
+  assert(view.getByText(draft.withdrawalReason));
+  assert(!view.queryByRole("button", { name: "Withdraw draft LAB-99" }));
+});
+
 test("the timeline previews July on corrected mass evidence and Clear preview makes no write", async () => {
   const app = fixture("mass-v3");
   const request = app.client.request.bind(app.client);
@@ -2595,7 +2611,7 @@ const PROPOSAL = {
 function onsetApprovalFixture() {
   const app = fixture("mass-v3");
   const request = app.client.request.bind(app.client);
-  const control = { approved: false, saved: true, pending: 0 };
+  const control = { approved: false, saved: true, pending: 0, interrupted: false, mayResume: true };
   app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
     if (name === "approveOnset") {
       app.calls.push({ name, payload });
@@ -2606,13 +2622,24 @@ function onsetApprovalFixture() {
     const value = await request<T>(name, payload);
     if (name === "panelSnapshot") {
       const data = value as PanelData;
-      if (!control.approved) data.containment!.onset = { proposal: PROPOSAL };
-      if (control.approved && control.saved) {
+      if (!control.approved)
+        data.containment!.onset = control.interrupted
+          ? {
+              pending: true,
+              proposal: control.mayResume ? PROPOSAL : {
+                ...PROPOSAL,
+                maySign: false,
+                reason: "The person who approved this onset must finish applying it.",
+              },
+            }
+          : { proposal: PROPOSAL };
+      if ((control.approved || control.interrupted) && control.saved) {
         const failure = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
         failure.savedOnset = {
           date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
           proposedBy: "asfound-fixture-technician", approvedBy: "fictional-approver",
         };
+        data.report = reportForCalibration(data.lab, failure, data.settings.policy);
         data.revision = "2".repeat(64);
       }
     }
@@ -2713,17 +2740,36 @@ test("a fresh unchanged look-back restores exports after approval is refused", a
   assert.doesNotMatch(view.container.textContent!, /Onset saved\./);
 });
 
-test("a reopened panel blocks exports while a persisted onset approval is pending", async () => {
-  const { app } = onsetApprovalFixture();
-  const request = app.client.request.bind(app.client);
-  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
-    const value = await request<T>(name, payload);
-    if (name === "panelSnapshot") (value as PanelData).containment!.onset!.pending = true;
-    return value;
-  };
+test("the original approver can resume a saved onset from the reopened panel", async () => {
+  const { app, control } = onsetApprovalFixture();
+  control.interrupted = true;
+  control.pending = 1;
   const view = render(<App mode="panel" client={app.client} />);
-  await view.findByRole("button", { name: "Approve onset" });
+  const resume = await view.findByRole("button", { name: "Resume onset approval" });
+  assert(view.getByText(/Onset saved: 14 Jul 2026, from LAB-EVT1/));
+  assert(view.getByText(/Updating the notebook or sample hold is still pending/));
+  assert(!view.queryByText(/It is not saved: nothing below uses it/));
+  assert(!view.queryByText(/If approved, results needing review/));
   assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+  fireEvent.click(resume);
+  await waitFor(() => assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled")));
+  assert(!view.queryByRole("button", { name: "Resume onset approval" }));
+  assert.deepEqual(
+    app.calls.filter((call) => call.name === "approveOnset").map(({ payload }) => payload),
+    Array(2).fill({ generation: PROPOSAL.generation, revision: "2".repeat(64) }),
+  );
+});
+
+test("a different reviewer can see the saved onset but cannot resume approval", async () => {
+  const { app, control } = onsetApprovalFixture();
+  control.interrupted = true;
+  control.mayResume = false;
+  const view = render(<App mode="panel" client={app.client} />);
+  const resume = await view.findByRole("button", { name: "Resume onset approval" });
+  assert(resume.hasAttribute("disabled"));
+  assert(view.getByText("The person who approved this onset must finish applying it."));
+  fireEvent.click(resume);
+  assert.equal(app.calls.some((call) => call.name === "approveOnset"), false);
 });
 
 test("without a saved onset the panel keeps its preview wording and never says saved onset", () => {

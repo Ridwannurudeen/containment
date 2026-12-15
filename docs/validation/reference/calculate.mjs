@@ -125,8 +125,8 @@ export function scenarios() {
     baseline: assessLab(measurements),
     july: assessLab(measurements, onset.at),
     corrected: assessLab(swapValues(measurements, ...amendment)),
-    // The onset is saved. The post-July pair keeps the verdict totals; the
-    // first pair, which suited the unpinned policy, would not.
+    // Both swaps preserve the saved-onset verdict totals. Only the post-July
+    // BAL-03 pair moves a flagged result between lots.
     onsetAmended: assessLab(swapValues(measurements, ...onsetAmendment), onset.at),
     onsetFirstPair: assessLab(swapValues(measurements, ...amendment), onset.at),
   };

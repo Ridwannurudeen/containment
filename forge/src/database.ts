@@ -5,7 +5,7 @@ import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts"
 import type { CaseCursor, CaseDocument, CasePage } from "./case-import.ts";
 import type { ContainmentRecord } from "./containment.ts";
 import type { JiraTransport } from "./jira.ts";
-import { notebookSequence } from "./notebook.ts";
+import { notebookReset, notebookSequence } from "./notebook.ts";
 import {
   type AcceptedCheck,
   type LabRecord,
@@ -991,18 +991,23 @@ export class Database {
     projectId: string,
     revision: string | null,
     anchorIssueId: string | null,
+    reset = false,
   ): Promise<NotebookRegistration> {
     await this.ensureSchema();
     // Callers hold the site lab lease. Reset preserves this outbox row, so
     // the sequence covers both revisions and revocations across invocations.
-    const [previous] = await this.rows<{ generation: string }>(
-      "SELECT generation FROM asfound_notebook_sync WHERE site_id = ? AND project_id = ?",
+    const [previous] = await this.rows<{ generation: string; pending: boolean | number }>(
+      "SELECT generation, pending FROM asfound_notebook_sync WHERE site_id = ? AND project_id = ?",
       [site, projectId],
     );
     const sequence = notebookSequence(previous?.generation ?? "") + 1;
     if (!Number.isSafeInteger(sequence))
       throw new Error("Notebook registration sequence is exhausted.");
-    const generation = `notebook-${sequence}:${randomUUID()}`;
+    // Keep an explicit Reset separate from the coalesced latest pin until its
+    // ordered cancellation is acknowledged. Ordinary invalidations coalesce.
+    const priorReset = previous?.pending ? notebookReset(previous.generation) : undefined;
+    const resetSequence = reset ? sequence : priorReset?.sequence;
+    const generation = `notebook-${sequence}:${randomUUID()}${resetSequence ? `:reset-${resetSequence}` : ""}`;
     await this.adapter.execute(
       `INSERT INTO asfound_notebook_sync (site_id, project_id, revision, anchor_issue_id, generation, pending)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -1037,12 +1042,19 @@ export class Database {
     site: string,
     projectId: string,
     generation: string,
+    pendingGeneration?: string,
   ): Promise<void> {
     await this.ensureSchema();
-    await this.adapter.execute(
-      "UPDATE asfound_notebook_sync SET pending = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
-      [0, site, projectId, generation],
-    );
+    if (pendingGeneration)
+      await this.adapter.execute(
+        "UPDATE asfound_notebook_sync SET generation = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
+        [pendingGeneration, site, projectId, generation],
+      );
+    else
+      await this.adapter.execute(
+        "UPDATE asfound_notebook_sync SET pending = ? WHERE site_id = ? AND project_id = ? AND generation = ?",
+        [0, site, projectId, generation],
+      );
   }
 
   async queueReleaseGuard(site: string, guard: ReleaseGuard): Promise<void> {

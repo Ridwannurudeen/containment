@@ -13,6 +13,11 @@ export function notebookSequence(generation: string): number {
   return Number(/^notebook-(\d+):/.exec(generation)?.[1] ?? 0);
 }
 
+export function notebookReset(generation: string) {
+  const marker = /^(.*):reset-(\d+)$/.exec(generation);
+  return marker ? { generation: marker[1], sequence: Number(marker[2]) } : undefined;
+}
+
 export interface NotebookSnapshot {
   settings: SiteSettings;
   records: MappedRecord[];

@@ -184,7 +184,7 @@ describe("authoritative mass-v3 numbers", () => {
     }
   });
 
-  test("the published evidence hashes match the versioned reports", () => {
+  test("the raw fixture evidence hashes match the versioned reports", () => {
     const baseLab = sample.lab();
     const reports = new Map([
       ["Baseline", reportForCalibration(baseLab, failure.data, policy)],
@@ -200,7 +200,7 @@ describe("authoritative mass-v3 numbers", () => {
       ],
     ]);
     const hashes = table(
-      "Evidence hashes after the calculation upgrade",
+      "Raw fixture evidence hashes",
       ["Scenario", "Earlier hash", "Version 2 hash"],
     );
     assert.deepEqual([...hashes.keys()], [...reports.keys()]);

@@ -50,6 +50,7 @@ export type PanelData = PanelView & {
 /** What the panel can ask for to save an onset from a linked ticket. */
 export type OnsetAction = {
   proposal?: NonNullable<OnsetView["proposal"]>;
+  pending?: OnsetView["pending"];
   busy: boolean;
   propose?(candidate: OnsetCandidate): void;
   approve?(generation: string): void;
@@ -1014,27 +1015,36 @@ export function LookBack({
         </p>
       )}
       {onset?.proposal && (
-        <section className="onset-proposal" aria-label="Proposed onset">
-          <p>
-            Proposed onset: {date(onset.proposal.date)}, from{" "}
-            {onset.proposal.issueKey}:{" "}
-            {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
-            {onset.proposal.fictionalProposer
-              ? who(FIXTURE_ACCOUNT)
-              : onset.proposal.proposedByYou
-                ? "you"
-                : "another person"}
-            . It is not saved: nothing below uses it until a different person
-            approves it.
-          </p>
-          <p>
-            If approved, results needing review go from{" "}
-            {onset.proposal.effect.reviewBefore} to{" "}
-            {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
-            {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
-            {onset.proposal.effect.customersAfter.join(", ") || "none"}. Holds
-            and approvals made on the current evidence then need renewing.
-          </p>
+        <section className="onset-proposal" aria-label={onset.pending ? "Onset approval" : "Proposed onset"}>
+          {onset.pending ? (
+            <p role="status">
+              Updating the notebook or sample hold is still pending. Finish
+              approval before exporting the impact record.
+            </p>
+          ) : (
+            <>
+              <p>
+                Proposed onset: {date(onset.proposal.date)}, from{" "}
+                {onset.proposal.issueKey}:{" "}
+                {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
+                {onset.proposal.fictionalProposer
+                  ? who(FIXTURE_ACCOUNT)
+                  : onset.proposal.proposedByYou
+                    ? "you"
+                    : "another person"}
+                . It is not saved: nothing below uses it until a different person
+                approves it.
+              </p>
+              <p>
+                If approved, results needing review go from{" "}
+                {onset.proposal.effect.reviewBefore} to{" "}
+                {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
+                {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
+                {onset.proposal.effect.customersAfter.join(", ") || "none"}. Holds
+                and approvals made on the current evidence then need renewing.
+              </p>
+            </>
+          )}
           <div className="actions">
             <button
               type="button"
@@ -1048,7 +1058,7 @@ export function LookBack({
               }
               onClick={() => onset.approve?.(onset.proposal!.generation)}
             >
-              Approve onset
+              {onset.pending ? "Resume onset approval" : "Approve onset"}
             </button>
           </div>
           {!onset.proposal.maySign && onset.proposal.reason && (
@@ -1108,7 +1118,7 @@ export function LookBack({
           pinnedOnset={investigationState.preview?.report.pinnedOnset}
           saved={savedOnset}
           onPropose={
-            onset?.propose && !onset.busy
+            onset?.propose && !onset.busy && !onset.pending
               ? (candidate) =>
                   candidate.issueKey === savedOnset?.issueKey &&
                   candidate.date === savedOnset.date
@@ -1284,6 +1294,9 @@ export function Panel({
               >
                 Withdraw draft {obsoleteNotice.issueKey}
               </button>
+            )}
+            {obsoleteNotice.withdrawalReason && (
+              <p className="muted">{obsoleteNotice.withdrawalReason}</p>
             )}
           </>
         )}
@@ -1472,6 +1485,7 @@ export function Panel({
           data.containment && onOnset
             ? {
                 proposal: data.containment.onset?.proposal,
+                pending: data.containment.onset?.pending,
                 busy,
                 propose: (candidate) =>
                   onOnset("proposeOnset", { issueKey: candidate.issueKey }),

@@ -2,7 +2,7 @@
 
 These are the figures for the fictional `mass-v3` sample, the sample Create recommends for a fresh install.
 Every figure below is recomputed from the engine by `forge/test/numbers.test.ts`, which reads this file and
-fails if a documented result disagrees.
+fails if a documented result disagrees. `forge/test/containment.test.ts` checks the saved Lab evidence hashes.
 
 Each scenario starts with the fictional sample and the saved Step policy. Measurements count recorded
 weighings. Review counts follow the engine's flagged verdicts.
@@ -51,9 +51,19 @@ requires a separate action.
 ## Evidence hashes after the calculation upgrade
 
 Calculation semantics version 2 preserves all 213 reference verdicts across the three scenarios,
-including the out-of-scope rows. The hashes change because the calculation version is part of the
-report identity and the engine keeps corrections exact through the decision. These hashes come from
-the Forge Look-back calculation. The earlier values were recorded on `8321d64`.
+including the out-of-scope rows. These hashes come from Forge's saved Lab, read-only July preview and
+saved CSV correction. The Lab orders records for calculation before computing their report hashes.
+
+| Scenario | Version 2 hash |
+|---|---|
+| Baseline | `054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f` |
+| July 14 preview | `8660c075fa2dd9f738fd32fc09bc3417660786f9f5fde520caa7d02f92736856` |
+| Corrected export | `5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72` |
+
+## Raw fixture evidence hashes
+
+The engine test also records hashes using the original fixture input order. The earlier raw fixture
+hashes were recorded on `8321d64`.
 
 | Scenario | Earlier hash | Version 2 hash |
 |---|---|---|
