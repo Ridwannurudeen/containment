@@ -653,7 +653,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             Object.keys(input).some(
               (key) =>
                 !(name === "proposeOnset"
-                  ? ["issueId", "revision", "issueKey", "rationale", "restore"]
+                  ? ["issueId", "revision", "issueKey", "rationale", "restore", "fingerprint"]
                   : ["issueId", "revision", "generation"]
                 ).includes(key),
             ) ||
@@ -667,25 +667,32 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (!proposeOnset || !approveOnset)
             throw new Error("Saved onsets are unavailable.");
           if (name === "proposeOnset") {
+            if (input.restore === true && input.issueKey !== undefined)
+              throw new Error("Propose restoration from the calibration panel without a source ticket.");
             if (
-              typeof input.issueKey !== "string" ||
-              !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey)
+              input.restore !== true &&
+              (typeof input.issueKey !== "string" ||
+              !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey))
             )
               throw new Error("Choose a linked onset ticket from the panel.");
             if (input.restore !== undefined && input.restore !== true)
               throw new Error("Choose whether to restore the unpinned assessment from the panel.");
             if (typeof input.rationale !== "string" || !input.rationale.trim() || input.rationale.trim().length > 500)
               throw new Error("Enter a written reason of 1 to 500 characters.");
+            if (input.restore === true ? input.fingerprint !== undefined :
+                typeof input.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.fingerprint))
+              throw new Error("Refresh the linked event before proposing an onset.");
             const value = await proposeOnset.call(
               dependencies.containment,
               site,
               panelIssueId!,
-              input.issueKey,
+              typeof input.issueKey === "string" ? input.issueKey : undefined,
               actor,
               revision,
               access,
               input.rationale.trim(),
               input.restore,
+              typeof input.fingerprint === "string" ? input.fingerprint : undefined,
             );
             return { ok: true, value };
           }
@@ -826,7 +833,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           }
           const value =
             name === "labSnapshot"
-              ? await dependencies.service.snapshot(site, access, true)
+              ? await dependencies.service.snapshot(site, access, true, true)
               : await dependencies.service.panel(site, panelIssueId!, evidence);
           await verifySnapshot(value);
           const protection = name === "panelSnapshot" && "report" in value &&

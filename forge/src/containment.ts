@@ -29,7 +29,7 @@ import {
   type OnsetState,
   type SiteSettings,
 } from "./records.ts";
-import { EvidenceUnavailable } from "./read-auth.ts";
+import { EvidenceUnavailable, unavailableOnsets } from "./read-auth.ts";
 import type { ReleaseObservation, WorkflowSetupResult } from "./workflow.ts";
 import {
   legacyResetGeneration,
@@ -373,7 +373,7 @@ export interface LotContainmentView {
 }
 
 export interface OnsetEffect {
-  reviewBefore: number;
+  reviewBefore: number | null;
   reviewAfter: number;
   customersBefore: string[];
   customersAfter: string[];
@@ -457,7 +457,7 @@ function onsetEffect(
   calibrationIssueId: string,
   date: string | undefined,
 ): OnsetEffect {
-  const report = snapshot.report!;
+  const report = snapshot.report;
   const { calibration } = failureOf(snapshot, calibrationIssueId)!;
   const after = reportForCalibration(
     snapshot.lab,
@@ -468,11 +468,11 @@ function onsetEffect(
   const customers = (value: LookBackReport) =>
     value.customers.map((entry) => entry.customer);
   return {
-    reviewBefore: report.results.filter(flagged).length,
+    reviewBefore: report ? report.results.filter(flagged).length : null,
     reviewAfter: after.results.filter(flagged).length,
-    customersBefore: customers(report),
+    customersBefore: report ? customers(report) : [],
     customersAfter: customers(after),
-    heldBefore: [...report.held],
+    heldBefore: report ? [...report.held] : [],
     heldAfter: [...after.held],
   };
 }
@@ -515,6 +515,7 @@ type Authorize = (
 ) => Promise<void>;
 type EvidenceAccess = {
   verifySnapshot(snapshot: LabSnapshot): Promise<void>;
+  verifyMappedSnapshot?(snapshot: LabSnapshot): Promise<void>;
   readIssue(id: string): Promise<JiraIssue>;
 };
 
@@ -813,9 +814,9 @@ export class ContainmentService {
     access?: EvidenceAccess,
   ): Promise<ContainmentView> {
     return this.locked(site, async () => {
-      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
-      await access?.verifySnapshot(snapshot);
-      await verifyOnsetTicket(access, snapshot);
+      const snapshot = access
+        ? await this.onsetSnapshot(site, calibrationIssueId, access)
+        : await this.lab.panelUnderLease(site, calibrationIssueId);
       if (
         displayedRevision !== undefined &&
         displayedRevision !== snapshot.revision
@@ -823,6 +824,13 @@ export class ContainmentService {
         throw new Error(
           "The Lab revision changed while loading containment. Refresh the Look-back panel.",
         );
+      if (snapshot.onsetRecovery || snapshot.unavailableOnsetIds?.length)
+        return {
+          holds: [],
+          onset: snapshot.onsetRecovery
+            ? await this.onsetView(site, snapshot, calibrationIssueId, actor, access)
+            : undefined,
+        };
       const lots = await Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
@@ -2003,6 +2011,18 @@ export class ContainmentService {
     return matchesFixtureCalibration(issue, snapshot.settings.projectId, calibrationIssueId);
   }
 
+  private async onsetSnapshot(site: string, issueId: string, access: EvidenceAccess) {
+    const snapshot = await this.lab.panelUnderLease(site, issueId, true);
+    await (access.verifyMappedSnapshot ?? access.verifySnapshot)(snapshot);
+    const unavailableOnsetIds = await unavailableOnsets(snapshot, access.readIssue);
+    const unavailable = unavailableOnsetIds.includes(failureOf(snapshot, issueId)?.failure.id ?? "");
+    return unavailableOnsetIds.length ? {
+      ...snapshot,
+      unavailableOnsetIds,
+      ...(unavailable ? { report: null, reports: null, onsetRecovery: true as const } : {}),
+    } : snapshot;
+  }
+
   private async onsetView(
     site: string,
     snapshot: PanelSnapshot,
@@ -2011,7 +2031,7 @@ export class ContainmentService {
     access: EvidenceAccess | undefined,
   ): Promise<OnsetView | undefined> {
     const found = failureOf(snapshot, calibrationIssueId);
-    if (!snapshot.report || !found) return undefined;
+    if (!found || (!snapshot.report && !snapshot.onsetRecovery)) return undefined;
     const onset = (await this.db.getContainment(
       site,
       onsetKey(found.failure.id),
@@ -2019,14 +2039,15 @@ export class ContainmentService {
     const proposal = onset?.proposal;
     // A proposal whose ticket the caller cannot read is not shown to them.
     if (!proposal) return undefined;
-    const resuming = onset?.approval && onset.approval.phase !== "complete";
+    if (snapshot.onsetRecovery && !proposal.restore) return undefined;
+    const resuming = !proposal.restore && onset?.approval && onset.approval.phase !== "complete";
     if (!resuming && !proposal.rationale) return undefined;
     if (resuming) {
       if (!(await visibleTo(access, proposal.issueId))) return undefined;
     } else if (proposal.restore) {
       if (onset?.applied?.issueId !== proposal.issueId ||
           onset.applied.date !== proposal.date ||
-          !(await visibleTo(access, proposal.issueId))) return undefined;
+          proposal.baseRevision !== snapshot.revision) return undefined;
     } else {
       if (proposal.by === FIXTURE_HOLDER &&
           !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
@@ -2056,8 +2077,8 @@ export class ContainmentService {
       ...(resuming ? { pending: true as const } : {}),
       proposal: {
         generation: proposal.generation,
-        date: proposal.date,
-        issueKey: proposal.issueKey,
+        date: proposal.restore ? "" : proposal.date,
+        issueKey: proposal.restore ? "" : proposal.issueKey,
         summary: proposal.summary,
         ...(proposal.rationale ? { rationale: proposal.rationale } : {}),
         ...(proposal.restore ? { restore: true as const } : {}),
@@ -2085,12 +2106,13 @@ export class ContainmentService {
   async proposeOnset(
     site: string,
     calibrationIssueId: string,
-    issueKey: string,
+    issueKey: string | undefined,
     actor: string,
     expectedRevision: string | undefined,
     access: EvidenceAccess,
     reason?: string,
     restore?: true,
+    fingerprint?: string,
   ): Promise<OnsetView> {
     const rationale = typeof reason === "string" ? reason.trim() : "";
     if (!rationale || rationale.length > 500)
@@ -2098,11 +2120,15 @@ export class ContainmentService {
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
     if (!onsetSource) throw new Error("Saved onsets are unavailable.");
     return this.locked(site, async () => {
-      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
-      await access.verifySnapshot(snapshot);
-      await verifyOnsetTicket(access, snapshot);
+      const snapshot = restore
+        ? await this.onsetSnapshot(site, calibrationIssueId, access)
+        : await this.lab.panelUnderLease(site, calibrationIssueId);
+      if (!restore) {
+        await access.verifySnapshot(snapshot);
+        await verifyOnsetTicket(access, snapshot);
+      }
       const found = failureOf(snapshot, calibrationIssueId);
-      if (!snapshot.report || !found) throw new NoCurrentFailure(snapshot);
+      if (!found || (!snapshot.report && !snapshot.onsetRecovery)) throw new NoCurrentFailure(snapshot);
       if (
         expectedRevision !== undefined &&
         expectedRevision !== snapshot.revision
@@ -2112,8 +2138,8 @@ export class ContainmentService {
         );
       const saved = (found.calibration as OnsetCalibration).savedOnset;
       const source = restore
-        ? saved?.issueKey === issueKey && { ...saved, summary: "Restore the unpinned assessment." }
-        : await onsetSource(
+        ? saved && { ...saved, summary: "Restore the unpinned assessment." }
+        : issueKey && await onsetSource(
             site,
             calibrationIssueId,
             issueKey,
@@ -2122,6 +2148,9 @@ export class ContainmentService {
             snapshot,
           );
       if (!source) throw new Error(ONSET_UNAVAILABLE);
+      if (!restore && fingerprint !== undefined &&
+          (!("fingerprint" in source) || source.fingerprint !== fingerprint))
+        throw new Error("The linked event changed. Refresh and review it before proposing the onset.");
       if (!restore && saved?.issueId === source.issueId && saved.date === source.date)
         throw new Error("This ticket and date are already the saved onset.");
       // Check the proposed calculation before anyone is asked to approve it.
@@ -2132,7 +2161,8 @@ export class ContainmentService {
         { pinnedOnset: restore ? undefined : source.date },
       );
       const state = await this.onsetState(site, found.failure.id);
-      if (state.onset?.approval && state.onset.approval.phase !== "complete")
+      if (state.onset?.approval && state.onset.approval.phase !== "complete" &&
+          !(restore && snapshot.onsetRecovery))
         throw new Error("Finish applying the approved onset before proposing another.");
       const proposal = state.onset?.proposal;
       if (
@@ -2141,6 +2171,7 @@ export class ContainmentService {
         proposal.date === source.date &&
         proposal.summary === source.summary &&
         proposal.restore === restore &&
+        (!restore || proposal.baseRevision === snapshot.revision) &&
         ((proposal.by === actor && proposal.rationale === rationale) ||
           (proposal.by === FIXTURE_HOLDER && !!proposal.rationale &&
             await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
@@ -2156,7 +2187,7 @@ export class ContainmentService {
           summary: source.summary,
           by: actor,
           rationale,
-          ...(restore ? { restore } : {}),
+          ...(restore ? { restore, baseRevision: snapshot.revision } : {}),
         },
       };
       await this.db.putContainment(site, state);
@@ -2188,15 +2219,20 @@ export class ContainmentService {
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
     if (!onsetSource) throw new Error("Saved onsets are unavailable.");
     return this.locked(site, async () => {
-      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
-      await access.verifySnapshot(snapshot);
-      await verifyOnsetTicket(access, snapshot);
+      const snapshot = await this.onsetSnapshot(site, calibrationIssueId, access);
       const found = failureOf(snapshot, calibrationIssueId);
-      if (!snapshot.report || !found) throw new NoCurrentFailure(snapshot);
+      if (!found || (!snapshot.report && !snapshot.onsetRecovery)) throw new NoCurrentFailure(snapshot);
       const state = await this.onsetState(site, found.failure.id);
       const approval = state.onset?.approval;
       const proposal = state.onset?.proposal;
-      if (approval && (approval.phase !== "complete" || approval.generation === generation)) {
+      const restored = approval?.generation === generation &&
+        state.onset?.reversal && !state.onset.applied;
+      if (!proposal?.restore && !restored) {
+        await access.verifySnapshot(snapshot);
+        await verifyOnsetTicket(access, snapshot);
+        if (snapshot.onsetRecovery) throw new NoCurrentFailure(snapshot);
+      }
+      if (approval && ((!proposal?.restore && approval.phase !== "complete") || approval.generation === generation)) {
         if (approval.generation !== generation ||
             (state.onset?.applied?.approvedBy ?? state.onset?.reversal?.approvedBy) !== actor)
           throw new Error("The person who approved this onset must finish applying it.");
@@ -2231,6 +2267,8 @@ export class ContainmentService {
       if (!proposal.rationale)
         throw new Error("Propose the onset again with a written reason.");
       if (proposal.restore) {
+        if (proposal.baseRevision !== snapshot.revision)
+          throw new Error("The Lab revision changed. Propose restoration again.");
         const applied = state.onset?.applied;
         if (!applied || applied.issueId !== proposal.issueId || applied.date !== proposal.date)
           throw new Error("The saved onset changed. Propose restoration again.");
@@ -2382,6 +2420,8 @@ export class ContainmentService {
     const lotId = mapped.record.data.id;
     // One lab read: every failed calibration is evaluated in memory.
     const base = loaded ?? (await this.lab.panelUnderLease(site, lotIssueId));
+    if ((await unavailableOnsets(base, (id) => this.jira.issue(id))).length)
+      throw new EvidenceUnavailable();
     const found: { calibrationIssueId: string; lotId: string }[] = [];
     for (const failure of base.failures) {
       const calibration = base.lab.calibrations.find(

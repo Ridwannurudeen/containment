@@ -72,6 +72,7 @@ export interface OnsetProposal {
   by: string;
   rationale?: string;
   restore?: true;
+  baseRevision?: string;
 }
 
 export interface OnsetState {

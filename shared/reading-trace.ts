@@ -22,3 +22,13 @@ export function readingCalibrationChains(report: LookBackReport, row: Measuremen
   }
   return [...chains.values()];
 }
+
+/** Observations selected by the policy arithmetic and the bounded overall assessment. */
+export function readingContributingObservations(report: LookBackReport, row: MeasurementResult) {
+  const trace = report.readingTraces?.find(({ measurementId }) => measurementId === row.measurementId);
+  const observations = new Map([
+    ...(trace?.models[report.policy] ?? []),
+    ...(trace?.models.bounded ?? []),
+  ].map((entry) => [JSON.stringify(entry), entry]));
+  return [...observations.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+}

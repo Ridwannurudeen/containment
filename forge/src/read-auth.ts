@@ -57,6 +57,27 @@ export async function verifyOnsetSources(
     await Promise.all(ids.slice(offset, offset + concurrency).map(readIssue));
 }
 
+export async function unavailableOnsets(
+  snapshot: Pick<LabSnapshot, "lab" | "settings">,
+  readIssue: (id: string) => Promise<JiraIssue>,
+): Promise<string[]> {
+  const unavailable: string[] = [];
+  for (const { id, savedOnset } of snapshot.lab.calibrations as OnsetCalibration[]) {
+    if (!savedOnset) continue;
+    try {
+      const source = await readIssue(savedOnset.issueId);
+      if (source?.id === savedOnset.issueId &&
+          source.fields.project.id === snapshot.settings.projectId) continue;
+    } catch (error: unknown) {
+      if (!(error instanceof EvidenceUnavailable) &&
+          !(error instanceof JiraError && [401, 403, 404].includes(error.status)))
+        throw error;
+    }
+    unavailable.push(id);
+  }
+  return unavailable;
+}
+
 export function trustedSite(
   context: unknown,
   runtime: InstallationContext,
@@ -154,16 +175,20 @@ export async function authorizeLabRead(
         .map(read),
     );
   };
+  const verifyMappedSnapshot = async (value: LabSnapshot) => {
+    if (value.settings.projectId !== settings.projectId)
+      throw new EvidenceUnavailable();
+    await verifyRecords(value.records);
+  };
   return {
     records,
     mappedRecords,
     issues,
     readIssue: read,
     verifyRecords,
+    verifyMappedSnapshot,
     async verifySnapshot(value: LabSnapshot) {
-      if (value.settings.projectId !== settings.projectId)
-        throw new EvidenceUnavailable();
-      await verifyRecords(value.records);
+      await verifyMappedSnapshot(value);
       await verifyOnsetSources(value.lab, read);
     },
   };

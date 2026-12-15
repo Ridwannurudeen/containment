@@ -53,11 +53,11 @@ export type OnsetAction = {
   pending?: OnsetView["pending"];
   busy: boolean;
   propose?(candidate: OnsetCandidate, rationale: string): void;
-  restore?(issueKey: string, rationale: string): void;
+  restore?(rationale: string): void;
   approve?(generation: string): void;
 };
 
-export type OnsetActionInput = { issueKey?: string; generation?: string; rationale?: string; restore?: true };
+export type OnsetActionInput = { issueKey?: string; generation?: string; rationale?: string; restore?: true; fingerprint?: string };
 /** The sample's fictional technician: a fixture, not an account. */
 const FIXTURE_ACCOUNT = "asfound-fixture-technician";
 const who = (account: string) => {
@@ -347,6 +347,7 @@ function Timeline({
                     candidate.source === "jira-link" &&
                     candidate.dateSource === "asfound-event" && (
                       <OnsetReason
+                        key={candidate.fingerprint}
                         label={`Propose ${candidate.issueKey} as the saved onset`}
                         submit={(rationale) => onPropose(candidate, rationale)}
                       />
@@ -959,8 +960,79 @@ export function consequence(report: LookBackReport) {
     .join(" ");
 }
 
+function OnsetProposal({ onset }: { onset: OnsetAction }) {
+  const group = useId();
+  if (!onset.proposal) return null;
+  return (
+    <section className="onset-proposal" aria-label={onset.pending ? "Onset approval" : "Proposed onset"}>
+      {onset.pending ? (
+        <p role="status">
+          Updating the sample hold is still pending. Finish approval before
+          exporting the impact record.
+        </p>
+      ) : (
+        <>
+          {onset.proposal.restore ? (
+            <p>Proposed restoration of the unpinned assessment. A different person must approve it.</p>
+          ) : <p>
+            Proposed onset: <time dateTime={onset.proposal.date}>{onset.proposal.date}</time>, from{" "}
+            {onset.proposal.issueKey}:{" "}
+            {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
+            {onset.proposal.fictionalProposer
+              ? who(FIXTURE_ACCOUNT)
+              : onset.proposal.proposedByYou
+                ? "you"
+                : "another person"}
+            . It is not saved: nothing below uses it until a different person
+            approves it.
+          </p>}
+          {onset.proposal.rationale && <p>Reason: {onset.proposal.rationale}</p>}
+          <p>
+            {onset.proposal.effect.reviewBefore === null ? (
+              <>
+                The unpinned assessment would flag {onset.proposal.effect.reviewAfter} readings for review.
+                Shipped customers requiring review: {onset.proposal.effect.customersAfter.join(", ") || "none"}.
+              </>
+            ) : (
+              <>
+                If approved, results needing review go from{" "}
+                {onset.proposal.effect.reviewBefore} to{" "}
+                {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
+                {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
+                {onset.proposal.effect.customersAfter.join(", ") || "none"}.
+              </>
+            )} Holds and approvals made on the current evidence then need renewing.
+          </p>
+        </>
+      )}
+      <div className="actions">
+        <button
+          type="button"
+          disabled={
+            onset.busy || !onset.approve || !onset.proposal.maySign
+          }
+          aria-describedby={
+            onset.proposal.maySign || !onset.proposal.reason
+              ? undefined
+              : `${group}-onset-reason`
+          }
+          onClick={() => onset.approve?.(onset.proposal!.generation)}
+        >
+          {onset.pending ? "Resume onset approval" : onset.proposal.restore ? "Approve restoration" : "Approve onset"}
+        </button>
+      </div>
+      {!onset.proposal.maySign && onset.proposal.reason && (
+        <p className="muted" id={`${group}-onset-reason`}>
+          {onset.proposal.reason}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function LookBack({
   report,
+  calibrationId,
   lab,
   records,
   heading: Heading,
@@ -973,6 +1045,7 @@ export function LookBack({
   onset,
 }: {
   report: LookBackReport;
+  calibrationId?: string;
   lab: Lab;
   records: MappedRecord[];
   heading: "h1" | "h2";
@@ -988,9 +1061,7 @@ export function LookBack({
   const group = useId();
   const savedOnset = (
     lab.calibrations.find(
-      (entry) =>
-        entry.instrumentId === report.failure.instrumentId &&
-        entry.at === report.failure.at,
+      (entry) => entry.id === calibrationId,
     ) as OnsetCalibration | undefined
   )?.savedOnset;
   const lotsHeadingId = disposition ? "containment" : `${group}-lots`;
@@ -1207,7 +1278,7 @@ export function LookBack({
       {savedOnset && (
         <>
           <p className="saved-onset" role="status">
-            Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date} UTC</time>, from {savedOnset.issueKey}.
+            Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date}</time>, from {savedOnset.issueKey}.
             Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
             {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
             release gate below use it.
@@ -1216,68 +1287,12 @@ export function LookBack({
           {onset?.restore && !onset.busy && !onset.pending && !onset.proposal?.restore && (
             <OnsetReason
               label="Propose restoring the unpinned assessment"
-              submit={(rationale) => onset.restore!(savedOnset.issueKey, rationale)}
+              submit={onset.restore}
             />
           )}
         </>
       )}
-      {onset?.proposal && (
-        <section className="onset-proposal" aria-label={onset.pending ? "Onset approval" : "Proposed onset"}>
-          {onset.pending ? (
-            <p role="status">
-              Updating the sample hold is still pending. Finish approval before
-              exporting the impact record.
-            </p>
-          ) : (
-            <>
-              {onset.proposal.restore ? (
-                <p>Proposed restoration of the unpinned assessment. A different person must approve it.</p>
-              ) : <p>
-                Proposed onset: <time dateTime={onset.proposal.date}>{onset.proposal.date} UTC</time>, from{" "}
-                {onset.proposal.issueKey}:{" "}
-                {onset.proposal.summary.replace(/[.\s]+$/, "")}. Proposed by{" "}
-                {onset.proposal.fictionalProposer
-                  ? who(FIXTURE_ACCOUNT)
-                  : onset.proposal.proposedByYou
-                    ? "you"
-                    : "another person"}
-                . It is not saved: nothing below uses it until a different person
-                approves it.
-              </p>}
-              {onset.proposal.rationale && <p>Reason: {onset.proposal.rationale}</p>}
-              <p>
-                If approved, results needing review go from{" "}
-                {onset.proposal.effect.reviewBefore} to{" "}
-                {onset.proposal.effect.reviewAfter}; shipped customers from{" "}
-                {onset.proposal.effect.customersBefore.join(", ") || "none"} to{" "}
-                {onset.proposal.effect.customersAfter.join(", ") || "none"}. Holds
-                and approvals made on the current evidence then need renewing.
-              </p>
-            </>
-          )}
-          <div className="actions">
-            <button
-              type="button"
-              disabled={
-                onset.busy || !onset.approve || !onset.proposal.maySign
-              }
-              aria-describedby={
-                onset.proposal.maySign || !onset.proposal.reason
-                  ? undefined
-                  : `${group}-onset-reason`
-              }
-              onClick={() => onset.approve?.(onset.proposal!.generation)}
-            >
-              {onset.pending ? "Resume onset approval" : onset.proposal.restore ? "Approve restoration" : "Approve onset"}
-            </button>
-          </div>
-          {!onset.proposal.maySign && onset.proposal.reason && (
-            <p className="muted" id={`${group}-onset-reason`}>
-              {onset.proposal.reason}
-            </p>
-          )}
-        </section>
-      )}
+      {onset?.proposal && <OnsetProposal onset={onset} />}
       <details className="assumptions">
         <summary>Evidence and assumptions</summary>
         <ul>
@@ -1326,6 +1341,17 @@ export function Panel({
   const reasonId = useId();
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
   const actionsBlocked = busy || Boolean(impact?.blocked);
+  const onset = data.containment && onOnset ? {
+    proposal: data.containment.onset?.proposal,
+    pending: data.containment.onset?.pending,
+    busy,
+    propose: (candidate: OnsetCandidate, rationale: string) =>
+      onOnset("proposeOnset", { issueKey: candidate.issueKey, rationale, fingerprint: candidate.fingerprint }),
+    restore: (rationale: string) =>
+      onOnset("proposeOnset", { rationale, restore: true }),
+    approve: (generation: string) =>
+      onOnset("approveOnset", { generation }),
+  } : undefined;
   const noticesWithoutRows = data.containment?.holds.filter(
     ({ lotId, obsoleteNotice, withdrawals }) =>
       (obsoleteNotice || withdrawals?.length) &&
@@ -1520,6 +1546,18 @@ export function Panel({
       </>
     );
   }
+  if (data.onsetRecovery || data.unavailableOnsetIds?.length)
+    return (
+      <section className="empty">
+        <h1>Saved assessment unavailable</h1>
+        <p>Review the saved onset on its calibration panel before relying on this assessment.</p>
+        {data.onsetRecovery && onset && (
+          onset.proposal
+            ? <OnsetProposal onset={onset} />
+            : !busy && <OnsetReason label="Propose restoring the unpinned assessment" submit={onset.restore} />
+        )}
+      </section>
+    );
   if (!data.report)
     return (
       <>
@@ -1539,27 +1577,14 @@ export function Panel({
     <>
       <LookBack
         report={data.report}
+        calibrationId={data.calibrationId}
         lab={data.lab}
         records={data.records}
         heading="h1"
         openIssue={openIssue}
         protection={data.protection}
         investigation={investigation}
-        onset={
-          data.containment && onOnset
-            ? {
-                proposal: data.containment.onset?.proposal,
-                pending: data.containment.onset?.pending,
-                busy,
-                propose: (candidate, rationale) =>
-                  onOnset("proposeOnset", { issueKey: candidate.issueKey, rationale }),
-                restore: (issueKey, rationale) =>
-                  onOnset("proposeOnset", { issueKey, rationale, restore: true }),
-                approve: (generation) =>
-                  onOnset("approveOnset", { generation }),
-              }
-            : undefined
-        }
+        onset={onset}
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,

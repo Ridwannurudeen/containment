@@ -641,10 +641,10 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "recover", site, value: { source, lotId, revision } });
         return { lotId };
       },
-      async proposeOnset(site, source, issueKey, actor, revision, access, rationale, restore) {
+      async proposeOnset(site, source, issueKey, actor, revision, access, rationale, restore, fingerprint) {
         assert(access);
         accessSeen.push("proposeOnset");
-        calls.push({ name: "propose-onset", site, value: { source, issueKey, actor, revision, rationale, restore } });
+        calls.push({ name: "propose-onset", site, value: { source, issueKey, actor, revision, rationale, restore, fingerprint } });
         return {};
       },
       async approveOnset(site, source, generation, actor, authorize, revision, access) {
@@ -1531,34 +1531,41 @@ test("onset resolvers check the caller's access and edit permission, forward the
   const generation = "11111111-1111-4111-8111-111111111111";
   app.setActor("ordinary-reader");
   assert.equal(((await app.invoke("proposeOnset", {
-    issueKey: "LAB-77", revision, rationale: "  An independent check supersedes the event.  ", restore: true,
+    revision, rationale: "  An independent check supersedes the event.  ", restore: true,
   })) as { ok: boolean }).ok, true);
   assert.equal(((await app.invoke("approveOnset", { generation, revision })) as { ok: boolean }).ok, true);
   assert.deepEqual(app.accessSeen.filter((name) => name.endsWith("Onset")), ["proposeOnset", "approveOnset"]);
   assert.deepEqual(app.calls.find(({ name }) => name === "propose-onset")?.value, {
-    source: app.failure.issueId, issueKey: "LAB-77", actor: "ordinary-reader", revision,
-    rationale: "An independent check supersedes the event.", restore: true,
+    source: app.failure.issueId, issueKey: undefined, actor: "ordinary-reader", revision,
+    rationale: "An independent check supersedes the event.", restore: true, fingerprint: undefined,
   });
   assert.deepEqual(app.calls.find(({ name }) => name === "approve-onset")?.value, {
     source: app.failure.issueId, generation, actor: "ordinary-reader", revision,
   });
-  for (const payload of [
-    { issueKey: "not a key", revision },
-    { issueKey: "LAB-77", revision: "short" },
-    { issueKey: "LAB-77", date: "2026-07-14T09:00:00.000Z" },
-    { issueKey: "LAB-77", revision },
-    { issueKey: "LAB-77", revision, rationale: "   " },
-    { issueKey: "LAB-77", revision, rationale: "An independent check.", restore: false },
-  ]) {
-    const reply = (await app.invoke("proposeOnset", payload)) as { ok: boolean };
-    assert.equal(reply.ok, false, JSON.stringify(payload));
-  }
-  assert.equal(((await app.invoke("approveOnset", { generation: "x" })) as { ok: boolean }).ok, false);
-  assert.equal(app.calls.filter(({ name }) => name.endsWith("-onset")).length, 2);
+  const valid = { issueKey: "LAB-77", revision, rationale: "Review the dated event.", fingerprint: "a".repeat(64) };
+  assert.deepEqual(await app.invoke("proposeOnset", valid), { ok: true, value: {} });
+  assert.deepEqual(app.calls.filter(({ name }) => name === "propose-onset").at(-1)?.value, {
+    ...valid, source: app.failure.issueId, actor: "ordinary-reader", restore: undefined,
+  });
+  for (const [change, error] of [
+    [{ issueKey: "not a key" }, "Choose a linked onset ticket from the panel."],
+    [{ revision: "short" }, "Reload the Look-back panel before changing the onset."],
+    [{ date: "2026-07-14T09:00:00.000Z" }, "Reload the Look-back panel before changing the onset."],
+    [{ rationale: undefined }, "Enter a written reason of 1 to 500 characters."],
+    [{ rationale: "   " }, "Enter a written reason of 1 to 500 characters."],
+    [{ restore: false }, "Choose whether to restore the unpinned assessment from the panel."],
+    [{ fingerprint: undefined }, "Refresh the linked event before proposing an onset."],
+    [{ fingerprint: "x" }, "Refresh the linked event before proposing an onset."],
+  ] as const)
+    assert.deepEqual(await app.invoke("proposeOnset", { ...valid, ...change }), { ok: false, error });
+  assert.deepEqual(await app.invoke("approveOnset", { generation: "x", revision }), {
+    ok: false, error: "Reload the Look-back panel before approving the onset.",
+  });
+  assert.equal(app.calls.filter(({ name }) => name.endsWith("-onset")).length, 3);
   const denied = fixture();
   denied.showFailedPanel();
   const requests = [
-    ["proposeOnset", { issueKey: "LAB-77", revision: denied.snapshot.revision, rationale: "Review the dated event." }],
+    ["proposeOnset", { ...valid, revision: denied.snapshot.revision }],
     ["approveOnset", { generation, revision: denied.snapshot.revision }],
   ] as const;
   denied.itemEdit(false);
@@ -1651,12 +1658,15 @@ test("onset changes require a current revision and only the keys of their own ac
   app.showFailedPanel();
   const revision = app.snapshot.revision;
   const generation = "11111111-1111-4111-8111-111111111111";
+  const proposal = { issueKey: "LAB-77", rationale: "Review the dated event.", fingerprint: "a".repeat(64) };
   for (const [name, payload] of [
-    ["proposeOnset", { issueKey: "LAB-77" }],
+    ["proposeOnset", proposal],
     ["approveOnset", { generation }],
-    ["proposeOnset", { issueKey: "LAB-77", revision, generation }],
-    ["approveOnset", { generation, revision, issueKey: "LAB-77" }],
+    ["proposeOnset", { ...proposal, revision, generation }],
+    ["approveOnset", { generation, revision, issueKey: proposal.issueKey }],
   ] as const)
-    assert.equal(((await app.invoke(name, payload)) as { ok: boolean }).ok, false, JSON.stringify(payload));
+    assert.deepEqual(await app.invoke(name, payload), {
+      ok: false, error: "Reload the Look-back panel before changing the onset.",
+    });
   assert(!app.calls.some(({ name }) => name.endsWith("-onset")));
 });

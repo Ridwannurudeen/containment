@@ -112,6 +112,7 @@ function fixture(sampleId: SampleId = "mass-v2") {
       },
       lab,
       records,
+      calibrationId: sample.failureId,
       failures: [
         { id: sample.failureId, issueId: failure.issueId, issueKey: failure.issueKey },
       ],
@@ -2810,7 +2811,7 @@ test("the original approver can resume a saved onset from the reopened panel", a
   control.pending = 1;
   const view = render(<App mode="panel" client={app.client} />);
   const resume = await view.findByRole("button", { name: "Resume onset approval" });
-  assert.match(view.container.querySelector(".saved-onset")!.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z UTC, from LAB-EVT1/);
+  assert.match(view.container.querySelector(".saved-onset")!.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert(view.getByText(/Updating the sample hold is still pending/));
   assert(!view.queryByText(/It is not saved: nothing below uses it/));
   assert(!view.queryByText(/If approved, results needing review/));
@@ -2856,7 +2857,7 @@ test("a saved onset says saved, names its source ticket, proposer and approver, 
     />,
   );
   const line = view.getByRole("status", { name: "" });
-  assert.match(line.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z UTC, from LAB-EVT1/);
+  assert.match(line.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert.match(line.textContent!, /fictional sample technician \(a fixture, not a real person\)/);
   assert.match(line.textContent!, /approved by Atlassian account fictional-approver/);
   assert.match(view.container.textContent!, /use the saved policy and the saved onset/);
@@ -2873,7 +2874,7 @@ test("a saved onset preserves its evidence when both actor attributions are eras
     />,
   );
   const line = view.getByRole("status", { name: "" }).textContent!;
-  assert.match(line, /Onset saved: 2026-07-14T09:00:00.000Z UTC, from LAB-EVT1/);
+  assert.match(line, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert.match(line, /Proposed by Erased account; approved by Erased account/);
   assert.doesNotMatch(line, /asfound-erased-holder/);
 });
@@ -2891,7 +2892,7 @@ test("a proposal says it is not saved, shows its effect, and a different person 
     />,
   );
   const block = view.getByRole("region", { name: "Proposed onset" });
-  assert.match(block.textContent!, /Proposed onset: 2026-07-14T09:00:00.000Z UTC, from LAB-EVT1/);
+  assert.match(block.textContent!, /Proposed onset: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert.match(block.textContent!, /not saved/);
   assert.match(block.textContent!, /from 16 to 11/);
   assert.match(block.textContent!, /Fictional Customer B, Fictional Customer C to Fictional Customer C/);
@@ -2923,7 +2924,7 @@ test("approval and saved onset labels distinguish exact UTC instants on the same
     data.containment!.onset = { proposal: { ...PROPOSAL, date: timestamp } };
     const view = render(<Panel data={data} openIssue={() => {}} onOnset={() => {}} />);
     for (const line of [view.getByRole("status", { name: "" }), view.getByRole("region", { name: "Proposed onset" })])
-      assert.match(line.textContent!, new RegExp(timestamp.replaceAll(".", "\\.") + " UTC"));
+      assert(line.textContent!.includes(timestamp));
     cleanup();
   }
 });
@@ -2953,11 +2954,13 @@ function sendOnsetProposal(view: ReturnType<typeof render>) {
   fireEvent.click(view.getByRole("button", { name: "Send onset proposal" }));
 }
 
-test("the saved onset can be restored only after the panel confirms the approved revision", async () => {
+test("the second coincident calibration can restore its own saved onset", async () => {
   const app = fixture("mass-v3");
+  app.client.attachRecord = async () => {};
   const request = app.client.request.bind(app.client);
   let proposal: (typeof PROPOSAL & { restore: true; rationale: string }) | undefined;
   let restored = false;
+  let generation: string | undefined;
   app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
     if (name === "proposeOnset") {
       app.calls.push({ name, payload });
@@ -2973,8 +2976,14 @@ test("the saved onset can be restored only after the panel confirms the approved
     if (name === "panelSnapshot") {
       const data = value as PanelData;
       const failure = data.lab.calibrations.find((row) => row.id === SAMPLES["mass-v3"].failureId)! as OnsetCalibration;
+      const current = data.failures[0];
+      Object.assign(data, { calibrationId: current.id });
+      data.lab.calibrations.unshift({
+        ...failure, id: "CAL-COINCIDENT", onsetRevision: PROPOSAL.generation,
+      } as OnsetCalibration);
+      data.failures.unshift({ id: "CAL-COINCIDENT", issueId: "29999" });
       if (restored) {
-        failure.onsetRevision = PROPOSAL.generation;
+        if (generation) failure.onsetRevision = generation;
       } else {
         failure.savedOnset = {
           date: PROPOSAL.date, issueKey: PROPOSAL.issueKey, issueId: "40001",
@@ -2992,11 +3001,23 @@ test("the saved onset can be restored only after the panel confirms the approved
   sendOnsetProposal(view);
   const approve = await view.findByRole("button", { name: "Approve restoration" });
   assert.deepEqual(app.calls.find(({ name }) => name === "proposeOnset")?.payload, {
-    issueKey: PROPOSAL.issueKey, rationale: ONSET_RATIONALE, restore: true, revision: "1".repeat(64),
+    rationale: ONSET_RATIONALE, restore: true, revision: "1".repeat(64),
   });
   assert(view.getByText(`Reason: ${ONSET_RATIONALE}`));
   fireEvent.click(approve);
-  assert(await view.findByText(/Unpinned assessment restored/));
+  assert.match((await view.findByRole("alert")).textContent!, /has not confirmed/);
+  for (const name of ["Print", "Download", "Attach to this work item"])
+    assert(view.getByRole("button", { name }).hasAttribute("disabled"), name);
+  assert(!view.queryByText(/Unpinned assessment restored/));
+  generation = "22222222-2222-4222-8222-222222222222";
+  await act(async () => fireEvent.click(view.getByRole("button", { name: "Retry" })));
+  assert.match(view.getByRole("alert").textContent!, /has not confirmed/);
+  assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
+  assert(!view.queryByText(/Unpinned assessment restored/));
+  generation = PROPOSAL.generation;
+  await act(async () => fireEvent.click(view.getByRole("button", { name: "Retry" })));
+  assert(!view.queryByRole("alert"));
+  assert(!view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
   assert(!view.container.querySelector(".saved-onset"));
 });
 
@@ -3009,6 +3030,7 @@ test("proposing an onset sends the displayed revision and reloads as the human p
     dateSource: "asfound-event",
     summary: "Fixed-asset audit: an adhesive label was applied.",
     source: "jira-link",
+    fingerprint: "a".repeat(64),
   };
   let proposal: typeof PROPOSAL | undefined;
   app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
@@ -3040,6 +3062,7 @@ test("proposing an onset sends the displayed revision and reloads as the human p
   await waitFor(() => assert.ok(proposed() !== null, "the proposal is shown"));
   assert.deepEqual(app.calls.find((call) => call.name === "proposeOnset")!.payload, {
     issueKey: "LAB-EVT1",
+    fingerprint: candidate.fingerprint,
     rationale: ONSET_RATIONALE,
     revision,
   });
@@ -3051,6 +3074,17 @@ test("proposing an onset sends the displayed revision and reloads as the human p
   assert.match(proposed()!.textContent!, /Proposed by you/);
   fireEvent.click(approve);
   assert.equal(app.calls.some((call) => call.name === "approveOnset"), false);
+});
+
+test("the saved and proposed onset times display their original offset across midnight UTC", () => {
+  const data = onsetData();
+  const at = "2026-07-14T00:15:00.000+02:00";
+  const cal = data.lab.calibrations.find(({ id }) => id === data.calibrationId)! as OnsetCalibration;
+  cal.savedOnset = { issueKey: PROPOSAL.issueKey, issueId: "40001", date: at, proposedBy: "A", approvedBy: "B" };
+  data.containment!.onset = { proposal: { ...PROPOSAL, date: at } };
+  const view = render(<Panel data={data} openIssue={() => {}} onOnset={() => {}} />);
+  const times = [...view.container.querySelectorAll("time")].filter((time) => time.dateTime === at);
+  assert.deepEqual(times.map((time) => time.textContent), [at, at]);
 });
 
 for (const [mismatch, response, reloaded, pending] of [

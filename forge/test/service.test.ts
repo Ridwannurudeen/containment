@@ -6532,7 +6532,7 @@ test("a calibration date edit expires an out-of-window onset proposal without cl
 });
 
 for (const mode of ["jira", "forge-storage"] as const)
-  test(`an approved native onset survives safe edits and refuses hidden or out-of-window sources in ${mode}`, async () => {
+  test(`an approved native onset survives safe edits and offers redacted recovery for hidden sources in ${mode}`, async () => {
     const { db, fake, service, issueId } = await fixture(mode, SAMPLES["mass-v3"]);
     const jira = new Jira(fake.transport);
     const containment = new ContainmentService(db, jira, service);
@@ -6562,7 +6562,16 @@ for (const mode of ["jira", "forge-storage"] as const)
         return jira.issue(id);
       },
     }, SITE, SETTINGS, issueId, true);
-    await assert.rejects(service.panel(SITE, issueId, { ...restricted, jira }), EvidenceUnavailable);
+    const recovery = await service.panel(SITE, issueId, { ...restricted, jira });
+    assert.equal(recovery.onsetRecovery, true);
+    assert.equal(recovery.report, null);
+    assert.equal(recovery.reports, null);
+    assert.deepEqual(recovery.evidence, []);
+    assert(!JSON.stringify(recovery).includes(source.key));
+    await assert.rejects(
+      service.storedComputed(SITE, issueId, saved.report!.hash, { ...restricted, jira }),
+      EvidenceUnavailable,
+    );
     fake.issues.get(issueId)!.fields.status.name = "To Do";
     const dormant = await service.saveRecord(SITE, saved.revision, {
       ...record, data: { ...record.data, result: "pass" },

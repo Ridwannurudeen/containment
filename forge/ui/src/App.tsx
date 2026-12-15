@@ -46,8 +46,7 @@ export function App({
   }>();
   const [liveWarning, setLiveWarning] = useState("");
   const [unconfirmedOnset, setUnconfirmedOnset] = useState<{
-    instrumentId: string;
-    at: string;
+    calibrationId: string;
     issueKey: string;
     date: string;
     generation: string;
@@ -193,11 +192,11 @@ export function App({
         );
       const expectedOnset = onsetToConfirm.current;
       if (expectedOnset) {
+        const { calibrationId, containment, report } = next as PanelData;
         const calibration = next.lab.calibrations.find((row) =>
-          row.instrumentId === expectedOnset.instrumentId && row.at === expectedOnset.at,
+          row.id === expectedOnset.calibrationId,
         ) as OnsetCalibration | undefined;
         const saved = calibration?.savedOnset;
-        const { containment, report } = next as PanelData;
         const onset = containment?.onset;
         const matchesExpected = expectedOnset.restore
           ? !saved && calibration?.onsetRevision === expectedOnset.generation
@@ -213,11 +212,10 @@ export function App({
           saved?.approvedBy === previous?.approvedBy &&
           calibration?.onsetRevision === expectedOnset.previousOnsetRevision;
         // After an acknowledged write, the newer approval can have reused the prior source.
-        const superseded = (saved || calibration?.onsetRevision) && !matchesExpected &&
+        const superseded = !expectedOnset.restore && (saved || calibration?.onsetRevision) && !matchesExpected &&
           (!expectedOnset.interrupted || !unchanged);
         const ready = containment && !onset?.pending &&
-          report?.failure.instrumentId === expectedOnset.instrumentId &&
-          report.failure.at === expectedOnset.at && report.pinnedOnset === saved?.date;
+          calibrationId === expectedOnset.calibrationId && report && report.pinnedOnset === saved?.date;
         if (ready && (
           confirmed || (superseded && explicitRefresh) || (unchanged && expectedOnset.interrupted)
         )) {
@@ -505,14 +503,13 @@ export function App({
       return;
     saving.current = true;
     const proposal = panel?.containment?.onset?.proposal;
-    const failure = panel?.report?.failure;
-    const calibration = (failure && panel?.lab.calibrations.find((row) =>
-      row.instrumentId === failure.instrumentId && row.at === failure.at,
-    )) as OnsetCalibration | undefined;
-    const expected = action === "approveOnset" && proposal && panel && failure
+    const calibrationId = panel?.calibrationId;
+    const calibration = panel?.lab.calibrations.find((row) =>
+      row.id === calibrationId,
+    ) as OnsetCalibration | undefined;
+    const expected = action === "approveOnset" && proposal && calibrationId
       ? {
-          instrumentId: failure.instrumentId,
-          at: failure.at,
+          calibrationId,
           issueKey: proposal.issueKey,
           date: proposal.date,
           generation: proposal.generation,

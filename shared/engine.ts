@@ -128,6 +128,7 @@ interface End {
   s: Decimal;
   ua: number;
   us: number;
+  observations: string[];
 }
 
 export interface ModelResult {
@@ -173,6 +174,15 @@ export interface ExposureSummary {
   to: string | null;
   note: string;
   measurements: number;
+  calibrationId?: string;
+}
+
+export interface ContributingObservation {
+  id: string;
+  instrumentId: string;
+  at: string;
+  standardId?: string;
+  kind: "calibration" | "check";
 }
 
 export interface LookBackReport {
@@ -197,6 +207,10 @@ export interface LookBackReport {
   pinnedOnset?: string;
   /** Checks actually projected backward under the explicit stability assumption. */
   stableChecks?: string[];
+  readingTraces?: {
+    measurementId: string;
+    models: Record<Model, ContributingObservation[]>;
+  }[];
   hash: string;
 }
 
@@ -228,6 +242,7 @@ interface Evaluation {
   options: LookBackOptions;
   stableChecks: Set<string>;
   rootUses?: string[];
+  readingTraces?: NonNullable<LookBackReport["readingTraces"]>;
   consume?: (work: number) => void;
 }
 
@@ -243,7 +258,7 @@ const SEVERITY: Record<Overall, number> = {
 };
 const ZERO_DECIMAL = Decimal.from(0);
 const ONE_DECIMAL = Decimal.from(1);
-const ZERO: End = { a: ZERO_DECIMAL, s: ZERO_DECIMAL, ua: 0, us: 0 };
+const ZERO: End = { a: ZERO_DECIMAL, s: ZERO_DECIMAL, ua: 0, us: 0, observations: [] };
 const NEW_FAILURE = "this look-back";
 
 const ms = (iso: string) => Date.parse(iso);
@@ -265,8 +280,14 @@ function calibrationsOf(lab: Lab, id: string): Calibration[] {
 
 function unique(ends: End[]): End[] {
   const seen = new Map<string, End>();
-  for (const e of ends)
-    seen.set(`${e.a},${e.s},${e.ua},${e.us}`, e);
+  for (const e of ends) {
+    const key = `${e.a},${e.s},${e.ua},${e.us}`;
+    const previous = seen.get(key);
+    seen.set(key, {
+      ...e,
+      observations: [...new Set([...(previous?.observations ?? []), ...e.observations])],
+    });
+  }
   return [...seen.values()];
 }
 
@@ -279,6 +300,10 @@ function mix(e1: End, e2: End, fraction: Decimal): End {
     s: remaining.multiply(e1.s).add(fraction.multiply(e2.s)),
     ua: Math.hypot(left * e1.ua, f * e2.ua),
     us: Math.hypot(left * e1.us, f * e2.us),
+    observations: [...new Set([
+      ...(remaining.numerator === 0n ? [] : e1.observations),
+      ...(fraction.numerator === 0n ? [] : e2.observations),
+    ])],
   };
 }
 
@@ -441,8 +466,15 @@ function knotEnds(
           s: error.divide(load),
           ua: 0,
           us: knot.asFoundU / (knot.k ?? 2) / load.toNumber(),
+          observations: [knot.id],
         }
-      : { a: error, s: ZERO_DECIMAL, ua: knot.asFoundU / (knot.k ?? 2), us: 0 };
+      : {
+          a: error,
+          s: ZERO_DECIMAL,
+          ua: knot.asFoundU / (knot.k ?? 2),
+          us: 0,
+          observations: [knot.id],
+        };
   if (!reference) return [own];
   if (expanding.has(knot.id))
     throw new CalibrationError(
@@ -470,6 +502,7 @@ function knotEnds(
     s: own.s.add(p.s),
     ua: Math.hypot(own.ua, p.ua),
     us: Math.hypot(own.us, p.us),
+    observations: [...new Set([...own.observations, ...p.observations])],
   }));
 }
 
@@ -501,6 +534,7 @@ function transfer(
         s: e.a.numerator === 0n ? e.s : e.s.add(e.a.divide(point!)),
         ua: 0,
         us: Math.hypot(e.us, e.ua === 0 ? 0 : e.ua / load!),
+        observations: e.observations,
       })),
     );
   }
@@ -518,6 +552,7 @@ function transfer(
       s: ZERO_DECIMAL,
       ua: Math.hypot(e.ua, e.us * load) * c,
       us: 0,
+      observations: e.observations,
     })),
   );
 }
@@ -866,17 +901,39 @@ function rejudge(
   const value = Decimal.from(m.value);
   const limits = decisionLimits(m);
   const models = {} as Record<Model, ModelResult>;
+  const trace = {} as Record<Model, ContributingObservation[]>;
   let madeWorse = false;
   for (const model of MODELS) {
+    const ends = stateAt(lab, m.instrumentId, m.at, model, new Set(), evaluation);
+    trace[model] = [...new Set(ends.flatMap((end) => end.observations))]
+      .flatMap((id): ContributingObservation[] => {
+        const calibration = lab.calibrations.find((entry) => entry.id === id);
+        if (calibration) return [{
+          id,
+          instrumentId: calibration.instrumentId,
+          at: calibration.at,
+          ...(calibration.standardId ? { standardId: calibration.standardId } : {}),
+          kind: "calibration",
+        }];
+        const check = (lab.checks ?? []).find((entry) => `check:${entry.id}` === id);
+        return check ? [{
+          id: check.id,
+          instrumentId: check.instrumentId,
+          at: check.at,
+          kind: "check",
+        }] : [];
+      })
+      .sort((a, b) => ms(a.at) - ms(b.at) || a.id.localeCompare(b.id));
     const assessment = modelResult(
       m,
       value,
-      stateAt(lab, m.instrumentId, m.at, model, new Set(), evaluation),
+      ends,
       limits,
     );
     models[model] = assessment.result;
     if (model === "bounded") madeWorse = assessment.madeWorse;
   }
+  evaluation.readingTraces?.push({ measurementId: m.id, models: trace });
   const accepted = judge(value, value, limits) === "conforms";
   const overall: Overall = !accepted
     ? "not accepted at release"
@@ -1237,6 +1294,7 @@ export function lookBack(
     scopes,
     options,
     stableChecks: new Set(),
+    readingTraces: [],
     consume,
   };
   const hits = new Map<
@@ -1366,7 +1424,15 @@ export function lookBack(
   const hash = createHash("sha256")
     .update(canonical({ lab, input: body }))
     .digest("hex");
-  return { ...body, hash };
+  return {
+    ...body,
+    exposures: exposures.map((entry, index) => ({
+      ...entry,
+      ...(scopes[index].calibrationIds.at(-1) ? { calibrationId: scopes[index].calibrationIds.at(-1) } : {}),
+    })),
+    readingTraces: evaluation.readingTraces,
+    hash,
+  };
 }
 
 /** Conditional on each supplied reading and the stated onset/stability assumptions. Saves nothing. */

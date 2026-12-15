@@ -12,7 +12,7 @@ import type {
   LookBackReport,
   MeasurementResult,
 } from "../../../shared/engine.ts";
-import { readingCalibrationChains } from "../../../shared/reading-trace.ts";
+import { readingCalibrationChains, readingContributingObservations } from "../../../shared/reading-trace.ts";
 import { parseWhatIf, type WhatIfInput } from "../../src/records.ts";
 import type {
   CheckProposalView,
@@ -199,6 +199,7 @@ const shortDate = new Intl.DateTimeFormat("en-GB", {
 
 function OnsetReading({ lab, report, row }: { lab: Lab; report: LookBackReport; row: MeasurementResult }) {
   const result = row.models[report.policy];
+  const observations = readingContributingObservations(report, row);
   const range = ([low, high]: [number, number]) =>
     low === high ? String(low) : `${low} to ${high}`;
   return (
@@ -206,15 +207,15 @@ function OnsetReading({ lab, report, row }: { lab: Lab; report: LookBackReport; 
       {readingCalibrationChains(report, row).map(({ path, links }, index) => (
         <div key={index}>
           <p>{path.join(" → ")}</p>
-          {links.map(({ from, instrumentId, path: usePath }) => {
-            const calibration = lab.calibrations.find((entry) =>
-              entry.instrumentId === instrumentId && entry.standardId === usePath.at(-2) &&
-              Date.parse(entry.at) === Date.parse(from),
-            );
+          {links.map(({ from, instrumentId, calibrationId }) => {
+            const calibration = lab.calibrations.find((entry) => entry.id === calibrationId);
             return (
-              <p key={instrumentId}>
-                {instrumentId} · <time dateTime={from} title={from}>{utcDate.format(new Date(from))}</time>
-                {calibration && (calibration.adjusted ?? true ? " · adjusted" : " · no adjustment")}
+              <p key={calibrationId ?? instrumentId}>
+                {calibrationId ?? instrumentId} · <time dateTime={from} title={from}>{utcDate.format(new Date(from))}</time>
+                {calibration ? calibration.adjusted === undefined
+                  ? " · adjustment assumed (legacy default)"
+                  : calibration.adjusted ? " · adjusted" : " · no adjustment"
+                  : " · adjustment record unavailable"}
                 {report.pinnedOnset && (
                   Date.parse(from) < Date.parse(report.pinnedOnset) ? " · before onset" : " · at or after onset"
                 )}
@@ -223,12 +224,32 @@ function OnsetReading({ lab, report, row }: { lab: Lab; report: LookBackReport; 
           })}
         </div>
       ))}
+      {observations.length > 0 && (
+        <div>
+          <h5>Contributing observations</h5>
+          {observations.map((observation) => (
+            <p key={`${observation.kind}:${observation.id}`}>
+              {observation.id} · <time dateTime={observation.at} title={observation.at}>{utcDate.format(new Date(observation.at))}</time>
+              {observation.kind === "check" ? " · check" : Date.parse(observation.at) > Date.parse(row.at)
+                ? " · pre-adjustment" : " · calibration record"}
+              {Date.parse(observation.at) > Date.parse(row.at) && " · after this reading"}
+              {observation.standardId && ` · against ${observation.standardId}`}
+              {report.pinnedOnset && (Date.parse(observation.at) < Date.parse(report.pinnedOnset)
+                ? " · before onset" : " · at or after onset")}
+            </p>
+          ))}
+        </div>
+      )}
       <p>
         Correction −b: {result.arithmetic === "approximate" ? "≈" : ""}{range([-result.bias[1], -result.bias[0]])} {row.unit}<br />
         Corrected v − b: {correctedValue(row, result, String)} {row.unit}<br />
         Coverage interval: {result.interval.map(number).join(" to ")} {row.unit}
       </p>
-      <strong>{row.overall}</strong>
+      <p>{ONSETS[report.policy]} model verdict: <strong>{result.verdict}</strong></p>
+      <p>Overall decision: <strong>{row.overall}</strong></p>
+      {row.overall === "indeterminate" && result.verdict === "conforms" && (
+        <p>Unknown timing (bounded) remains {row.models.bounded.verdict}. Its corrected range reaches beyond the decision limits.</p>
+      )}
     </>
   );
 }

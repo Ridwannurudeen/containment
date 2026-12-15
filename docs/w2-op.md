@@ -19,3 +19,13 @@ The proposal and reversal require small wiring changes in the existing resolver,
 The browser-safe trace helper reads report exposures without importing the engine's hash code.
 The privacy handler erases the proposer’s written rationale and redacts reversal attribution.
 Check the native-only publication path and run the four local gates under the wave lock.
+
+For recovery, verify access to the mapped Lab evidence and the calibration, then allow two
+authorized signers to remove a saved onset even if its source or date is unusable. Withhold
+the saved assessment and ticket details while either validation fails. Use the calibration ID
+for recovery and confirmation, and keep the latest onset generation in the Lab revision even
+when the calibration is no longer a failure. Keep workflow fields out of engine inputs.
+
+Bind adoption to the event shown while the proposer writes the reason. Show dated adjustment
+links and contributing observations separately, and label model and overall outcomes. Verify
+recovery, proposal rejection and privacy erasure through the existing test fixtures.
