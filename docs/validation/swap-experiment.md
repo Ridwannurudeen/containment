@@ -12,6 +12,8 @@ Run `node docs/validation/reference/generate.mjs --swaps` from the repository ro
 
 The [complete 151-exchange table](reference/swap-census.md) records both exchanged readings, their Step corrected masses and verdicts, the totals, every flagged ID, lot counts and shipped customers for each eligible trial. Reproduce it from the independent input transcription with `node docs/validation/reference/generate.mjs --write-census` and verify its exact contents with `node docs/validation/reference/generate.mjs --check-census`. The `--census` mode returns the full reference report for every trial as JSON.
 
+The generated visual summaries ([hero-ledger.svg](hero-ledger.svg), [hero-ledger-1080.svg](hero-ledger-1080.svg), [swap-census.svg](swap-census.svg), [swap-census-1080.svg](swap-census-1080.svg), and [hero-ledger-census.json](hero-ledger-census.json)) are emitted directly from the same reference calculator via `node docs/validation/reference/generate-graphics.mjs --write` and verified with `node docs/validation/reference/generate-graphics.mjs --check`.
+
 The Forge reference test independently enumerates the unordered cross-lot BAL-01 pairs from the engine's baseline results and checks that the reference covers precisely that set. It compares all 10,721 row positions, including 906 out-of-scope positions, plus every verdict, flagged ID, lot and customer result. For the 9,815 in-scope positions it also checks Step bias, corrected mass, span uncertainty and the Bounded endpoints within 0.00000001 mg. The [uncertainty comparison](comparison.md) explains the reference's additive and span conventions. Human assessment of the physical assumptions remains part of G3.
 
 ## Results
