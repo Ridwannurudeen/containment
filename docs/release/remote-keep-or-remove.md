@@ -2,7 +2,7 @@
 
 The owner selected native Forge plus native Rovo on 15 December 2026. K3 removes the external agent connector, endpoint, remote declaration, app-token scopes, runtime registration and receipt callbacks, notebook export publication, and synchronization status.
 
-`remote/` remains historical source outside the judged Forge release. Its test suite is retained as a repository regression gate. Its service deployment, A2A tasks, streaming, recovery, remote chat, signed health monitor and bench acquisition are outside the release. See the [native judge guide](judge-guide.md) and [manifest status](manifest-truth.md).
+`remote/` remains archived historical source outside the judged Forge release and is excluded from the release gates: under the native-only K3 decision, the Forge Notebook and evidence-receipt interfaces were removed, so `remote/test/r8-writer.test.ts` no longer compiles against `forge/src/`, and `remote/src/` is not built or shipped in the Forge release. Its service deployment, A2A tasks, streaming, recovery, remote chat, signed health monitor and bench acquisition are outside the release. See the [native judge guide](judge-guide.md) and [manifest status](manifest-truth.md).
 
 ## Native capabilities and claim changes
 

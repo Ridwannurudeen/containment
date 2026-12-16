@@ -315,3 +315,156 @@ describe("saved-onset amendment pair", () => {
     );
   });
 });
+
+describe("Start here and judge-guide.md figures", () => {
+  const normalizeText = (text: string) => text.replace(/\s+/g, " ");
+  const startHere = normalizeText(
+    readFileSync(new URL("../../../../forge/static/index.html", import.meta.url), "utf8"),
+  );
+  const judgeGuide = normalizeText(
+    readFileSync(new URL("../../../../docs/release/judge-guide.md", import.meta.url), "utf8"),
+  );
+
+  test("Start here in forge/static/index.html matches engine-computed mass-v3 figures", () => {
+    const baseLab = sample.lab();
+    const base = reportForCalibration(baseLab, failure.data, policy);
+    const amended = reportForCalibration(corrected().lab, failure.data, policy);
+    const preview = reportForCalibration(baseLab, failure.data, policy, {
+      pinnedOnset: event.at,
+    });
+    const baseFlagged = base.results.filter(flagged);
+    const amendedFlagged = amended.results.filter(flagged);
+    const previewFlagged = preview.results.filter(flagged);
+
+    assert.match(
+      startHere,
+      new RegExp(
+        `Of ${baseLab.measurements.length} measurements, ${base.results.length} are in scope\\. ` +
+          `Step shows ${base.counts["still conforms"]} conforming, ${base.counts["now fails"]} failing and ${base.counts.indeterminate} indeterminate, ` +
+          `with ${baseFlagged.length} needing review and customers ${base.customers.map((c) => short(c.customer)).join(" and ")} listed\\.`,
+      ),
+    );
+    assert.match(startHere, /Draft notice for GP-26Q2/);
+    assert.match(startHere, /GP-26Q4 is held by the fictional sample technician/);
+    assert.match(startHere, /GP-BAL01-03 and GP-BAL01-20/);
+    assert.match(startHere, /Import 2 measurements/);
+    assert.match(
+      startHere,
+      new RegExp(
+        `Totals stay at ${amended.counts["still conforms"]} conforming, ${amended.counts["now fails"]} failing and ${amended.counts.indeterminate} indeterminate\\. ` +
+          `GP-26Q2 remains in the investigation\\. Customer B leaves review, Customer ${amended.customers.map((c) => short(c.customer)).join(", ")} remains, ` +
+          `and GP-26Q4 gains a failure, going from ${baseFlagged.filter((r) => r.lot === "GP-26Q4").length} to ${amendedFlagged.filter((r) => r.lot === "GP-26Q4").length} results needing review\\.`,
+      ),
+    );
+    assert.match(
+      startHere,
+      new RegExp(
+        `Review falls from ${baseFlagged.length} to ${previewFlagged.length}, ` +
+          `with ${preview.counts["still conforms"]} conforming, ${preview.counts["now fails"]} failing and ${preview.counts.indeterminate} indeterminate\\.`,
+      ),
+    );
+  });
+
+  test("docs/release/judge-guide.md matches engine-computed mass-v3 figures and exchange presets", () => {
+    const baseLab = sample.lab();
+    const base = reportForCalibration(baseLab, failure.data, policy);
+    const amended = reportForCalibration(corrected().lab, failure.data, policy);
+    const preview = reportForCalibration(baseLab, failure.data, policy, {
+      pinnedOnset: event.at,
+    });
+    const saved = reportForCalibration(baseLab, savedFailure, policy);
+    const savedAmended = reportForCalibration(
+      corrected(exportUnder("Saved-onset amendment")).lab,
+      savedFailure,
+      policy,
+    );
+    const baseFlagged = base.results.filter(flagged);
+    const amendedFlagged = amended.results.filter(flagged);
+    const previewFlagged = preview.results.filter(flagged);
+    const savedFlagged = saved.results.filter(flagged);
+
+    assert.match(
+      judgeGuide,
+      new RegExp(`${baseLab.measurements.length} of ${baseLab.measurements.length} engine reference rows match`),
+    );
+    assert.match(
+      judgeGuide,
+      new RegExp(
+        `Step shows ${baseLab.measurements.length} measurements, ${base.results.length} in scope, ` +
+          `with ${base.counts["still conforms"]} conforming, ${base.counts["now fails"]} failing and ${base.counts.indeterminate} indeterminate\\. ` +
+          `There are ${baseFlagged.length} results needing review and two shipped customers on the review list, ${base.customers.map((c) => short(c.customer)).join(" and ")}\\.`,
+      ),
+    );
+
+    const bal0103 = baseLab.measurements.find((m) => m.id === "GP-BAL01-03")!;
+    const bal0120 = baseLab.measurements.find((m) => m.id === "GP-BAL01-20")!;
+    assert.match(
+      judgeGuide,
+      new RegExp(`GP-BAL01-03 becomes ${bal0120.value} mg and GP-BAL01-20 becomes ${bal0103.value} mg\\.`),
+    );
+    assert.match(
+      judgeGuide,
+      new RegExp(
+        `keeps the totals at ${amended.counts["still conforms"]} conforming, ${amended.counts["now fails"]} failing and ${amended.counts.indeterminate} indeterminate\\.`,
+      ),
+    );
+    assert.match(
+      judgeGuide,
+      new RegExp(
+        `Its review count goes from ${baseFlagged.filter((r) => r.lot === "GP-26Q2").length} to ${amendedFlagged.filter((r) => r.lot === "GP-26Q2").length}, ` +
+          `so B leaves the customer review list and ${amended.customers.map((c) => short(c.customer)).join(", ")} remains\\. ` +
+          `GP-26Q4 gains a failure and goes from ${baseFlagged.filter((r) => r.lot === "GP-26Q4").length} to ${amendedFlagged.filter((r) => r.lot === "GP-26Q4").length} results needing review\\. ` +
+          `The total requiring review remains ${amendedFlagged.length}\\.`,
+      ),
+    );
+    assert.match(judgeGuide, new RegExp(event.at.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(
+      judgeGuide,
+      new RegExp(
+        `review falls from ${baseFlagged.length} to ${previewFlagged.length}, ` +
+          `with ${preview.counts["still conforms"]} conforming, ${preview.counts["now fails"]} failing and ${preview.counts.indeterminate} indeterminate\\.`,
+      ),
+    );
+    assert.match(
+      judgeGuide,
+      new RegExp(`returns to view with ${baseFlagged.length} needing review`),
+    );
+
+    // Optional exchange presets for GP-BAL01-03
+    for (const [partnerSuffix, expectedVerdict] of [
+      ["18", "fails"],
+      ["14", "indeterminate"],
+      ["20", "conforms"],
+    ] as const) {
+      const swapLab = sample.lab();
+      const idxA = swapLab.measurements.findIndex((m) => m.id === "GP-BAL01-03");
+      const idxB = swapLab.measurements.findIndex((m) => m.id === `GP-BAL01-${partnerSuffix}`);
+      const valA = swapLab.measurements[idxA].value;
+      swapLab.measurements[idxA] = { ...swapLab.measurements[idxA], value: swapLab.measurements[idxB].value };
+      swapLab.measurements[idxB] = { ...swapLab.measurements[idxB], value: valA };
+      const swapReport = reportForCalibration(swapLab, failure.data, policy);
+      const verdict = swapReport.results.find((r) => r.measurementId === "GP-BAL01-03")?.models[policy].verdict;
+      assert.equal(verdict, expectedVerdict, `GP-BAL01-03 <-> GP-BAL01-${partnerSuffix}`);
+    }
+    assert.match(judgeGuide, /Exchange with 18 to see Fail, with 14 to see Indeterminate and with 20 to see Conform\./);
+
+    // Separate saved-onset exercise
+    assert.match(
+      judgeGuide,
+      new RegExp(`saved assessment shows ${savedFlagged.length} results needing review`),
+    );
+    assert.match(judgeGuide, /GP-BAL03-03 and GP-BAL03-06/);
+    assert.match(
+      judgeGuide,
+      new RegExp(`total stays ${savedAmended.results.filter(flagged).length} and one flagged result moves from GP-26Q3 to GP-26Q4`),
+    );
+    assert.equal(
+      savedAmended.results.filter(flagged).filter((r) => r.lot === "GP-26Q3").length,
+      savedFlagged.filter((r) => r.lot === "GP-26Q3").length - 1,
+    );
+    assert.equal(
+      savedAmended.results.filter(flagged).filter((r) => r.lot === "GP-26Q4").length,
+      savedFlagged.filter((r) => r.lot === "GP-26Q4").length + 1,
+    );
+  });
+});
