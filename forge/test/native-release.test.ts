@@ -1,5 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { Jira } from "../src/jira.ts";
 import type { LabRecord } from "../src/records.ts";
@@ -65,5 +77,113 @@ test("package test scripts clean dist before compiling so stale compiled tests n
   for (const script of [forgePkg.scripts.test, forgePkg.scripts["test:ui"], remotePkg.scripts.test]) {
     assert.match(script, /rmSync\(['"]dist['"]/);
     assert.ok(script.indexOf("rmSync") < script.indexOf("tsc"), script);
+  }
+});
+
+test("check-notice verifies a native-only tree without remote/node_modules and rejects stale NOTICE or disallowed licenses", () => {
+  const repoRoot = path.resolve("..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "asfound-notice-"));
+  const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+  try {
+    mkdirSync(path.join(tempRoot, "scripts"), { recursive: true });
+    cpSync(
+      path.join(repoRoot, "scripts/check-notice.mjs"),
+      path.join(tempRoot, "scripts/check-notice.mjs"),
+    );
+    cpSync(path.join(repoRoot, "NOTICE"), path.join(tempRoot, "NOTICE"));
+    for (const pkg of ["forge", "bench-bridge"]) {
+      mkdirSync(path.join(tempRoot, pkg), { recursive: true });
+      cpSync(
+        path.join(repoRoot, pkg, "package.json"),
+        path.join(tempRoot, pkg, "package.json"),
+      );
+      cpSync(
+        path.join(repoRoot, pkg, "package-lock.json"),
+        path.join(tempRoot, pkg, "package-lock.json"),
+      );
+      symlinkSync(
+        path.join(repoRoot, pkg, "node_modules"),
+        path.join(tempRoot, pkg, "node_modules"),
+        dirLinkType,
+      );
+    }
+    assert.equal(existsSync(path.join(tempRoot, "remote")), false);
+
+    const okOut = execFileSync(process.execPath, ["scripts/check-notice.mjs"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+    });
+    assert.match(okOut, /^NOTICE verified:/);
+    assert.doesNotMatch(okOut, /\bremote\b/);
+
+    writeFileSync(
+      path.join(tempRoot, "NOTICE"),
+      `${readFileSync(path.join(repoRoot, "NOTICE"), "utf8")}\n# stale\n`,
+    );
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, ["scripts/check-notice.mjs"], {
+          cwd: tempRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      /NOTICE is stale or incomplete/,
+    );
+
+    const badRoot = path.join(tempRoot, "bad-license");
+    mkdirSync(path.join(badRoot, "scripts"), { recursive: true });
+    cpSync(
+      path.join(repoRoot, "scripts/check-notice.mjs"),
+      path.join(badRoot, "scripts/check-notice.mjs"),
+    );
+    writeFileSync(path.join(badRoot, "NOTICE"), "");
+    for (const rel of [
+      "@babel/code-frame/LICENSE",
+      "@statsig/js-client/LICENSE",
+      "@opentelemetry/api/LICENSE",
+    ]) {
+      const dest = path.join(badRoot, "forge/node_modules", rel);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      cpSync(path.join(repoRoot, "forge/node_modules", rel), dest);
+    }
+    mkdirSync(path.join(badRoot, "forge/node_modules/bad-pkg"), { recursive: true });
+    writeFileSync(
+      path.join(badRoot, "forge/package.json"),
+      JSON.stringify({ name: "asfound", dependencies: { "bad-pkg": "1.0.0" } }),
+    );
+    writeFileSync(
+      path.join(badRoot, "forge/package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          "": { dependencies: { "bad-pkg": "1.0.0" } },
+          "node_modules/bad-pkg": { version: "1.0.0", license: "GPL-3.0-only" },
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(badRoot, "forge/node_modules/bad-pkg/package.json"),
+      JSON.stringify({ name: "bad-pkg", version: "1.0.0", license: "GPL-3.0-only" }),
+    );
+    mkdirSync(path.join(badRoot, "bench-bridge"), { recursive: true });
+    writeFileSync(
+      path.join(badRoot, "bench-bridge/package.json"),
+      JSON.stringify({ name: "bench-bridge", dependencies: {} }),
+    );
+    writeFileSync(
+      path.join(badRoot, "bench-bridge/package-lock.json"),
+      JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: {} } } }),
+    );
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, ["scripts/check-notice.mjs"], {
+          cwd: badRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      /Review runtime licence: bad-pkg: GPL-3\.0-only/,
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
   }
 });
