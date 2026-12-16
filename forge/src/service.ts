@@ -135,6 +135,16 @@ export interface LabSnapshot {
   unavailableOnsetIds?: string[];
 }
 
+export interface MeasurementSavePending {
+  measurementSave: "reconciling";
+}
+
+interface MeasurementConfirmation {
+  deadline: number;
+  expired: boolean;
+  cacheWrite?: Promise<void>;
+}
+
 function invalidGuardBand(
   value: Pick<Measurement, "lower" | "upper" | "decisionRule">,
 ): boolean {
@@ -641,7 +651,11 @@ export class LabService {
   async createSample(
     site: string,
     requested?: Sample,
-    request?: { operation: string } | { projectId: string; repair?: boolean },
+    request?: (
+      | { operation: string; optionalSetup?: boolean }
+      | { projectId: string; repair?: boolean }
+    ) & { pauseAfterEvidence?: boolean },
+    verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<
     | { done: false; message: string; operation: string }
     | { done: true; message: string; failureIssueKey?: string }
@@ -657,10 +671,13 @@ export class LabService {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const activeOperation = await this.db.getSampleOperation(site);
+      const optionalSetup = request && "operation" in request && request.optionalSetup;
       if (
         request &&
         "operation" in request &&
-        request.operation !== activeOperation
+        (optionalSetup
+          ? activeOperation || request.operation !== await this.db.getSampleOperation(site, true)
+          : request.operation !== activeOperation)
       )
         throw new Error(
           "This sample setup is no longer active. Reload to check the current sample.",
@@ -680,6 +697,23 @@ export class LabService {
         );
       const existing = await this.db.listRecords(site);
       const savedChoice = await this.db.getSampleChoice(site);
+      if (optionalSetup) {
+        const sample = SAMPLES["mass-v3"];
+        if (savedChoice !== "mass-v3")
+          throw new Error("Reload Setup to confirm the current mass-v3 sample.");
+        const snapshot = await this.readSnapshot(site);
+        await verifySnapshot?.(snapshot);
+        const failure = snapshot.failures.find(({ id }) => id === sample.failureId);
+        if (
+          !failure || !matchesFixtureEvidence(snapshot, failure.issueId) ||
+          !matchesFixtureCalibration(await this.jira.issue(failure.issueId), settings.projectId, failure.issueId)
+        )
+          throw new Error("Only the fictional mass-v3 sample supports optional setup. Review the current evidence in Look-back.");
+        const message = await this.advanceSampleFixtures(site, settings, existing, sample, snapshot);
+        return message
+          ? { done: false, message, operation: request.operation }
+          : { done: true, message: "Optional sample setup complete." };
+      }
       if (savedChoice && !Object.hasOwn(SAMPLES, savedChoice))
         throw new Error(
           "The saved sample is unavailable. Reset the sample lab before choosing another.",
@@ -899,113 +933,22 @@ export class LabService {
         site,
         (lab.checks ?? []).filter((row) => !checks.has(row.id)),
       );
-      const failure = existing.find(
-        (entry) => entry.record.data.id === sample.failureId,
-      );
-      // The sample lot hold belongs to sample creation alone: a judge who works
-      // alone is then the genuine second person. Imported data never reaches
-      // it. Two steps (bind it to the evidence; write it to Jira) so that no
-      // Create step grows past the others.
-      const fixtureLot = existing.find(
-        (entry) =>
-          entry.record.kind === "lot" &&
-          entry.record.data.id === FIXTURE_HOLD_LOT,
-      );
-      const store = this.containmentStore();
-      if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
-        const saved = await store.getContainment(site, fixtureLot.issueId);
-        const deps = { db: store, jira: this.jira };
-        const hold = saved?.hold;
-        const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready && !hold.signer;
-        const upgradeReason = unfinishedFixture
-          ? calculationUpgradeReason(hold)
-          : "";
-        if (!hold || upgradeReason) {
-          if (
-            await startFixtureHold(
-              deps,
-              site,
-              this.panelSnapshot(await this.readSnapshot(site), failure.issueId),
-              failure.issueId,
-              sample.failureId,
-            )
-          )
-            return {
-              done: false,
-              message: `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`,
-              operation: operationId,
-            };
-        }
-        if (saved && unfinishedFixture) {
-          if (
-            upgradeReason ||
-            !(await finishFixtureHold(
-              deps,
-              site,
-              saved,
-              failure.issueKey,
-              settings.projectId,
-            ))
-          )
-            throw new Error(
-              `${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`,
-            );
-          return {
-            done: false,
-            message: `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`,
-            operation: operationId,
-          };
-        }
+      if (request?.pauseAfterEvidence && sampleId === "mass-v3") {
+        const snapshot = await this.readSnapshot(site);
+        await verifySnapshot?.(snapshot);
+        await this.db.finishSampleCreation(site);
+        return {
+          done: true,
+          message: "Investigation ready. Open it now or finish the optional sample setup.",
+        };
       }
-      // The sample ticket that dates the onset is proposed by the same
-      // fictional technician; the judge approves it as the second person.
-      // One Jira read: the ticket the event ledger recorded for the event.
-      const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
-      const eventStandard = existing.find(
-        (entry) =>
-          entry.record.kind === "instrument" &&
-          entry.record.data.id === onsetEvent?.instrumentId,
-      );
-      if (store && failure?.issueId && onsetEvent && eventStandard?.issueId) {
-        const saved = await store.getContainment(
-          site,
-          onsetKey(sample.failureId),
-        );
-        const ledger = saved?.onset
-          ? undefined
-          : ((await this.eventStore(site).get(eventStandard.issueId)) as
-              | { events?: { event?: { id?: string }; issueId?: string }[] }
-              | undefined);
-        const ticketId = ledger?.events?.find(
-          (entry) => entry.event?.id === onsetEvent.id,
-        )?.issueId;
-        const ticket = ticketId ? await this.jira.issue(ticketId) : undefined;
-        const at = (ticket?.properties?.["asfound-event"] as { at?: unknown })
-          ?.at;
-        if (
-          ticket &&
-          ticket.id === ticketId &&
-          ticket.fields.project.id === settings.projectId &&
-          at === onsetEvent.at &&
-          typeof ticket.fields.summary === "string" &&
-          (await placeFixtureOnsetProposal(store, site, sample.failureId, {
-            date: onsetEvent.at,
-            issueId: ticket.id,
-            issueKey: ticket.key,
-            summary: ticket.fields.summary,
-          }))
-        )
-          return {
-            done: false,
-            message: "Proposed the dated sample ticket as the onset, as the fictional sample technician, so you can approve it.",
-            operation: operationId,
-          };
-      }
+      const message = await this.advanceSampleFixtures(site, settings, existing, sample);
+      if (message) return { done: false, message, operation: operationId };
       await this.db.finishSampleCreation(site);
       return {
         done: true,
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
-        failureIssueKey: failure?.issueKey,
+        failureIssueKey: existing.find((entry) => entry.record.data.id === sample.failureId)?.issueKey,
       };
     } catch (error: unknown) {
       if (
@@ -1025,6 +968,95 @@ export class LabService {
       throw error;
     } finally {
       await this.db.releaseLease(site, "sample", owner);
+    }
+  }
+
+  private async advanceSampleFixtures(
+    site: string,
+    settings: SiteSettings,
+    existing: MappedRecord[],
+    sample: Sample,
+    snapshot?: LabSnapshot,
+  ): Promise<string | undefined> {
+    const failure = existing.find(
+      (entry) => entry.record.data.id === sample.failureId,
+    );
+    // Bind and publish on separate calls. An intervening edit must never
+    // publish the earlier evidence, even when both versions are sample data.
+    const fixtureLot = existing.find(
+      (entry) =>
+        entry.record.kind === "lot" &&
+        entry.record.data.id === FIXTURE_HOLD_LOT,
+    );
+    const store = this.containmentStore();
+    if (store && failure?.issueId && failure.issueKey && fixtureLot?.issueId) {
+      const saved = await store.getContainment(site, fixtureLot.issueId);
+      const deps = { db: store, jira: this.jira };
+      const hold = saved?.hold;
+      const unfinishedFixture = hold?.by === FIXTURE_HOLDER && !hold.ready;
+      const upgradeReason = unfinishedFixture
+        ? calculationUpgradeReason(hold)
+        : "";
+      if (!hold || unfinishedFixture) {
+        if (hold?.signer)
+          throw new Error("The person who started approving this hold must finish its interrupted approval.");
+        const current = await startFixtureHold(
+          deps,
+          site,
+          this.panelSnapshot(snapshot ?? await this.readSnapshot(site), failure.issueId),
+          failure.issueId,
+          sample.failureId,
+        );
+        if (current && (!hold || upgradeReason))
+          return `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`;
+        if (unfinishedFixture) {
+          if (!current || !(await finishFixtureHold(deps, site, current, failure.issueKey, settings.projectId)))
+            throw new Error(
+              `${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`,
+            );
+          return `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`;
+        }
+      }
+    }
+    // The sample ticket that dates the onset is proposed by the same
+    // fictional technician; the judge approves it as the second person.
+    // One Jira read: the ticket the event ledger recorded for the event.
+    const onsetEvent = sample.events.find((entry) => entry.kind === "asset tag");
+    const eventStandard = existing.find(
+      (entry) =>
+        entry.record.kind === "instrument" &&
+        entry.record.data.id === onsetEvent?.instrumentId,
+    );
+    if (store && failure?.issueId && onsetEvent && eventStandard?.issueId) {
+      const saved = await store.getContainment(
+        site,
+        onsetKey(sample.failureId),
+      );
+      const ledger = saved?.onset
+        ? undefined
+        : ((await this.eventStore(site).get(eventStandard.issueId)) as
+            | { events?: { event?: { id?: string }; issueId?: string }[] }
+            | undefined);
+      const ticketId = ledger?.events?.find(
+        (entry) => entry.event?.id === onsetEvent.id,
+      )?.issueId;
+      const ticket = ticketId ? await this.jira.issue(ticketId) : undefined;
+      const at = (ticket?.properties?.["asfound-event"] as { at?: unknown })
+        ?.at;
+      if (
+        ticket &&
+        ticket.id === ticketId &&
+        ticket.fields.project.id === settings.projectId &&
+        at === onsetEvent.at &&
+        typeof ticket.fields.summary === "string" &&
+        (await placeFixtureOnsetProposal(store, site, sample.failureId, {
+          date: onsetEvent.at,
+          issueId: ticket.id,
+          issueKey: ticket.key,
+          summary: ticket.fields.summary,
+        }))
+      )
+        return "Proposed the dated sample ticket as the onset, as the fictional sample technician, so you can approve it.";
     }
   }
 
@@ -1455,10 +1487,14 @@ export class LabService {
     display = false,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, 300))) {
+      const seconds = await this.db.leaseSecondsRemaining(site, "sample");
       throw new Error(
-        "Lab setup or another operation is running; retry shortly.",
+        seconds > 0
+          ? `Another lab operation is running. Retry in ${seconds} second${seconds === 1 ? "" : "s"} or when it finishes.`
+          : "The previous lab operation ended. Retry now.",
       );
+    }
     try {
       return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
     } finally {
@@ -1472,11 +1508,15 @@ export class LabService {
     access?: EvidenceVisibility,
     cursor?: string,
     lotAccess?: LotVisibility,
+    deferEvidence = false,
   ): Promise<PanelView> {
     const snapshot = cursor
       ? await this.readSnapshot(site, access?.issues, access?.readIssue)
       : await this.snapshot(site, access, false, true);
     await access?.verifySnapshot(snapshot);
+    const firstPage = cursor?.startsWith("0.");
+    if (firstPage && cursor !== `0.${snapshot.revision}`)
+      throw new Error("Stored evidence changed. Refresh the panel and retry.");
     const view = this.panelSnapshot(snapshot, issueId, true);
     if (snapshot.unavailableOnsetIds?.length || view.onsetRecovery)
       return {
@@ -1693,9 +1733,15 @@ export class LabService {
       };
     }
     if (lotAccess) throw new EvidenceUnavailable();
+    if (deferEvidence)
+      return {
+        ...view,
+        evidence: [],
+        ...(view.report ? { evidenceCursor: `0.${view.revision}` } : {}),
+      };
     return {
       ...view,
-      ...(await this.storedEvidence(site, issueId, view, access, cursor)),
+      ...(await this.storedEvidence(site, issueId, view, access, firstPage ? undefined : cursor)),
     };
   }
 
@@ -2186,6 +2232,8 @@ export class LabService {
     } catch (error: unknown) {
       if (error instanceof JiraError && error.status === 429) throw error;
       signal?.throwIfAborted();
+      if (error instanceof JiraError && (error.status === 408 || error.status >= 500))
+        throw new Error("Jira could not verify stored evidence. Retry stored evidence.");
       // An unreadable or malformed Jira source cannot authorize a stored copy.
       return undefined;
     }
@@ -2299,6 +2347,8 @@ export class LabService {
               for (const id of evidenceConfirmers(body)) visible.get(hash)!.add(id);
           } catch (error: unknown) {
             if (error instanceof JiraError && error.status === 429) throw error;
+            if (error instanceof JiraError && (error.status === 408 || error.status >= 500))
+              throw new Error("Jira could not verify stored evidence. Retry stored evidence.");
             // Restricted and absent comments grant no access to SQL identities.
           }
         }
@@ -2645,6 +2695,7 @@ export class LabService {
     authorizeMirror?: (issueId: string) => Promise<void>,
     checks?: AcceptedCheck[],
     beforeChecks?: () => Promise<void>,
+    onMeasurementsSaved?: () => MeasurementConfirmation,
   ): Promise<LabSnapshot> {
     await verifySnapshot?.(snapshot);
     await beforeChecks?.();
@@ -2689,7 +2740,7 @@ export class LabService {
           mapped.ready,
         );
     }
-    if (rows)
+    if (rows) {
       await this.db.putMeasurements(
         site,
         rows.map((row) => {
@@ -2700,10 +2751,18 @@ export class LabService {
           return { lotIssueId: lot.issueId!, row };
         }),
       );
+    }
+    const confirmation = rows && onMeasurementsSaved?.();
+    const checkDeadline = () => {
+      if (confirmation && (confirmation.expired || Date.now() >= confirmation.deadline))
+        throw new Error("Measurement confirmation timed out.");
+    };
     let fresh: LabSnapshot;
     try {
+      checkDeadline();
       if (checks?.length) await this.db.putChecks(site, checks);
       fresh = await this.readSnapshot(site);
+      checkDeadline();
       await verifySnapshot?.(fresh);
       if (
         beforeChecks &&
@@ -2715,14 +2774,18 @@ export class LabService {
         );
       if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
         validateLabEdit(fresh);
-      for (const entry of fresh.records)
-        await this.db.putRecord(
+      for (const entry of fresh.records) {
+        checkDeadline();
+        const write = this.db.putRecord(
           site,
           entry.record,
           entry.issueId,
           entry.issueKey,
           entry.ready,
         );
+        if (confirmation) confirmation.cacheWrite = write;
+        await write;
+      }
     } catch (error: unknown) {
       for (const check of checks ?? [])
         await this.db.deleteCheck(site, check.id);
@@ -2731,7 +2794,9 @@ export class LabService {
     try {
       let confirmed: LabSnapshot;
       try {
+        checkDeadline();
         confirmed = await this.readSnapshot(site);
+        checkDeadline();
         await verifySnapshot?.(confirmed);
       } catch (cause: unknown) {
         throw new NotebookConflictError(
@@ -2968,12 +3033,31 @@ export class LabService {
     revision: string,
     input: unknown,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
-  ): Promise<LabSnapshot> {
+    started = Date.now(),
+  ): Promise<LabSnapshot | MeasurementSavePending> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
+    // Include resolver authorization in the 25-second budget. Only arm the
+    // receipt timeout once SQL has acknowledged the measurement write.
+    const confirmation: MeasurementConfirmation = {
+      deadline: started + 22_000,
+      expired: false,
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let acknowledge!: () => MeasurementConfirmation;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      acknowledge = () => {
+        timer = setTimeout(() => {
+          confirmation.expired = true;
+          reject(new Error("Measurement confirmation timed out."));
+        }, Math.max(0, confirmation.deadline - Date.now()));
+        return confirmation;
+      };
+    });
+    let result: LabSnapshot | MeasurementSavePending;
     try {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
@@ -3028,16 +3112,35 @@ export class LabService {
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
       validateLabEdit(snapshot);
-      return await this.persistEdit(
-        site,
-        snapshot,
-        verifySnapshot,
-        undefined,
-        rows,
-      );
+      const confirmed = await Promise.race([
+        this.persistEdit(
+          site, snapshot, verifySnapshot, undefined, rows,
+          undefined, undefined, undefined, acknowledge,
+        ),
+        timeout,
+      ]);
+      const byId = new Map(confirmed.lab.measurements.map((row) => [row.id, row]));
+      result = rows.every(({ id, at, value }) => {
+        const saved = byId.get(id);
+        return saved?.at === at && saved.value === value;
+      }) ? confirmed : { measurementSave: "reconciling" };
+    } catch (error: unknown) {
+      if (timer === undefined) throw error;
+      result = { measurementSave: "reconciling" };
     } finally {
-      await this.db.releaseLease(site, "sample", owner);
+      try {
+        // A cache write already issued must finish before another owner enters.
+        const release = () => this.db.releaseLease(site, "sample", owner);
+        const cleanup = confirmation.cacheWrite?.then(release, release) ?? release();
+        await Promise.race([cleanup, timeout]);
+      } catch (error: unknown) {
+        if (timer === undefined) throw error;
+        result = { measurementSave: "reconciling" };
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    return result;
   }
 
   async run(

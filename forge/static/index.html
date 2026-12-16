@@ -17,6 +17,98 @@
       <p id="status" role="status" aria-live="polite" aria-atomic="true">
         Loading lab settings…
       </p>
+      <form id="settings-form">
+        <fieldset id="settings-fields" disabled>
+          <div class="field">
+            <label for="project">Software space</label>
+            <select id="project" name="projectId" required>
+              <option value="">Choose a software space</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="issue-type">Work-item type</label>
+            <select id="issue-type" name="issueTypeId" required disabled>
+              <option value="">Choose a space first</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="link-type">Work-item link type</label>
+            <select id="link-type" name="linkTypeId" required>
+              <option value="">Choose an existing link type</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="policy">Saved policy</label>
+            <select id="policy" name="policy">
+              <option value="step">Step change</option>
+              <option value="linear">Gradual</option>
+              <option value="bounded">Unknown timing</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="release-status">Release status</label>
+            <input
+              id="release-status"
+              name="releaseStatus"
+              value="Done"
+              required
+              maxlength="255"
+            />
+          </div>
+          <div class="field">
+            <label for="write-back">Summary comment</label>
+            <select id="write-back" name="writeBack">
+              <option value="system">Post as the app</option>
+              <option value="none">Do not post a comment</option>
+            </select>
+          </div>
+          <p id="storage-note" class="subtle" hidden>
+            Forge SQL fallback is enabled. Only failed calibrations and lots are
+            mirrored into Jira.
+          </p>
+          <button id="save" class="primary" type="submit">Save settings</button>
+        </fieldset>
+      </form>
+      <section id="sample-lab" aria-labelledby="sample-title">
+        <h2 id="sample-title">Sample lab</h2>
+        <p id="sample-state">
+          Save settings, then create the fictional sample lab.
+        </p>
+        <div class="field">
+          <label for="sample-choice">Sample</label>
+          <select id="sample-choice" disabled></select>
+        </div>
+        <div class="actions">
+          <button id="open-investigation" class="primary" type="button" hidden>
+            Open investigation
+          </button>
+          <button id="create" type="button" disabled>Create sample lab</button>
+          <button id="run" type="button" disabled>Run sample look-back</button>
+          <button id="open-failure" class="link" type="button" hidden>
+            Open failed calibration
+          </button>
+        </div>
+        <p id="look-back" hidden></p>
+        <details id="reset-panel">
+          <summary>Reset sample lab</summary>
+          <p>
+            Deletes this sample's work items and measurements. Lab settings are
+            retained. Customer-notice drafts are retained for human review.
+          </p>
+          <div class="field">
+            <label for="confirmation">Type RESET to confirm</label>
+            <input
+              id="confirmation"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <button id="reset" class="danger" type="button" disabled>
+            Reset sample lab
+          </button>
+        </details>
+      </section>
       <section id="start-here" aria-labelledby="start-title">
         <h2 id="start-title">Start here</h2>
         <ol class="steps">
@@ -28,22 +120,22 @@
           </li>
           <li>
             <strong>Create the sample lab.</strong> Choose a software space and
-            existing work-item and link types below. Save settings, then choose
-            Create sample lab. Self-test establishes investigation readiness.
-            Choose Install release gate, then Verify on held sample lot to
-            record Jira refusal and unchanged status. Workflow protection
-            remains unverified until that check passes.
+            existing work-item and link types. Save settings, then choose
+            Create sample lab. Choose Open investigation to see the populated
+            Look-back in Lab.
           </li>
           <li>
             <strong>Draft Customer B's notice.</strong> Use Open failed
-            calibration below and open its Look-back panel. Of 71 measurements,
+            calibration and open its Look-back panel. Of 71 measurements,
             65 are in scope. Step shows 49 conforming, 8 failing and 8
             indeterminate, with 16 needing review and customers B and C listed.
             Use Review containment and choose Draft notice for GP-26Q2.
             Open the draft. Leave it unsent.
           </li>
           <li>
-            <strong>Approve the original hold.</strong> Beside Customer B's
+            <strong>Approve the original hold.</strong> For this rehearsal,
+            finish the optional sample setup and verify the release gate.
+            Beside Customer B's
             draft, GP-26Q4 is held by the fictional sample technician. Try the
             release transition in Jira. With verified workflow protection,
             release is refused until a different person approves the current
@@ -116,101 +208,14 @@
           ></ol>
         </details>
       </section>
-      <form id="settings-form">
-        <fieldset id="settings-fields" disabled>
-          <div class="field">
-            <label for="project">Software space</label>
-            <select id="project" name="projectId" required>
-              <option value="">Choose a software space</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="issue-type">Work-item type</label>
-            <select id="issue-type" name="issueTypeId" required disabled>
-              <option value="">Choose a space first</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="link-type">Work-item link type</label>
-            <select id="link-type" name="linkTypeId" required>
-              <option value="">Choose an existing link type</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="policy">Saved policy</label>
-            <select id="policy" name="policy">
-              <option value="step">Step change</option>
-              <option value="linear">Gradual</option>
-              <option value="bounded">Unknown timing</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="release-status">Release status</label>
-            <input
-              id="release-status"
-              name="releaseStatus"
-              value="Done"
-              required
-              maxlength="255"
-            />
-          </div>
-          <div class="field">
-            <label for="write-back">Summary comment</label>
-            <select id="write-back" name="writeBack">
-              <option value="system">Post as the app</option>
-              <option value="none">Do not post a comment</option>
-            </select>
-          </div>
-          <p id="storage-note" class="subtle" hidden>
-            Forge SQL fallback is enabled. Only failed calibrations and lots are
-            mirrored into Jira.
-          </p>
-          <button id="save" class="primary" type="submit">Save settings</button>
-        </fieldset>
-      </form>
-      <section aria-labelledby="sample-title">
-        <h2 id="sample-title">Sample lab</h2>
-        <p id="sample-state">
-          Save settings, then create the fictional sample lab.
-        </p>
-        <div class="field">
-          <label for="sample-choice">Sample</label>
-          <select id="sample-choice" disabled></select>
-        </div>
-        <div class="actions">
-          <button id="create" type="button" disabled>Create sample lab</button>
-          <button id="run" type="button" disabled>Run sample look-back</button>
-          <button id="open-failure" class="link" type="button" hidden>
-            Open failed calibration
-          </button>
-        </div>
-        <p id="look-back" hidden></p>
-        <details id="reset-panel">
-          <summary>Reset sample lab</summary>
-          <p>
-            Deletes this sample's work items and measurements. Lab settings are
-            retained. Customer-notice drafts are retained for human review.
-          </p>
-          <div class="field">
-            <label for="confirmation">Type RESET to confirm</label>
-            <input
-              id="confirmation"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </div>
-          <button id="reset" class="danger" type="button" disabled>
-            Reset sample lab
-          </button>
-        </details>
-      </section>
       <section aria-labelledby="gate-title">
-        <h2 id="gate-title">Release gate</h2>
+        <h2 id="gate-title">Optional release gate</h2>
         <p>
           Install the second-person check on every transition to the saved
           release status in this space's selected workflow. Existing workflow
-          rules are preserved.
+          rules are preserved. Finish optional sample setup before using
+          Verify on held sample lot to record Jira refusal and unchanged
+          status. Workflow protection remains unverified until that check passes.
         </p>
         <button id="install-gate" type="button" disabled>
           Install release gate

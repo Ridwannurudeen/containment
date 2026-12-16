@@ -17,10 +17,12 @@ import { createPrivacyHandler } from "./privacy.ts";
 import {
   ContainmentService,
   FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   REFRESH_RELEASE_CHECK,
   RELEASE_APPROVAL_REQUIRED,
   type ReleaseCheckTarget,
 } from "./containment.ts";
+import { onsetKey } from "./onset-key.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
@@ -57,6 +59,7 @@ interface AdminDependencies {
     | "getSettings"
     | "getSampleChoice"
     | "getSampleOperation"
+    | "getContainment"
     | "isResetting"
     | "listRecords"
     | "listMeasurements"
@@ -212,6 +215,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       !resetting &&
       !resetRequired &&
       sampleInputsReady(sample, records, measurements, checks);
+    let optionalSetup = false;
+    if (ready && generation && sample === SAMPLES["mass-v3"]) {
+      const lot = records.find(({ record }) => record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT);
+      if (lot?.issueId) {
+        const [state, onset] = await Promise.all([
+          dependencies.db.getContainment(site, lot.issueId),
+          dependencies.db.getContainment(site, onsetKey(sample.failureId)),
+        ]);
+        const hold = state?.hold;
+        optionalSetup = !hold || (hold.by === FIXTURE_HOLDER && !hold.ready && !hold.signer) || !onset?.onset;
+      }
+    }
     return {
       settings,
       projects,
@@ -220,6 +235,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       sample: {
         count: records.length,
         ready,
+        ...(optionalSetup ? { optionalSetup } : {}),
         ...(creating ? { creating } : {}),
         ...(resetting ? { resetting } : {}),
         ...(resetRequired ? { resetRequired } : {}),
@@ -279,7 +295,20 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return { message: "Settings saved." };
   });
   define("createSample", async (site, input) => {
-    const { sample, operation, projectId, repair } = payloadObject(input);
+    const { sample, operation, projectId, repair, pauseAfterEvidence, optionalSetup } = payloadObject(input);
+    if (
+      (pauseAfterEvidence !== undefined && pauseAfterEvidence !== true) ||
+      (optionalSetup !== undefined && (optionalSetup !== true || operation === undefined || pauseAfterEvidence))
+    )
+      throw new Error("Invalid sample setup request.");
+    async function verifyProgress(
+      value: Awaited<ReturnType<LabService["createSample"]>>,
+      verifyRecords: Awaited<ReturnType<typeof configuredAccess>>["verifyRecords"],
+    ) {
+      const records = await dependencies.db.listRecords(site);
+      await verifyRecords(records);
+      return value;
+    }
     if (operation !== undefined) {
       if (
         sample !== undefined ||
@@ -291,10 +320,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
         );
-      const { verifyRecords } = await configuredAccess(site);
-      const value = await dependencies.service.createSample(site, undefined, { operation });
-      await verifyRecords(await dependencies.db.listRecords(site));
-      return value;
+      const { verifyRecords, verifySnapshot } = await configuredAccess(site);
+      const value = await dependencies.service.createSample(site, undefined, {
+        operation,
+        ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
+        ...(optionalSetup ? { optionalSetup } : {}),
+      }, verifySnapshot);
+      return verifyProgress(value, verifyRecords);
     }
     if (
       typeof sample !== "string" ||
@@ -303,14 +335,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error("Choose a listed sample.");
     if (typeof projectId !== "string" || !/^\d+$/.test(projectId))
       throw new Error("Reload to confirm the saved software space.");
-    const { settings, verifyRecords } = await configuredAccess(site);
+    const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
     if (projectId !== settings.projectId) throw new EvidenceUnavailable();
     const value = await dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
       projectId,
       repair: repair === true,
-    });
-    await verifyRecords(await dependencies.db.listRecords(site));
-    return value;
+      ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
+    }, verifySnapshot);
+    return verifyProgress(value, verifyRecords);
   });
   define("installReleaseGate", async (site) => {
     await configuredAccess(site);
@@ -456,6 +488,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     "acceptCheckProposal",
   ]) {
     handlers[name] = async ({ context, payload }) => {
+      const started = Date.now();
       try {
         const site = trustedSite(context, dependencies.appContext());
         const actor = context.accountId;
@@ -849,7 +882,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           const value =
             name === "labSnapshot"
               ? await dependencies.service.snapshot(site, access, true, true)
-              : await dependencies.service.panel(site, panelIssueId!, evidence);
+              : await dependencies.service.panel(site, panelIssueId!, evidence, undefined, undefined, true);
           await verifySnapshot(value);
           const protection = name === "panelSnapshot" && "report" in value &&
             (value.report || ("lotContext" in value && value.lotContext))
@@ -971,8 +1004,12 @@ export function createLabResolver(dependencies: LabDependencies) {
                 input.revision,
                 input.rows,
                 verifySnapshot,
+                started,
               );
-        return { ok: true, value: labView(value) };
+        return {
+          ok: true,
+          value: "measurementSave" in value ? value : labView(value),
+        };
       } catch (error: unknown) {
         return failureReply(error);
       }

@@ -11,7 +11,7 @@ import { parseWhatIf, type LabRecord, type OnsetCalibration } from "../../src/re
 import { sampleRecords, type PanelSnapshot } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import { Lab } from "../src/Lab.tsx";
-import type { Client } from "../src/client.ts";
+import { MeasurementSaveOutcomeUnknown, type Client } from "../src/client.ts";
 import { correctedExport } from "../src/corrected-export.ts";
 import { parseMeasurementCsv } from "../src/csv.ts";
 import { flagged } from "../../../shared/engine.ts";
@@ -1458,7 +1458,108 @@ test("each shortened text loads once, independently, with code-point counts and 
   assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
 });
 
-test("the panel app merges verified evidence pages before exposing expanded records", async () => {
+test("the Lab recovers an acknowledged import with a read and retains honest status while it is unavailable", async () => {
+  const app = fixture("mass-v3");
+  const before = app.snapshot();
+  let staleRead = false;
+  app.client.notify = () => new Promise<void>(() => {});
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "labSnapshot" && staleRead) return before as T;
+    const value = await request<T>(name, payload);
+    if (name === "saveMeasurements") {
+      app.flags.failRead = true;
+      return { measurementSave: "reconciling" } as T;
+    }
+    return value;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  const submit = await view.findByRole("button", { name: "Import 2 measurements" });
+  submit.focus();
+  fireEvent.click(submit);
+  assert(await view.findByText(/Measurements saved, still reconciling/));
+  assert(await view.findByText(/Jira permission denied/));
+  assert.ok(view.queryByRole("button", { name: "Return to failed calibration" }) === null);
+  assert((submit as HTMLButtonElement).disabled);
+  const resume = view.getByRole("button", { name: "Check saved measurements" });
+  await waitFor(() => assert(document.activeElement === resume));
+  app.flags.failRead = false;
+  staleRead = true;
+  fireEvent.click(resume);
+  assert(await view.findByText(/refreshed lab has not caught up/));
+  assert(!view.queryByRole("button", { name: "Return to failed calibration" }));
+  assert((submit as HTMLButtonElement).disabled);
+  staleRead = false;
+  fireEvent.click(resume);
+  const continuation = await view.findByRole("button", { name: "Return to failed calibration" });
+  await waitFor(() => assert(document.activeElement === continuation));
+  assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+});
+
+test("a lost reply after commit reconciles by reading the Lab and never repeats the import", async () => {
+  const app = fixture("mass-v3");
+  app.client.notify = () => new Promise<void>(() => {});
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const result = await request<T>(name, payload);
+    if (name === "saveMeasurements") {
+      app.flags.failRead = true;
+      throw new MeasurementSaveOutcomeUnknown(new Error("Forge bridge disconnected"));
+    }
+    return result;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(await view.findByRole("button", { name: "Import 2 measurements" }));
+  assert(await view.findByText(/Measurement save could not be confirmed/));
+  assert(await view.findByText(/Jira permission denied/));
+  app.flags.failRead = false;
+  fireEvent.click(view.getByRole("button", { name: "Check saved measurements" }));
+  assert(await view.findByText(/The current lab contains the imported readings/));
+  assert(view.getByRole("button", { name: "Return to failed calibration" }));
+  assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+});
+
+for (const acknowledged of [true, false]) {
+  test(`the Lab can adopt current readings after ${acknowledged ? "exact restoration" : "an unknown save outcome"}`, async () => {
+    const app = fixture("mass-v3");
+    const before = app.snapshot();
+    const request = app.client.request.bind(app.client);
+    let restored = false;
+    app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+      if (name === "labSnapshot" && restored) return before as T;
+      if (name === "saveMeasurements") {
+        await request<T>(name, payload);
+        assert.notEqual(app.snapshot().revision, before.revision);
+        restored = true;
+        if (acknowledged) return { measurementSave: "reconciling" } as T;
+        throw new MeasurementSaveOutcomeUnknown(new Error("Forge bridge disconnected"));
+      }
+      return request<T>(name, payload);
+    };
+    const view = render(<App mode="lab" client={app.client} />);
+    fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+    fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+    fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+    const submit = await view.findByRole("button", { name: "Import 2 measurements" });
+    fireEvent.click(submit);
+    const adopt = await view.findByRole("button", { name: "Use current readings" });
+    assert((submit as HTMLButtonElement).disabled);
+    fireEvent.click(adopt);
+    assert(await view.findByText(/Review the current evidence before making another edit/));
+    assert(!view.queryByRole("button", { name: "Check saved measurements" }));
+    assert(!view.queryByRole("button", { name: "Return to failed calibration" }));
+    assert(view.getByRole("tab", { name: "Record edit" }));
+    assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+  });
+}
+
+test("the current investigation and full-text reads are available before additional evidence pages", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
   const receipt = "c".repeat(64);
@@ -1511,13 +1612,12 @@ test("the panel app merges verified evidence pages before exposing expanded reco
     ) as T;
   };
   const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
   const [computed, input] = await view.findAllByRole("button", {
     name: "Show complete evidence",
   });
-  assert(view.getByText("Verified on the next page"));
-  assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
-    { name: "panelSnapshot", payload: { evidenceCursor: `8.${"d".repeat(64)}` } },
-  ]);
+  assert.equal(app.calls.some((call) => call.payload?.evidenceCursor), false);
+  assert.ok(view.queryByText("Verified on the next page") === null);
   fireEvent.click(computed);
   assert(await view.findByText("Complete computed evidence"));
   assert.deepEqual(app.calls.filter((call) => call.name === "storedEvidence"), [
@@ -1529,6 +1629,109 @@ test("the panel app merges verified evidence pages before exposing expanded reco
     { name: "storedEvidence", payload: { hash } },
     { name: "storedEvidence", payload: { hash, receipt } },
   ]);
+  fireEvent.click(view.getByRole("button", { name: "Check for more stored evidence" }));
+  assert(await view.findByText("Verified on the next page"));
+  assert(view.getByText("Complete computed evidence"));
+  assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
+    { name: "panelSnapshot", payload: { evidenceCursor: `8.${"d".repeat(64)}` } },
+  ]);
+});
+
+test("history failure stays with stored evidence and an older retry cannot replace a refreshed snapshot", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const hash = app.snapshot().report!.hash;
+  app.evidence.push({ hash, computed: "Current calculation", inputs: [], confirmers: [] });
+  let pageReads = 0;
+  let finish: ((value: unknown) => void) | undefined;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      if (++pageReads === 1) throw new Error("Stored evidence is temporarily unavailable.");
+      return await new Promise<unknown>((resolve) => { finish = resolve; }) as T;
+    }
+    const value = await request<T>(name, payload);
+    if (name === "panelSnapshot" && pageReads < 2)
+      return { ...value, evidenceCursor: `8.${"d".repeat(64)}` } as T;
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: "Check for more stored evidence" }));
+  const history = within(view.getByRole("region", { name: "Stored evidence" }));
+  assert.match((await history.findByRole("alert")).textContent!, /temporarily unavailable/);
+  assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+  assert.equal(view.getByRole("region", { name: "Look-back content" }).getAttribute("aria-busy"), "false");
+  fireEvent.click(history.getByRole("button", { name: "Retry stored evidence" }));
+  await waitFor(() => assert(finish));
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => assert(!view.queryByRole("button", { name: /stored evidence/i })));
+  await act(async () => finish!({
+    evidence: [{ hash, inputs: [{ headline: "Old input", evidence: "Outdated page" }], confirmers: [] }],
+  }));
+  assert(!view.queryByText("Outdated page"));
+});
+
+test("stored evidence can check a full filtered page without promising more visible entries", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const first = `0.${app.snapshot().revision}`;
+  const later = `8.${"d".repeat(64)}`;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      app.calls.push({ name, payload });
+      return { evidence: [], evidenceCursor: payload.evidenceCursor === first ? later : undefined } as T;
+    }
+    const value = await request<T>(name, payload);
+    return name === "panelSnapshot" ? { ...value, evidenceCursor: first, evidence: [] } as T : value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const history = within(await view.findByRole("region", { name: "Stored evidence" }));
+  assert(!history.queryByText(/More stored evidence is available/));
+  fireEvent.click(history.getByRole("button", { name: "Check for stored evidence" }));
+  assert(await history.findByText("No visible stored evidence found."));
+  assert.deepEqual(app.calls.filter(({ payload }) => payload?.evidenceCursor).map(({ payload }) => payload!.evidenceCursor), [
+    first, later,
+  ]);
+});
+
+test("the impact record waits for all verified evidence when opened before history", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const hash = app.snapshot().report!.hash;
+  app.evidence.push({ hash, computed: "Current calculation", inputs: [], confirmers: [] });
+  let finish: ((value: unknown) => void) | undefined;
+  let pageReads = 0;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot" && payload?.evidenceCursor) {
+      pageReads++;
+      return await new Promise<unknown>((resolve) => { finish = resolve; }) as T;
+    }
+    const value = await request<T>(name, payload);
+    return name === "panelSnapshot"
+      ? { ...value, evidenceCursor: `8.${"d".repeat(64)}` } as T
+      : value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const summary = await view.findByText("Show the record");
+  assert.equal(finish, undefined);
+  const disclosure = summary.closest("details")!;
+  await act(async () => {
+    disclosure.open = true;
+    fireEvent(disclosure, new dom.window.Event("toggle"));
+  });
+  await waitFor(() => assert(finish));
+  assert(!view.queryByText("Record evidence hash (SHA-256)"));
+  await act(async () => finish!({
+    evidence: [{ hash, inputs: [{ headline: "Later receipt", evidence: "Evidence on the second page" }], confirmers: [] }],
+  }));
+  assert(await view.findByText("Evidence on the second page"));
+  assert(view.getByText("Record evidence hash (SHA-256)"));
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => assert.equal(pageReads, 2));
+  assert(!view.queryByText("Evidence on the second page"));
+  assert(!view.queryByText("Record evidence hash (SHA-256)"));
+  await act(async () => finish!({ evidence: [] }));
+  assert(await view.findByText("Record evidence hash (SHA-256)"));
+  assert(!view.queryByText("Evidence on the second page"));
 });
 
 test("containment controls fail closed without an action handler", () => {

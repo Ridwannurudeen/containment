@@ -151,6 +151,7 @@ function savedNotebook() {
   const measurements = new Map(
     lab.measurements.map((entry) => [entry.id, entry]),
   );
+  let lease: { owner: string; expiry: number } | undefined;
   const db = {
     getSettings: async () => SETTINGS,
     isSampleCreating: async () => false,
@@ -161,8 +162,18 @@ function savedNotebook() {
     listChecks: async () => structuredClone(lab.checks ?? []),
     getContainment: async (_site: string, issueId: string) =>
       holds.get(issueId),
-    acquireLease: async () => true,
-    releaseLease: async () => {},
+    async leaseSecondsRemaining() {
+      return lease ? Math.max(0, lease.expiry - Math.floor(Date.now() / 1000)) : 0;
+    },
+    async acquireLease(_site: string, _name: string, owner: string, ttl: number) {
+      const now = Math.floor(Date.now() / 1000);
+      if (lease && lease.expiry > now && lease.owner !== owner) return false;
+      lease = { owner, expiry: now + ttl };
+      return true;
+    },
+    async releaseLease(_site: string, _name: string, owner: string) {
+      if (lease?.owner === owner) lease = undefined;
+    },
     putRecord: async () => {},
     async putMeasurements(_site: string, rows: { row: Measurement }[]) {
       for (const { row } of rows) measurements.set(row.id, row);
@@ -217,7 +228,162 @@ function savedNotebook() {
     jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
     service,
   );
-  return { site, service, containment, holds, jira, records };
+  return { site, service, containment, holds, jira, records, db };
+}
+
+test("a measurement write rejected by SQL remains a save failure", async (context) => {
+  const { site, service, db } = savedNotebook();
+  const original = await service.readSnapshot(site);
+  const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+  context.mock.method(db, "putMeasurements", async () => {
+    throw new Error("SQL write refused");
+  });
+  await assert.rejects(
+    service.saveMeasurements(site, original.revision, rows),
+    /SQL write refused/,
+  );
+  assert.equal((await service.readSnapshot(site)).revision, original.revision);
+});
+
+function measurementResolver() {
+  const { site, service, db, jira, containment } = savedNotebook();
+  const user = {
+    ...jira,
+    async requirePermission() {},
+    async evidenceHandoff() { return undefined; },
+    async evidenceComment() { return undefined; },
+    async evidenceReceipts() { return []; },
+  };
+  const resolver = createLabResolver({
+    db,
+    readDb: db,
+    service,
+    readService: service,
+    user,
+    containment,
+    appContext: () => ({}),
+  });
+  const invoke = (functionKey: string, payload: unknown) =>
+    resolver(
+      {
+        call: { functionKey, payload },
+        context: { cloudId: site, extension: { project: { id: SETTINGS.projectId } } },
+      },
+      { principal: { accountId: "ordinary-editor" } },
+    );
+  return { site, service, db, user, invoke };
+}
+
+for (const stage of ["first read", "record cache", "second read", "lease release"]) {
+  test(`an acknowledged save returns a receipt before the resolver limit when ${stage} stalls`, async (context) => {
+    const { site, service, db, user, invoke } = measurementResolver();
+    const original = await service.readSnapshot(site);
+    const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+    context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    let authorized = false;
+    context.mock.method(user, "requirePermission", async () => {
+      if (!authorized) context.mock.timers.tick(7_000);
+      authorized = true;
+    });
+    let resume!: () => void;
+    const delayed = new Promise<void>((resolve) => { resume = resolve; });
+    const write = context.mock.method(db, "putMeasurements");
+    const list = db.listMeasurements;
+    let reads = 0;
+    context.mock.method(db, "listMeasurements", async () => {
+      if (write.mock.callCount()) reads++;
+      if ((stage === "first read" && reads === 1) || (stage === "second read" && reads === 2))
+        await delayed;
+      return list();
+    });
+    const cache = context.mock.method(db, "putRecord", async () => {
+      if (stage === "record cache") await delayed;
+    });
+    const releaseLease = db.releaseLease;
+    const release = context.mock.method(db, "releaseLease", async (...args: Parameters<typeof releaseLease>) => {
+      if (stage === "lease release") await delayed;
+      await releaseLease(...args);
+    });
+    let reply: unknown;
+    const pending = invoke("saveMeasurements", { revision: original.revision, rows })
+      .then((value) => { reply = value; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(reply, undefined);
+    context.mock.timers.tick(16_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(reply, { ok: true, value: { measurementSave: "reconciling" } });
+    assert.equal(release.mock.callCount(), stage === "record cache" ? 0 : 1);
+    const writes = cache.mock.callCount();
+    resume();
+    await pending;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(cache.mock.callCount(), writes);
+    assert.equal(release.mock.callCount(), 1);
+    const recovered = await invoke("labSnapshot", {}) as
+      { ok: true; value: LabSnapshot } | { ok: false; error: string };
+    assert(recovered.ok);
+    for (const row of rows)
+      assert.equal(recovered.value.lab.measurements.find(({ id }) => id === row.id)?.value, row.value);
+    assert.equal(write.mock.callCount(), 1);
+  });
+}
+
+for (const interruption of ["read-back", "stale read-back", "lease release"] as const) {
+  test(`an acknowledged measurement save recovers by reading after ${interruption}`, async (context) => {
+    const { site, service, db, invoke } = measurementResolver();
+    if (interruption === "lease release")
+      context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const original = await service.readSnapshot(site);
+    const rows = swapped(original, "GP-BAL01-03", "GP-BAL01-20");
+    const putMeasurements = db.putMeasurements;
+    let interrupted = false;
+    const write = context.mock.method(db, "putMeasurements", async (
+      ...args: Parameters<typeof putMeasurements>
+    ) => {
+      await putMeasurements(...args);
+      interrupted = true;
+    });
+    const listMeasurements = db.listMeasurements;
+    const previousRows = await listMeasurements();
+    context.mock.method(db, "listMeasurements", async () => {
+      if (interrupted && interruption === "read-back")
+        throw new Error("Read-back failed");
+      if (interrupted && interruption === "stale read-back")
+        return structuredClone(previousRows);
+      return listMeasurements();
+    });
+    const release = db.releaseLease;
+    context.mock.method(db, "releaseLease", async (...args: Parameters<typeof release>) => {
+      if (interrupted && interruption === "lease release")
+        throw new Error("Lease release failed");
+      await release(...args);
+    });
+    assert.deepEqual(
+      await invoke("saveMeasurements", { revision: original.revision, rows }),
+      { ok: true, value: { measurementSave: "reconciling" } },
+    );
+    interrupted = false;
+    if (interruption === "lease release") {
+      for (const [seconds, delay] of [[300, 299_000], [1, 1_000]]) {
+        const locked = await invoke("labSnapshot", {}) as
+          { ok: true; value: LabSnapshot } | { ok: false; error: string };
+        assert(!locked.ok);
+        assert.match(locked.error, new RegExp(`Retry in ${seconds} second`, "i"));
+        context.mock.timers.tick(delay);
+      }
+    }
+    const recovered = await invoke("labSnapshot", {}) as
+      { ok: true; value: LabSnapshot } | { ok: false; error: string };
+    assert(recovered.ok);
+    assert.notEqual(recovered.value.revision, original.revision);
+    for (const row of rows)
+      assert.equal(
+        recovered.value.lab.measurements.find(({ id }) => id === row.id)?.value,
+        row.value,
+      );
+    assert.equal(write.mock.callCount(), 1);
+  });
 }
 
 test("a native CSV preview from before the calculation upgrade requires renewed review before saving", async () => {
@@ -237,6 +403,7 @@ test("a native CSV preview from before the calculation upgrade requires renewed 
   assert.notEqual(current.revision, legacyRevision);
   const reviewed = compareAmendment(current, rows, new Map());
   const saved = await service.saveMeasurements(site, reviewed.revision, rows);
+  assert("revision" in saved);
   assert.notEqual(saved.revision, current.revision);
   assert.equal(
     saved.lab.measurements.find((row) => row.id === rows[0].id)?.value,
@@ -265,6 +432,7 @@ test("restoring the signed evidence predicts the same approval as the release ga
     original.revision,
     correction,
   );
+  assert("revision" in amended);
   assert.equal(await validate(), false);
 
   const inverse = swapped(amended, "GP-BAL01-03", "GP-BAL01-20");
@@ -278,6 +446,7 @@ test("restoring the signed evidence predicts the same approval as the release ga
     amended.revision,
     inverse,
   );
+  assert("revision" in restored);
   assert.equal(restored.revision, original.revision);
   assert.equal(await validate(), true);
   assert.equal(row(reverse, name).proposed, "Current");

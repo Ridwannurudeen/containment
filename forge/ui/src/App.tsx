@@ -13,9 +13,11 @@ import type {
   EvidencePage,
   FullEvidence,
   LabView,
+  MeasurementSavePending,
   PanelView,
+  StoredEvidence,
 } from "../../src/service.ts";
-import type { Client } from "./client.ts";
+import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
@@ -38,6 +40,22 @@ export function App({
   const [status, setStatus] = useState<{
     message: string;
     savedRevision?: string;
+    reconcilingMeasurements?: boolean;
+    mayUseCurrentReadings?: boolean;
+  }>();
+  const pendingMeasurementSave = useRef<{
+    rows: Measurement[];
+    previousRevision: string;
+    acknowledged: boolean;
+  }>();
+  const [history, setHistory] = useState<{
+    sequence: number;
+    evidence?: StoredEvidence[];
+    error?: string;
+  }>();
+  const historyRequest = useRef<{
+    sequence: number;
+    result: Promise<StoredEvidence[]>;
   }>();
   const [opening, setOpening] = useState("");
   const [navigationError, setNavigationError] = useState<{
@@ -69,6 +87,7 @@ export function App({
   const active = useRef(true);
   const saveOrigin = useRef<Element | null>(null);
   const continuation = useRef<HTMLButtonElement>(null);
+  const retryMeasurementSave = useRef<HTMLButtonElement>(null);
   const navigationOrigin = useRef<HTMLElement | null>(null);
   const lotNavigationRequest = useRef<number>();
   const containmentOrigin = useRef<Element | null>(null);
@@ -76,6 +95,14 @@ export function App({
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
   const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
+  const sequence = requestId.current;
+  const currentHistory = history?.sequence === sequence ? history : undefined;
+  const historyAddedEvidence = currentHistory?.evidence?.some((entry) => {
+    const previous = panel?.evidence.find(({ hash }) => hash === entry.hash);
+    return !previous || entry.inputs.length > previous.inputs.length ||
+      entry.confirmers.length > previous.confirmers.length;
+  });
+  const reconcilingMeasurements = status?.reconcilingMeasurements === true;
   const returnIssue =
     mode === "lab" &&
     !dirty &&
@@ -96,10 +123,12 @@ export function App({
     lotNavigationRequest.current === requestId.current;
   const navigationProblem = currentNavigation ? navigationError : undefined;
   const progress =
-    (currentNavigation && opening) || pendingAction || (loading ? loadMessage : status?.message);
+    (currentNavigation && opening) ||
+    (reconcilingMeasurements ? status.message : pendingAction || (loading ? loadMessage : status?.message));
 
   useEffect(() => {
-    if (busy || status?.savedRevision === undefined) return;
+    if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
+      return;
     const origin = saveOrigin.current;
     saveOrigin.current = null;
     if (
@@ -107,8 +136,8 @@ export function App({
       (document.activeElement === origin ||
         document.activeElement === document.body)
     )
-      (continuation.current ?? activity.current)?.focus();
-  }, [busy, status]);
+      (retryMeasurementSave.current ?? continuation.current ?? activity.current)?.focus();
+  }, [busy, status, reconcilingMeasurements]);
 
   useEffect(() => {
     if (
@@ -149,12 +178,68 @@ export function App({
     });
   }
 
+  function loadAllEvidence(base: PanelData, sequence: number): Promise<StoredEvidence[]> {
+    if (historyRequest.current?.sequence === sequence)
+      return historyRequest.current.result;
+    const result = (async () => {
+      const byHash = new Map(base.evidence.map((entry) => [entry.hash, entry]));
+      let cursor = base.evidenceCursor;
+      while (cursor) {
+        if (!active.current || sequence !== requestId.current)
+          throw new Error("The Look-back was refreshed. Open stored evidence again.");
+        const page: EvidencePage = await client.request("panelSnapshot", { evidenceCursor: cursor });
+        if (!active.current || sequence !== requestId.current)
+          throw new Error("The Look-back was refreshed. Open stored evidence again.");
+        for (const entry of page.evidence) {
+          const existing = byHash.get(entry.hash);
+          byHash.set(entry.hash, existing ? {
+            ...existing,
+            inputs: [...existing.inputs, ...entry.inputs],
+            confirmers: [...new Set([...existing.confirmers, ...entry.confirmers])].sort(),
+          } : entry);
+        }
+        cursor = page.evidenceCursor;
+      }
+      return [...byHash.values()].sort((a, b) => a.hash.localeCompare(b.hash));
+    })().catch((problem: unknown) => {
+      if (historyRequest.current?.sequence === sequence)
+        historyRequest.current = undefined;
+      throw problem;
+    });
+    historyRequest.current = { sequence, result };
+    return result;
+  }
+
+  async function showHistory(base: PanelData, sequence: number) {
+    setHistory({ sequence });
+    try {
+      const evidence = await loadAllEvidence(base, sequence);
+      if (active.current && sequence === requestId.current) setHistory({ sequence, evidence });
+    } catch (problem: unknown) {
+      if (active.current && sequence === requestId.current)
+        setHistory({
+          sequence,
+          error: problem instanceof Error
+            ? problem.message
+            : "Stored evidence could not be loaded. Retry.",
+        });
+    }
+  }
+
   async function load({
     preserveStatus = false,
     onLoaded,
     explicitRefresh = false,
-  }: { preserveStatus?: boolean; onLoaded?: () => void; explicitRefresh?: boolean } = {}) {
+    useCurrentReadings = false,
+  }: {
+    preserveStatus?: boolean;
+    onLoaded?: () => void;
+    explicitRefresh?: boolean;
+    useCurrentReadings?: boolean;
+  } = {}) {
     const sequence = ++requestId.current;
+    historyRequest.current = undefined;
+    setHistory(undefined);
     // Lot evidence and containment decisions require a fresh authorized snapshot.
     if (mode === "panel") clearContainment();
     else setExchangeRefreshVersion((value) => value + 1);
@@ -164,32 +249,43 @@ export function App({
       const next = await client.request<LabView | PanelView>(
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
-      if ("evidence" in next && next.evidenceCursor) {
-        const byHash = new Map(next.evidence.map((entry) => [entry.hash, entry]));
-        let cursor: string | undefined = next.evidenceCursor;
-        while (cursor) {
-          if (!active.current || sequence !== requestId.current) return;
-          const page: EvidencePage = await client.request("panelSnapshot", { evidenceCursor: cursor });
-          for (const entry of page.evidence) {
-            const existing = byHash.get(entry.hash);
-            byHash.set(entry.hash, existing ? {
-              ...existing,
-              inputs: [...existing.inputs, ...entry.inputs],
-              confirmers: [...new Set([...existing.confirmers, ...entry.confirmers])].sort(),
-            } : entry);
-          }
-          cursor = page.evidenceCursor;
-        }
-        next.evidence = [...byHash.values()].sort((a, b) => a.hash.localeCompare(b.hash));
-      }
       if (!active.current || sequence !== requestId.current) return;
-      onLoaded?.();
-      setData(next);
-      setError("");
-      if (!preserveStatus)
+      const savedMeasurements = pendingMeasurementSave.current;
+      if (savedMeasurements) {
+        const byId = new Map(next.lab.measurements.map((row) => [row.id, row]));
+        const matches = savedMeasurements.rows.every((row) => {
+          const current = byId.get(row.id);
+          return current?.at === row.at && current.value === row.value &&
+            current.instrumentId === row.instrumentId && current.lot === row.lot;
+        });
+        if (!matches && !useCurrentReadings && (!savedMeasurements.acknowledged ||
+          next.revision === savedMeasurements.previousRevision)) {
+          setStatus((previous) => previous && { ...previous, mayUseCurrentReadings: true });
+          setError(savedMeasurements.acknowledged
+            ? "The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings."
+            : "The current readings differ from the import. Check again or use the current readings.");
+          return;
+        }
+        pendingMeasurementSave.current = undefined;
+        setStatus(matches
+          ? {
+              message: savedMeasurements.acknowledged
+                ? "Saved. The Look-back tab shows the updated evidence."
+                : "The current lab contains the imported readings.",
+              savedRevision: next.revision,
+            }
+          : {
+              message: useCurrentReadings
+                ? "The current readings differ from the import. Review the current evidence before making another edit."
+                : "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
+            });
+      } else if (!preserveStatus)
         setStatus((previous) =>
           previous?.savedRevision === next.revision ? previous : undefined,
         );
+      onLoaded?.();
+      setData(next);
+      setError("");
       const expectedOnset = onsetToConfirm.current;
       if (expectedOnset) {
         const { calibrationId, containment, report } = next as PanelData;
@@ -342,8 +438,8 @@ export function App({
     }
   }
 
-  async function publish() {
-    setPendingAction("Syncing live updates…");
+  async function publish(showProgress = true) {
+    if (showProgress) setPendingAction("Syncing live updates…");
     try {
       await client.notify();
     } catch {
@@ -353,23 +449,45 @@ export function App({
     }
   }
 
-  async function save(
-    name: "saveRecord" | "saveMeasurements",
-    payload: Record<string, unknown>,
-  ) {
-    if (!data || saving.current || navigating.current) return;
+  async function save(edit: { record: LabRecord } | { rows: Measurement[] }) {
+    if (!data || saving.current || navigating.current || pendingMeasurementSave.current)
+      return;
     saving.current = true;
     const focused = document.activeElement;
     saveOrigin.current = focused?.closest(".csv-import") ? focused : null;
     setPendingAction(
-      name === "saveMeasurements" ? "Saving measurements…" : "Saving record…",
+      "rows" in edit ? "Saving measurements…" : "Saving record…",
     );
     setStatus(undefined);
     try {
-      const next = await client.request<LabView>(name, {
-        revision: data.revision,
-        ...payload,
-      });
+      const input = { revision: data.revision, ...edit };
+      let next: LabView;
+      if ("rows" in edit) {
+        const result = await client.request<LabView | MeasurementSavePending>("saveMeasurements", input)
+          .catch((cause: unknown) => {
+            if (cause instanceof MeasurementSaveOutcomeUnknown)
+              return { measurementSave: "unknown" } as const;
+            throw cause;
+          });
+        if ("measurementSave" in result) {
+          const acknowledged = result.measurementSave === "reconciling";
+          pendingMeasurementSave.current = { rows: edit.rows, previousRevision: data.revision, acknowledged };
+          markDirty(false);
+          setStatus({
+            message: acknowledged
+              ? "Measurements saved, still reconciling. Refresh to see the current lab evidence."
+              : "Measurement save could not be confirmed. Check the current lab before importing again.",
+            reconcilingMeasurements: true,
+          });
+          if (acknowledged) void publish(false);
+          pendingInvalidation.current = false;
+          await load({ preserveStatus: true });
+          return;
+        }
+        next = result;
+      } else {
+        next = await client.request<LabView>("saveRecord", input);
+      }
       requestId.current++;
       setLoading(false);
       setData(next);
@@ -589,7 +707,8 @@ export function App({
     proposal: CheckProposalView,
     checkStability?: "since-calibration",
   ) {
-    if (!data || saving.current || navigating.current || dirtyRef.current) return;
+    if (!data || saving.current || navigating.current || dirtyRef.current || pendingMeasurementSave.current)
+      return;
     saving.current = true;
     setPendingAction("Accepting check and rerunning the saved policy…");
     setError("");
@@ -709,7 +828,7 @@ export function App({
         {error && !containmentFeedback && (
           <div className="problem" role="alert">
             <p>{error}</p>
-            {!dirty && (
+            {!dirty && !reconcilingMeasurements && (
               <button type="button" disabled={busy} onClick={() => void load({ explicitRefresh: true })}>
                 Retry
               </button>
@@ -740,6 +859,36 @@ export function App({
         >
           {progress}
         </p>
+        {reconcilingMeasurements && (
+          <button
+            type="button"
+            disabled={busy}
+            ref={retryMeasurementSave}
+            onClick={(event) => {
+              saveOrigin.current = event.currentTarget;
+              void load({ explicitRefresh: true });
+            }}
+          >
+            Check saved measurements
+          </button>
+        )}
+        {reconcilingMeasurements && status.mayUseCurrentReadings && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              void load({
+                useCurrentReadings: true,
+                onLoaded: () => {
+                  if (document.activeElement === button) activity.current?.focus();
+                },
+              });
+            }}
+          >
+            Use current readings
+          </button>
+        )}
       </div>
       {returnIssue && (
         <button
@@ -762,7 +911,7 @@ export function App({
         className="notebook-content"
         role="region"
         aria-label={mode === "panel" ? "Look-back content" : "Lab content"}
-        aria-busy={busy && (mode === "panel" || Boolean(data))}
+        aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
         onKeyDown={dismissDisclosure}
       >
         {panel ? (
@@ -791,6 +940,37 @@ export function App({
               refresh: (button) => refreshFrom(button, "impact-record"),
             }}
             attachRecord={client.attachRecord}
+            evidenceHistory={panel.evidenceCursor ? {
+              evidence: currentHistory?.evidence,
+              loadAll: () => loadAllEvidence(panel, sequence),
+              controls: (
+                <>
+                  {!currentHistory?.evidence && (
+                    <button
+                      type="button"
+                      aria-disabled={busy || Boolean(currentHistory && !currentHistory.error)}
+                      onClick={() => {
+                        if (!busy && (!currentHistory || currentHistory.error))
+                          void showHistory(panel, sequence);
+                      }}
+                    >
+                      {currentHistory?.error
+                        ? "Retry stored evidence"
+                        : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
+                    </button>
+                  )}
+                  <p className="muted" role="status">
+                    {currentHistory?.evidence ? (
+                      historyAddedEvidence ? "Stored evidence loaded." :
+                        panel.evidence.length ? "No additional visible stored evidence found." :
+                          "No visible stored evidence found."
+                    ) :
+                      currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
+                  </p>
+                  {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}
+                </>
+              ),
+            } : undefined}
             loadEvidence={(hash, receipt) =>
               client.request<FullEvidence>(
                 "storedEvidence",
@@ -803,18 +983,16 @@ export function App({
           <Lab
             epoch={editorVersion}
             data={data as LabView | undefined}
-            busy={busy}
+            busy={busy || reconcilingMeasurements}
             loading={loading}
             exchangeRefreshVersion={exchangeRefreshVersion}
             caseRefreshVersion={caseRefreshVersion}
             client={client}
-            canAccept={!dirty}
+            canAccept={!dirty && !reconcilingMeasurements}
             acceptCheck={acceptCheck}
             onDirty={markDirty}
-            saveRecord={(record: LabRecord) => save("saveRecord", { record })}
-            saveMeasurements={(rows: Measurement[]) =>
-              save("saveMeasurements", { rows })
-            }
+            saveRecord={(record: LabRecord) => save({ record })}
+            saveMeasurements={(rows: Measurement[]) => save({ rows })}
             openIssue={(key) => void open(key)}
           />
         ) : (

@@ -70,6 +70,9 @@ import {
   LabService,
   sampleOf,
   sampleRecords as seedRecords,
+  snapshotRevision,
+  type LabView,
+  type MeasurementSavePending,
   type PanelView,
 } from "../src/service.ts";
 import type { ContainmentView, LotContainmentView } from "../src/containment.ts";
@@ -428,16 +431,18 @@ class MemoryNotebook {
 }
 
 for (const mode of ["jira", "forge-storage"] as const)
-  test(`W1 slow Jira leaves each native v3 Create step under 25 seconds (${mode})`, async (context) => {
+  for (const flow of ["continuous", "optional"] as const)
+  test(`W1 slow Jira leaves each native v3 Create step under 25 seconds (${mode}, ${flow})`, async (context) => {
     const db = new MemoryNotebook();
     db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
     const fake = new FakeJira();
     context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
     const jira = new Jira(async (path, options) => {
-      context.mock.timers.tick(1000);
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
       return fake.transport(path, options);
     });
     let operation: string | undefined;
+    let optionalSetup = false;
     const eventBatches: number[] = [];
     const durations: number[] = [];
     const eventCount = () =>
@@ -445,12 +450,18 @@ for (const mode of ["jira", "forge-storage"] as const)
     await untilDone(async () => {
       const before = Date.now();
       const eventsBefore = eventCount();
-      await jira.requireAdmin();
-      const result = await new LabService(db, jira).createSample(
-        SITE,
-        undefined,
-        operation ? { operation } : undefined,
-      );
+      let done = false;
+      const step = jira.requireAdmin().then(() => new LabService(db, jira).createSample(
+        SITE, undefined, operation
+          ? { operation, optionalSetup, pauseAfterEvidence: flow === "optional" && !optionalSetup }
+          : { projectId: SETTINGS.projectId, pauseAfterEvidence: flow === "optional" },
+      )).finally(() => { done = true; });
+      for (let second = 0; second < 25 && !done; second++) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (!done) context.mock.timers.tick(1000);
+      }
+      assert.ok(done, "Create exceeded the invocation budget");
+      const result = await step;
       const elapsed = Date.now() - before;
       durations.push(elapsed);
       assert.ok(elapsed < 25_000, `Create took ${elapsed} ms`);
@@ -459,6 +470,11 @@ for (const mode of ["jira", "forge-storage"] as const)
       if (!result.done) {
         if (operation) assert.equal(result.operation, operation);
         operation = result.operation;
+      } else if (flow === "optional" && !optionalSetup) {
+        assert.equal(await db.isSampleCreating(SITE), false);
+        assert.equal((await fixtureHoldState(db)).state?.hold, undefined);
+        optionalSetup = true;
+        return { done: false };
       }
       return result;
     });
@@ -467,6 +483,7 @@ for (const mode of ["jira", "forge-storage"] as const)
     assert.equal((await db.listRecords(SITE)).length, sampleRecords(DEFAULT_SAMPLE).length);
     assert.equal((await db.listMeasurements(SITE)).length, DEFAULT_SAMPLE.lab().measurements.length);
     assert.equal(await db.isSampleCreating(SITE), false);
+    assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
     assert(!fake.requests.some(({ path }) => path.includes("/properties/asfound-notebook")));
   });
 
@@ -1013,13 +1030,23 @@ class FakeJira {
 async function fixture(
   mode: SiteSettings["recordsMode"] = "jira",
   sample: Sample = SAMPLES["mass-v2"],
-  creationPending = false,
+  creationPending: boolean | "optional" = false,
 ) {
   const db = new MemoryNotebook();
   db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
   const fake = new FakeJira();
   const service = new LabService(db, new Jira(fake.transport), sample);
-  if (creationPending) {
+  if (creationPending === "optional") {
+    let operation: string | undefined;
+    await untilDone(async () => {
+      const request = operation
+        ? { operation, pauseAfterEvidence: true }
+        : { projectId: SETTINGS.projectId, pauseAfterEvidence: true };
+      const result = await service.createSample(SITE, undefined, request);
+      if (!result.done) operation = result.operation;
+      return result;
+    });
+  } else if (creationPending) {
     for (let step = 0; step < sampleRecords(sample).length + sample.events.length + holdSteps(sample); step++)
       assert.equal((await service.createSample(SITE)).done, false);
   } else await untilDone(() => service.createSample(SITE));
@@ -1141,7 +1168,9 @@ for (const mode of ["jira", "forge-storage"] as const) {
       40,
     );
     const row = { ...snapshot.lab.measurements[0], id: "CSV-OFFLINE" };
-    snapshot = await service.saveMeasurements(SITE, snapshot.revision, [row]);
+    const saved = await service.saveMeasurements(SITE, snapshot.revision, [row]);
+    assert("revision" in saved);
+    snapshot = saved;
     assert(snapshot.lab.measurements.some((entry) => entry.id === row.id));
     const report = (await service.run(SITE, issueId))!;
     assert.equal(report.failure.asFound, 40);
@@ -2253,6 +2282,7 @@ test("measurement edits and CSV batches retain release evidence, lot ownership a
     changed,
     imported,
   ]);
+  assert("revision" in after);
   assert.equal(
     after.lab.measurements.length,
     before.lab.measurements.length + 1,
@@ -2456,7 +2486,7 @@ for (const phase of ["pre-write recheck", "record cache"] as const) {
   });
 }
 
-test("native measurement save detects an unrelated edit before confirming the final snapshot", async () => {
+test("native measurement save acknowledges the write when an unrelated edit interrupts confirmation", async () => {
   const { db, fake, service } = await fixture();
   const before = await service.snapshot(SITE);
   const instrument = [...fake.issues.values()].find(
@@ -2468,15 +2498,18 @@ test("native measurement save detects an unrelated edit before confirming the fi
     await putRecord(...args);
     property.data.resolution = 0.6;
   };
-  await assert.rejects(
-    service.saveMeasurements(SITE, before.revision, [{
-      ...before.lab.measurements[0],
-      value: before.lab.measurements[0].value + 1,
-    }]),
-    /changed.*reload/i,
+  const reading = {
+    ...before.lab.measurements[0],
+    value: before.lab.measurements[0].value + 1,
+  };
+  assert.deepEqual(
+    await service.saveMeasurements(SITE, before.revision, [reading]),
+    { measurementSave: "reconciling" },
   );
   assert.equal(db.leases.has(`${SITE}:sample`), false);
-  assert((await service.snapshot(SITE)).lab.instruments.some((entry) => entry.resolution === 0.6));
+  const recovered = await service.snapshot(SITE);
+  assert(recovered.lab.instruments.some((entry) => entry.resolution === 0.6));
+  assert.equal(recovered.lab.measurements.find((entry) => entry.id === reading.id)?.value, reading.value);
 });
 
 test("a newly failed fallback calibration creates a mapped Jira failure with a live panel", async () => {
@@ -2691,6 +2724,7 @@ test("the saved snapshot reloads authoritative edits made after the requested SQ
     value: before.lab.measurements[0].value + 1,
   };
   const after = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in after);
   assert.equal(
     after.lab.instruments.find((entry) => entry.id === property.data.id)!
       .resolution,
@@ -2757,6 +2791,7 @@ test("a native measurement import can exceed the retired export size limit witho
     id: `CSV-ADDED-${String(i).padStart(6, "0")}`,
   }));
   const imported = await service.saveMeasurements(SITE, before.revision, rows);
+  assert("revision" in imported);
   assert.equal(imported.lab.measurements.length, before.lab.measurements.length + rows.length);
   assert.equal((await db.listMeasurements(SITE)).length, imported.lab.measurements.length);
   assert.equal(
@@ -2768,6 +2803,7 @@ test("a native measurement import can exceed the retired export size limit witho
   const after = await service.saveMeasurements(SITE, imported.revision, [
     updated,
   ]);
+  assert("revision" in after);
   const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
   assert.equal(reloaded.revision, after.revision);
   assert.equal(
@@ -4885,7 +4921,7 @@ test("R10 accepts the stored full proposal, persists source and reruns idempoten
 async function proposalFixture(
   mode: SiteSettings["recordsMode"] = "jira",
   sample: Sample = SAMPLES["mass-v2"],
-  creationPending = false,
+  creationPending: boolean | "optional" = false,
 ) {
   const app = await fixture(mode, sample, creationPending);
   const snapshot = await app.service.snapshot(SITE);
@@ -4911,6 +4947,28 @@ async function proposalFixture(
   const hash = createHash("sha256").update(canonical(proposal)).digest("hex");
   return { ...app, snapshot, instrument, proposal, item, hash };
 }
+
+for (const setup of ["skipped", "denied"] as const)
+  test(`scheduled evidence, check acceptance and policy changes work with optional setup ${setup}`, async (t) => {
+    const app = await proposalFixture("jira", DEFAULT_SAMPLE, "optional");
+    const { db, fake, service, issueId, instrument, snapshot, hash } = app;
+    assert.equal((await fixtureHoldState(db)).state?.hold, undefined);
+    if (setup === "denied") {
+      const jira = new Jira(fake.transport);
+      t.mock.method(jira, "setContainment", async () => { throw new Error("Denied optional write"); });
+      const resumed = new LabService(db, jira);
+      const request = { operation: (await db.getSampleOperation(SITE, true))!, optionalSetup: true };
+      await assert.rejects(untilDone(() => resumed.createSample(SITE, undefined, request)), /Denied optional write/);
+    }
+    assert.equal(await db.isSampleCreating(SITE), false);
+    await service.reconcile(SITE);
+    const report = (await service.panelUnderLease(SITE, issueId)).report!;
+    assert.ok(await db.getRun(SITE, issueId, report.hash));
+    await service.acceptCheckProposal(SITE, issueId, instrument.issueId!, snapshot.revision, hash, undefined, async () => {});
+    assert.ok((await db.listChecks(SITE)).some((entry) => entry.id === `check-${hash}`));
+    await service.configure(SITE, { ...SETTINGS, policy: "linear", releaseStatus: "Shipped" }, "jira");
+    assert.partialDeepStrictEqual(await db.getSettings(SITE), { policy: "linear", releaseStatus: "Shipped" });
+  });
 
 test("proposal acceptance writes nothing until sample creation completes", async () => {
   const app = await proposalFixture("jira", DEFAULT_SAMPLE, true);
@@ -6291,6 +6349,7 @@ test("Reset after fixture repair and approval recreates one fresh unsigned hold"
     panel.revision,
     parseMeasurementCsv(csv, panel.records.map(({ record }) => record)),
   );
+  assert("revision" in revised);
   const updated = await service.panelUnderLease(SITE, issueId);
   const judge = "fictional-solo-judge";
   const repaired = await containment.hold(
@@ -6331,6 +6390,53 @@ test("Reset after fixture repair and approval recreates one fresh unsigned hold"
     ).length,
     0,
   );
+});
+
+test("optional setup never publishes a hold bound before a CSV correction", async () => {
+  const { db, fake, service, issueId } = await fixture("jira", DEFAULT_SAMPLE, "optional");
+  const request = { operation: (await db.getSampleOperation(SITE, true))!, optionalSetup: true };
+  const advance = () => service.createSample(SITE, undefined, request);
+  const original = await service.panelUnderLease(SITE, issueId);
+  assert.equal((await advance()).done, false);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.hash, original.report!.hash);
+  assert.equal(state?.hold?.ready, false);
+  const rows = parseMeasurementCsv(correctedExport(original.lab)!, original.records.map(({ record }) => record));
+  const saved = await service.saveMeasurements(SITE, original.revision, rows);
+  assert.ok("revision" in saved);
+  assert.notEqual((await service.panelUnderLease(SITE, issueId)).report!.hash, original.report!.hash);
+  const before = fake.requests.length;
+  await assert.rejects(advance, /Repair hold/);
+  assert.deepEqual(fake.requests.slice(before).filter(({ method }) => method !== "GET"), []);
+  assert.equal(fake.issues.get(lot.issueId!)!.fields.labels.includes(HELD_LABEL), false);
+  assert.deepEqual((await fixtureHoldState(db)).state, state);
+  assert.equal(await db.isSampleCreating(SITE), false);
+});
+
+test("optional setup binds a new hold to the current corrected evidence and never restarts creation", async () => {
+  const { db, fake, service, issueId } = await fixture("jira", DEFAULT_SAMPLE, "optional");
+  const request = { operation: (await db.getSampleOperation(SITE, true))!, optionalSetup: true };
+  const advance = () => service.createSample(SITE, undefined, request);
+  const original = await service.panelUnderLease(SITE, issueId);
+  const rows = parseMeasurementCsv(correctedExport(original.lab)!, original.records.map(({ record }) => record));
+  await service.saveMeasurements(SITE, original.revision, rows);
+  const corrected = await service.panelUnderLease(SITE, issueId);
+  assert.notEqual(corrected.report!.hash, original.report!.hash);
+  await untilDone(advance);
+  const { lot, state } = await fixtureHoldState(db);
+  assert.equal(state?.hold?.ready, true);
+  assert.equal(state?.hold?.hash, corrected.report!.hash);
+  assert.equal(state?.hold?.revision, corrected.revision);
+  assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+  assert.ok((await db.getContainment(SITE, onsetKey(DEFAULT_SAMPLE.failureId)))?.onset?.proposal);
+  await untilDone(advance);
+  assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+  assert.equal(await db.getSampleOperation(SITE, true), request.operation);
+  await untilDone(() => service.resetSample(SITE));
+  await service.createSample(SITE);
+  const before = fake.requests.length;
+  await assert.rejects(advance, /no longer active/);
+  assert.equal(fake.requests.length, before);
 });
 
 test("an interrupted fixture hold write is resumed by Create without a second hold", async () => {
@@ -6640,9 +6746,14 @@ test("slow measurement save authorizes five distinct onset sources within the re
     if (!done) context.mock.timers.tick(1000);
   }
   assert.ok(done, "save never completed");
-  const result = await reply as { ok: boolean; error?: string; value?: { revision: string } };
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.notEqual(result.value?.revision, before.revision);
+  const result = await reply as
+    | { ok: true; value: LabView | MeasurementSavePending }
+    | { ok: false; error: string };
+  assert(result.ok, JSON.stringify(result));
+  assert("revision" in result.value, "The save must return a confirmed snapshot.");
+  assert.equal(result.value.revision, snapshotRevision(result.value));
+  assert.notEqual(result.value.revision, before.revision);
+  assert.equal(result.value.lab.measurements.find(({ id }) => id === row.id)?.value, revised.value);
   const elapsed = Date.now() - start;
   context.diagnostic(`Simulated save reply took ${elapsed} ms`);
   assert.ok(elapsed < 25_000, `save reply took ${elapsed} ms`);

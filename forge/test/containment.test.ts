@@ -809,7 +809,11 @@ test("mass-v3 corrected export exercises the native eight-step Jira approval seq
   assert(JSON.stringify(evidenceHistory[1].body).includes(run.hash));
 });
 
-for (const outcome of ["refused", "matching static error", "unrelated error", "changed status", "changed workflow", "partial coverage", "stale tab", "ambiguous POST", "legacy calculation"] as const)
+for (const outcome of [
+  "refused", "matching static error", "unrelated error", "changed status", "accepted",
+  "changed workflow", "failed reinspection", "partial coverage", "stale tab",
+  "ambiguous POST", "HTTP 503", "legacy calculation", "no available release",
+] as const)
   test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
     const f = massV3();
     const start = await f.panelNow();
@@ -853,9 +857,13 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
       parameters: { key: "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate" },
     };
     let reads = 0;
+    const posts: unknown[] = [];
+    const alternate = outcome === "accepted" || outcome === "ambiguous POST";
     const workflow = new WorkflowSetup(async (path, options) => {
       if (path === "/rest/api/3/workflows") {
         reads++;
+        if (outcome === "failed reinspection" && reads === 2)
+          throw new Error("Workflow inspection interrupted");
         return {
           ok: true, status: 200, text: async () => JSON.stringify({
             statuses: [{ id: "42", statusReference: "release", name: "Done" }],
@@ -882,8 +890,21 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
         );
         await assert.rejects(f.lab.resetSample(SITE), /setup or reset is already running/i);
       }
-      if (outcome === "ambiguous POST" && path.endsWith("/transitions") && options.method === "POST")
-        throw new Error("Jira transition response interrupted");
+      if (path.endsWith("/transitions") && options.method === "GET" && (alternate || outcome === "no available release"))
+        return {
+          ok: true, status: 200, text: async () => JSON.stringify({
+            transitions: alternate ? [
+              { id: "33", name: "Release directly", to: { id: "42" } },
+              { id: "32", name: "Release", to: { id: "42" } },
+            ] : [],
+          }),
+        };
+      if (path.endsWith("/transitions") && options.method === "POST") {
+        posts.push(JSON.parse(options.body!));
+        if (outcome === "ambiguous POST") throw new Error("Jira transition response interrupted");
+        if (outcome === "HTTP 503") return { ok: false, status: 503, text: async () => "" };
+        if (outcome === "accepted") return { ok: true, status: 204, text: async () => "" };
+      }
       return f.transport(path, options);
     });
     const result = await f.containment.verifyWorkflowProtection(
@@ -896,18 +917,15 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
       (_settings, issueId, coverage, beforePost) => workflow.observeReleaseRefusal(input, issueId, coverage, beforePost),
     );
     assert.equal(result.verified, outcome === "refused");
-    const posts = f.calls.filter(({ path, method, body }) =>
-      path.endsWith("/transitions") && method === "POST" &&
-      JSON.stringify(body) === JSON.stringify({ transition: { id: "32" } }),
-    );
-    assert.equal(posts.length, ["partial coverage", "stale tab", "ambiguous POST", "legacy calculation"].includes(outcome) ? 0 : 1);
+    const preflight = ["partial coverage", "stale tab", "legacy calculation", "no available release"].includes(outcome);
+    assert.deepEqual(posts, preflight ? [] : [{ transition: { id: alternate ? "33" : "32" } }]);
     if (outcome === "legacy calculation")
       assert.match(result.message, /repair its current, unapproved sample hold/);
     if (outcome === "stale tab") {
       assert.equal(reads, 0);
       assert.match(result.message, /Reload Setup/);
     }
-    if (outcome === "ambiguous POST") {
+    if (outcome === "ambiguous POST" || outcome === "HTTP 503") {
       assert.match(result.message, /did not confirm the check outcome/);
       assert.equal((await f.release()).result, false);
       await assert.rejects(
@@ -928,7 +946,8 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
     if (outcome === "refused") {
       assert.equal(proof?.status, "Held");
       assert.equal(proof?.transitionId, "32");
-      assert.match(result.message, /all 2 configured release transitions/);
+      assert.match(result.message, /refused "Release" \(Jira transition ID 32\).*stayed "Held"/);
+      assert.match(result.message, /coverage inspected separately on all 2 configured release transitions/);
       const changed = { ...settings, releaseStatus: "Another release status" };
       assert.equal(await f.containment.workflowProtection(SITE, changed, start.records), undefined);
       await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
@@ -938,6 +957,13 @@ for (const outcome of ["refused", "matching static error", "unrelated error", "c
     } else {
       assert.equal(proof, undefined);
       assert.match(result.message, /workflow protection is unverified/i);
+      if (preflight) assert.doesNotMatch(result.message, /attempted|Jira transition ID/i);
+      else {
+        assert.match(result.message, alternate
+          ? /attempted "Release directly" \(Jira transition ID 33\)/i
+          : /attempted "Release" \(Jira transition ID 32\)/i);
+        assert.doesNotMatch(result.message, /the validator refused/i);
+      }
     }
   });
 

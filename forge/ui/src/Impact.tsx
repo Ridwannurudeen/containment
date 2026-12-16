@@ -80,6 +80,7 @@ export function ImpactRecord({
   protection,
   evidence,
   loadEvidence,
+  evidencePages,
   attach,
   blocked = false,
   busy = false,
@@ -93,6 +94,7 @@ export function ImpactRecord({
   protection?: WorkflowProtection;
   evidence: StoredEvidence[];
   loadEvidence?: EvidenceLoader;
+  evidencePages?: { cursor: string; loadAll(): Promise<StoredEvidence[]> };
   /** Attaches the record file to this work item; absent where that is not possible. */
   attach?(file: File): Promise<void>;
   blocked?: boolean;
@@ -127,6 +129,7 @@ export function ImpactRecord({
     holds,
     protection,
     evidence,
+    evidencePageSnapshot: evidencePages && [evidencePages.cursor, snapshotEpoch],
   });
   const failed = !blocked && hashed.status === "failed" && hashed.source === source;
   const ready =
@@ -150,7 +153,7 @@ export function ImpactRecord({
             (item) => item.id === report.failure.instrumentId,
           )!.unit,
           holds,
-          await completeEvidence(evidence, loader.current),
+          await completeEvidence(evidencePages ? await evidencePages.loadAll() : evidence, loader.current),
           protection,
         );
         const shared = attachmentRecord(record);

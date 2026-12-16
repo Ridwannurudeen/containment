@@ -82,6 +82,11 @@ const checkNames = [
   "SQL storage",
 ] as const;
 type CheckName = (typeof checkNames)[number];
+const optionalPermissions = [
+  ["ADD_COMMENTS", "Add comments", "Summary comments"],
+  ["TRANSITION_ISSUES", "Transition work items", "Workflow transitions"],
+] as const;
+const OPTIONAL_PROBE_TIMEOUT_MS = 2500;
 
 async function probe<T>(
   timeoutMs: number,
@@ -149,6 +154,10 @@ export class SetupSelfTest {
       message:
         "Save the software space settings, then run the self-test again.",
     }));
+    const permissionChecks: SetupCheck[] = optionalPermissions.map(([, , name]) => ({
+      name, ok: false, checked: false,
+      message: "This optional permission could not be checked. Run Self-test again to retry.",
+    }));
     const optional: SetupCheck[] = [
       {
         name: "Workflow protection",
@@ -171,13 +180,19 @@ export class SetupSelfTest {
         message:
           "MCP exposure is not checked here. A site administrator can enable the app's tools in Connected apps. Panel and Lab remain available.",
       },
+      {
+        name: "Rovo agent",
+        ok: false,
+        checked: false,
+        message: "Rovo access is not checked here. The investigation opens in Lab with Jira access.",
+      },
     ];
     const result = (): SetupResult => ({
       ok: reference.ok && checks.every((check) => check.ok),
       sampleReady,
       checks,
       reference,
-      optional,
+      optional: [...optional, ...permissionChecks],
     });
     const set = (name: CheckName, ok: boolean, message: string) => {
       Object.assign(checks.find((check) => check.name === name)!, {
@@ -216,6 +231,7 @@ export class SetupSelfTest {
     let locked = false;
     let settings: SiteSettings | undefined;
     let gateCheck: Promise<SetupCheck> | undefined;
+    let permissionsCheck: Promise<SetupCheck[]> | undefined;
     try {
       locked = await this.db.acquireLease(site, "sample", owner, 300);
       if (!locked) {
@@ -265,10 +281,9 @@ export class SetupSelfTest {
       if (inspectGate) {
         // Inspection and receipt reads overlap the core diagnostics so Jira and
         // SQL latency do not spend the tail of the Forge invocation on coverage.
-        const timeoutMs = 2500;
-        const deadline = Date.now() + timeoutMs;
+        const deadline = Date.now() + OPTIONAL_PROBE_TIMEOUT_MS;
         const unchecked = optional[0];
-        gateCheck = probe<SetupCheck>(timeoutMs, unchecked, async () => {
+        gateCheck = probe<SetupCheck>(OPTIONAL_PROBE_TIMEOUT_MS, unchecked, async () => {
           const [inspected, records] = await Promise.all([
             inspectGate(configured),
             readStoredMappings(),
@@ -284,7 +299,7 @@ export class SetupSelfTest {
             ok: Boolean(verified),
             checked: true,
             message: receipt && verified
-              ? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" and the fictional lot stayed "${receipt.status}". Coverage checked on all ${inspected.transitionCount} configured release transitions.`
+              ? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" (Jira transition ID ${receipt.transitionId}) and the fictional lot stayed "${receipt.status}". Validator coverage inspected separately on all ${inspected.transitionCount} configured release transitions.`
               : `Workflow protection is unverified. ${inspected.message}`,
           };
         });
@@ -298,8 +313,6 @@ export class SetupSelfTest {
             ["CREATE_ISSUES", "Create work items"],
             ["EDIT_ISSUES", "Edit work items"],
             ["LINK_ISSUES", "Link work items"],
-            ["ADD_COMMENTS", "Add comments"],
-            ["TRANSITION_ISSUES", "Transition work items"],
           ] as const;
           for (let offset = 0; offset < permissions.length; offset += 3) {
             const batch = permissions.slice(offset, offset + 3);
@@ -318,9 +331,23 @@ export class SetupSelfTest {
             const failed = results.find((result) => result.status === "rejected");
             if (failed) throw failed.reason;
           }
-          return "The app can browse, create, edit, link, comment and transition in this software space. These capability probes do not inspect OAuth grants.";
+          return "The app can browse, create, edit and link in this software space. These capability probes do not inspect OAuth grants.";
         },
       );
+      permissionsCheck = Promise.all(optionalPermissions.map(([permission, label, name], index) =>
+        probe<SetupCheck>(OPTIONAL_PROBE_TIMEOUT_MS, permissionChecks[index], async () => {
+          try {
+            await this.jira.requirePermission(configured.projectId, permission);
+            return { name, ok: true, checked: true, message: `The app has ${label} permission in the software space.` };
+          } catch (error: unknown) {
+            const denied = error instanceof JiraError
+              ? [401, 403].includes(error.status)
+              : error instanceof Error && error.message === `${label} permission is required.`;
+            if (!denied) return permissionChecks[index];
+            return { name, ok: false, checked: true, message: `Grant the app role ${label} permission to use this optional feature, then run Self-test again.` };
+          }
+        }),
+      ));
       await check(
         "Software space",
         "The configured space or its work-item types could not be read. Restore app access, choose a software space and save its existing work-item type.",
@@ -531,6 +558,7 @@ export class SetupSelfTest {
         );
     } finally {
       if (gateCheck) optional[0] = await gateCheck;
+      if (permissionsCheck) permissionChecks.splice(0, permissionChecks.length, ...await permissionsCheck);
       if (locked) {
         try {
           await this.db.releaseLease(site, "sample", owner);

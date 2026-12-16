@@ -31,6 +31,8 @@ function fixture(invoke: (name: string) => Promise<unknown>) {
   const context = {
     testBridge: { invoke },
     bridge: undefined as { client: Client } | undefined,
+    setTimeout,
+    clearTimeout,
   };
   runInNewContext(bundle.outputFiles[0].text, context);
   return context.bridge!.client;
@@ -73,4 +75,33 @@ test("failed mutations preserve the error and are attempted once", async () => {
   });
   await assert.rejects(client.request("saveRecord"), /Evidence changed/);
   assert.deepEqual(calls, ["saveRecord"]);
+});
+
+test("a lost measurement reply is distinguished from a resolver rejection", async () => {
+  const calls: string[] = [];
+  const client = fixture(async (name) => {
+    calls.push(name);
+    if (calls.length === 1) throw new Error("Forge bridge disconnected");
+    return { ok: false, error: "Evidence changed. Refresh and retry." };
+  });
+  await assert.rejects(client.request("saveMeasurements"), { name: "MeasurementSaveOutcomeUnknown" });
+  await assert.rejects(client.request("saveMeasurements"), /Evidence changed/);
+  assert.deepEqual(calls, ["saveMeasurements", "saveMeasurements"]);
+});
+
+test("a measurement reply that never arrives times out without a second write", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const client = fixture(() => {
+    attempts++;
+    return new Promise(() => {});
+  });
+  const reply = assert.rejects(client.request("saveMeasurements"), { name: "MeasurementSaveOutcomeUnknown" });
+  t.mock.timers.tick(30_000);
+  const outcome = await Promise.race([
+    reply.then(() => "unknown"),
+    new Promise((resolve) => setImmediate(() => resolve("pending"))),
+  ]);
+  assert.equal(outcome, "unknown");
+  assert.equal(attempts, 1);
 });

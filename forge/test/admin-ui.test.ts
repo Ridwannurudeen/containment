@@ -44,6 +44,7 @@ async function fixture(
   sample: {
     count: number;
     ready: boolean;
+    optionalSetup?: boolean;
     id?: string;
     creating?: boolean;
     operation?: string;
@@ -71,6 +72,7 @@ async function fixture(
     return setTimeout(handler, timeout === 3000 ? 0 : timeout, ...args);
   };
   const calls: string[] = [];
+  const navigation = { paths: [] as unknown[], fail: false };
   const flags = { fail: false, needsFix: false, unsafe: false, loadError };
   const mutation: {
     run?: (name: string, payload?: unknown) => Promise<unknown>;
@@ -84,7 +86,12 @@ async function fixture(
   ];
   Object.assign(dom.window, {
     testBridge: {
-      router: { open: async () => {} },
+      router: {
+        async open(path: unknown) {
+          navigation.paths.push(structuredClone(path));
+          if (navigation.fail) throw new dom.window.Error("The work item could not be opened.");
+        },
+      },
       async invoke(name: string, payload?: unknown) {
         calls.push(name);
         const response = await respond?.(name, payload);
@@ -146,7 +153,7 @@ async function fixture(
             ok: true,
             ...(bootstrapAgentSync ? { agentSync: bootstrapAgentSync } : {}),
             value: {
-              settings: configured
+              settings: configured || saved.projectId
                 ? {
                     projectId: "1",
                     issueTypeId: "2",
@@ -177,7 +184,7 @@ async function fixture(
                 name: SAMPLES[id].name,
               })),
               defaultSample: DEFAULT_SAMPLE_ID,
-              failure: { id: "4", key: "DEMO-4" },
+              failure: sample.count ? { id: "4", key: "DEMO-4" } : null,
             },
           };
         throw new Error(`Unexpected operation ${name}`);
@@ -208,6 +215,7 @@ async function fixture(
     results,
     status,
     calls,
+    navigation,
     flags,
     mutation,
     settled,
@@ -248,20 +256,18 @@ test("Start here explains the non-contributor install, solo decision reversal an
   assert.equal(f.button.disabled, false);
 });
 
-test("Start here installs the release gate and shows the refusal before the approval", async () => {
+test("Start here routes to the populated investigation before optional release setup", async () => {
   const f = await fixture(false);
   const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
-  assert.match(steps[1], /Install release gate/);
-  assert.match(steps[1], /Self-test establishes investigation readiness/);
-  assert.match(steps[1], /Verify on held sample lot/);
-  assert.match(steps[1], /record Jira refusal and unchanged status/);
-  assert.match(steps[1], /Workflow protection remains unverified until that check passes/);
-  assert.ok(
-    steps[1].indexOf("Create sample lab") < steps[1].indexOf("Install release gate"),
-    "the gate is installed after the sample exists",
-  );
+  assert.match(steps[1], /Save settings.*Create sample lab.*Open investigation.*Look-back/);
+  assert.doesNotMatch(steps[1], /Self-test|Install release gate|Verify on held sample lot/);
+  const gate = f.document.getElementById("gate-title")!.parentElement!;
+  assert.match(gate.textContent!, /Optional release gate/);
+  assert.match(gate.textContent!, /Install release gate/);
+  assert.match(gate.textContent!, /Verify on held sample lot/);
+  assert.match(gate.textContent!, /Workflow protection remains unverified until/);
   const refused = steps[3].indexOf("release transition");
   const approved = steps[3].indexOf("choose Approve release");
   assert.ok(refused >= 0 && approved > refused, "Jira refuses before the approval is recorded");
@@ -283,6 +289,7 @@ test("Start here and the judge guide make BAL-01 the correction and preview July
   assert.doesNotMatch(steps.slice(0, 7).join(" "), /Approve onset|GP-BAL03/);
   const guide = await readFile("../docs/release/judge-guide.md", "utf8");
   const journey = guide.split("## Optional")[0];
+  assert.match(journey, /Create sample lab\*\*[^*]*\*\*Open investigation\*\*.*Finish optional sample setup.*Install release gate.*Verify on held sample lot.*Approve release/s);
   assert.match(journey, /GP-BAL01-03.*GP-BAL01-20/);
   assert.match(journey, /49 conforming, 8 failing and 8 indeterminate/);
   assert.match(journey, /Withdraw draft.*Repair hold.*Preview 14 July/s);
@@ -327,6 +334,135 @@ test("a fresh site requires an explicit space choice before loading types or sav
   assert.equal(f.calls.includes("saveSettings"), false);
 });
 
+test("a new install opens populated evidence before finishing optional fictional workflow setup", async () => {
+  const saved: Record<string, string> = {};
+  const sample = { count: 0, ready: false, optionalSetup: false, id: "mass-v3", generation: "" };
+  let phases = 0;
+  const f = await fixture(false, undefined, saved, sample, (name, payload) => {
+    if (name === "saveSettings") {
+      assert.equal((payload as { projectId: string }).projectId, "5");
+      saved.projectId = "5";
+      return { ok: true, value: { message: "Settings saved." } };
+    }
+    if (name === "createSample") {
+      phases++;
+      if (phases === 1) {
+        assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "5", pauseAfterEvidence: true });
+        sample.count = 18;
+        sample.ready = true;
+        sample.optionalSetup = true;
+        sample.generation = "core-ready";
+        return { ok: true, value: { done: true, message: "Evidence ready." } };
+      }
+      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready", optionalSetup: true });
+      if (phases === 2)
+        return { ok: true, value: { done: false, operation: "core-ready", message: "Bound the hold." } };
+      return { ok: false, error: "The optional hold could not be finished." };
+    }
+    return undefined;
+  }, "pending");
+  const project = f.document.getElementById("project") as HTMLSelectElement;
+  const create = f.document.getElementById("create") as HTMLButtonElement;
+  const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
+  assert.ok(open);
+  assert.equal(open.hidden, true);
+  assert.equal(create.disabled, true);
+  project.value = "5";
+  project.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+  await f.settled();
+  assert.equal(create.disabled, true);
+  (f.document.getElementById("save") as HTMLButtonElement).click();
+  await f.settled();
+  assert.ok(f.document.activeElement === create);
+  create.click();
+  await f.settled();
+  assert.equal(open.hidden, false);
+  assert.equal(open.disabled, false);
+  assert.match(create.textContent!, /Finish optional sample setup/);
+  assert.ok(f.document.activeElement === open);
+  assert.ok(open.compareDocumentPosition(f.document.getElementById("settings-form")!) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.deepEqual(f.navigation.paths, []);
+  open.click();
+  await f.settled();
+  assert.deepEqual(f.navigation.paths, [{ target: "module", moduleKey: "asfound-lab", projectKey: "OPS" }]);
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "saveSettings", "bootstrap", "projectDetails", "createSample", "bootstrap"]);
+  create.click();
+  await f.settled();
+  assert.equal(open.disabled, false);
+  assert.match(f.document.getElementById("error")!.textContent!, /optional hold could not be finished/);
+});
+
+test("a populated site prioritizes its investigation and retains the direct failure link", async () => {
+  const f = await fixture();
+  const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
+  assert.ok(open);
+  assert.ok(open.compareDocumentPosition(f.document.getElementById("settings-form")!) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.deepEqual(f.navigation.paths, []);
+  f.navigation.fail = true;
+  open.click();
+  await f.settled();
+  assert.match(f.document.getElementById("error")!.textContent!, /work item could not be opened/);
+  f.navigation.fail = false;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  (f.document.getElementById("open-failure") as HTMLButtonElement).click();
+  await f.settled();
+  const target = { target: "module", moduleKey: "asfound-lab", projectKey: "DEMO" };
+  assert.deepEqual(f.navigation.paths, [target, target, "/browse/DEMO-4"]);
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
+});
+
+test("the guide reaches the investigation before finishing the sample and verifying the gate", async () => {
+  const sample = { count: 0, ready: false, id: "mass-v3", generation: "", optionalSetup: false };
+  const steps: string[] = [];
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name === "createSample") {
+      if (!sample.ready) {
+        Object.assign(sample, { count: 18, ready: true, generation: "original", optionalSetup: true });
+        steps.push("create");
+      } else {
+        assert.deepEqual({ ...(payload as object) }, { operation: "original", optionalSetup: true });
+        sample.optionalSetup = false;
+        steps.push("finish");
+      }
+      return { ok: true, value: { done: true, message: "Ready." } };
+    }
+    if (name === "selfTest") steps.push("test");
+    if (name === "installReleaseGate" || name === "verifyReleaseGate") {
+      steps.push(name);
+      return { ok: true, value: { message: "Checked.", verified: true } };
+    }
+  });
+  const button = (id: string) => f.document.getElementById(id) as HTMLButtonElement;
+  for (const id of ["create", "open-investigation", "self-test", "create", "install-gate", "verify-gate"]) {
+    assert.equal(button(id).disabled, false, id);
+    if (id === "open-investigation") assert.equal(button("verify-gate").disabled, true);
+    button(id).click();
+    await f.settled();
+    if (id === "open-investigation") {
+      assert.equal(f.navigation.paths.length, 1);
+      steps.push("open");
+    }
+  }
+  assert.deepEqual(steps, ["create", "open", "test", "finish", "installReleaseGate", "verifyReleaseGate"]);
+});
+
+test("reloading paused creation exposes the investigation without replaying optional setup", async () => {
+  const f = await fixture(true, undefined, {}, {
+    count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: "core-ready",
+  });
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
+  const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
+  assert.equal(open.hidden, false);
+  assert.equal(open.disabled, false);
+  assert.equal((f.document.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
+  f.button.click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Investigation ready/i);
+  assert.match(f.document.getElementById("sample-state")!.textContent!, /fictional hold and onset proposal/i);
+  assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, false);
+});
+
 test("investigation readiness keeps unchecked workflow protection separate", async () => {
   const f = await fixture();
   f.button.click();
@@ -350,6 +486,35 @@ test("passing core checks cannot announce readiness for an unfinished sample", a
   assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
   assert.match(f.status.textContent!, /Core setup self-test passed.*Finish Create sample lab/);
   assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, true);
+});
+
+test("Self-test withdraws an open investigation when another administrator replaces it with incomplete inputs", async () => {
+  const sample = { count: 18, ready: true, id: "mass-v3", generation: "original", optionalSetup: true };
+  const f = await fixture(true, undefined, {}, sample, (name) => {
+    if (name !== "selfTest") return;
+    Object.assign(sample, { ready: false, generation: "replacement", optionalSetup: false });
+    return { ok: true, value: { ok: true, sampleReady: false, checks: [] } };
+  });
+  const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
+  assert.equal(open.hidden, false);
+  f.button.click();
+  await f.settled();
+  assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
+  assert.equal(open.hidden, true);
+  assert.equal(open.disabled, true);
+  assert.equal((f.document.getElementById("run") as HTMLButtonElement).disabled, true);
+  assert.equal((f.document.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
+  assert.equal(f.calls.includes("createSample"), false);
+});
+
+test("Self-test cannot leave an old investigation enabled when the refreshed settings are unavailable", async () => {
+  const f = await fixture();
+  f.flags.loadError = "SQL";
+  f.button.click();
+  await f.settled();
+  assert.equal((f.document.getElementById("open-investigation") as HTMLButtonElement).disabled, true);
+  assert.doesNotMatch(f.status.textContent!, /Investigation ready/);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
 });
 
 test("workflow verification is explicit, reports its recorded result and clears on settings edits", async () => {
@@ -933,7 +1098,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
   await f.settled();
   assert.equal(
     JSON.stringify(payloads),
-    '[{"sample":"mass-v3","projectId":"1"},{"sample":"mass-v2","projectId":"1"}]',
+    '[{"sample":"mass-v3","projectId":"1","pauseAfterEvidence":true},{"sample":"mass-v2","projectId":"1"}]',
   );
 });
 
@@ -1324,7 +1489,7 @@ test("an interrupted mass-v3 sample resumes using its saved operation", async ()
       value: { done: true, message: "Saved sample resumed." },
     };
   });
-  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
+  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation","pauseAfterEvidence":true}]');
   assert.equal(
     (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
     "mass-v3",
