@@ -4,6 +4,12 @@
 
 The [input transcription](reference/sample.mjs) comes from `sampleLabV3()` at base commit `b88400d` and the July date and correction in [docs/numbers.md](../numbers.md). The [calculator](reference/calculate.mjs) uses plain Node.js, the transcribed records and the published rules. Run `node docs/validation/reference/generate.mjs --check` from the repository root to reproduce and verify the five tracked artifacts.
 
+## Formula workbook
+
+[mass-v3-oracle.xlsx](mass-v3-oracle.xlsx) recomputes all four runs with live spreadsheet formulas. Its Practitioner Pack tab holds the REF-100G history, the five adjustments, the tolerances and guard-band rule, the saved onset, the lot-to-customer map, an answer key that mirrors the results table in [docs/numbers.md](../numbers.md), and the original, corrected and saved-onset amended export CSVs. Each scenario tab (Saved Step, July 14 preview, Corrected export, Onset amended export) has the 71 measurements. Columns A to W follow the reference workbook, so column M holds the verdict formula from step 5 below. Columns X to AO show the calibration path, the bracketing observations, the onset pin, the propagated uncertainty and the review flag. On the corrected and amended tabs the value column refers back to Saved Step, so each exchange appears as a reference to the other row. The July 14 preview and Onset amended export tabs also take the saved onset in cell `AR2`. Change an input on the Practitioner Pack and every tab recalculates. The formulas use only IF, AND, OR, NOT, MIN, MAX, SQRT, INDEX, MATCH, COUNTA, COUNTIF, COUNTIFS and MID.
+
+Run `node docs/validation/reference/generate-oracle.mjs --check` to rebuild the workbook from the calculator and compare it with the committed file. The generator refuses to write a workbook whose formulas disagree with the calculator. `forge/test/oracle.test.ts` reads the file with its own formula evaluator. It checks each cached value against its formula, every column of the reference workbook and the numbers.md answer key.
+
 ## Spreadsheet setup
 
 1. Import the workbook as comma-delimited text. Keep IDs, lot codes and UTC timestamps as text. Use a locale that interprets the decimal point in the mass and uncertainty columns.
