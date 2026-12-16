@@ -636,6 +636,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       `calibrationId: ${requested} is not a failed calibration in this case`,
     );
   let report: LookBackReport | undefined;
+  const reports = new Map<string, LookBackReport>();
   const reportHashes = new Map<string, string>();
   let largestReportBytes = 0;
   let remainingWork = MAX_CALCULATION_WORK;
@@ -666,6 +667,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       },
     );
     if (id === calibrationId) report = result;
+    reports.set(id, result);
     reportHashes.set(id, result.hash);
     return {
       calibrationId: id,
@@ -701,7 +703,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
     throw new Error(
       "The saved case report exceeds the response size budget. Split independent chains into separate cases.",
     );
-  return { preview, lab, report, calibrationId, reportHashes };
+  return { preview, lab, report, reports, calibrationId, reportHashes };
 }
 
 function previewDigest(document: CaseDocument, policy: Model): string {
@@ -736,6 +738,7 @@ export function evaluateImportedCase(
   return {
     lab: evaluated.lab,
     report: evaluated.report,
+    reports: evaluated.reports,
     calibrationId: evaluated.calibrationId,
     failedCalibrationIds: [...evaluated.reportHashes.keys()],
   };

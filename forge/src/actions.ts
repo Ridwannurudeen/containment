@@ -23,8 +23,14 @@ import {
   mirror,
 } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
-import type { Database } from "./database.ts";
-import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
+import { StoragePendingError, type Database } from "./database.ts";
+import {
+  CASE_REVIEW_STALE_LABEL,
+  JiraError,
+  SAMPLE_LABEL,
+  type Jira,
+  type JiraIssue,
+} from "./jira.ts";
 import {
   authorizeLabRead,
   EvidenceUnavailable,
@@ -72,22 +78,37 @@ function identifier(input: unknown, name: string): string {
 
 const numericIssueId = /^\d{1,128}$/;
 const jiraKey = /^[a-z][a-z0-9_]*-\d+$/i;
-const REFUSAL_STATUS_RE =
-  /^(failed|fail|suspect|lapsed|expired|out[\s_-]*of[\s_-]*tolerance|oot|quarantined|quarantine|held|hold|rejected|non[\s_-]*conforming|withdrawn|recalled|suspended|blocked)$/i;
-const KNOWN_CONFORMING_STATUS_RE =
-  /^(to\s*do|in\s*progress|done|open|closed|active|calibrated|approved|passed|pass|released|valid|in\s*calibration|current|ready|available|in\s*use|verified|completed|complete)$/i;
 
-function parseCaseUri(input: string): { caseId: string; targetId: string } | undefined {
-  const match = /^case:([^:]+):(.+)$/.exec(input);
-  if (!match) return undefined;
-  try {
-    return {
-      caseId: parseRecordId(match[1], "caseId"),
-      targetId: parseRecordId(match[2], "targetId"),
-    };
-  } catch {
-    return undefined;
+function normalizeStatus(status: string): string {
+  return status.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+}
+
+const REFUSAL_STATUS_RE =
+  /\b(?:fail(?:ed|ing|ure)?|suspect(?:ed)?|lapsed?|expired?|out of (?:tolerance|calibration|service)|oot|do not use|quarantin(?:e|ed|ing)?|held|hold|reject(?:ed|ing)?|non ?conform(?:ing|ance)?|withdrawn?|recall(?:ed|ing)?|suspend(?:ed|ing)?|block(?:ed|ing)?|overdue|due|retired?|damaged?|defective?|investigat(?:ion|ing|ed)|scrapp?ed|lost|inactive)\b/;
+const KNOWN_CONFORMING_STATUS_RE =
+  /^(?:to do|in progress|done|open|closed|active|calibrated|approved|passed|pass|released|valid|in calibration|in service|in tolerance|operational|backlog|in review|selected for development|current|ready|available|in use|verified|completed|complete)$/;
+
+function parseCaseUriCandidates(
+  input: string,
+): { caseId: string; targetId: string }[] {
+  if (!input.startsWith("case:")) return [];
+  const rest = input.slice(5);
+  const candidates: { caseId: string; targetId: string }[] = [];
+  for (
+    let idx = rest.lastIndexOf(":");
+    idx > 0;
+    idx = rest.lastIndexOf(":", idx - 1)
+  ) {
+    try {
+      candidates.push({
+        caseId: parseRecordId(rest.slice(0, idx), "caseId"),
+        targetId: parseRecordId(rest.slice(idx + 1), "targetId"),
+      });
+    } catch {
+      // Skip splits that do not yield valid identifiers.
+    }
   }
+  return candidates;
 }
 
 function advisoriesFor(
@@ -111,7 +132,7 @@ function advisoriesFor(
     const inst = byInstrument.get(row.instrumentId);
     if (inst?.resolution !== undefined) {
       hasResolution = true;
-      if (row.U < inst.resolution / (2 * Math.sqrt(3))) {
+      if (row.U / row.k < inst.resolution / (2 * Math.sqrt(3))) {
         lowReadability = true;
       }
     }
@@ -126,7 +147,7 @@ function advisoriesFor(
     ...(hasResolution
       ? {
           resolutionNote: lowReadability
-            ? "Instrument resolution is recorded metadata, not re-added to U′ (to avoid double-counting); note that one or more readings have measurement U below resolution/(2√3)."
+            ? "Instrument resolution is recorded metadata, not re-added to U′ (to avoid double-counting); note that one or more readings have measurement standard uncertainty U/k below resolution/(2√3)."
             : "Instrument resolution is recorded metadata, not re-added to U′, to avoid double-counting readability already included in measurement U.",
         }
       : {}),
@@ -143,9 +164,11 @@ function evaluateFitForUse(
   settings?: SiteSettings,
 ) {
   const configuredRefusal = new Set(
-    (settings?.refusalStatuses ?? [])
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+    (settings?.refusalStatuses ?? []).flatMap((s) => {
+      const raw = s.trim().toLowerCase();
+      const norm = normalizeStatus(s);
+      return raw ? [raw, norm] : [];
+    }),
   );
   const reasons: string[] = [];
   const statusWarnings: string[] = [];
@@ -155,9 +178,14 @@ function evaluateFitForUse(
   const classifyStatus = (status: string | undefined, reasonText: string, warnText: string) => {
     if (!status) return;
     const trimmed = status.trim();
-    if (REFUSAL_STATUS_RE.test(trimmed) || configuredRefusal.has(trimmed.toLowerCase())) {
+    const normalized = normalizeStatus(trimmed);
+    if (
+      REFUSAL_STATUS_RE.test(normalized) ||
+      configuredRefusal.has(trimmed.toLowerCase()) ||
+      configuredRefusal.has(normalized)
+    ) {
       reasons.push(reasonText);
-    } else if (!KNOWN_CONFORMING_STATUS_RE.test(trimmed)) {
+    } else if (!KNOWN_CONFORMING_STATUS_RE.test(normalized)) {
       statusWarnings.push(warnText);
     }
   };
@@ -223,7 +251,10 @@ function evaluateFitForUse(
     missingExpiry: [...new Set(missingExpiry)],
     calibrations: [...new Set(calibrations)],
     ...(statusWarnings.length
-      ? { statusWarning: [...new Set(statusWarnings)].join(" ") }
+      ? {
+          statusWarning: [...new Set(statusWarnings)].join(" "),
+          needsManualReview: true as const,
+        }
       : {}),
     limitation:
       "Recorded refusal conditions only; missing expiry does not establish a calibration interval or fitness for a particular measurement.",
@@ -250,7 +281,7 @@ function toolInput(tool: AgentTool, input: unknown) {
     if (value.at !== undefined) parseWhatIf({ pinnedOnset: value.at });
   } else {
     const target = identifier(value.issueId, "Calibration Jira key");
-    if (!numericIssueId.test(target) && !jiraKey.test(target) && !parseCaseUri(target))
+    if (!numericIssueId.test(target) && !jiraKey.test(target) && !parseCaseUriCandidates(target).length)
       throw new Error("Choose a valid Calibration Jira key.");
     if (
       (tool === "explain_verdict" || value.hash !== undefined) &&
@@ -342,12 +373,23 @@ export function createAgentActions(dependencies: ActionDependencies) {
       calibrationId: string,
       extraAssessment: Record<string, unknown>,
       continuationKeyParts: unknown[],
+      reviewInfo?: {
+        revision?: string;
+        reportHash?: string;
+        entryRevision: string;
+        entryReportHash: string;
+        jiraStale?: boolean;
+        hasStaleLabel: boolean;
+      },
+      preloaded?: Awaited<ReturnType<typeof dependencies.db.getImportedCase>>,
     ) => {
-      const saved = await dependencies.db.getImportedCase(
-        site,
-        settings.projectId,
-        caseId,
-      );
+      const saved =
+        preloaded ??
+        (await dependencies.db.getImportedCase(
+          site,
+          settings.projectId,
+          caseId,
+        ));
       if (!saved) throw new EvidenceUnavailable();
       const evaluated = evaluateImportedCase(
         parseCase(saved.json),
@@ -361,6 +403,18 @@ export function createAgentActions(dependencies: ActionDependencies) {
         .digest("hex");
       if (value.hash !== undefined && value.hash !== continuationHash)
         throw new Error(evidenceChanged);
+      const reviewState = reviewInfo
+        ? reviewInfo.entryRevision !== saved.revision ||
+          reviewInfo.entryReportHash !== evidence.hash ||
+          (reviewInfo.revision !== undefined &&
+            reviewInfo.revision !== saved.revision) ||
+          (reviewInfo.reportHash !== undefined &&
+            reviewInfo.reportHash !== evidence.hash) ||
+          reviewInfo.jiraStale ||
+          reviewInfo.hasStaleLabel
+          ? ("stale" as const)
+          : ("current" as const)
+        : undefined;
       const assessment = {
         saved: false,
         evidenceNote,
@@ -369,6 +423,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         releaseAuthority: false as const,
         caseId,
         calibrationId,
+        ...(reviewState ? { reviewState } : {}),
         ...extraAssessment,
       };
       if (tool === "list_suspect_results")
@@ -398,21 +453,36 @@ export function createAgentActions(dependencies: ActionDependencies) {
       };
     };
 
-    if (tool === "check_fit_for_use") {
-      const caseUri = parseCaseUri(value.instrumentId as string);
-      if (caseUri) {
-        await requireEvidenceBrowse(dependencies.user, settings.projectId);
+    const resolveCaseUri = async (raw: string) => {
+      const candidates = parseCaseUriCandidates(raw);
+      if (!candidates.length) return undefined;
+      await requireEvidenceBrowse(dependencies.user, settings.projectId);
+      for (const candidate of candidates) {
         const saved = await dependencies.db.getImportedCase(
           site,
           settings.projectId,
-          caseUri.caseId,
+          candidate.caseId,
         );
-        if (!saved) throw new EvidenceUnavailable();
-        const doc = parseCase(saved.json);
-        const evaluated = evaluateImportedCase(doc, saved.policy);
+        if (saved) return { ...candidate, saved };
+      }
+      return { ...candidates[0], saved: undefined };
+    };
+
+    if (tool === "check_fit_for_use") {
+      let resolvedCase:
+        | Awaited<ReturnType<typeof resolveCaseUri>>
+        | undefined;
+      try {
+        resolvedCase = await resolveCaseUri(value.instrumentId as string);
+      } catch (error: unknown) {
+        if (!(error instanceof StoragePendingError)) throw error;
+      }
+      if (resolvedCase?.saved) {
+        const doc = parseCase(resolvedCase.saved.json);
+        const evaluated = evaluateImportedCase(doc, resolvedCase.saved.policy);
         if (
           !evaluated.lab.instruments.some(
-            (entry) => entry.id === caseUri.targetId,
+            (entry) => entry.id === resolvedCase.targetId,
           )
         )
           throw new Error("Choose a recorded instrument from this lab.");
@@ -420,54 +490,40 @@ export function createAgentActions(dependencies: ActionDependencies) {
           value.at === undefined
             ? dependencies.now()
             : parseWhatIf({ pinnedOnset: value.at }).pinnedOnset!;
-        const reportCache = new Map<string, LookBackReport>();
         const fit = evaluateFitForUse(
           evaluated.lab,
-          caseUri.targetId,
+          resolvedCase.targetId,
           at,
           evaluated.failedCalibrationIds,
-          (calId) => {
-            let cached = reportCache.get(calId);
-            if (!cached) {
-              cached = evaluateImportedCase(doc, saved.policy, calId).report!;
-              reportCache.set(calId, cached);
-            }
-            return cached;
-          },
+          (calId) => evaluated.reports.get(calId)!,
         );
         return {
           saved: false,
           evidenceNote,
-          revision: saved.revision,
+          revision: resolvedCase.saved.revision,
           source: "imported-case" as const,
           releaseAuthority: false as const,
-          caseId: caseUri.caseId,
+          caseId: resolvedCase.caseId,
           ...fit,
         };
       }
     } else {
-      const caseUri = parseCaseUri(value.issueId as string);
-      if (caseUri) {
-        await requireEvidenceBrowse(dependencies.user, settings.projectId);
+      const resolvedCase = await resolveCaseUri(value.issueId as string);
+      if (resolvedCase) {
+        if (!resolvedCase.saved) throw new EvidenceUnavailable();
         return importedLookback(
-          caseUri.caseId,
-          caseUri.targetId,
+          resolvedCase.caseId,
+          resolvedCase.targetId,
           {},
-          ["imported-case", site, caseUri.caseId, caseUri.targetId],
+          ["imported-case", site, resolvedCase.caseId, resolvedCase.targetId],
+          undefined,
+          resolvedCase.saved,
         );
       }
     }
 
     const target = tool === "check_fit_for_use" ? "" : (value.issueId as string);
     const numericTarget = numericIssueId.test(target) ? target : undefined;
-    const access = await authorizeLabRead(
-      dependencies.db,
-      dependencies.user,
-      site,
-      settings,
-      undefined,
-      true,
-    );
     const tryImportedReview = async () => {
       const issue = await resolveReviewIssue(
         dependencies.user,
@@ -482,22 +538,82 @@ export function createAgentActions(dependencies: ActionDependencies) {
         settings.projectId,
         ref.caseId,
       );
-      if (
-        !saved?.reviews.some(
-          (entry) =>
-            entry.calibrationId === ref.calibrationId &&
-            (entry.issueId === issue.id ||
-              issue.fields.labels.includes(entry.label)),
-        )
-      )
-        return undefined;
+      const reviewEntry = saved?.reviews.find(
+        (entry) =>
+          entry.calibrationId === ref.calibrationId &&
+          (entry.issueId === issue.id ||
+            issue.fields.labels.includes(entry.label)),
+      );
+      if (!saved || !reviewEntry) return undefined;
       return importedLookback(
         ref.caseId,
         ref.calibrationId,
         { issueKey: issue.key },
         ["imported-case", site, issue.id, issue.key, ref.caseId, ref.calibrationId],
+        {
+          revision: ref.revision,
+          reportHash: ref.reportHash,
+          entryRevision: reviewEntry.revision,
+          entryReportHash: reviewEntry.reportHash,
+          jiraStale: reviewEntry.jiraStale,
+          hasStaleLabel: issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL),
+        },
+        saved,
       );
     };
+    const tryImportedReviewOnFallback = async () => {
+      if (tool === "check_fit_for_use") return undefined;
+      try {
+        return await tryImportedReview();
+      } catch (error: unknown) {
+        if (error instanceof EvidenceUnavailable) return undefined;
+        throw error;
+      }
+    };
+
+    let access: Awaited<ReturnType<typeof authorizeLabRead>>;
+    let browseChecked = false;
+    const authUser: ActionDependencies["user"] = {
+      issue: (id) => dependencies.user.issue(id),
+      requirePermission: async (projectId, permission) => {
+        await dependencies.user.requirePermission(projectId, permission);
+        if (permission === "BROWSE_PROJECTS") browseChecked = true;
+      },
+    };
+    try {
+      access = await authorizeLabRead(
+        dependencies.db,
+        authUser,
+        site,
+        settings,
+        undefined,
+        true,
+      );
+    } catch (error: unknown) {
+      if (browseChecked && error instanceof EvidenceUnavailable) {
+        const imported = await tryImportedReviewOnFallback();
+        if (imported) return imported;
+      }
+      throw error;
+    }
+
+    if (tool !== "check_fit_for_use" && !access.mappedRecords.length) {
+      const imported = await tryImportedReview();
+      if (imported) return imported;
+      throw new EvidenceUnavailable();
+    }
+
+    if (
+      numericTarget &&
+      !access.mappedRecords.some(
+        (entry) =>
+          entry.issueId === numericTarget && entry.record.kind === "calibration",
+      )
+    ) {
+      const imported = await tryImportedReview();
+      if (imported) return imported;
+      throw new EvidenceUnavailable();
+    }
 
     // The caller's read covers the ticket behind a saved onset too.
     let snapshot: LabSnapshot;
@@ -509,10 +625,8 @@ export function createAgentActions(dependencies: ActionDependencies) {
       );
       await access.verifySnapshot(snapshot);
     } catch (error: unknown) {
-      if (tool !== "check_fit_for_use") {
-        const imported = await tryImportedReview().catch(() => undefined);
-        if (imported) return imported;
-      }
+      const imported = await tryImportedReviewOnFallback();
+      if (imported) return imported;
       throw error;
     }
     if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
@@ -710,13 +824,27 @@ export function createAgentActions(dependencies: ActionDependencies) {
               // An incomplete or malformed Jira lot cannot support approval.
             }
           }
-          const validFixture =
-            hold.by !== FIXTURE_HOLDER ||
-            (lotId === FIXTURE_HOLD_LOT &&
-              hasSampleLabel &&
-              (isMassV3
+          const validFixtureFor = (
+            entry: NonNullable<typeof primaryHold>,
+            isPrimary: boolean,
+          ) => {
+            if (entry.by !== FIXTURE_HOLDER) return true;
+            if (!isPrimary) return false;
+            const calIssue = access.issues.get(entry.calibrationIssueId);
+            const calIsMassV3 = snapshot.failures.some(
+              (failure) =>
+                failure.issueId === entry.calibrationIssueId &&
+                failure.id === sample.failureId,
+            );
+            return (
+              lotId === FIXTURE_HOLD_LOT &&
+              !!calIssue?.fields.labels.includes(SAMPLE_LABEL) &&
+              (entry.calibrationIssueId === calibrationItem.id && calIsMassV3
                 ? verifiedMassV3
-                : matchesFixtureEvidence(snapshot, calibrationItem.id)));
+                : matchesFixtureEvidence(snapshot, entry.calibrationIssueId))
+            );
+          };
+          const validFixture = validFixtureFor(hold, hold === primaryHold);
           if (!hold.ready || (hold.signer && hold.signer === hold.by)) {
             approvalState = "repair";
             requirement += " A completed, different-person approval is missing.";
@@ -769,7 +897,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
                   !causeReport?.lots.some(({ lot }) => lot === lotId) ||
                   !cause.ready ||
                   (cause.signer && cause.signer === cause.by) ||
-                  cause.by === FIXTURE_HOLDER
+                  !validFixtureFor(cause, cause === primaryHold)
                 ) {
                   approvalState = "repair";
                   requirement +=
@@ -804,9 +932,9 @@ export function createAgentActions(dependencies: ActionDependencies) {
       release = {
         issueKey: item.key,
         held: marked || anyHoldRecorded,
-        sqlHoldRecorded: !!hold,
+        sqlHoldRecorded: anyHoldRecorded,
         jiraHoldMarkerPresent: marked,
-        fictionalHolder: hold?.by === FIXTURE_HOLDER,
+        fictionalHolder: (hold ?? primaryHold)?.by === FIXTURE_HOLDER,
         approvalState,
         requirement,
         destination: snapshot.settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
