@@ -282,10 +282,13 @@ async function load(preserve = false): Promise<void> {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
       }
     };
+    const progressKey = (message: string) =>
+      message.replace(/\s+Forge SQL DDL cooldown active \(\d+ s\)\.$/, "");
     let pending: StoragePendingError = error;
-    let lastProgress = error.message;
+    let lastProgress = progressKey(error.message);
     let unchanged = 0;
-    let cooldownWaits = 0;
+    let cooldownWaits =
+      error.retryAfterSeconds && error.retryAfterSeconds > 0 ? 1 : 0;
     for (;;) {
       if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
         await waitCountdown(Math.ceil(pending.retryAfterSeconds), pending.message);
@@ -299,16 +302,18 @@ async function load(preserve = false): Promise<void> {
       } catch (nextError: unknown) {
         if (!(nextError instanceof StoragePendingError)) throw nextError;
         pending = nextError;
-        if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
+        const progress = progressKey(pending.message);
+        const advanced = progress !== lastProgress;
+        if (advanced) {
           unchanged = 0;
-          lastProgress = pending.message;
+          lastProgress = progress;
+        }
+        if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
           if (++cooldownWaits > 10) throw pending;
           continue;
         }
-        cooldownWaits = 0;
         status.textContent = pending.message;
-        unchanged = pending.message === lastProgress ? unchanged + 1 : 0;
-        lastProgress = pending.message;
+        if (!advanced) unchanged++;
         if (unchanged === 3) throw pending;
       }
     }

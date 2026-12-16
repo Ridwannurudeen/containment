@@ -173,7 +173,8 @@ export function createPrivacyHandler(dependencies: {
         }
       }
 
-      const issues = await database.privacyIssueIds(site);
+      const caseReviews = await database.privacyCaseReviewTargets(site);
+      const issues = await database.privacyIssueIds(site, caseReviews);
       let jiraRateLimited = false;
       const unownedIssues = new Set<string>();
       const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
@@ -181,7 +182,6 @@ export function createPrivacyHandler(dependencies: {
         try {
           const cleanupJira = jira.withPrivacyDeadline(cleanupDeadline, now);
           const targets = await database.privacyResetTargets(site);
-          const caseReviews = await database.privacyCaseReviewTargets(site);
           const settings = await database.getSettings(site);
           const records = settings ? await database.listRecords(site) : [];
           const lots = new Map(records.filter(({ record }) => record.kind === "lot").map((entry) => [entry.issueId, entry.record]));
@@ -205,7 +205,8 @@ export function createPrivacyHandler(dependencies: {
                   if (
                     issue.id !== issueId ||
                     issue.fields.project.id !== projectId ||
-                    !/^asfound-case-review-[A-Za-z0-9-]+$/.test(caseReview.label) ||
+                    !/^asfound-case-review-[0-9a-f-]{36}$/.test(caseReview.label) ||
+                    !issue.fields.labels.includes("asfound-case-review") ||
                     !issue.fields.labels.includes(caseReview.label)
                   ) {
                     unownedIssues.add(issueId);
@@ -300,7 +301,10 @@ export function createPrivacyHandler(dependencies: {
               }
             }
           }
-          if (now() < deadline && issues.every((id) => progress.get(id)?.done)) {
+          if (
+            now() < deadline &&
+            issues.every((id) => unownedIssues.has(id) || progress.get(id)?.done)
+          ) {
             await database.completePrivacyErasure(site, accountId);
             erased++;
           }

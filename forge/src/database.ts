@@ -33,12 +33,12 @@ export interface SqlAdapter {
     migrations: readonly SqlMigration[],
     proceed: () => boolean,
     withinDeadline?: () => boolean,
+    onRetryAfter?: (seconds: number) => void,
   ): Promise<number>;
   execute(
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }>;
-  migrationRetryAfterSeconds?(): number | undefined;
 }
 
 export interface MappedRecord {
@@ -579,10 +579,8 @@ export function forgeSqlAdapter(
       throw new Error("SQL did not return a clock for storage preparation.");
     return Math.floor(seconds / DDL_WINDOW_SECONDS);
   };
-  let retryAfterSeconds: number | undefined;
   return {
-    async migrate(migrations, proceed, withinDeadline = () => true) {
-      retryAfterSeconds = undefined;
+    async migrate(migrations, proceed, withinDeadline = () => true, onRetryAfter) {
       let pending: readonly SqlMigration[];
       try {
         pending = await pendingMigrations(migrations);
@@ -653,10 +651,11 @@ export function forgeSqlAdapter(
             .sort((a, b) => a - b);
           const serverTime = Number(ledger[0]?.server_time);
           const targetTs = attemptTimes[spent - MIGRATION_DDL_BUDGET];
-          retryAfterSeconds =
+          onRetryAfter?.(
             Number.isFinite(targetTs) && Number.isFinite(serverTime)
               ? Math.max(1, Math.ceil(targetTs + expiry - serverTime))
-              : expiry;
+              : expiry,
+          );
           return pending.length;
         }
         const newlyApplied = new Set<string>();
@@ -670,10 +669,26 @@ export function forgeSqlAdapter(
             .bindParams(DDL_ATTEMPT)
             .execute();
           if (!withinDeadline()) break;
+          let tableCreated = false;
+          if (migration.impliedApplied?.length) {
+            const match = /^\s*CREATE TABLE IF NOT EXISTS (\w+)/i.exec(
+              migration.statement,
+            );
+            if (match) {
+              try {
+                await client
+                  .prepare(`SELECT 1 FROM ${match[1]} LIMIT 0`)
+                  .execute();
+              } catch (probeError: unknown) {
+                if (!missingTable(probeError)) throw probeError;
+                tableCreated = true;
+              }
+            }
+          }
           await client.executeDDL(migration.statement);
           const recorded = [
             migration.name,
-            ...(migration.impliedApplied ?? []),
+            ...(tableCreated ? (migration.impliedApplied ?? []) : []),
           ].filter((name) => !applied.has(name) && !newlyApplied.has(name));
           for (const name of recorded) {
             await client
@@ -697,9 +712,6 @@ export function forgeSqlAdapter(
         .bindParams(...parameters)
         .execute();
       return { rows: result.rows };
-    },
-    migrationRetryAfterSeconds() {
-      return retryAfterSeconds;
     },
   };
 }
@@ -852,19 +864,19 @@ export class Database {
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
     let statements = 0;
+    let retryAfterSeconds: number | undefined;
     const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
     const migrations = feature !== "cases" ? CORE_MIGRATIONS : MIGRATIONS;
     const remaining = await this.adapter.migrate(
       migrations,
       () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(),
       withinDeadline,
+      (seconds) => {
+        retryAfterSeconds = seconds;
+      },
     );
     if (remaining > 0 || !withinDeadline())
-      throw storagePending(
-        remaining,
-        migrations.length,
-        this.adapter.migrationRetryAfterSeconds?.(),
-      );
+      throw storagePending(remaining, migrations.length, retryAfterSeconds);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -1407,17 +1419,29 @@ export class Database {
     };
   }
 
-  async listRuns(site: string, issueId: string): Promise<LookBackReport[]> {
+  async listRuns(
+    site: string,
+    issueId: string,
+    currentHash?: string,
+  ): Promise<LookBackReport[]> {
+    const current = currentHash
+      ? await this.getRun(site, issueId, currentHash)
+      : undefined;
+    const limit = current ? RUNS_LIMIT - 1 : RUNS_LIMIT;
     const rows = await this.rows<{ run_hash: string; report_json: string }>(
-      "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ?",
-      [site, issueId, RUNS_LIMIT],
+      current
+        ? "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash <> ? ORDER BY run_hash LIMIT ?"
+        : "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ?",
+      current ? [site, issueId, currentHash!, limit] : [site, issueId, limit],
     );
-    return rows.map((row) => {
+    const runs = rows.map((row) => {
       const report = JSON.parse(row.report_json) as LookBackReport;
       if (report.hash !== row.run_hash)
         throw new Error("Stored look-back hash does not match the run");
       return report;
     });
+    if (current) runs.unshift(current.report);
+    return runs;
   }
 
   async saveRun(
@@ -1822,29 +1846,49 @@ export class Database {
     if (!migrations.some(({ name }) => name === "asfound_022_imported_cases"))
       return [];
     try {
-      const rows = await this.rows<{ project_id: string; case_json: string }>(
-        "SELECT project_id, case_json FROM asfound_imported_cases WHERE site_id = ?",
-        [site],
-        "privacy",
-      );
       const reviews: { issueId: string; projectId: string; label: string }[] = [];
-      for (const row of rows) {
-        const stored = JSON.parse(row.case_json) as
-          | CaseDocument
-          | { document: CaseDocument; reviews?: CaseReview[] };
-        if (!("document" in stored) || !Array.isArray(stored.reviews)) continue;
-        for (const review of stored.reviews) {
-          if (
-            typeof review.issueId === "string" &&
-            /^\d+$/.test(review.issueId) &&
-            typeof review.label === "string"
-          )
-            reviews.push({
-              issueId: review.issueId,
-              projectId: row.project_id,
-              label: review.label,
-            });
+      let cursor: { projectId: string; caseKey: string } | undefined;
+      for (;;) {
+        const after = cursor
+          ? " AND (project_id > ? OR (project_id = ? AND case_key > ?))"
+          : "";
+        const rows = await this.rows<{
+          project_id: string;
+          case_key: string;
+          case_json: string;
+        }>(
+          `SELECT project_id, case_key, case_json FROM asfound_imported_cases
+           WHERE site_id = ?${after}
+           ORDER BY project_id, case_key LIMIT ?`,
+          [
+            site,
+            ...(cursor ? [cursor.projectId, cursor.projectId, cursor.caseKey] : []),
+            CASE_PAGE_SIZE + 1,
+          ],
+          "privacy",
+        );
+        const page = rows.slice(0, CASE_PAGE_SIZE);
+        for (const row of page) {
+          const stored = JSON.parse(row.case_json) as
+            | CaseDocument
+            | { document: CaseDocument; reviews?: CaseReview[] };
+          if (!("document" in stored) || !Array.isArray(stored.reviews)) continue;
+          for (const review of stored.reviews) {
+            if (
+              typeof review.issueId === "string" &&
+              /^\d+$/.test(review.issueId) &&
+              typeof review.label === "string"
+            )
+              reviews.push({
+                issueId: review.issueId,
+                projectId: row.project_id,
+                label: review.label,
+              });
+          }
         }
+        if (rows.length <= CASE_PAGE_SIZE) break;
+        const last = page[CASE_PAGE_SIZE - 1];
+        cursor = { projectId: last.project_id, caseKey: last.case_key };
       }
       return reviews;
     } catch (error: unknown) {
@@ -1865,7 +1909,10 @@ export class Database {
     );
   }
 
-  async privacyIssueIds(site: string): Promise<string[]> {
+  async privacyIssueIds(
+    site: string,
+    caseReviews?: ReadonlyMap<string, { projectId: string; label: string }>,
+  ): Promise<string[]> {
     const rows = await this.rows<{ issue_id: string | null }>(
       `SELECT issue_id FROM asfound_records WHERE site_id = ?
        UNION SELECT anchor_issue_id AS issue_id FROM asfound_notebook_sync WHERE site_id = ?
@@ -1892,7 +1939,10 @@ export class Database {
       add(state.notice?.supersedes?.issueId);
       for (const withdrawal of state.withdrawals ?? []) add(withdrawal.issueId);
     }
-    for (const { issueId } of await this.listCaseReviews(site)) add(issueId);
+    const reviewIds = caseReviews
+      ? [...caseReviews.keys()]
+      : (await this.listCaseReviews(site)).map(({ issueId }) => issueId);
+    for (const issueId of reviewIds) add(issueId);
     return [...ids].sort();
   }
 

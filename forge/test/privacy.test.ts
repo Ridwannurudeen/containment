@@ -17,6 +17,7 @@ import { LabService, sampleRecords } from "../src/service.ts";
 
 class PrivacySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
+  readonly statements: string[] = [];
   private readonly applied = new Set<string>();
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => 1800000000);
@@ -38,6 +39,7 @@ class PrivacySql implements SqlAdapter {
     return 0;
   }
   async execute(statement: string, parameters: SqlValue[]) {
+    this.statements.push(statement);
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.applied].map((name) => ({ name })) };
     const translated = statement
@@ -974,6 +976,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
   const deletedProps: string[] = [];
   let dropNoticeSampleLabel = false;
   let dropReviewLabel = false;
+  let dropReviewBaseLabel = false;
+  let activeReviewLabel = reviewLabel;
   const jira = new Jira(async (path, options) => {
     if (path === "/rest/api/3/myself")
       return { status: 200, ok: true, text: async () => '{"accountId":"app","accountType":"app"}' };
@@ -1014,7 +1018,11 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
               id: "301",
               fields: {
                 project: { id: "1" },
-                labels: dropReviewLabel ? ["asfound-case-review"] : ["asfound-case-review", reviewLabel],
+                labels: dropReviewLabel
+                  ? ["asfound-case-review"]
+                  : dropReviewBaseLabel
+                    ? [activeReviewLabel]
+                    : ["asfound-case-review", activeReviewLabel],
               },
             }),
         };
@@ -1110,7 +1118,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     ]);
     await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
 
-    // Ownership guard: missing SAMPLE_LABEL on notice draft must fail and block mention erasure on that issue.
+    // Ownership guard: missing SAMPLE_LABEL on notice draft must fail and block mention erasure on that issue,
+    // while still completing account erasure over the remaining owned issues so unowned issues never trap erasure forever.
     dropNoticeSampleLabel = true;
     await assert.rejects(
       createPrivacyHandler({
@@ -1121,10 +1130,17 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       /owned sample work item/,
     );
     assert.equal(updatedComments.some((c) => ["201", "202", "203"].includes(c.issueId)), false);
+    assert.equal(
+      (await database.privacyAccounts("site")).some((a) => a.accountId === "holder-account"),
+      false,
+      "Unowned issues must not block completePrivacyErasure",
+    );
     dropNoticeSampleLabel = false;
 
     // Ownership guard: missing asfound-case-review-* label on case-review issue must fail and block erasure on it.
     updatedComments.length = 0;
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
     dropReviewLabel = true;
     sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ? AND issue_id = ?").run("site", "301");
     sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND issue_id = ?").run("site", "301");
@@ -1138,17 +1154,65 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     );
     assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
     dropReviewLabel = false;
+
+    // Ownership guard: shared non-UUID label like asfound-case-review-stale or missing base label must fail.
+    updatedComments.length = 0;
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    activeReviewLabel = "asfound-case-review-stale";
+    await database.updateImportedCase("site", "1", doc, (await database.getImportedCase("site", "1", doc.caseId))!, "rev-1", settingsJson, [
+      { revision: "rev-1", calibrationId: doc.calibrations[0].id, reportHash: "a".repeat(64), label: activeReviewLabel, issueId: "301" },
+    ]);
+    sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    await assert.rejects(
+      createPrivacyHandler({
+        database,
+        jira,
+        report: async () => ({ updates: [], cycleSeconds: 604800 }),
+      })("site"),
+      /owned case-review work item/,
+    );
+    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+
+    activeReviewLabel = reviewLabel;
+    await database.updateImportedCase("site", "1", doc, (await database.getImportedCase("site", "1", doc.caseId))!, "rev-1", settingsJson, [
+      { revision: "rev-1", calibrationId: doc.calibrations[0].id, reportHash: "a".repeat(64), label: reviewLabel, issueId: "301" },
+    ]);
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    dropReviewBaseLabel = true;
+    sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    await assert.rejects(
+      createPrivacyHandler({
+        database,
+        jira,
+        report: async () => ({ updates: [], cycleSeconds: 604800 }),
+      })("site"),
+      /owned case-review work item/,
+    );
+    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+    dropReviewBaseLabel = false;
     updatedComments.length = 0;
 
     // Valid ownership: all notice drafts (201, 202, 203), lot (123), and case-review (301) are scrubbed.
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
     sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ?").run("site");
     sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ?").run("site");
+    sql.statements.length = 0;
     const result = await createPrivacyHandler({
       database,
       jira,
       report: async () => ({ updates: [], cycleSeconds: 604800 }),
     })("site");
     assert.equal(result.erased, 1);
+    assert.equal(
+      sql.statements.filter((s) => s.includes("FROM asfound_imported_cases")).length,
+      1,
+      "Privacy run must read each imported case only once",
+    );
     for (const issueId of ["123", "201", "202", "203", "301"]) {
       const updated = updatedComments.find((c) => c.issueId === issueId);
       assert.ok(updated, `Expected mention erasure on issue ${issueId}`);
