@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { parseCase } from "../src/case-import.ts";
 import { mirror, type ContainmentRecord } from "../src/containment.ts";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -29,6 +31,9 @@ class PrivacySql implements SqlAdapter {
           .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
       );
       this.applied.add(migration.name);
+      for (const implied of migration.impliedApplied ?? []) {
+        this.applied.add(implied);
+      }
     }
     return 0;
   }
@@ -41,9 +46,11 @@ class PrivacySql implements SqlAdapter {
       .replace(/VALUES\((\w+)\)/g, "excluded.$1");
     const query = this.db.prepare(translated);
     return {
-      rows: /^\s*SELECT/.test(translated)
-        ? query.all(...parameters)
-        : query.run(...parameters),
+      rows: translated.startsWith("UPDATE asfound_imported_cases")
+        ? { affectedRows: Number(query.run(...parameters).changes) }
+        : /^\s*SELECT/.test(translated)
+          ? query.all(...parameters)
+          : query.run(...parameters),
     };
   }
 }
@@ -954,6 +961,201 @@ test("K3: confirmed Reset removal retires only its same-site legacy anchor", asy
         .get("site", "project-1")!.anchor_issue_id,
       null,
     );
+  } finally {
+    sql.db.close();
+  }
+});
+
+test("erasure scrubs app-authored mentions on notice draft and case-review issues without losing SAMPLE_LABEL ownership guard", async () => {
+  const sql = new PrivacySql();
+  const database = new Database(sql, () => 1800000000000);
+  const reviewLabel = "asfound-case-review-00000000-0000-0000-0000-000000000099";
+  const updatedComments: { issueId: string; commentId: string; body: unknown }[] = [];
+  const deletedProps: string[] = [];
+  let dropNoticeSampleLabel = false;
+  let dropReviewLabel = false;
+  const jira = new Jira(async (path, options) => {
+    if (path === "/rest/api/3/myself")
+      return { status: 200, ok: true, text: async () => '{"accountId":"app","accountType":"app"}' };
+    const issueId = /\/issue\/(\d+)/.exec(path)?.[1];
+    if (options.method === "DELETE") {
+      deletedProps.push(path);
+      return { status: 200, ok: true, text: async () => "" };
+    }
+    if (options.method === "PUT" && path.includes("/comment/")) {
+      updatedComments.push({
+        issueId: issueId!,
+        commentId: path.split("/").at(-1)!,
+        body: JSON.parse(options.body!),
+      });
+      return { status: 200, ok: true, text: async () => "" };
+    }
+    if (path.includes("?fields=")) {
+      if (issueId === "201" || issueId === "202" || issueId === "203") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              id: issueId,
+              fields: {
+                project: { id: "1" },
+                labels: dropNoticeSampleLabel ? ["asfound-draft-notice"] : ["asfound-sample-v1", "asfound-draft-notice"],
+              },
+            }),
+        };
+      }
+      if (issueId === "301") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              id: "301",
+              fields: {
+                project: { id: "1" },
+                labels: dropReviewLabel ? ["asfound-case-review"] : ["asfound-case-review", reviewLabel],
+              },
+            }),
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            id: issueId,
+            fields: { project: { id: "1" }, labels: ["asfound-sample-v1"] },
+          }),
+      };
+    }
+    if (path.includes("/comment?")) {
+      return {
+        status: 200,
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            comments: [
+              {
+                id: `c-${issueId}`,
+                author: { accountId: "app" },
+                body: {
+                  type: "doc",
+                  version: 1,
+                  content: [
+                    { type: "paragraph", content: [{ type: "mention", attrs: { id: "holder-account" } }] },
+                  ],
+                },
+              },
+            ],
+            total: 1,
+          }),
+      };
+    }
+    return { status: 200, ok: true, text: async () => JSON.stringify({ keys: [] }) };
+  });
+  try {
+    await database.ensureSchema("cases");
+    await database.saveSettings("site", {
+      projectId: "1",
+      issueTypeId: "2",
+      linkTypeId: "3",
+      policy: "step",
+      writeBack: "none",
+      recordsMode: "jira",
+    });
+    await database.putContainment("site", {
+      ...structuredClone(state),
+      notice: {
+        calibrationIssueId: "456",
+        hash: "a".repeat(64),
+        revision: "b".repeat(64),
+        label: "asfound-notice-current",
+        text: "Draft",
+        pending: false,
+        ready: true,
+        issueId: "201",
+        supersedes: {
+          calibrationIssueId: "456",
+          hash: "c".repeat(64),
+          revision: "d".repeat(64),
+          label: "asfound-notice-prev",
+          issueId: "202",
+        },
+      },
+      withdrawals: [
+        {
+          issueId: "203",
+          issueKey: "LAB-203",
+          customer: "Customer A",
+          label: "asfound-notice-w",
+          ready: true,
+          original: { calibrationIssueId: "456", hash: "e".repeat(64), revision: "f".repeat(64) },
+          superseding: { calibrationIssueId: "456", hash: "a".repeat(64), revision: "b".repeat(64) },
+        },
+      ],
+    });
+    const settingsJson = (await database.getSettingsSnapshot("site"))!.json;
+    const doc = parseCase(readFileSync("test/fixtures/cases/pressure.json", "utf8"));
+    await database.insertImportedCase("site", "1", doc, "step", "a".repeat(64), "rev-1", settingsJson);
+    const saved = (await database.getImportedCase("site", "1", doc.caseId))!;
+    await database.updateImportedCase("site", "1", doc, saved, "rev-1", settingsJson, [
+      {
+        revision: "rev-1",
+        calibrationId: doc.calibrations[0].id,
+        reportHash: "a".repeat(64),
+        label: reviewLabel,
+        issueId: "301",
+      },
+    ]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+
+    // Ownership guard: missing SAMPLE_LABEL on notice draft must fail and block mention erasure on that issue.
+    dropNoticeSampleLabel = true;
+    await assert.rejects(
+      createPrivacyHandler({
+        database,
+        jira,
+        report: async () => ({ updates: [], cycleSeconds: 604800 }),
+      })("site"),
+      /owned sample work item/,
+    );
+    assert.equal(updatedComments.some((c) => ["201", "202", "203"].includes(c.issueId)), false);
+    dropNoticeSampleLabel = false;
+
+    // Ownership guard: missing asfound-case-review-* label on case-review issue must fail and block erasure on it.
+    updatedComments.length = 0;
+    dropReviewLabel = true;
+    sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND issue_id = ?").run("site", "301");
+    await assert.rejects(
+      createPrivacyHandler({
+        database,
+        jira,
+        report: async () => ({ updates: [], cycleSeconds: 604800 }),
+      })("site"),
+      /owned case-review work item/,
+    );
+    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+    dropReviewLabel = false;
+    updatedComments.length = 0;
+
+    // Valid ownership: all notice drafts (201, 202, 203), lot (123), and case-review (301) are scrubbed.
+    sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ?").run("site");
+    sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ?").run("site");
+    const result = await createPrivacyHandler({
+      database,
+      jira,
+      report: async () => ({ updates: [], cycleSeconds: 604800 }),
+    })("site");
+    assert.equal(result.erased, 1);
+    for (const issueId of ["123", "201", "202", "203", "301"]) {
+      const updated = updatedComments.find((c) => c.issueId === issueId);
+      assert.ok(updated, `Expected mention erasure on issue ${issueId}`);
+      assert.doesNotMatch(JSON.stringify(updated.body), /holder-account/);
+      assert.match(JSON.stringify(updated.body), /Former user/);
+    }
+    assert.equal(deletedProps.length, 0);
   } finally {
     sql.db.close();
   }

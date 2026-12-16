@@ -95,7 +95,14 @@ function failureReply(error: unknown) {
   error = evidenceError(error);
   return {
     ok: false,
-    ...(error instanceof StoragePendingError ? { pending: "storage" } : {}),
+    ...(error instanceof StoragePendingError
+      ? {
+          pending: "storage",
+          ...(error.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: error.retryAfterSeconds }
+            : {}),
+        }
+      : {}),
     error:
       error instanceof Error
         ? error.message

@@ -20,6 +20,7 @@ export type SqlValue = string | number | null;
 export interface SqlMigration {
   name: string;
   statement: string;
+  impliedApplied?: readonly string[];
 }
 
 export interface SqlAdapter {
@@ -37,6 +38,7 @@ export interface SqlAdapter {
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }>;
+  migrationRetryAfterSeconds?(): number | undefined;
 }
 
 export interface MappedRecord {
@@ -154,8 +156,16 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
     statement: `CREATE TABLE IF NOT EXISTS asfound_settings (
       site_id VARCHAR(128) PRIMARY KEY,
       settings_json LONGTEXT NOT NULL,
-      resetting BOOLEAN NOT NULL DEFAULT FALSE
+      resetting BOOLEAN NOT NULL DEFAULT FALSE,
+      sample_id VARCHAR(64) NULL,
+      sample_creating BOOLEAN NOT NULL DEFAULT FALSE,
+      sample_operation VARCHAR(36) NULL
     )`,
+    impliedApplied: [
+      "asfound_019_sample_choice",
+      "asfound_020_sample_creating",
+      "asfound_021_sample_operation",
+    ],
   },
   {
     name: "asfound_002_records",
@@ -198,8 +208,10 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
       run_hash CHAR(64) NOT NULL,
       report_json LONGTEXT NOT NULL,
       comment_id VARCHAR(128),
+      posting_state VARCHAR(16) NULL,
       PRIMARY KEY (site_id, issue_id, run_hash)
     )`,
+    impliedApplied: ["asfound_015_run_posting_state"],
   },
   {
     name: "asfound_006_results",
@@ -407,6 +419,8 @@ const SCHEMA_VERSION = 6;
 type SchemaFeature = "core" | "cases" | "privacy";
 
 const CASE_PAGE_SIZE = 50;
+const SQL_WRITE_CHUNK = 100;
+const RUNS_LIMIT = 200;
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
 const SCHEMA_STEP_STATEMENTS = 8;
@@ -418,16 +432,29 @@ const MIGRATION_DDL_BUDGET = 22;
 const DDL_ATTEMPT = "asfound-ddl-attempt";
 
 /** The schema is still being prepared; retrying continues where it stopped. */
-export class StoragePendingError extends Error {}
+export class StoragePendingError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+  }
+}
 
 function storagePending(
   remaining: number,
   total = MIGRATIONS.length,
+  retryAfterSeconds?: number,
 ): StoragePendingError {
-  return new StoragePendingError(
+  const base =
     remaining > 0
       ? `Preparing lab storage for first use: ${total - remaining} of ${total} steps are ready. Retry continues setup.`
-      : "Finishing lab storage setup. Retry continues setup.",
+      : "Finishing lab storage setup. Retry continues setup.";
+  return new StoragePendingError(
+    retryAfterSeconds !== undefined
+      ? `${base} Forge SQL DDL cooldown active (${retryAfterSeconds} s).`
+      : base,
+    retryAfterSeconds,
   );
 }
 
@@ -552,8 +579,10 @@ export function forgeSqlAdapter(
       throw new Error("SQL did not return a clock for storage preparation.");
     return Math.floor(seconds / DDL_WINDOW_SECONDS);
   };
+  let retryAfterSeconds: number | undefined;
   return {
     async migrate(migrations, proceed, withinDeadline = () => true) {
+      retryAfterSeconds = undefined;
       let pending: readonly SqlMigration[];
       try {
         pending = await pendingMigrations(migrations);
@@ -592,19 +621,22 @@ export function forgeSqlAdapter(
         .execute();
       try {
         // Expired attempts are safe to remove even if another worker owns the lease.
+        const expiry = DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1;
         await client
           .prepare(
             `DELETE FROM __migrations WHERE name = ?
              AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - ?`,
           )
-          .bindParams(
-            DDL_ATTEMPT,
-            DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1,
-          )
+          .bindParams(DDL_ATTEMPT, expiry)
           .execute();
         const { rows: ledger } = await client
-          .prepare<{ id: number | string; name: string }>(
-            "SELECT id, name FROM __migrations",
+          .prepare<{
+            id: number | string;
+            name: string;
+            migrated_ts?: number | string | null;
+            server_time?: number | string | null;
+          }>(
+            "SELECT id, name, UNIX_TIMESTAMP(migratedAt) AS migrated_ts, UNIX_TIMESTAMP() AS server_time FROM __migrations",
           )
           .execute();
         const applied = new Set(ledger.map(({ name }) => name));
@@ -612,10 +644,26 @@ export function forgeSqlAdapter(
         if (!ledger.some(({ id, name }) => String(id) === "-1" && name === owner))
           return pending.length;
         const spent = ledger.filter(({ name }) => name === DDL_ATTEMPT).length;
-        const available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
-        let done = 0;
-        for (const migration of pending.slice(0, available)) {
-          if (!proceed()) break;
+        let available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
+        if (available <= 0 && pending.length > 0) {
+          const attemptTimes = ledger
+            .filter(({ name }) => name === DDL_ATTEMPT)
+            .map(({ migrated_ts }) => Number(migrated_ts))
+            .filter((ts) => Number.isFinite(ts))
+            .sort((a, b) => a - b);
+          const serverTime = Number(ledger[0]?.server_time);
+          const targetTs = attemptTimes[spent - MIGRATION_DDL_BUDGET];
+          retryAfterSeconds =
+            Number.isFinite(targetTs) && Number.isFinite(serverTime)
+              ? Math.max(1, Math.ceil(targetTs + expiry - serverTime))
+              : expiry;
+          return pending.length;
+        }
+        const newlyApplied = new Set<string>();
+        for (const migration of pending) {
+          if (newlyApplied.has(migration.name)) continue;
+          if (available <= 0 || !proceed()) break;
+          available--;
           // Keep the reservation even if the DDL or its checkpoint fails.
           await client
             .prepare("INSERT INTO __migrations (name) VALUES (?)")
@@ -623,13 +671,19 @@ export function forgeSqlAdapter(
             .execute();
           if (!withinDeadline()) break;
           await client.executeDDL(migration.statement);
-          await client
-            .prepare("INSERT INTO __migrations (name) VALUES (?)")
-            .bindParams(migration.name)
-            .execute();
-          done++;
+          const recorded = [
+            migration.name,
+            ...(migration.impliedApplied ?? []),
+          ].filter((name) => !applied.has(name) && !newlyApplied.has(name));
+          for (const name of recorded) {
+            await client
+              .prepare("INSERT INTO __migrations (name) VALUES (?)")
+              .bindParams(name)
+              .execute();
+            newlyApplied.add(name);
+          }
         }
-        return pending.length - done;
+        return pending.filter(({ name }) => !newlyApplied.has(name)).length;
       } finally {
         await client
           .prepare("DELETE FROM __migrations WHERE id = -1 AND name = ?")
@@ -643,6 +697,9 @@ export function forgeSqlAdapter(
         .bindParams(...parameters)
         .execute();
       return { rows: result.rows };
+    },
+    migrationRetryAfterSeconds() {
+      return retryAfterSeconds;
     },
   };
 }
@@ -803,7 +860,11 @@ export class Database {
       withinDeadline,
     );
     if (remaining > 0 || !withinDeadline())
-      throw storagePending(remaining, migrations.length);
+      throw storagePending(
+        remaining,
+        migrations.length,
+        this.adapter.migrationRetryAfterSeconds?.(),
+      );
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -1280,17 +1341,20 @@ export class Database {
     }));
     if (values.length === 0) return;
     await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
-       VALUES ${values.map(() => "(?, ?, ?, ?)").join(", ")}
-       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
-      values.flatMap(({ lotIssueId, row }) => [
-        site,
-        lotIssueId,
-        row.id,
-        JSON.stringify(row),
-      ]),
-    );
+    for (let offset = 0; offset < values.length; offset += SQL_WRITE_CHUNK) {
+      const chunk = values.slice(offset, offset + SQL_WRITE_CHUNK);
+      await this.adapter.execute(
+        `INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
+         VALUES ${chunk.map(() => "(?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
+        chunk.flatMap(({ lotIssueId, row }) => [
+          site,
+          lotIssueId,
+          row.id,
+          JSON.stringify(row),
+        ]),
+      );
+    }
   }
 
   async listChecks(site: string): Promise<AcceptedCheck[]> {
@@ -1345,8 +1409,8 @@ export class Database {
 
   async listRuns(site: string, issueId: string): Promise<LookBackReport[]> {
     const rows = await this.rows<{ run_hash: string; report_json: string }>(
-      "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash",
-      [site, issueId],
+      "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ?",
+      [site, issueId, RUNS_LIMIT],
     );
     return rows.map((row) => {
       const report = JSON.parse(row.report_json) as LookBackReport;
@@ -1384,18 +1448,25 @@ export class Database {
   ): Promise<void> {
     if (report.results.length === 0) return;
     await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
-       VALUES ${report.results.map(() => "(?, ?, ?, ?, ?)").join(", ")}
-       ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`,
-      report.results.flatMap((row) => [
-        site,
-        issueId,
-        report.hash,
-        row.measurementId,
-        JSON.stringify(row),
-      ]),
-    );
+    for (
+      let offset = 0;
+      offset < report.results.length;
+      offset += SQL_WRITE_CHUNK
+    ) {
+      const chunk = report.results.slice(offset, offset + SQL_WRITE_CHUNK);
+      await this.adapter.execute(
+        `INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
+         VALUES ${chunk.map(() => "(?, ?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`,
+        chunk.flatMap((row) => [
+          site,
+          issueId,
+          report.hash,
+          row.measurementId,
+          JSON.stringify(row),
+        ]),
+      );
+    }
   }
 
   async claimEvidencePost(
@@ -1740,6 +1811,60 @@ export class Database {
     await this.adapter.execute("DELETE FROM asfound_lot_customer_conflicts WHERE site_id = ? AND issue_id = ?", [site, issueId]);
   }
 
+  private async listCaseReviews(
+    site: string,
+  ): Promise<{ issueId: string; projectId: string; label: string }[]> {
+    const migrations = await this.rows<{ name: string }>(
+      "SELECT name FROM __migrations",
+      [],
+      "privacy",
+    );
+    if (!migrations.some(({ name }) => name === "asfound_022_imported_cases"))
+      return [];
+    try {
+      const rows = await this.rows<{ project_id: string; case_json: string }>(
+        "SELECT project_id, case_json FROM asfound_imported_cases WHERE site_id = ?",
+        [site],
+        "privacy",
+      );
+      const reviews: { issueId: string; projectId: string; label: string }[] = [];
+      for (const row of rows) {
+        const stored = JSON.parse(row.case_json) as
+          | CaseDocument
+          | { document: CaseDocument; reviews?: CaseReview[] };
+        if (!("document" in stored) || !Array.isArray(stored.reviews)) continue;
+        for (const review of stored.reviews) {
+          if (
+            typeof review.issueId === "string" &&
+            /^\d+$/.test(review.issueId) &&
+            typeof review.label === "string"
+          )
+            reviews.push({
+              issueId: review.issueId,
+              projectId: row.project_id,
+              label: review.label,
+            });
+        }
+      }
+      return reviews;
+    } catch (error: unknown) {
+      if (missingTable(error)) return [];
+      throw error;
+    }
+  }
+
+  async privacyCaseReviewTargets(
+    site: string,
+  ): Promise<Map<string, { projectId: string; label: string }>> {
+    const reviews = await this.listCaseReviews(site);
+    return new Map(
+      reviews.map(({ issueId, projectId, label }) => [
+        issueId,
+        { projectId, label },
+      ]),
+    );
+  }
+
   async privacyIssueIds(site: string): Promise<string[]> {
     const rows = await this.rows<{ issue_id: string | null }>(
       `SELECT issue_id FROM asfound_records WHERE site_id = ?
@@ -1751,7 +1876,24 @@ export class Database {
       [site, site, site, site, site, site],
       "privacy",
     );
-    return rows.flatMap(({ issue_id }) => issue_id && /^\d+$/.test(issue_id) ? [issue_id] : []).sort();
+    const containmentRows = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+      "privacy",
+    );
+    const ids = new Set<string>();
+    const add = (id: unknown) => {
+      if (typeof id === "string" && /^\d+$/.test(id)) ids.add(id);
+    };
+    for (const { issue_id } of rows) add(issue_id);
+    for (const { state_json } of containmentRows) {
+      const state = JSON.parse(state_json) as ContainmentRecord;
+      add(state.notice?.issueId);
+      add(state.notice?.supersedes?.issueId);
+      for (const withdrawal of state.withdrawals ?? []) add(withdrawal.issueId);
+    }
+    for (const { issueId } of await this.listCaseReviews(site)) add(issueId);
+    return [...ids].sort();
   }
 
   async privacyResetTargets(site: string): Promise<Map<string, string>> {

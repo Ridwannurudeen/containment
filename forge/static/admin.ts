@@ -43,9 +43,21 @@ interface SelfTest {
 }
 type Reply<T> =
   | { ok: true; value: T }
-  | { ok: false; error: string; pending?: "storage" };
+  | {
+      ok: false;
+      error: string;
+      pending?: "storage";
+      retryAfterSeconds?: number;
+    };
 
-class StoragePendingError extends Error {}
+class StoragePendingError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+  }
+}
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -114,7 +126,8 @@ async function request<T>(
   const response = await invoke<Reply<T>>(name, payload);
   const reply = "body" in response ? response.body : response;
   if (!reply.ok) {
-    if (reply.pending === "storage") throw new StoragePendingError(reply.error);
+    if (reply.pending === "storage")
+      throw new StoragePendingError(reply.error, reply.retryAfterSeconds);
     throw new Error(reply.error);
   }
   return reply.value;
@@ -263,20 +276,40 @@ async function load(preserve = false): Promise<void> {
     next = await request<Bootstrap>("bootstrap");
   } catch (error: unknown) {
     if (preserve || !(error instanceof StoragePendingError)) throw error;
-    status.textContent = error.message;
+    const waitCountdown = async (seconds: number, label: string) => {
+      for (let remaining = seconds; remaining > 0; remaining--) {
+        status.textContent = `${label} Retrying in ${remaining} s…`;
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      }
+    };
+    let pending: StoragePendingError = error;
     let lastProgress = error.message;
     let unchanged = 0;
+    let cooldownWaits = 0;
     for (;;) {
-      await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
+        await waitCountdown(Math.ceil(pending.retryAfterSeconds), pending.message);
+      } else {
+        status.textContent = pending.message;
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      }
       try {
         await request("prepareStorage");
         break;
-      } catch (error: unknown) {
-        if (!(error instanceof StoragePendingError)) throw error;
-        status.textContent = error.message;
-        unchanged = error.message === lastProgress ? unchanged + 1 : 0;
-        lastProgress = error.message;
-        if (unchanged === 3) throw error;
+      } catch (nextError: unknown) {
+        if (!(nextError instanceof StoragePendingError)) throw nextError;
+        pending = nextError;
+        if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
+          unchanged = 0;
+          lastProgress = pending.message;
+          if (++cooldownWaits > 10) throw pending;
+          continue;
+        }
+        cooldownWaits = 0;
+        status.textContent = pending.message;
+        unchanged = pending.message === lastProgress ? unchanged + 1 : 0;
+        lastProgress = pending.message;
+        if (unchanged === 3) throw pending;
       }
     }
     return load(preserve);

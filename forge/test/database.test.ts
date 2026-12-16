@@ -108,18 +108,30 @@ class MemorySql implements SqlAdapter {
           .prepare(`PRAGMA table_info(${column[1]})`)
           .all()
           .some((row) => row.name === column[2])
-      )
-        this.db.exec(
-          migration.statement
-            .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
-            .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
-        );
+      ) {
+        let sql = migration.statement
+          .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
+          .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN");
+        if (this.migrationLimit !== undefined) {
+          sql = sql
+            .replace(/,\s*sample_id VARCHAR\(64\) NULL/g, "")
+            .replace(/,\s*sample_creating BOOLEAN NOT NULL DEFAULT FALSE/g, "")
+            .replace(/,\s*sample_operation VARCHAR\(36\) NULL/g, "")
+            .replace(/,\s*posting_state VARCHAR\(16\) NULL/g, "");
+        }
+        this.db.exec(sql);
+      }
       this.executedMigrations.push(migration.name);
       if (this.failMigration === migration.name) {
         this.failMigration = undefined;
         throw new Error("Migration acknowledgement interrupted");
       }
       this.migrations.add(migration.name);
+      if (this.migrationLimit === undefined) {
+        for (const implied of migration.impliedApplied ?? []) {
+          this.migrations.add(implied);
+        }
+      }
     }
     if (this.migrationLimit !== undefined)
       throw new Error("Historical schema prefix installed");
@@ -523,7 +535,7 @@ describe("Forge SQL schema and bound queries", () => {
     const cold = new Database(adapter);
     await Promise.all([cold.ensureSchema(), cold.ensureSchema()]);
     assert.equal(adapter.migrationCalls, 2);
-    assert.equal(adapter.executedMigrations.length, 26);
+    assert.equal(adapter.executedMigrations.length, 22);
     assert.deepEqual(await cold.listRecords("site-a"), []);
   });
 
@@ -534,7 +546,8 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
       /Migration acknowledgement interrupted/,
     );
-    assert.equal(adapter.migrations.size, 2);
+    assert.equal(adapter.executedMigrations.length, 3);
+    assert.equal(adapter.migrations.size, 5);
     await Promise.all([
       database.ensureSchema(),
       database.ensureSchema(),
@@ -554,7 +567,8 @@ describe("Forge SQL schema and bound queries", () => {
       database.ensureSchema(),
       /Migration acknowledgement interrupted/,
     );
-    assert.equal(adapter.migrations.size, 11);
+    assert.equal(adapter.executedMigrations.length, 12);
+    assert.equal(adapter.migrations.size, 15);
     assert.deepEqual(
       adapter.db.prepare("SELECT version FROM asfound_schema").all(),
       [],
@@ -734,11 +748,11 @@ describe("W1 cold database preparation", () => {
 
     await assert.rejects(opening.getSettings("site-a"), /0 of 26/);
     assert.equal(adapter.migrationCalls, 0);
-    await assert.rejects(preparation.ensureSchema(), /7 of 26/);
-    await assert.rejects(opening.getSettings("site-a"), /7 of 26/);
+    await assert.rejects(preparation.ensureSchema(), /11 of 26/);
+    await assert.rejects(opening.getSettings("site-a"), /11 of 26/);
     assert.equal(adapter.migrationCalls, 1);
-    await assert.rejects(preparation.ensureSchema(), /14 of 26/);
-    await assert.rejects(preparation.ensureSchema(), /21 of 26/);
+    await assert.rejects(preparation.ensureSchema(), /18 of 26/);
+    await assert.rejects(preparation.ensureSchema(), /25 of 26/);
     await preparation.ensureSchema();
     assert.equal(await opening.getSettings("site-a"), undefined);
     assert.equal(adapter.migrationCalls, 4);
@@ -1077,13 +1091,13 @@ describe("W1 cold database preparation", () => {
       adapter.clock += 10_000;
     }
     assert.deepEqual(messages, [
-      "Preparing lab storage for first use: 7 of 26 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 14 of 26 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 21 of 26 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 11 of 26 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 18 of 26 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 25 of 26 steps are ready. Retry continues setup.",
     ]);
     assert.equal(adapter.migrations.size, 26);
-    assert.equal(new Set(adapter.executedMigrations).size, 26);
-    assert.equal(adapter.executedMigrations.length, 26);
+    assert.equal(new Set(adapter.executedMigrations).size, 22);
+    assert.equal(adapter.executedMigrations.length, 22);
     for (const [index, at] of adapter.ddl.entries())
       assert.ok(
         adapter.ddl.filter((other, j) => j >= index && other - at < 60_000)
@@ -1313,7 +1327,7 @@ describe("W1 cold database preparation", () => {
     }
     assert.equal(ready, true);
     assert.equal(storage.applied().length, 26);
-    assert.equal(storage.ddl.length, 27);
+    assert.equal(storage.ddl.length, 23);
     for (const at of storage.ddlTimes)
       assert.ok(storage.ddlTimes.filter((later) => later >= at && later - at < 60_000).length <= 25);
   });
@@ -1322,14 +1336,12 @@ describe("W1 cold database preparation", () => {
     const { adapter } = fixture();
     adapter.ddlMs = 0;
     const database = new Database(adapter, () => adapter.clock);
-    await assert.rejects(database.ensureSchema(), /8 of 26/);
+    await assert.rejects(database.ensureSchema(), /12 of 26/);
     assert.equal(adapter.ddl.length, 8);
-    await assert.rejects(database.ensureSchema(), /16 of 26/);
+    await assert.rejects(database.ensureSchema(), /20 of 26/);
     assert.equal(adapter.ddl.length, 16);
-    await assert.rejects(database.ensureSchema(), /24 of 26/);
-    assert.equal(adapter.ddl.length, 24);
     await database.ensureSchema();
-    assert.equal(adapter.ddl.length, 26);
+    assert.equal(adapter.ddl.length, 22);
     assert.equal(adapter.clock, 0);
   });
 
@@ -4046,4 +4058,272 @@ test("case writes atomically refuse settings changes after their final read", as
   );
   await database.saveSettings(site, settings);
   assert.deepEqual(await invoke("openCase", { caseId: saved.caseId }), saved);
+});
+
+test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22) window without cooldown while legacy upgrade still runs 015/019/020/021", async (t) => {
+  const freshLedger = new DatabaseSync(":memory:");
+  t.after(() => freshLedger.close());
+  let freshMillis = 1_800_000_000_000;
+  freshLedger.function("TEST_TIMESTAMP", () => new Date(Math.floor(freshMillis / 1000) * 1000).toISOString());
+  freshLedger.function("UNIX_TIMESTAMP", { varargs: true }, (value) =>
+    typeof value === "string"
+      ? Date.parse(value.includes("T") ? value : `${value.replace(" ", "T")}Z`) / 1000
+      : Math.floor(freshMillis / 1000),
+  );
+  const freshDdl: string[] = [];
+  let hasMigrations = false;
+  const freshClient = {
+    prepare(query: string) {
+      let params: unknown[] = [];
+      return {
+        bindParams(...values: unknown[]) {
+          params = values;
+          return this;
+        },
+        async execute() {
+          if (
+            (query === "SELECT name FROM __migrations" && !hasMigrations) ||
+            (query.includes("FROM asfound_schema") &&
+              !freshLedger.prepare("SELECT name FROM sqlite_master WHERE name = 'asfound_schema'").get())
+          ) {
+            throw new ForgeSQLAPIError(
+              { status: 400, statusText: "Bad Request" },
+              { code: "SQL_EXECUTION_ERROR", message: "Table does not exist", context: { debug: { code: "ER_NO_SUCH_TABLE", errno: 1146 } } },
+            );
+          }
+          return {
+            rows: freshLedger
+              .prepare(query.replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO").replaceAll("CURRENT_TIMESTAMP", "TEST_TIMESTAMP()"))
+              .all(...params.map(String)),
+          };
+        },
+      };
+    },
+    async executeDDL(query: string) {
+      freshDdl.push(query);
+      if (query.includes("__migrations")) {
+        freshLedger.exec("CREATE TABLE IF NOT EXISTS __migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, migratedAt TEXT NOT NULL DEFAULT (TEST_TIMESTAMP()))");
+        hasMigrations = true;
+      } else {
+        freshLedger.exec(query.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (").replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"));
+      }
+      return { rows: [] };
+    },
+  } as unknown as NonNullable<Parameters<typeof forgeSqlAdapter>[0]>;
+  const freshDb = new Database(forgeSqlAdapter(freshClient, async () => true), () => freshMillis);
+  for (let step = 0; step < 3; step++) {
+    try {
+      await freshDb.ensureSchema();
+      if (step < 2) assert.fail("Expected StoragePendingError on steps 1 and 2");
+    } catch (error: unknown) {
+      assert.ok(error instanceof StoragePendingError);
+      assert.equal(error.retryAfterSeconds, undefined);
+      freshMillis += 3000;
+    }
+  }
+  const tableDdls = freshDdl.filter((q) => !q.includes("__migrations"));
+  assert.equal(tableDdls.length, 22);
+  assert.equal(tableDdls.some((q) => /^ALTER TABLE/i.test(q.trim())), false);
+  const recorded = freshLedger.prepare("SELECT name FROM __migrations WHERE name LIKE 'asfound\\_%' ESCAPE '\\'").all().map((r) => String(r.name));
+  assert.equal(new Set(recorded).size, 26);
+  for (const name of ["asfound_015_run_posting_state", "asfound_019_sample_choice", "asfound_020_sample_creating", "asfound_021_sample_operation"]) {
+    assert.ok(recorded.includes(name), `Fresh install must record implied migration ${name}`);
+  }
+
+  // Cooldown StoragePendingError attaches retryAfterSeconds and createAdminResolver forwards it.
+  freshLedger.prepare("DELETE FROM __migrations WHERE name = 'asfound_022_imported_cases'").run();
+  freshLedger.prepare("DELETE FROM asfound_schema").run();
+  const attemptsBefore = freshLedger.prepare("SELECT COUNT(*) AS n FROM __migrations WHERE name = 'asfound-ddl-attempt'").get() as { n: number };
+  assert.equal(attemptsBefore.n, 22);
+  const blockedDb = new Database(forgeSqlAdapter(freshClient, async () => true), () => freshMillis);
+  let cooldownError: unknown;
+  try {
+    await blockedDb.ensureSchema();
+    assert.fail("Expected cooldown StoragePendingError");
+  } catch (error: unknown) {
+    cooldownError = error;
+  }
+  assert.ok(cooldownError instanceof StoragePendingError);
+  assert.ok(typeof cooldownError.retryAfterSeconds === "number" && cooldownError.retryAfterSeconds > 0);
+  const resolver = createAdminResolver({
+    db: {
+      ensureSchema: () => blockedDb.ensureSchema(),
+      getSampleChoice: async () => undefined,
+      getContainment: async () => undefined,
+      getSampleOperation: async () => undefined,
+      isResetting: async () => false,
+      getSettings: async () => undefined,
+      listRecords: async () => [],
+      listMeasurements: async () => [],
+      listChecks: async () => [],
+    },
+    jira: { projects: async () => [], project: async () => { throw new Error("unused"); }, linkTypes: async () => [] },
+    user: { requireAdmin: async () => {}, requirePermission: async () => {}, issue: async () => { throw new Error("unused"); } },
+    service: { configure: async () => undefined, createSample: async () => ({ done: true, message: "" }), resetSample: async () => ({ done: true, message: "" }), run: async () => report },
+    appContext: () => ({}),
+    recordsMode: "jira",
+    selectable: [],
+    prepareStorage: () => blockedDb.ensureSchema(),
+    installGate: async () => ({ message: "" }),
+    selfTest: async () => ({
+      ok: true,
+      sampleReady: false,
+      checks: [],
+      reference: { name: "Ref", ok: true, message: "" },
+      optional: [],
+    }),
+  });
+  const reply = (await resolver({ call: { functionKey: "prepareStorage", payload: {} }, context: { cloudId: "site-a" } }, {})) as {
+    ok: boolean;
+    pending?: string;
+    retryAfterSeconds?: number;
+  };
+  assert.equal(reply.ok, false);
+  assert.equal(reply.pending, "storage");
+  assert.equal(reply.retryAfterSeconds, cooldownError.retryAfterSeconds);
+
+  // Legacy upgrade: 001 and 005 applied WITHOUT the folded columns -> 015/019/020/021 MUST still run.
+  const legacyLedger = new DatabaseSync(":memory:");
+  t.after(() => legacyLedger.close());
+  legacyLedger.function("TEST_TIMESTAMP", () => new Date(Math.floor(freshMillis / 1000) * 1000).toISOString());
+  legacyLedger.function("UNIX_TIMESTAMP", { varargs: true }, (value) =>
+    typeof value === "string"
+      ? Date.parse(value.includes("T") ? value : `${value.replace(" ", "T")}Z`) / 1000
+      : Math.floor(freshMillis / 1000),
+  );
+  legacyLedger.exec(`
+    CREATE TABLE __migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, migratedAt TEXT NOT NULL DEFAULT (TEST_TIMESTAMP()));
+    CREATE TABLE asfound_settings (site_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL, resetting INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE asfound_runs (site_id TEXT NOT NULL, issue_id TEXT NOT NULL, run_hash TEXT NOT NULL, report_json TEXT NOT NULL, comment_id TEXT, PRIMARY KEY (site_id, issue_id, run_hash));
+    CREATE TABLE asfound_schema (version INTEGER PRIMARY KEY);
+    INSERT INTO asfound_schema (version) VALUES (4);
+    INSERT INTO __migrations (name) VALUES ('asfound_001_settings'), ('asfound_005_runs');
+  `);
+  const legacyDdl: string[] = [];
+  const legacyClient = {
+    prepare(query: string) {
+      let params: unknown[] = [];
+      return {
+        bindParams(...values: unknown[]) {
+          params = values;
+          return this;
+        },
+        async execute() {
+          return {
+            rows: legacyLedger
+              .prepare(query.replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO").replaceAll("CURRENT_TIMESTAMP", "TEST_TIMESTAMP()"))
+              .all(...params.map(String)),
+          };
+        },
+      };
+    },
+    async executeDDL(query: string) {
+      legacyDdl.push(query);
+      legacyLedger.exec(query.replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (").replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"));
+      return { rows: [] };
+    },
+  } as unknown as NonNullable<Parameters<typeof forgeSqlAdapter>[0]>;
+  const legacyDb = new Database(forgeSqlAdapter(legacyClient, async () => true), () => freshMillis);
+  for (let step = 0; step < 6; step++) {
+    try {
+      await legacyDb.ensureSchema();
+      break;
+    } catch (error: unknown) {
+      assert.ok(error instanceof StoragePendingError);
+      freshMillis += 75_000;
+    }
+  }
+  for (const col of ["posting_state", "sample_id", "sample_creating", "sample_operation"]) {
+    assert.ok(legacyDdl.some((q) => q.includes("ALTER TABLE") && q.includes(col)), `Legacy upgrade must execute ALTER TABLE for ${col}`);
+  }
+  const settingsCols = legacyLedger.prepare("PRAGMA table_info(asfound_settings)").all().map((c) => c.name);
+  const runsCols = legacyLedger.prepare("PRAGMA table_info(asfound_runs)").all().map((c) => c.name);
+  assert.ok(settingsCols.includes("sample_id") && settingsCols.includes("sample_creating") && settingsCols.includes("sample_operation"));
+  assert.ok(runsCols.includes("posting_state"));
+});
+
+test("putMeasurements and putResults chunk writes >100 rows and privacyIssueIds includes notice drafts and imported case review issues", async () => {
+  const { adapter, database } = fixture();
+  const site = "site-a";
+  await database.ensureSchema("cases");
+  const manyMeasurements = Array.from({ length: 250 }, (_, index) => ({
+    lotIssueId: `LOT-${index}`,
+    row: { ...lab.measurements[0], id: `M-${index}`, lot: `LOT-${index}` },
+  }));
+  adapter.calls.length = 0;
+  await database.putMeasurements(site, manyMeasurements);
+  const measurementInserts = adapter.calls.filter(({ statement }) => statement.startsWith("INSERT INTO asfound_measurements"));
+  assert.equal(measurementInserts.length, 3);
+  assert.deepEqual(measurementInserts.map((c) => c.parameters.length / 4), [100, 100, 50]);
+  assert.equal((await database.listMeasurements(site)).length, 250);
+
+  const manyResults = Array.from({ length: 250 }, (_, index) => ({
+    ...report.results[0],
+    measurementId: `M-${index}`,
+  }));
+  adapter.calls.length = 0;
+  await database.putResults(site, "100", { ...report, results: manyResults });
+  const resultInserts = adapter.calls.filter(({ statement }) => statement.startsWith("INSERT INTO asfound_results"));
+  assert.equal(resultInserts.length, 3);
+  assert.deepEqual(resultInserts.map((c) => c.parameters.length / 5), [100, 100, 50]);
+
+  for (let i = 0; i < 205; i++) {
+    const h = i.toString(16).padStart(64, "0");
+    await database.saveRun(site, "100", { ...report, hash: h });
+  }
+  assert.equal((await database.listRuns(site, "100")).length, 200);
+
+  await database.putContainment(site, {
+    version: 1,
+    lotId: "LOT-1",
+    lotIssueId: "1001",
+    notice: {
+      calibrationIssueId: "900",
+      hash: "a".repeat(64),
+      revision: "b".repeat(64),
+      label: "asfound-notice-1",
+      text: "Draft",
+      pending: false,
+      ready: true,
+      issueId: "2001",
+      supersedes: {
+        calibrationIssueId: "900",
+        hash: "c".repeat(64),
+        revision: "d".repeat(64),
+        label: "asfound-notice-0",
+        issueId: "2002",
+      },
+    },
+    withdrawals: [
+      {
+        issueId: "2003",
+        issueKey: "LAB-2003",
+        customer: "Acme",
+        label: "asfound-notice-old",
+        ready: true,
+        original: { calibrationIssueId: "900", hash: "e".repeat(64), revision: "f".repeat(64) },
+        superseding: { calibrationIssueId: "900", hash: "a".repeat(64), revision: "b".repeat(64) },
+      },
+    ],
+  });
+  await database.saveSettings(site, settings);
+  const settingsJson = (await database.getSettingsSnapshot(site))!.json;
+  const caseDoc = parseCase(readFileSync("test/fixtures/cases/pressure.json", "utf8"));
+  await database.insertImportedCase(site, settings.projectId, caseDoc, "step", "a".repeat(64), "rev-1", settingsJson);
+  const savedCase = (await database.getImportedCase(site, settings.projectId, caseDoc.caseId))!;
+  await database.updateImportedCase(site, settings.projectId, caseDoc, savedCase, "rev-1", settingsJson, [
+    {
+      revision: "rev-1",
+      calibrationId: lab.calibrations[0].id,
+      reportHash: "a".repeat(64),
+      label: "asfound-case-review-00000000-0000-0000-0000-000000000001",
+      issueId: "3001",
+    },
+  ]);
+
+  const ids = await database.privacyIssueIds(site);
+  for (const expectedId of ["100", "1001", "2001", "2002", "2003", "3001"]) {
+    assert.ok(ids.includes(expectedId), `Expected privacyIssueIds to include ${expectedId}, got ${JSON.stringify(ids)}`);
+  }
+  assert.deepEqual(await database.privacyIssueIds("site-other"), []);
 });
