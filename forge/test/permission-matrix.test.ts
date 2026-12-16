@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { createAmendmentPreview } from "../src/amend.ts";
+import { createCaseHandlers } from "../src/case-import.ts";
 import {
   ContainmentService,
   FIXTURE_HOLDER,
@@ -80,7 +82,7 @@ class MemorySql implements SqlAdapter {
   ): Promise<{ rows: unknown }> {
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
-    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
+    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings|asfound_imported_cases)\b/.exec(
       statement,
     )?.[1];
     if (
@@ -135,6 +137,7 @@ function createJiraWorld() {
   const writes: Array<{ method: string; path: string; actor: string }> = [];
   let currentActor = "account-admin";
   let gateInstalled = false;
+  let failNextLink = false;
 
   const principals = new Map<string, PrincipalRule>([
     ["account-admin", { admin: true, browse: true, permissions: new Set(ALL_PERMS), hiddenIssues: new Set() }],
@@ -210,6 +213,7 @@ function createJiraWorld() {
         key: id === PROJECT_ID ? "LAB" : "OTHER",
         name: id === PROJECT_ID ? "Lab" : "Other",
         projectTypeKey: "software",
+        self: `https://example.atlassian.net/rest/api/3/project/${id}`,
         issueTypes: [{ id: ISSUE_TYPE_ID, name: "Task", subtask: false }],
       });
     }
@@ -262,6 +266,10 @@ function createJiraWorld() {
       return json(201, { id, key });
     }
     if (path === "/rest/api/3/issueLink" && method === "POST") {
+      if (failNextLink) {
+        failNextLink = false;
+        return json(500, { errorMessages: ["Simulated link failure"] });
+      }
       const outwardId = (body?.outwardIssue as { id: string }).id;
       const inwardId = (body?.inwardIssue as { id: string }).id;
       const type = body?.type as { id: string };
@@ -299,6 +307,8 @@ function createJiraWorld() {
           }
           issue.fields.labels = [...set];
         }
+        const props = (body?.properties as Array<{ key: string; value: unknown }>) ?? [];
+        for (const p of props) issue._props.set(p.key, p.value);
         return json(204, undefined);
       }
       if (method === "DELETE") {
@@ -413,6 +423,9 @@ function createJiraWorld() {
     setGateInstalled(installed: boolean) {
       gateInstalled = installed;
     },
+    setFailNextLink(fail: boolean) {
+      failNextLink = fail;
+    },
   };
 }
 
@@ -454,6 +467,8 @@ async function setupMassV3World() {
       return { verified: !v.result, message: v.errorMessage ?? "Allowed" };
     },
     selfTest: (site, verify) => selfTest.run(site, verify),
+    legacyLotCustomer: (site, issueId, authorize, resolution) =>
+      service.legacyLotCustomer(site, issueId, authorize, resolution),
   });
 
   const lab = createLabResolver({
@@ -464,6 +479,14 @@ async function setupMassV3World() {
     service,
     appContext,
     containment,
+    caseHandlers: createCaseHandlers({
+      readDb: db.readOnly(),
+      db,
+      user: world.userJira,
+      reviewJira: world.userJira,
+      labPath: (key) => `/jira/software/projects/${encodeURIComponent(key)}/apps/app-id/env-id`,
+      appContext,
+    }),
     previewAmendment: createAmendmentPreview({
       readDb: db.readOnly(),
       readService: new LabService(db.readOnly(), world.userJira, SAMPLES["mass-v3"]),
@@ -606,7 +629,7 @@ describe("full permission matrix through real resolvers", () => {
       ["selfTest", {}],
       ["runLookBack", {}],
       ["legacyLotCustomer", { issueId: f.lotQ4.issueId! }],
-      ["resetSample", { confirmation: "WRONG", generation }],
+      ["resetSample", { confirmation: "RESET", generation }],
     ];
 
     for (const [name, payload] of adminCalls) {
@@ -619,32 +642,42 @@ describe("full permission matrix through real resolvers", () => {
       assert.equal(wrongSite.ok, false, `admin endpoint ${name} must refuse wrong site`);
     }
 
-    // Admin without BROWSE_PROJECTS cannot read or act on configured lab evidence
+    // Authorized admin passes input and permission checks on legacyLotCustomer
+    const legacyOk = (await f.invokeAdmin("legacyLotCustomer", { issueId: f.lotQ4.issueId! }, "account-admin")) as { ok: boolean; error?: string };
+    assert.equal(legacyOk.ok, true, legacyOk.error);
+
+    // Every Browse-guarded admin endpoint (10 of 11; prepareStorage is DDL only) refuses admin without BROWSE_PROJECTS
     f.world.principals.get("account-admin")!.browse = false;
-    for (const name of ["bootstrap", "verifyReleaseGate", "runLookBack", "resetSample", "legacyLotCustomer"]) {
-      const payload =
-        name === "verifyReleaseGate"
-          ? { generation, projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, releaseStatus: "Done" }
-          : name === "resetSample"
-            ? { confirmation: "RESET", generation }
-            : name === "legacyLotCustomer"
-              ? { issueId: f.lotQ4.issueId! }
-              : {};
+    for (const [name, payload] of adminCalls.filter(([n]) => n !== "prepareStorage")) {
       const res = (await f.invokeAdmin(name, payload, "account-admin")) as { ok: boolean; error?: string };
-      assert.equal(res.ok, false, `${name} must refuse admin without Browse`);
+      assert.deepEqual(res, { ok: false, error: DENIED_MESSAGE }, `${name} must refuse admin without Browse`);
     }
     f.world.principals.get("account-admin")!.browse = true;
+
+    // Issue-level visibility and EDIT_ISSUES checks on legacyLotCustomer
+    f.world.principals.get("account-admin")!.hiddenIssues.add(f.lotQ4.issueId!);
+    const legacyHidden = (await f.invokeAdmin("legacyLotCustomer", { issueId: f.lotQ4.issueId! }, "account-admin")) as { ok: boolean; error?: string };
+    assert.deepEqual(legacyHidden, { ok: false, error: DENIED_MESSAGE }, "legacyLotCustomer must refuse hidden lot issue");
+    f.world.principals.get("account-admin")!.hiddenIssues.delete(f.lotQ4.issueId!);
+
+    f.world.principals.get("account-admin")!.permissions.delete("EDIT_ISSUES");
+    const legacyNoEdit = (await f.invokeAdmin("legacyLotCustomer", { issueId: f.lotQ4.issueId! }, "account-admin")) as { ok: boolean; error?: string };
+    assert.equal(legacyNoEdit.ok, false, "legacyLotCustomer must refuse admin without EDIT_ISSUES");
+    assert.match(legacyNoEdit.error ?? "", /Edit work items permission/i);
+    f.world.principals.get("account-admin")!.permissions.add("EDIT_ISSUES");
   });
 
-  test("all 15 lab endpoints refuse no-Browse, hidden item, reserved actors, wrong project, and missing mutation permissions", async () => {
+  test("all mounted lab endpoints (15 core, lot-context panelSnapshot, previewAmendment, 10 caseHandlers) enforce access and mutation permissions", async () => {
     const f = await setupMassV3World();
     const snapRes = (await f.invokeLab("labSnapshot", {}, "account-member")) as {
       ok: boolean;
       error?: string;
-      value: { revision: string; records: unknown[] };
+      value: { revision: string; records: unknown[]; lab: { measurements: Array<Record<string, unknown> & { id: string; value: number }> } };
     };
     assert.equal(snapRes.ok, true, snapRes.error);
     const rev = snapRes.value.revision;
+    const row03 = snapRes.value.lab.measurements.find((m) => m.id === "GP-BAL01-03")!;
+    const row20 = snapRes.value.lab.measurements.find((m) => m.id === "GP-BAL01-20")!;
 
     const panelRes = (await f.invokeLab(
       "panelSnapshot",
@@ -656,55 +689,354 @@ describe("full permission matrix through real resolvers", () => {
     const hash = panelRes.value.report.hash;
 
     const failureExt = { project: { id: PROJECT_ID }, issue: { id: f.failure.issueId! } };
-    const labCalls: Array<{ name: string; payload: unknown; ext: Record<string, unknown>; missingPerm?: string }> = [
-      { name: "labSnapshot", payload: {}, ext: { project: { id: PROJECT_ID } } },
-      { name: "panelSnapshot", payload: {}, ext: failureExt },
-      { name: "storedEvidence", payload: { kind: "computed", hash }, ext: failureExt },
-      { name: "saveRecord", payload: { revision: rev, record: f.bal01.record }, ext: { project: { id: PROJECT_ID } }, missingPerm: "account-no-edit" },
-      { name: "saveMeasurements", payload: { revision: rev, rows: [{ id: "GP-BAL01-03", instrumentId: "BAL-01", at: "2026-06-25T09:00:00.000Z", value: 100034, lot: "GP-26Q2" }] }, ext: { project: { id: PROJECT_ID } }, missingPerm: "account-no-edit" },
-      { name: "holdLot", payload: { lotId: "GP-26Q3", hash, revision: rev }, ext: failureExt, missingPerm: "account-no-transition" },
-      { name: "draftNotice", payload: { lotId: "GP-26Q2", hash, revision: rev }, ext: failureExt, missingPerm: "account-no-create" },
-      { name: "recoverNotice", payload: { lotId: "GP-26Q2", revision: rev }, ext: failureExt },
-      { name: "withdrawNotice", payload: { lotId: "GP-26Q2", revision: rev }, ext: failureExt, missingPerm: "account-no-comment" },
-      { name: "signRelease", payload: { lotId: "GP-26Q4", hash, revision: rev }, ext: failureExt, missingPerm: "account-no-edit" },
-      { name: "proposeOnset", payload: { revision: rev, issueId: f.onsetTicket.id, reason: "Audit" }, ext: failureExt, missingPerm: "account-no-edit" },
-      { name: "approveOnset", payload: { revision: rev, action: "approve" }, ext: failureExt, missingPerm: "account-no-edit" },
-      { name: "whatIf", payload: { revision: rev, pinnedOnset: "2026-07-14T09:00:00.000Z" }, ext: failureExt },
-      { name: "onsetCandidates", payload: {}, ext: failureExt },
-      { name: "acceptCheckProposal", payload: { revision: rev, instrumentIssueId: f.bal01.issueId!, proposalHash: "a".repeat(64) }, ext: failureExt, missingPerm: "account-no-edit" },
-    ];
+    const lotExt = { project: { id: PROJECT_ID }, issue: { id: f.lotQ4.issueId! } };
+    const candidatesRes = (await f.invokeLab("onsetCandidates", {}, "account-member", failureExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { onsetCandidates: Array<{ issueKey: string; dateSource: string; source: string; fingerprint?: string }> };
+    };
+    assert.equal(candidatesRes.ok, true, candidatesRes.error);
+    const onsetCandidate = candidatesRes.value.onsetCandidates.find(
+      (c) => c.source === "jira-link" && c.dateSource === "asfound-event" && typeof c.fingerprint === "string",
+    )!;
+    assert.ok(onsetCandidate, "mass-v3 world must provide a linked asfound-event onset candidate");
 
-    for (const call of labCalls) {
+    const assertStandardRefusals = async (
+      name: string,
+      payload: unknown,
+      ext: Record<string, unknown>,
+      hiddenIssueId: string,
+      missingPerms: Array<{ actor: string; errorPattern: RegExp }> = [],
+    ) => {
       const writesBefore = f.world.writes.length;
 
       // 1. Outsider (no BROWSE_PROJECTS)
-      const outsider = (await f.invokeLab(call.name, call.payload, "account-outsider", call.ext)) as { ok: boolean; error?: string };
-      assert.deepEqual(outsider, { ok: false, error: DENIED_MESSAGE }, `${call.name} outsider`);
+      const outsider = (await f.invokeLab(name, payload, "account-outsider", ext)) as { ok: boolean; error?: string };
+      assert.deepEqual(outsider, { ok: false, error: DENIED_MESSAGE }, `${name} outsider`);
 
-      // 2. Hidden mapped item (failure issue hidden from account-limited)
-      f.world.principals.get("account-limited")!.hiddenIssues.add(f.failure.issueId!);
-      const limited = (await f.invokeLab(call.name, call.payload, "account-limited", call.ext)) as { ok: boolean; error?: string };
-      assert.deepEqual(limited, { ok: false, error: DENIED_MESSAGE }, `${call.name} limited`);
-      f.world.principals.get("account-limited")!.hiddenIssues.delete(f.failure.issueId!);
+      // 2. Hidden mapped item
+      f.world.principals.get("account-limited")!.hiddenIssues.add(hiddenIssueId);
+      const limited = (await f.invokeLab(name, payload, "account-limited", ext)) as { ok: boolean; error?: string };
+      assert.deepEqual(limited, { ok: false, error: DENIED_MESSAGE }, `${name} limited`);
+      f.world.principals.get("account-limited")!.hiddenIssues.delete(hiddenIssueId);
 
       // 3. Reserved / malformed actor
       for (const badActor of ["unknown", FIXTURE_HOLDER, "asfound-erased-holder", "bad actor!"]) {
-        const bad = (await f.invokeLab(call.name, call.payload, badActor, call.ext)) as { ok: boolean; error?: string };
-        assert.deepEqual(bad, { ok: false, error: DENIED_MESSAGE }, `${call.name} badActor=${badActor}`);
+        const bad = (await f.invokeLab(name, payload, badActor, ext)) as { ok: boolean; error?: string };
+        assert.deepEqual(bad, { ok: false, error: DENIED_MESSAGE }, `${name} badActor=${badActor}`);
       }
 
       // 4. Wrong project context
-      const wrongProj = (await f.invokeLab(call.name, call.payload, "account-member", { ...call.ext, project: { id: OTHER_PROJECT_ID } })) as { ok: boolean; error?: string };
-      assert.deepEqual(wrongProj, { ok: false, error: DENIED_MESSAGE }, `${call.name} wrong project`);
+      const wrongProj = (await f.invokeLab(name, payload, "account-member", { ...ext, project: { id: OTHER_PROJECT_ID } })) as { ok: boolean; error?: string };
+      assert.deepEqual(wrongProj, { ok: false, error: DENIED_MESSAGE }, `${name} wrong project`);
 
-      // 5. Missing mutation permission (where applicable)
-      if (call.missingPerm) {
-        const noPerm = (await f.invokeLab(call.name, call.payload, call.missingPerm, call.ext)) as { ok: boolean; error?: string };
-        assert.equal(noPerm.ok, false, `${call.name} missing perm ${call.missingPerm}`);
+      // 5. Missing mutation permissions (verified by error message so validation never masks permission)
+      for (const { actor, errorPattern } of missingPerms) {
+        const noPerm = (await f.invokeLab(name, payload, actor, ext)) as { ok: boolean; error?: string };
+        assert.equal(noPerm.ok, false, `${name} missing perm ${actor}`);
+        assert.match(noPerm.error ?? "", errorPattern, `${name} missing perm ${actor} must fail on permission`);
       }
 
-      assert.equal(f.world.writes.length, writesBefore, `${call.name} unauthorized matrix must perform zero Jira writes`);
+      assert.equal(f.world.writes.length, writesBefore, `${name} unauthorized matrix must perform zero Jira writes`);
+    };
+
+    const runLookBackOk = (await f.invokeAdmin("runLookBack", {}, "account-admin")) as { ok: boolean; error?: string };
+    assert.equal(runLookBackOk.ok, true, runLookBackOk.error);
+
+    // Read-only core endpoints + lot-context panelSnapshot
+    const readCalls: Array<{ name: string; payload: unknown; ext: Record<string, unknown>; hiddenId?: string }> = [
+      { name: "labSnapshot", payload: {}, ext: { project: { id: PROJECT_ID } } },
+      { name: "panelSnapshot", payload: {}, ext: failureExt },
+      { name: "panelSnapshot", payload: {}, ext: lotExt, hiddenId: f.lotQ4.issueId! },
+      { name: "storedEvidence", payload: { hash }, ext: failureExt },
+      { name: "whatIf", payload: { revision: rev, pinnedOnset: "2026-07-14T09:00:00.000Z" }, ext: failureExt },
+      { name: "onsetCandidates", payload: {}, ext: failureExt },
+    ];
+    for (const call of readCalls) {
+      const okRes = (await f.invokeLab(call.name, call.payload, "account-reader", call.ext)) as { ok: boolean; error?: string };
+      assert.equal(okRes.ok, true, `${call.name} authorized reader: ${okRes.error}`);
+      await assertStandardRefusals(call.name, call.payload, call.ext, call.hiddenId ?? f.failure.issueId!);
     }
+
+    // previewAmendment (mounted directly on createLabResolver)
+    const previewPayload = { revision: rev, exchange: ["GP-BAL01-03", "GP-BAL01-20"] };
+    const previewOk = (await f.invokeLab("previewAmendment", previewPayload, "account-reader", { project: { id: PROJECT_ID } })) as { ok: boolean; error?: string };
+    assert.equal(previewOk.ok, true, previewOk.error);
+    {
+      const writesBefore = f.world.writes.length;
+      assert.deepEqual(await f.invokeLab("previewAmendment", previewPayload, "account-outsider", { project: { id: PROJECT_ID } }), { ok: false, error: DENIED_MESSAGE });
+      f.world.principals.get("account-limited")!.hiddenIssues.add(f.failure.issueId!);
+      assert.deepEqual(await f.invokeLab("previewAmendment", previewPayload, "account-limited", { project: { id: PROJECT_ID } }), { ok: false, error: DENIED_MESSAGE });
+      f.world.principals.get("account-limited")!.hiddenIssues.delete(f.failure.issueId!);
+      assert.deepEqual(await f.invokeLab("previewAmendment", previewPayload, "", { project: { id: PROJECT_ID } }), { ok: false, error: DENIED_MESSAGE });
+      assert.deepEqual(await f.invokeLab("previewAmendment", previewPayload, "account-member", { project: { id: OTHER_PROJECT_ID } }), { ok: false, error: DENIED_MESSAGE });
+      const previewWrongSite = (await f.invokeLab("previewAmendment", previewPayload, "account-member", { project: { id: PROJECT_ID } }, "wrong-site")) as { ok: boolean; error?: string };
+      assert.equal(previewWrongSite.ok, false);
+      assert.equal(f.world.writes.length, writesBefore);
+    }
+
+    // Mutating endpoints with valid payloads: refusal checks first, then authorized success
+    const editPerm = { actor: "account-no-edit", errorPattern: /Edit work items permission/i };
+    const commentPerm = { actor: "account-no-comment", errorPattern: /Add comments permission/i };
+    const transitionPerm = { actor: "account-no-transition", errorPattern: /Transition work items permission/i };
+    const createPerm = { actor: "account-no-create", errorPattern: /Create work items permission/i };
+
+    await assertStandardRefusals("saveRecord", { revision: rev, record: f.bal01.record }, { project: { id: PROJECT_ID } }, f.failure.issueId!, [editPerm]);
+    assert.equal(((await f.invokeLab("saveRecord", { revision: rev, record: f.bal01.record }, "account-member", { project: { id: PROJECT_ID } })) as { ok: boolean }).ok, true);
+
+    await assertStandardRefusals("acceptCheckProposal", { revision: rev, instrumentIssueId: f.bal01.issueId!, proposalHash: "a".repeat(64) }, failureExt, f.bal01.issueId!, [editPerm]);
+
+    await assertStandardRefusals("holdLot", { lotId: "GP-26Q3", hash, revision: rev }, failureExt, f.failure.issueId!, [transitionPerm, editPerm, commentPerm]);
+    const heldQ3 = (await f.invokeLab("holdLot", { lotId: "GP-26Q3", hash, revision: rev }, "account-member", failureExt)) as { ok: boolean; error?: string };
+    assert.equal(heldQ3.ok, true, heldQ3.error);
+
+    await assertStandardRefusals("signRelease", { lotId: "GP-26Q3", hash, revision: rev }, failureExt, f.failure.issueId!, [editPerm, commentPerm]);
+    const signedQ3 = (await f.invokeLab("signRelease", { lotId: "GP-26Q3", hash, revision: rev }, "account-signer", failureExt)) as { ok: boolean; error?: string };
+    assert.equal(signedQ3.ok, true, signedQ3.error);
+
+    await assertStandardRefusals("draftNotice", { lotId: "GP-26Q2", hash, revision: rev }, failureExt, f.failure.issueId!, [createPerm, editPerm, commentPerm]);
+    const draftedQ2 = (await f.invokeLab("draftNotice", { lotId: "GP-26Q2", hash, revision: rev }, "account-member", failureExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { noticeIssueId?: string };
+    };
+    assert.equal(draftedQ2.ok, true, draftedQ2.error);
+    const noticeIssueId = draftedQ2.value.noticeIssueId!;
+    assert.ok(noticeIssueId);
+
+    // Exchange GP-BAL01-03 and GP-BAL01-20 so GP-26Q2 is cleared and its drafted notice becomes withdrawable
+    const exchangeRows = [
+      { ...row03, value: row20.value },
+      { ...row20, value: row03.value },
+    ];
+    await assertStandardRefusals("saveMeasurements", { revision: rev, rows: exchangeRows }, { project: { id: PROJECT_ID } }, f.failure.issueId!, [editPerm]);
+    const savedMeas = (await f.invokeLab("saveMeasurements", { revision: rev, rows: exchangeRows }, "account-member", { project: { id: PROJECT_ID } })) as { ok: boolean; error?: string };
+    assert.equal(savedMeas.ok, true, savedMeas.error);
+
+    const panel2 = (await f.invokeLab("panelSnapshot", {}, "account-member", failureExt)) as {
+      ok: boolean;
+      value: { revision: string; report: { hash: string } };
+    };
+    assert.equal(panel2.ok, true);
+    const rev2 = panel2.value.revision;
+    const hash2 = panel2.value.report.hash;
+
+    // withdrawNotice: valid obsolete drafted notice; checks EDIT_ISSUES (not ADD_COMMENTS)
+    const withdrawPayload = { lotId: "GP-26Q2", noticeIssueId, hash: hash2, revision: rev2 };
+    await assertStandardRefusals("withdrawNotice", withdrawPayload, failureExt, noticeIssueId, [editPerm]);
+    const withdrawnOk = (await f.invokeLab("withdrawNotice", withdrawPayload, "account-no-comment", failureExt)) as { ok: boolean; error?: string };
+    assert.equal(withdrawnOk.ok, true, `withdrawNotice must succeed without ADD_COMMENTS: ${withdrawnOk.error}`);
+
+    // proposeOnset & approveOnset: valid linked onset candidate and pending generation
+    const proposePayload = {
+      revision: rev2,
+      issueKey: onsetCandidate.issueKey,
+      rationale: "Asset-tag audit",
+      fingerprint: onsetCandidate.fingerprint!,
+    };
+    await assertStandardRefusals("proposeOnset", proposePayload, failureExt, f.failure.issueId!, [editPerm, commentPerm]);
+    const proposed = (await f.invokeLab("proposeOnset", proposePayload, "account-member", failureExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { proposal?: { generation: string } };
+    };
+    assert.equal(proposed.ok, true, proposed.error);
+    const onsetGen = proposed.value.proposal!.generation;
+    assert.ok(onsetGen);
+
+    const approvePayload = { revision: rev2, generation: onsetGen };
+    await assertStandardRefusals("approveOnset", approvePayload, failureExt, f.failure.issueId!, [editPerm, commentPerm]);
+    const approved = (await f.invokeLab("approveOnset", approvePayload, "account-signer", failureExt)) as { ok: boolean; error?: string };
+    assert.equal(approved.ok, true, approved.error);
+
+    // recoverNotice: real interrupted historical notice in a fresh world; enforces EDIT_ISSUES, ADD_COMMENTS, and LINK_ISSUES
+    const fRec = await setupMassV3World();
+    const recFailureExt = { project: { id: PROJECT_ID }, issue: { id: fRec.failure.issueId! } };
+    const recStart = (await fRec.invokeLab("panelSnapshot", {}, "account-member", recFailureExt)) as {
+      ok: boolean;
+      value: { revision: string; report: { hash: string } };
+    };
+    assert.equal(recStart.ok, true);
+    fRec.world.setFailNextLink(true);
+    const interruptedDraft = (await fRec.invokeLab(
+      "draftNotice",
+      { lotId: "GP-26Q2", hash: recStart.value.report.hash, revision: recStart.value.revision },
+      "account-member",
+      recFailureExt,
+    )) as { ok: boolean };
+    assert.equal(interruptedDraft.ok, false, "simulated link failure leaves notice unready");
+
+    const repaired = (await fRec.invokeLab(
+      "saveRecord",
+      {
+        revision: recStart.value.revision,
+        record: { ...fRec.failure.record, data: { ...fRec.failure.record.data, result: "pass", asFound: 0 } },
+      },
+      "account-member",
+      { project: { id: PROJECT_ID } },
+    )) as { ok: boolean; error?: string };
+    assert.equal(repaired.ok, true, repaired.error);
+
+    const recPending = (await fRec.invokeLab("panelSnapshot", {}, "account-member", recFailureExt)) as {
+      ok: boolean;
+      value: { revision: string; containment: { historicalNoticeLots?: string[] } };
+    };
+    assert.equal(recPending.ok, true);
+    assert.deepEqual(recPending.value.containment.historicalNoticeLots, ["GP-26Q2"]);
+    const recPayload = { lotId: "GP-26Q2", revision: recPending.value.revision };
+
+    for (const [label, actor, expectedError] of [
+      ["outsider", "account-outsider", new RegExp(DENIED_MESSAGE.replace(".", "\\."))],
+      ["badActor", "unknown", new RegExp(DENIED_MESSAGE.replace(".", "\\."))],
+      ["no-edit", "account-no-edit", /Edit work items permission/i],
+      ["no-comment", "account-no-comment", /Add comments permission/i],
+      ["no-link", "account-no-link", /Link work items permission/i],
+    ] as const) {
+      const writesBefore = fRec.world.writes.length;
+      const res = (await fRec.invokeLab("recoverNotice", recPayload, actor, recFailureExt)) as { ok: boolean; error?: string };
+      assert.equal(res.ok, false, `recoverNotice ${label}`);
+      assert.match(res.error ?? "", expectedError, `recoverNotice ${label}`);
+      assert.equal(fRec.world.writes.length, writesBefore, `recoverNotice ${label} zero writes`);
+    }
+    fRec.world.principals.get("account-limited")!.hiddenIssues.add(fRec.lotQ2.issueId!);
+    assert.deepEqual(
+      await fRec.invokeLab("recoverNotice", recPayload, "account-limited", recFailureExt),
+      { ok: false, error: DENIED_MESSAGE },
+    );
+    fRec.world.principals.get("account-limited")!.hiddenIssues.delete(fRec.lotQ2.issueId!);
+    assert.deepEqual(
+      await fRec.invokeLab("recoverNotice", recPayload, "account-member", { ...recFailureExt, project: { id: OTHER_PROJECT_ID } }),
+      { ok: false, error: DENIED_MESSAGE },
+    );
+    const recoveredOk = (await fRec.invokeLab("recoverNotice", recPayload, "account-member", recFailureExt)) as { ok: boolean; error?: string };
+    assert.equal(recoveredOk.ok, true, recoveredOk.error);
+
+    // All 10 caseHandlers mounted on createLabResolver
+    const caseJson = readFileSync(new URL("../../../test/fixtures/cases/pressure.json", import.meta.url), "utf8");
+    const caseExt = { project: { id: PROJECT_ID } };
+    const assertCaseRefusals = async (
+      name: string,
+      payload: unknown,
+      extraChecks: Array<{ actor: string; errorPattern: RegExp }> = [],
+    ) => {
+      const writesBefore = f.world.writes.length;
+      const outsider = (await f.invokeLab(name, payload, "account-outsider", caseExt)) as { ok: boolean; error?: string };
+      assert.equal(outsider.ok, false, `${name} outsider`);
+      assert.match(outsider.error ?? "", /Browse space permission/i, `${name} outsider`);
+
+      const wrongProj = (await f.invokeLab(name, payload, "account-member", { project: { id: OTHER_PROJECT_ID } })) as { ok: boolean; error?: string };
+      assert.equal(wrongProj.ok, false, `${name} wrongProj`);
+
+      const emptyActor = (await f.invokeLab(name, payload, "", caseExt)) as { ok: boolean; error?: string };
+      assert.equal(emptyActor.ok, false, `${name} emptyActor`);
+
+      const wrongSite = (await f.invokeLab(name, payload, "account-member", caseExt, "wrong-site")) as { ok: boolean; error?: string };
+      assert.equal(wrongSite.ok, false, `${name} wrongSite`);
+
+      for (const { actor, errorPattern } of extraChecks) {
+        const res = (await f.invokeLab(name, payload, actor, caseExt)) as { ok: boolean; error?: string };
+        assert.equal(res.ok, false, `${name} ${actor}`);
+        assert.match(res.error ?? "", errorPattern, `${name} ${actor}`);
+      }
+      assert.equal(f.world.writes.length, writesBefore, `${name} unauthorized checks zero writes`);
+    };
+
+    const listOk = (await f.invokeLab("listCases", {}, "account-reader", caseExt)) as { ok: boolean; error?: string };
+    assert.equal(listOk.ok, true, listOk.error);
+    await assertCaseRefusals("listCases", {});
+
+    const previewCaseRes = (await f.invokeLab("previewCase", { json: caseJson }, "account-reader", caseExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { digest: string };
+    };
+    assert.equal(previewCaseRes.ok, true, previewCaseRes.error);
+    await assertCaseRefusals("previewCase", { json: caseJson });
+
+    const importPayload = { json: caseJson, digest: previewCaseRes.value.digest };
+    await assertCaseRefusals("importCase", importPayload, [editPerm]);
+    const imported = (await f.invokeLab("importCase", importPayload, "account-member", caseExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { caseId: string; calibrationId: string; revision: string; report: { hash: string } };
+    };
+    assert.equal(imported.ok, true, imported.error);
+    const { caseId, calibrationId, revision: caseRev, report: { hash: caseReportHash } } = imported.value;
+
+    const openPayload = { caseId, calibrationId };
+    const openOk = (await f.invokeLab("openCase", openPayload, "account-reader", caseExt)) as { ok: boolean; error?: string };
+    assert.equal(openOk.ok, true, openOk.error);
+    await assertCaseRefusals("openCase", openPayload);
+
+    const caseAmendRows = [{
+      id: "PRS-READ-001",
+      instrumentId: "PRS-GAUGE-42",
+      at: "2026-05-04T10:00:00.000Z",
+      value: 99,
+      lot: "SEAL-2605-A",
+    }];
+    const previewCaseAmendPayload = { caseId, calibrationId, revision: caseRev, rows: caseAmendRows };
+    const previewCaseAmend = (await f.invokeLab("previewCaseAmendment", previewCaseAmendPayload, "account-reader", caseExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { digest: string };
+    };
+    assert.equal(previewCaseAmend.ok, true, previewCaseAmend.error);
+    await assertCaseRefusals("previewCaseAmendment", previewCaseAmendPayload);
+
+    const createReviewPayload = { caseId, calibrationId, revision: caseRev, reportHash: caseReportHash, acknowledged: true };
+    await assertCaseRefusals("createCaseReview", createReviewPayload, [editPerm, createPerm]);
+    const createdReview = (await f.invokeLab("createCaseReview", createReviewPayload, "account-member", caseExt)) as {
+      ok: boolean;
+      error?: string;
+    };
+    assert.equal(createdReview.ok, true, createdReview.error);
+    const reviewIssue = [...f.world.issues.values()].find((issue) => issue.fields.labels.includes("asfound-case-review"))!;
+    assert.ok(reviewIssue);
+
+    const reviewRefPayload = { caseId, calibrationId, revision: caseRev, reportHash: caseReportHash };
+    const openReviewOk = (await f.invokeLab("openCaseReview", reviewRefPayload, "account-reader", caseExt)) as { ok: boolean; error?: string };
+    assert.equal(openReviewOk.ok, true, openReviewOk.error);
+    await assertCaseRefusals("openCaseReview", reviewRefPayload);
+    f.world.principals.get("account-limited")!.hiddenIssues.add(reviewIssue.id);
+    assert.deepEqual(
+      await f.invokeLab("openCaseReview", reviewRefPayload, "account-limited", caseExt),
+      { ok: false, error: DENIED_MESSAGE },
+    );
+    f.world.principals.get("account-limited")!.hiddenIssues.delete(reviewIssue.id);
+
+    await assertCaseRefusals("checkCaseReview", reviewRefPayload, [editPerm]);
+    const checkReviewOk = (await f.invokeLab("checkCaseReview", reviewRefPayload, "account-member", caseExt)) as { ok: boolean; error?: string };
+    assert.equal(checkReviewOk.ok, true, checkReviewOk.error);
+
+    const amendCasePayload = { caseId, calibrationId, revision: caseRev, rows: caseAmendRows, digest: previewCaseAmend.value.digest };
+    await assertCaseRefusals("amendCaseMeasurements", amendCasePayload, [editPerm]);
+    // Hide the review issue during amendment so the review stays unsynced for syncStaleCaseReview permission tests
+    f.world.principals.get("account-member")!.hiddenIssues.add(reviewIssue.id);
+    const amendedCase = (await f.invokeLab("amendCaseMeasurements", amendCasePayload, "account-member", caseExt)) as {
+      ok: boolean;
+      error?: string;
+      value: { revision: string };
+    };
+    f.world.principals.get("account-member")!.hiddenIssues.delete(reviewIssue.id);
+    assert.equal(amendedCase.ok, true, amendedCase.error);
+
+    const syncPayload = {
+      caseId,
+      calibrationId,
+      revision: amendedCase.value.revision,
+      reviewRevision: caseRev,
+      reportHash: caseReportHash,
+    };
+    await assertCaseRefusals("syncStaleCaseReview", syncPayload, [editPerm]);
+    f.world.principals.get("account-limited")!.hiddenIssues.add(reviewIssue.id);
+    assert.deepEqual(
+      await f.invokeLab("syncStaleCaseReview", syncPayload, "account-limited", caseExt),
+      { ok: false, error: DENIED_MESSAGE },
+    );
+    f.world.principals.get("account-limited")!.hiddenIssues.delete(reviewIssue.id);
+    const syncedOk = (await f.invokeLab("syncStaleCaseReview", syncPayload, "account-member", caseExt)) as { ok: boolean; error?: string };
+    assert.equal(syncedOk.ok, true, syncedOk.error);
   });
 
   test("all 4 Rovo actions and 4 MCP tools enforce caller access and deny hidden/outsider/cross-site", async () => {
@@ -727,9 +1059,9 @@ describe("full permission matrix through real resolvers", () => {
 
     for (const [toolName, args] of toolInputs) {
       const handler = f.agentHandlers[toolName as keyof typeof f.agentHandlers];
-      const mcpCtx = (accountId: string) => ({
+      const mcpCtx = (accountId: string, installContext = `ari:cloud:jira::site/${SITE}`) => ({
         principal: { accountId },
-        installContext: `ari:cloud:jira::site/${SITE}`,
+        installContext,
       });
       // Authorized reader succeeds
       f.world.setActor("account-reader");
@@ -755,7 +1087,28 @@ describe("full permission matrix through real resolvers", () => {
       f.world.setActor("account-limited");
       const mcpHidden = await handler(args, mcpCtx("account-limited"));
       assert.match(JSON.stringify(mcpHidden), /unavailable/i, `MCP ${toolName} hidden`);
+      await assert.rejects(
+        f.actions(toolName as never, args, SITE),
+        /unavailable/i,
+        `Action ${toolName} hidden`,
+      );
       f.world.principals.get("account-limited")!.hiddenIssues.delete(f.failure.issueId!);
+
+      // Cross-site installContext / wrong-site action denied
+      f.world.setActor("account-reader");
+      const mcpCrossSite = await handler(args, mcpCtx("account-reader", "ari:cloud:jira::site/other-site")) as { ok: boolean; error?: string };
+      assert.equal(mcpCrossSite.ok, false, `MCP ${toolName} cross-site`);
+      assert.match(mcpCrossSite.error ?? "", /installation context/i, `MCP ${toolName} cross-site`);
+
+      const mcpBadContext = await handler(args, mcpCtx("account-reader", "invalid-context")) as { ok: boolean; error?: string };
+      assert.equal(mcpBadContext.ok, false, `MCP ${toolName} invalid installContext`);
+      assert.match(mcpBadContext.error ?? "", /verified Jira installation/i, `MCP ${toolName} invalid installContext`);
+
+      await assert.rejects(
+        f.actions(toolName as never, args, "other-site"),
+        /unavailable/i,
+        `Action ${toolName} wrong site`,
+      );
     }
   });
 
