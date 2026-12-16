@@ -8,7 +8,10 @@ import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
 import {
   ContainmentService,
+  evidenceLinkOf,
   FIXTURE_HOLD_LOT,
+  mirror,
+  type LotContainmentView,
 } from "../src/containment.ts";
 import {
   Database,
@@ -23,18 +26,25 @@ import {
 } from "../src/index.ts";
 import {
   Jira,
+  PRIVATE_LOT_CUSTOMER,
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
 import { readOnlyJira } from "../src/mcp.ts";
-import { LabService } from "../src/service.ts";
+import { LabService, type FullEvidence, type StoredEvidence } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
-import { impactRecord } from "../ui/src/impact-record.ts";
+import {
+  attachmentRecord,
+  completeEvidence,
+  impactRecord,
+  type ImpactRecordData,
+} from "../ui/src/impact-record.ts";
 
 const SITE = "site-regression";
 const PROJECT_ID = "10000";
 const ISSUE_TYPE_ID = "10001";
 const LINK_TYPE_ID = "10002";
+const RELEASED_STATUS_ID = "10003";
 
 class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
@@ -111,22 +121,30 @@ class MemorySql implements SqlAdapter {
   }
 }
 
-function createWorld(sampleId: "mass-v3" | "mass-v2" = "mass-v3") {
-  const sql = new MemorySql();
+type FakeIssue = JiraIssue & {
+  _comments: Array<{ id: string; author: { accountId: string }; body: unknown; created: string; updated: string }>;
+  _props: Map<string, unknown>;
+};
+
+function createWorld(
+  sampleId: "mass-v3" | "mass-v2" = "mass-v3",
+  installed: {
+    sql?: MemorySql;
+    issues?: Map<string, FakeIssue>;
+    recordsMode?: "jira" | "forge-storage";
+  } = {},
+) {
+  const sql = installed.sql ?? new MemorySql();
   const db = new Database(sql);
-  let nextId = 60000;
-  let nextCommentId = 95000;
+  const issues = installed.issues ?? new Map<string, FakeIssue>();
+  let nextId = Math.max(60000, ...[...issues.keys()].map(Number));
+  let nextCommentId = Math.max(
+    95000,
+    ...[...issues.values()].flatMap((i) => i._comments.map((c) => Number(c.id))),
+  );
   let currentActor = "account-admin";
   let failCreateAfter: number | undefined;
   let createdCount = 0;
-
-  const issues = new Map<
-    string,
-    JiraIssue & {
-      _comments: Array<{ id: string; author: { accountId: string }; body: unknown; created: string; updated: string }>;
-      _props: Map<string, unknown>;
-    }
-  >();
 
   const json = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -316,7 +334,7 @@ function createWorld(sampleId: "mass-v3" | "mass-v2" = "mass-v3") {
 
     const statusMatch = /^\/rest\/api\/3\/status\/(\d+)$/.exec(path);
     if (statusMatch) {
-      return json(200, { id: statusMatch[1], name: "Done" });
+      return json(200, { id: statusMatch[1], name: statusMatch[1] === RELEASED_STATUS_ID ? "Released" : "Done" });
     }
 
     return json(404, { errorMessages: [`Unhandled ${method} ${path}`] });
@@ -346,7 +364,7 @@ function createWorld(sampleId: "mass-v3" | "mass-v2" = "mass-v3") {
     user: userJira,
     service,
     appContext,
-    recordsMode: "forge-storage",
+    recordsMode: installed.recordsMode ?? "forge-storage",
     selectable: ["mass-v3", "mass-v2"],
     prepareStorage: async () => { await db.ensureSchema("cases"); },
     installGate: async () => ({ message: "Installed" }),
@@ -403,6 +421,7 @@ function createWorld(sampleId: "mass-v3" | "mass-v2" = "mass-v3") {
   };
 
   return {
+    sql,
     db,
     issues,
     appJira,
@@ -480,7 +499,6 @@ describe("release regression suite", () => {
 
     const records = await w.db.listRecords(SITE);
     const failure = records.find((r) => r.record.kind === "calibration" && r.record.data.id === SAMPLES["mass-v3"].failureId)!;
-    const lotQ2 = records.find((r) => r.record.kind === "lot" && r.record.data.id === "GP-26Q2")!;
     const lotQ4 = records.find((r) => r.record.kind === "lot" && r.record.data.id === "GP-26Q4")!;
     const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
 
@@ -635,7 +653,6 @@ describe("release regression suite", () => {
     assert.equal(p2Final.results.filter(flagged).length, 11);
     assert.equal(p2Final.results.filter(flagged).filter((r) => r.lot === "GP-26Q3").length, 4);
     assert.equal(p2Final.results.filter(flagged).filter((r) => r.lot === "GP-26Q4").length, 7);
-    assert.ok(lotQ2.issueId);
   });
 
   test("reset requires typed confirmation, retires mapped Jira items, and allows clean re-create", async () => {
@@ -668,19 +685,149 @@ describe("release regression suite", () => {
   });
 
   test("upgrade from a populated older mass-v2 install preserves sample identity, legacy status, and evidence", async () => {
-    const w = createWorld("mass-v2");
-    await prepareAndConfigure(w, "bounded", "Released");
-    await createSampleFully(w, "mass-v2");
+    // Populate a mass-v2 install in Jira records mode, then turn its stored state into what an
+    // older release left behind.
+    const old = createWorld("mass-v2", { recordsMode: "jira" });
+    await prepareAndConfigure(old, "bounded", "Released");
+    await createSampleFully(old, "mass-v2");
+    const records = await old.db.listRecords(SITE);
+    const failure = records.find((r) => r.record.kind === "calibration" && r.record.data.id === SAMPLES["mass-v2"].failureId)!;
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
+    const saved = await old.invokeAdmin("runLookBack");
+    assert.equal(saved.ok, true, saved.error);
+    const before = await old.invokeLab("panelSnapshot", {}, ext);
+    assert.equal(before.ok, true, before.error);
+    const beforeReport = before.value!.report as LookBackReport;
+    const beforeRev = before.value!.revision as string;
+    const heldLotId = beforeReport.held[0] ?? beforeReport.customers[0].lots[0];
+    assert.ok(heldLotId, "the older install has a flagged lot to hold");
+    const held = await old.invokeLab("holdLot", { lotId: heldLotId, hash: beforeReport.hash, revision: beforeRev }, ext);
+    assert.equal(held.ok, true, held.error);
+    const signed = await old.invokeLab("signRelease", { lotId: heldLotId, hash: beforeReport.hash, revision: beforeRev }, ext, "account-signer");
+    assert.equal(signed.ok, true, signed.error);
+    const heldLot = records.find((r) => r.record.kind === "lot" && r.record.data.id === heldLotId)!;
+    const releaseHeldLot = (w: ReturnType<typeof createWorld>) =>
+      w.validateRelease({
+        issue: { id: heldLot.issueId!, key: heldLot.issueKey },
+        transition: { id: "41", name: "Release", to: { id: RELEASED_STATUS_ID, name: "Released" } },
+        context: { cloudId: SITE },
+      });
+    assert.equal((await releaseHeldLot(old)).result, true);
+
+    // A signed hold from calculation semantics version 1, with its public-evidence Jira mirror.
+    const state = (await old.db.getContainment(SITE, heldLot.issueId!))!;
+    const legacyHold = state.hold!;
+    delete legacyHold.calculationSemanticsVersion;
+    delete legacyHold.privateEvidence;
+    legacyHold.hash = "8".repeat(64);
+    await old.db.putContainment(SITE, state);
+    old.issues.get(heldLot.issueId!)!._props.set("asfound-containment", mirror(state, evidenceLinkOf(failure.issueKey!)));
+    // Lot properties written before customers moved to SQL carry the customer in Jira.
+    const legacyCustomers = new Map<string, string>();
+    for (const entry of records) {
+      if (entry.record.kind !== "lot") continue;
+      const props = old.issues.get(entry.issueId!)!._props;
+      const property = structuredClone(props.get("asfound")) as { data: { customer: string } };
+      assert.equal(property.data.customer, PRIVATE_LOT_CUSTOMER);
+      property.data.customer = entry.record.data.customer;
+      props.set("asfound", property);
+      legacyCustomers.set(entry.record.data.id, entry.record.data.customer);
+    }
+    // Settings saved before the release status was configurable.
+    const [settingsRow] = old.sql.db.prepare("SELECT settings_json FROM asfound_settings WHERE site_id = ?").all(SITE) as Array<{ settings_json: string }>;
+    const { releaseStatus, ...legacySettings } = JSON.parse(settingsRow.settings_json) as Record<string, unknown>;
+    assert.equal(releaseStatus, "Released");
+    old.sql.db.prepare("UPDATE asfound_settings SET settings_json = ? WHERE site_id = ?").run(JSON.stringify(legacySettings), SITE);
+    // Runs saved before posting states, and the SQL schema before the sample choice, imported
+    // cases, privacy and lot-customer-conflict migrations.
+    assert.equal(old.sql.db.prepare("SELECT COUNT(*) AS n FROM asfound_runs WHERE comment_id IS NOT NULL").get()!.n, 1);
+    old.sql.db.exec("UPDATE asfound_runs SET posting_state = NULL");
+    for (const column of ["sample_operation", "sample_creating", "sample_id"])
+      old.sql.db.exec(`ALTER TABLE asfound_settings DROP COLUMN ${column}`);
+    for (const table of [
+      "asfound_imported_cases", "asfound_privacy_accounts", "asfound_property_cleanup",
+      "asfound_privacy_reset_targets", "asfound_privacy_progress", "asfound_lot_customer_conflicts",
+    ]) old.sql.db.exec(`DROP TABLE ${table}`);
+    for (const name of [...old.sql.migrations])
+      if (/^asfound_(019|02\d)_/.test(name)) old.sql.migrations.delete(name);
+    old.sql.db.exec("DELETE FROM asfound_schema");
+    old.sql.db.exec("INSERT INTO asfound_schema (version) VALUES (4)");
+
+    // The current release starts on that install: storage is prepared, nothing is reset.
+    const w = createWorld("mass-v2", { sql: old.sql, issues: old.issues, recordsMode: "jira" });
+    const issueCount = w.issues.size;
+    for (let i = 0; i < 5; i++) {
+      const prep = await w.invokeAdmin("prepareStorage");
+      if (prep.ok) break;
+    }
+    assert.deepEqual(
+      (old.sql.db.prepare("SELECT version FROM asfound_schema ORDER BY version").all() as Array<{ version: number }>).map((r) => r.version),
+      [4, 6],
+    );
+    assert.deepEqual(
+      old.sql.db.prepare("SELECT run_hash, posting_state FROM asfound_runs").all().map((r) => ({ ...r })),
+      [{ run_hash: beforeReport.hash, posting_state: "posted" }],
+    );
 
     const boot = await w.invokeAdmin("bootstrap");
     assert.equal(boot.ok, true, boot.error);
-    assert.equal((boot.value!.sample as { id: string; ready: boolean }).id, "mass-v2");
-    assert.equal((boot.value!.sample as { ready: boolean }).ready, true);
-    assert.equal((boot.value!.settings as { releaseStatus: string; policy: string }).releaseStatus, "Released");
+    const sample = boot.value!.sample as { id: string; ready: boolean; count: number };
+    assert.equal(sample.id, "mass-v2");
+    assert.equal(sample.ready, true);
+    assert.equal(sample.count, records.length);
+    assert.equal((boot.value!.settings as { releaseStatus?: string }).releaseStatus, undefined);
+    assert.equal(boot.value!.recordsMode, "jira");
+    assert.deepEqual(boot.value!.failure, { id: failure.issueId, key: failure.issueKey });
 
-    const snap = await w.invokeLab("labSnapshot");
-    assert.equal(snap.ok, true, snap.error);
-    assert.equal((snap.value!.lab as { measurements: unknown[] }).measurements.length, SAMPLES["mass-v2"].lab().measurements.length);
+    const self = await w.invokeAdmin("selfTest");
+    assert.equal(self.ok, true, self.error);
+
+    const panel = await w.invokeLab("panelSnapshot", {}, ext);
+    assert.equal(panel.ok, true, panel.error);
+    const report = panel.value!.report as LookBackReport;
+    assert.equal(report.hash, beforeReport.hash);
+    assert.deepEqual(report.counts, beforeReport.counts);
+    assert.deepEqual(report.customers, beforeReport.customers);
+    for (const row of report.results.filter((r) => r.shipped))
+      assert.equal(row.customer, legacyCustomers.get(row.lot));
+    const lab = panel.value!.lab as { measurements: unknown[] };
+    assert.equal(lab.measurements.length, SAMPLES["mass-v2"].lab().measurements.length);
+    const evidencePage = await w.invokeLab("panelSnapshot", { evidenceCursor: panel.value!.evidenceCursor }, ext);
+    assert.equal(evidencePage.ok, true, evidencePage.error);
+    assert.ok((evidencePage.value!.evidence as Array<{ hash: string }>).some((e) => e.hash === beforeReport.hash));
+    const upgrade = /calculation semantics changed from version 1 to version 2/i;
+    const staleHold = (panel.value!.containment as { holds: Array<{ lotId: string; held: boolean; approved: boolean; maySign: boolean; gate?: string; reason?: string }> }).holds
+      .find((h) => h.lotId === heldLotId)!;
+    assert.equal(staleHold.held, true);
+    assert.equal(staleHold.approved, false);
+    assert.equal(staleHold.gate, "stale");
+    assert.match(staleHold.reason!, upgrade);
+
+    const run = await w.invokeAdmin("runLookBack");
+    assert.equal(run.ok, true, run.error);
+    assert.equal((run.value as { hash: string }).hash, beforeReport.hash);
+    assert.deepEqual((run.value as { counts: unknown }).counts, beforeReport.counts);
+
+    w.setActor("account-member");
+    const explained = (await w.actions("explain_verdict", {
+      issueId: failure.issueKey!,
+      hash: ((await w.actions("run_lookback", { issueId: failure.issueKey! }, SITE)) as { continuationHash: string }).continuationHash,
+      lotId: heldLotId,
+    }, SITE)) as { release: { approvalState: string; requirement: string; destination: string } };
+    assert.equal(explained.release.approvalState, "expired");
+    assert.match(explained.release.requirement, upgrade);
+    assert.equal(explained.release.destination, "Released");
+
+    // The legacy "Released" target stays gated until the hold is repaired and approved again.
+    assert.equal((await releaseHeldLot(w)).result, false);
+    const rev = panel.value!.revision as string;
+    const repaired = await w.invokeLab("holdLot", { lotId: heldLotId, hash: report.hash, revision: rev }, ext);
+    assert.equal(repaired.ok, true, repaired.error);
+    assert.equal((await releaseHeldLot(w)).result, false);
+    const resigned = await w.invokeLab("signRelease", { lotId: heldLotId, hash: report.hash, revision: rev }, ext, "account-signer");
+    assert.equal(resigned.ok, true, resigned.error);
+    assert.equal((await releaseHeldLot(w)).result, true);
+    assert.equal(w.issues.size, issueCount, "the upgrade created no Jira work items");
   });
 
   test("interrupted setup resumes cleanly without duplicate mapped issues or events", async () => {
@@ -718,13 +865,62 @@ describe("release regression suite", () => {
     const w = createWorld("mass-v3");
     await prepareAndConfigure(w, "step", "Done");
     await createSampleFully(w, "mass-v3");
+    const stored = await w.invokeAdmin("runLookBack");
+    assert.equal(stored.ok, true, stored.error);
 
     const records = await w.db.listRecords(SITE);
     const failure = records.find((r) => r.record.kind === "calibration" && r.record.data.id === SAMPLES["mass-v3"].failureId)!;
     const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
-    const panel = await w.invokeLab("panelSnapshot", {}, ext);
-    assert.equal(panel.ok, true, panel.error);
-    const report = panel.value!.report as LookBackReport;
+    type Hold = LotContainmentView;
+    // What the panel hands the impact record: its holds and every page of stored evidence, completed.
+    const panelRecord = async () => {
+      const panel = await w.invokeLab("panelSnapshot", {}, ext);
+      assert.equal(panel.ok, true, panel.error);
+      const report = panel.value!.report as LookBackReport;
+      const holds = (panel.value!.containment as { holds: Hold[] }).holds;
+      const evidence = [...panel.value!.evidence as StoredEvidence[]];
+      let cursor = panel.value!.evidenceCursor as string | undefined;
+      while (cursor) {
+        const page = await w.invokeLab("panelSnapshot", { evidenceCursor: cursor }, ext);
+        assert.equal(page.ok, true, page.error);
+        evidence.push(...page.value!.evidence as StoredEvidence[]);
+        cursor = page.value!.evidenceCursor as string | undefined;
+      }
+      const complete = await completeEvidence(evidence, async (hash, receipt) => {
+        const full = await w.invokeLab("storedEvidence", receipt === undefined ? { hash } : { hash, receipt }, ext);
+        assert.equal(full.ok, true, full.error);
+        return full.value as unknown as FullEvidence;
+      });
+      const lab = panel.value!.lab as { instruments: Array<{ id: string; unit: string }> };
+      const unit = lab.instruments.find((i) => i.id === report.failure.instrumentId)!.unit;
+      const record = impactRecord(report, unit, holds, complete);
+      return { report, revision: panel.value!.revision as string, holds, evidence, complete, record, unit };
+    };
+    const explainLot = async (lotId: string) => {
+      w.setActor("account-member");
+      const run = (await w.actions("run_lookback", { issueId: failure.issueKey! }, SITE)) as { continuationHash: string };
+      return (await w.actions("explain_verdict", {
+        issueId: failure.issueKey!,
+        hash: run.continuationHash,
+        lotId,
+      }, SITE)) as { hash: string; release: { held: boolean; approvalState: string; requirement: string } };
+    };
+    const assertRecordHolds = (record: ImpactRecordData, holds: Hold[]) =>
+      assert.deepEqual(
+        record.holds,
+        holds
+          .map(({ lotId, held, approved, gate, fictionalHolder }) => ({
+            lotId, held, approved,
+            ...(fictionalHolder ? { fictionalHolder: true } : {}),
+            ...(gate === "stale" || gate === "repair" ? { gate } : {}),
+          }))
+          .sort((a, b) => a.lotId.localeCompare(b.lotId)),
+      );
+
+    // Baseline: panel, Rovo and the impact record carry the same evidence.
+    const base = await panelRecord();
+    const report = base.report;
+    assert.equal(base.unit, "mg");
 
     w.setActor("account-member");
     const rovoRun = (await w.actions("run_lookback", { issueId: failure.issueKey! }, SITE)) as {
@@ -756,10 +952,84 @@ describe("release regression suite", () => {
     );
     assert.equal(rovoFit.refused, true);
 
-    const impact = impactRecord(report, "mg", [], []);
-    assert.equal(impact.report.hash, report.hash);
-    assert.equal(impact.report.results.filter(flagged).length, report.results.filter(flagged).length);
-    assert.deepEqual(impact.report.customers, report.customers);
+    assert.equal(base.record.report.hash, report.hash);
+    assert.equal(base.record.report.results.filter(flagged).length, report.results.filter(flagged).length);
+    assert.deepEqual(base.record.report.customers, report.customers);
+    assertRecordHolds(base.record, base.holds);
+    const baseEvidence = base.record.evidence.find((e) => e.hash === report.hash);
+    assert.ok(baseEvidence, "the stored run of the current evidence is in the impact record");
+    const baseComputed = await w.invokeLab("storedEvidence", { hash: report.hash }, ext);
+    assert.equal(baseEvidence.computed, (baseComputed.value as { computed: string }).computed);
+    assert.equal(base.record.withdrawals, undefined);
+
+    // Draft Customer B's notice and approve the GP-26Q4 hold.
+    const drafted = await w.invokeLab("draftNotice", { lotId: "GP-26Q2", hash: report.hash, revision: base.revision }, ext);
+    assert.equal(drafted.ok, true, drafted.error);
+    const noticeId = (drafted.value as { noticeIssueId: string }).noticeIssueId;
+    const signed = await w.invokeLab("signRelease", { lotId: "GP-26Q4", hash: report.hash, revision: base.revision }, ext, "account-signer");
+    assert.equal(signed.ok, true, signed.error);
+    const approved = await panelRecord();
+    assertRecordHolds(approved.record, approved.holds);
+    const approvedQ4 = approved.record.holds.find((h) => h.lotId === "GP-26Q4")!;
+    assert.equal(approvedQ4.held, true);
+    assert.equal(approvedQ4.approved, true);
+    assert.equal(approvedQ4.gate, undefined);
+    const explainedApproved = await explainLot("GP-26Q4");
+    assert.equal(explainedApproved.hash, approved.report.hash);
+    assert.equal(explainedApproved.release.held, approvedQ4.held);
+    assert.equal(explainedApproved.release.approvalState, "current");
+
+    // The corrected export, then withdraw the notice it no longer supports.
+    const snap = await w.invokeLab("labSnapshot");
+    const rows = (snap.value!.lab as { measurements: Array<Record<string, unknown> & { id: string; value: number }> }).measurements;
+    const m03 = rows.find((m) => m.id === "GP-BAL01-03")!;
+    const m20 = rows.find((m) => m.id === "GP-BAL01-20")!;
+    const amended = await w.invokeLab("saveMeasurements", {
+      revision: approved.revision,
+      rows: [{ ...m03, value: m20.value }, { ...m20, value: m03.value }],
+    });
+    assert.equal(amended.ok, true, amended.error);
+    const corrected = await panelRecord();
+    assert.notEqual(corrected.report.hash, report.hash);
+    const withdrawn = await w.invokeLab("withdrawNotice", {
+      lotId: "GP-26Q2", hash: corrected.report.hash, noticeIssueId: noticeId, revision: corrected.revision,
+    }, ext);
+    assert.equal(withdrawn.ok, true, withdrawn.error);
+
+    const after = await panelRecord();
+    assert.equal(after.report.hash, corrected.report.hash);
+    assertRecordHolds(after.record, after.holds);
+    const staleQ4 = after.record.holds.find((h) => h.lotId === "GP-26Q4")!;
+    assert.equal(staleQ4.held, true);
+    assert.equal(staleQ4.approved, false);
+    assert.equal(staleQ4.gate, "stale");
+    const explainedStale = await explainLot("GP-26Q4");
+    assert.equal(explainedStale.hash, after.report.hash);
+    assert.equal(explainedStale.release.held, staleQ4.held);
+    assert.equal(explainedStale.release.approvalState, "expired");
+    assert.deepEqual(after.record.withdrawals, [{
+      issueId: noticeId,
+      issueKey: w.issues.get(noticeId)!.key,
+      customer: "Fictional Customer B",
+      lotId: "GP-26Q2",
+      original: { calibrationIssueId: failure.issueId, hash: report.hash, revision: base.revision },
+      superseding: { calibrationIssueId: failure.issueId, hash: after.report.hash, revision: after.revision },
+    }]);
+    assert.deepEqual(
+      after.record.evidence.map((e) => e.hash),
+      after.complete.map((e) => e.hash).sort(),
+    );
+
+    // The Jira attachment keeps holds and withdrawal identities but drops stored texts and account details.
+    const shared = attachmentRecord(after.record);
+    assert.equal(shared.report.hash, after.report.hash);
+    assert.deepEqual(shared.holds, after.record.holds);
+    assert.deepEqual(shared.evidence, []);
+    assert.deepEqual(shared.report.controlCharts, []);
+    assert.deepEqual(shared.withdrawals, [{
+      original: after.record.withdrawals![0].original,
+      superseding: after.record.withdrawals![0].superseding,
+    }]);
 
     const numbersDoc = readFileSync(new URL("../../../../docs/numbers.md", import.meta.url), "utf8");
     assert.ok(numbersDoc.includes(report.hash), "baseline panel/rovo/impact hash matches docs/numbers.md");
