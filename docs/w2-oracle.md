@@ -5,12 +5,14 @@ Goal: a metrologist can open one `.xlsx` in Excel or Sheets and recompute every 
 ## Generator (`docs/validation/reference/generate-oracle.mjs`)
 
 - Zero dependencies. Reads `calculate.mjs` and `sample.mjs` read-only.
-- Writes the OOXML parts as strings and packs them into a STORED zip (method 0, CRC from `node:zlib`, fixed
-  1980-01-01 timestamps, fixed entry order). Stored entries keep the bytes identical across zlib builds and CPUs.
+- Writes the OOXML parts as strings and packs them into a deflated zip (`node:zlib` deflate level 9 and CRC32,
+  fixed 1980-01-01 timestamps, fixed entry order). Two runs on one machine give identical bytes.
 - Every formula is written as Excel text and evaluated by a small evaluator in the generator. The cached `<v>`
   is the formula's result, not a copied answer. The generator then asserts these values against `scenarios()`
   (verdicts exact, masses and uncertainties to 9 dp, counts exact). It refuses to write if they disagree.
-- `--check` regenerates and compares bytes with the committed workbook. `--write` rewrites it.
+- `--check` regenerates the parts and compares them, inflated and in order, with the committed workbook. It
+  also rejects any bytes outside the zip entries. A different zlib build may pack the same XML into different
+  bytes, which `--check` still accepts. `--write` rewrites the file.
 
 ## Workbook
 
@@ -24,13 +26,14 @@ Goal: a metrologist can open one `.xlsx` in Excel or Sheets and recompute every 
   propagated uncertainty and the review flag. The value column is a constant on Saved Step and a reference to
   Saved Step on the others, so the exchanged pairs are visible as cross-row references. The only other
   difference between scenarios is the pinned-onset cell `AR2`. Summary counts in `AQ:AR` use COUNTIF/COUNTIFS.
-- Only long-standing functions: IF, AND, OR, MIN, MAX, SQRT, INDEX, MATCH, COUNTA, COUNTIF, COUNTIFS, MID.
+- Only long-standing functions: IF, AND, OR, NOT, MIN, MAX, SQRT, INDEX, MATCH, COUNTA, COUNTIF, COUNTIFS, MID.
   `fullCalcOnLoad` makes Excel recompute on open.
 
 ## Test (`forge/test/oracle.test.ts`)
 
 - Its own unzip (CRC checked) and its own formula parser and evaluator, independent of the generator.
-- Checks: every computed cell is a formula; evaluated == cached; values match `v3-reference.csv`, the generator's
-  `--json` reference and the `docs/numbers.md` results table; the export CSVs on the cover match the files.
-- Mutation tests prove each failure mode: altered formula, altered cached value, hard-coded verdict, consistent
-  formula and cache that disagree with the reference, altered answer key, and a corrupted zip entry.
+- Checks: every computed cell, summary count and answer is a formula; evaluated == cached; values match
+  `v3-reference.csv`, the `generate.mjs --json` reference and the `docs/numbers.md` inputs and results tables;
+  the pinned tabs carry the saved onset; the export CSVs on the cover match the files.
+- Mutation tests prove each failure mode: altered formula, altered cached value, hard-coded verdict or count,
+  edits re-saved with fresh cached values, a moved onset, an altered answer key, and a corrupted zip entry.

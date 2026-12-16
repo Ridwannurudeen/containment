@@ -96,6 +96,7 @@ const numbersDoc = readFileSync(new URL("../numbers.md", directory), "utf8");
 const workbookBytes = readFileSync(new URL("mass-v3-oracle.xlsx", directory));
 
 const PACK = "Practitioner Pack";
+const PINNED = new Set(["July 14 preview", "Onset amended export"]);
 const SCENARIOS = [
   { sheet: "Saved Step", key: "baseline" },
   { sheet: "July 14 preview", key: "july" },
@@ -723,6 +724,16 @@ function verify(parts: Map<string, string>): number {
     });
   }
 
+  for (const { sheet } of SCENARIOS) {
+    const cells = book.sheets.get(sheet)!;
+    const summaries = [...cells.keys()].filter((ref) => /^AQ\d+$/.test(ref) && ref !== "AQ2");
+    assert.equal(summaries.length, 17, `${sheet} summary rows`);
+    for (const ref of summaries) {
+      const target = ref.replace("AQ", "AR");
+      assert.ok(cells.get(target)?.formula, `${sheet}!${target} is not a live formula`);
+    }
+  }
+
   // 3. Every column of v3-reference.csv, cell for cell.
   const header = csvLines[0].split(",");
   assert.equal(csvLines.length, ROWS + 1);
@@ -790,6 +801,27 @@ function verify(parts: Map<string, string>): number {
   const packValue = (ref: string) => value(PACK, ref);
   const { failure } = reference;
   const failureRow = rowWhere("A", "Failed standard");
+  const inputLines = numbersDoc.slice(numbersDoc.indexOf("## Assessment inputs")).split("\n");
+  const inputStart = inputLines.findIndex((line) => line.startsWith("|"));
+  const inputEnd = inputLines.findIndex((line, index) => index > inputStart && !line.startsWith("|"));
+  const inputs = new Map(inputLines.slice(inputStart + 2, inputEnd).map((line) => {
+    const [label, text] = line.split("|").slice(1, 3).map((cell) => cell.trim());
+    return [label, text];
+  }));
+  const savedOnset = inputs.get("Saved onset (UTC)");
+  assert.equal(packValue(`B${failureRow}`), inputs.get("Failed standard"), "failed standard matches numbers.md");
+  assert.equal(isoOf(packValue(`B${failureRow + 2}`)), inputs.get("Failed calibration (UTC)"), "failed calibration matches numbers.md");
+  assert.equal(String(packValue(`B${failureRow + 3}`)), inputs.get("As-found error (mg)"), "as-found error matches numbers.md");
+  assert.equal(packValue(`B${rowWhere("A", "Policy")}`), inputs.get("Policy"), "policy matches numbers.md");
+  assert.equal(packValue(`B${rowWhere("A", "Asset-tag event")}`), inputs.get("Asset-tag event"), "asset-tag event matches numbers.md");
+  assert.equal(isoOf(packValue(`B${rowWhere("A", "Saved onset (UTC)")}`)), savedOnset, "saved onset matches numbers.md");
+  for (const { sheet } of SCENARIOS) {
+    const pin = book.sheets.get(sheet)!.get("AR2");
+    if (PINNED.has(sheet)) {
+      assert.ok(pin?.formula, `${sheet}!AR2 is not a live formula`);
+      assert.equal(isoOf(value(sheet, "AR2")), savedOnset, `${sheet} pins the saved onset from numbers.md`);
+    } else assert.equal(pin, undefined, `${sheet} must not pin an onset`);
+  }
   assert.deepEqual(
     [
       packValue(`B${failureRow}`),
@@ -996,7 +1028,7 @@ function withCell(
   return new Map(parts).set(part, xml.replace(original, changed));
 }
 
-test("mass-v3-oracle.xlsx carries live formulas for all 71 rows across 4 scenarios and matches v3-reference.csv and numbers.md", () => {
+test("mass-v3-oracle.xlsx carries live formulas for all 71 rows across 4 scenarios, matches v3-reference.csv and numbers.md, and fails on formula or verdict tampering", () => {
   assert.equal(reference.results.baseline.rows[FAIL_ROW - 2].verdict, "fail");
   const formulas = verify(genuine);
   assert.ok(
@@ -1090,6 +1122,18 @@ test("a tampered answer key is caught against docs/numbers.md", () => {
     xml.replace(/<f>[\s\S]*<\/f><v>16<\/v>/, "<f>15</f><v>15</v>"),
   );
   assert.throws(() => verify(tampered), /answer key Require review, Baseline/);
+});
+
+test("a moved saved onset is caught against docs/numbers.md even after re-saving", () => {
+  const [ref] = [...readWorkbook(genuine).sheets.get(PACK)!].find(([, cell]) => cell.value === "Saved onset (UTC)")!;
+  const edited = withCell(genuine, "xl/worksheets/sheet1.xml", ref.replace("A", "B"), (xml) =>
+    xml.replace(/<v>([\d.]+)<\/v>/, (_, serial: string) => `<v>${Number(serial) + 1}</v>`));
+  assert.throws(() => verify(recache(edited)), /saved onset matches numbers\.md/);
+});
+
+test("a hard-coded summary count is refused", () => {
+  const tampered = withCell(genuine, SAVED_XML, "AR5", (xml) => xml.replace(/<f>[\s\S]*<\/f>/, ""));
+  assert.throws(() => verify(tampered), /Saved Step!AR5 is not a live formula/);
 });
 
 test("a corrupted workbook entry fails its CRC check", () => {
