@@ -54,3 +54,16 @@ test("Jira lot creation and updates omit the private SQL customer value", async 
   }
   assert.equal(record.data.customer, "Private-customer-277");
 });
+
+test("package test scripts clean dist before compiling so stale compiled tests never run", () => {
+  const forgePkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  const remotePkg = JSON.parse(readFileSync("../remote/package.json", "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  for (const script of [forgePkg.scripts.test, forgePkg.scripts["test:ui"], remotePkg.scripts.test]) {
+    assert.match(script, /rmSync\(['"]dist['"]/);
+    assert.ok(script.indexOf("rmSync") < script.indexOf("tsc"), script);
+  }
+});

@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/remote/src/index.js",
-    "test": "tsc && node --test --test-concurrency=1 \"dist/remote/test/*.test.js\"",
+    "test": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc && node --test --test-concurrency=1 \"dist/remote/test/*.test.js\"",
     "simulate": "tsc && node dist/remote/scripts/simulate-jira.js"
   },
   "dependencies": {
