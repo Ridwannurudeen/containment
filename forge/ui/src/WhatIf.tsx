@@ -10,7 +10,9 @@ import type {
   CheckRanking,
   Lab,
   LookBackReport,
+  MeasurementResult,
 } from "../../../shared/engine.ts";
+import { readingCalibrationChains, readingContributingObservations } from "../../../shared/reading-trace.ts";
 import { parseWhatIf, type WhatIfInput } from "../../src/records.ts";
 import type {
   CheckProposalView,
@@ -19,7 +21,7 @@ import type {
 } from "../../src/service.ts";
 import type { Client } from "./client.ts";
 import { linkedIssueIds } from "./graph.ts";
-import { MODELS, number, ONSETS } from "./Panel.tsx";
+import { correctedValue, MODELS, needsReview, number, ONSETS } from "./Panel.tsx";
 
 export interface InvestigationProps {
   client: Client;
@@ -47,6 +49,7 @@ export function useInvestigation(
   const [contextError, setContextError] = useState("");
   const [graph, setGraph] = useState<"read" | "unavailable" | "unchecked">();
   const [preview, setPreview] = useState<Preview>();
+  const [comparison, setComparison] = useState<{ issueKey: string; report: LookBackReport }>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -56,6 +59,7 @@ export function useInvestigation(
     active.current = true;
     sequence.current++;
     setPreview(undefined);
+    setComparison(undefined);
     setLoading(false);
     setError("");
     return () => {
@@ -133,13 +137,19 @@ export function useInvestigation(
   function clear() {
     sequence.current++;
     setPreview(undefined);
+    setComparison(undefined);
     setError("");
     setLoading(false);
   }
-  async function run(input: WhatIfInput, citation?: OnsetCandidate) {
+  async function run(
+    input: WhatIfInput,
+    citation?: OnsetCandidate,
+    alternative?: OnsetCandidate,
+  ) {
     if (!config || config.busy) return;
     const request = ++sequence.current;
-    setPreview(undefined);
+    if (!alternative) setPreview(undefined);
+    setComparison(undefined);
     setError("");
     setLoading(true);
     try {
@@ -151,8 +161,10 @@ export function useInvestigation(
         revision: config.revision,
         ...checked,
       });
-      if (active.current && request === sequence.current)
-        setPreview({ ...value, input: checked, citation });
+      if (active.current && request === sequence.current) {
+        if (alternative) setComparison({ issueKey: alternative.issueKey, report: value.report });
+        else setPreview({ ...value, input: checked, citation });
+      }
     } catch (problem: unknown) {
       if (active.current && request === sequence.current)
         setError(
@@ -169,12 +181,202 @@ export function useInvestigation(
     contextError,
     graph,
     preview,
+    comparison,
     error,
     loading,
     run,
     clear,
     retry: () => setRefresh((value) => value + 1),
   };
+}
+
+const utcDate = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+});
+const shortDate = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", timeZone: "UTC",
+});
+
+function OnsetReading({ lab, report, row }: { lab: Lab; report: LookBackReport; row: MeasurementResult }) {
+  const result = row.models[report.policy];
+  const observations = readingContributingObservations(report, row);
+  const range = ([low, high]: [number, number]) =>
+    low === high ? String(low) : `${low} to ${high}`;
+  return (
+    <>
+      {readingCalibrationChains(report, row).map(({ path, links }, index) => (
+        <div key={index}>
+          <p>{path.join(" → ")}</p>
+          {links.map(({ from, instrumentId, calibrationId }) => {
+            const calibration = lab.calibrations.find((entry) => entry.id === calibrationId);
+            return (
+              <p key={calibrationId ?? instrumentId}>
+                {calibrationId ?? instrumentId} · <time dateTime={from} title={from}>{utcDate.format(new Date(from))}</time>
+                {calibration ? calibration.adjusted === undefined
+                  ? " · adjustment assumed (legacy default)"
+                  : calibration.adjusted ? " · adjusted" : " · no adjustment"
+                  : " · adjustment record unavailable"}
+                {report.pinnedOnset && (
+                  Date.parse(from) < Date.parse(report.pinnedOnset) ? " · before onset" : " · at or after onset"
+                )}
+              </p>
+            );
+          })}
+        </div>
+      ))}
+      {observations.length > 0 && (
+        <div>
+          <h5>Contributing observations</h5>
+          {observations.map((observation) => (
+            <p key={`${observation.kind}:${observation.id}`}>
+              {observation.id} · <time dateTime={observation.at} title={observation.at}>{utcDate.format(new Date(observation.at))}</time>
+              {observation.kind === "check" ? " · check" : Date.parse(observation.at) > Date.parse(row.at)
+                ? " · pre-adjustment" : " · calibration record"}
+              {Date.parse(observation.at) > Date.parse(row.at) && " · after this reading"}
+              {observation.standardId && ` · against ${observation.standardId}`}
+              {report.pinnedOnset && (Date.parse(observation.at) < Date.parse(report.pinnedOnset)
+                ? " · before onset" : " · at or after onset")}
+            </p>
+          ))}
+        </div>
+      )}
+      <p>
+        Correction −b: {result.arithmetic === "approximate" ? "≈" : ""}{range([-result.bias[1], -result.bias[0]])} {row.unit}<br />
+        Corrected v − b: {correctedValue(row, result, String)} {row.unit}<br />
+        Coverage interval: {result.interval.map(number).join(" to ")} {row.unit}
+      </p>
+      <p>{ONSETS[report.policy]} model verdict: <strong>{result.verdict}</strong></p>
+      <p>Overall decision: <strong>{row.overall}</strong></p>
+      {row.overall === "indeterminate" && result.verdict === "conforms" && (
+        <p>Unknown timing (bounded) remains {row.models.bounded.verdict}. Its corrected range reaches beyond the decision limits.</p>
+      )}
+    </>
+  );
+}
+
+function OnsetComparison({ lab, saved, preview, state, disabled }: {
+  lab: Lab;
+  saved: LookBackReport;
+  preview: Preview;
+  state: ReturnType<typeof useInvestigation>;
+  disabled: boolean;
+}) {
+  const title = useId();
+  const rows = saved.results;
+  const [first, setFirst] = useState(rows.find((row) => row.measurementId === "GP-BAL03-08")?.measurementId ?? rows[0]?.measurementId);
+  const [second, setSecond] = useState(rows.find((row) => row.measurementId === "GP-BAL01-20")?.measurementId ?? rows[1]?.measurementId);
+  const candidates = (state.context?.onsetCandidates ?? []).filter(
+    (candidate) => Date.parse(candidate.date) !== Date.parse(preview.report.pinnedOnset!),
+  );
+  const [alternativeKey, setAlternativeKey] = useState("");
+  const alternative = candidates.find(({ issueKey }) => issueKey === alternativeKey) ??
+    candidates.find(({ date }) => date === "2026-08-03T09:00:00.000Z") ??
+    candidates.find(({ date }) => date === "2026-07-14T09:00:00.000Z") ??
+    candidates[0];
+  const comparison = state.comparison;
+  const alternateReport = comparison && alternative &&
+    comparison.issueKey === alternative.issueKey && comparison.report.pinnedOnset === alternative.date
+    ? comparison.report : undefined;
+  const flaggedIds = (report: LookBackReport) =>
+    new Set(report.results.filter(needsReview).map(({ measurementId }) => measurementId));
+  const primaryIds = flaggedIds(preview.report);
+  const alternativeIds = alternateReport ? flaggedIds(alternateReport) : undefined;
+  const savedIds = flaggedIds(saved);
+  const same = alternativeIds && alternativeIds.size === primaryIds.size &&
+    [...primaryIds].every((id) => alternativeIds.has(id));
+  const sameAsSaved = alternativeIds && alternativeIds.size === savedIds.size &&
+    [...savedIds].every((id) => alternativeIds.has(id));
+  const primaryDate = shortDate.format(new Date(preview.report.pinnedOnset!));
+  const alternativeDate = alternateReport && shortDate.format(new Date(alternateReport.pinnedOnset!));
+  const day = (report: LookBackReport) => primaryDate === alternativeDate
+    ? report.pinnedOnset
+    : shortDate.format(new Date(report.pinnedOnset!));
+  const pin = Date.parse(preview.report.pinnedOnset!);
+  const allFlaggedAfterPin = savedIds.size > 0 &&
+    saved.results.filter(needsReview).every((row) => Date.parse(row.at) > pin);
+  return (
+    <section aria-labelledby={title}>
+      <h3 id={title}>Calibration chains and arithmetic</h3>
+      <p>Calculation policy: {ONSETS[saved.policy]}.</p>
+      {allFlaggedAfterPin && primaryIds.size < savedIds.size && (
+        <p>All {savedIds.size} readings flagged in the saved assessment were taken after the proposed onset.
+          Recalculating the evidence brings the review count to {primaryIds.size}.</p>
+      )}
+      {([
+        ["First reading", first, setFirst],
+        ["Second reading", second, setSecond],
+      ] as const).map(([label, selected, select]) => {
+        const row = rows.find(({ measurementId }) => measurementId === selected);
+        if (!row) return null;
+        const next = preview.report.results.find(({ measurementId }) => measurementId === selected);
+        const guard = row.decisionRule;
+        return (
+          <fieldset key={label} aria-label={row.measurementId} style={{ minWidth: 0, marginBlock: "12px" }}>
+            <legend>{row.measurementId} · {utcDate.format(new Date(row.at))} · {row.lot}</legend>
+            <label>
+              {label}{" "}
+              <select value={selected} onChange={(event) => select(event.target.value)}>
+                {rows.map(({ measurementId }) => <option key={measurementId}>{measurementId}</option>)}
+              </select>
+            </label>
+            <p>Recorded {row.value} {row.unit}. Limits {row.lower} to {row.upper} {row.unit}.{" "}
+              {guard.kind === "guarded" ? `Guard band ${guard.guardBand} ${row.unit}.` : "Simple acceptance."}
+            </p>
+            <div className="lookback-grid" style={{
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 16rem), 1fr))",
+              overflowWrap: "anywhere",
+            }}>
+              <div><h4>Saved assessment</h4><OnsetReading lab={lab} report={saved} row={row} /></div>
+              <div>
+                <h4>Onset preview</h4>
+                {next ? <OnsetReading lab={lab} report={preview.report} row={next} /> : <p>Outside the preview scope.</p>}
+              </div>
+            </div>
+          </fieldset>
+        );
+      })}
+      {alternative && (
+        <div>
+          <label>
+            Alternative onset{" "}
+            <select
+              value={alternative.issueKey}
+              disabled={state.loading}
+              onChange={(event) => setAlternativeKey(event.target.value)}
+            >
+              {candidates.map((candidate) => (
+                <option key={candidate.issueKey} value={candidate.issueKey}>
+                  {utcDate.format(new Date(candidate.date))} · {candidate.issueKey}
+                  {candidate.dateSource === "asfound-event" ? "" : ` · ${candidate.dateSource}`}
+                </option>
+              ))}
+            </select>
+          </label>{" "}
+          <p className="muted"><time dateTime={alternative.date}>{alternative.date.replace("T", " ").replace(".000Z", " UTC")}</time></p>
+          <button type="button" disabled={disabled || state.loading} onClick={() => {
+            void state.run({ ...preview.input, pinnedOnset: alternative.date }, undefined, alternative);
+          }}>
+            Compare hypotheses
+          </button>
+          {alternateReport && alternativeIds && (
+            <div aria-live="polite">
+              <p>{same
+                ? `${day(preview.report)} and ${day(alternateReport)} flag the same ${primaryIds.size} measurement IDs. These results cannot establish which event caused the error or when the fault began.`
+                : `${day(preview.report)} flags ${primaryIds.size} and ${day(alternateReport)} flags ${alternativeIds.size}. They flag different measurement IDs.`}
+              </p>
+              {sameAsSaved && <p>The alternative flags exactly the same IDs as the saved assessment.</p>}
+              {same && <p>A dated independent check of {saved.failure.instrumentId} between the two events could distinguish the hypotheses.</p>}
+              <details>
+                <summary>Flagged measurement IDs</summary>
+                <p>{day(preview.report)} · {[...primaryIds].join(", ") || "None"}</p>
+                {!same && <p>{day(alternateReport)} · {[...alternativeIds].join(", ") || "None"}</p>}
+              </details>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function WhatIf({
@@ -300,7 +502,7 @@ export function WhatIf({
         >
           What-if
         </button>
-        {state.preview && (
+        {(state.preview || state.loading) && (
           <button type="button" onClick={state.clear}>
             Clear preview
           </button>
@@ -545,6 +747,9 @@ export function WhatIf({
               .join(", ")}
             . Policy: {ONSETS[state.preview.report.policy]}.
           </p>
+          {state.preview.input.pinnedOnset && state.preview.report.pinnedOnset && (
+            <OnsetComparison lab={lab} saved={report} preview={state.preview} state={state} disabled={disabled} />
+          )}
           <details>
             <summary>Preview evidence and assumptions</summary>
             <ul>

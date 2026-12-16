@@ -1041,10 +1041,11 @@ export class Jira {
 
   async findComment(
     issueId: string,
-    text: string,
+    text: string | string[],
     actor?: string,
   ): Promise<string | undefined> {
     const accountId = await this.appAccountId();
+    const bodies = [text].flat().map((entry) => commentBody(entry, actor));
     let startAt = 0;
     for (;;) {
       const page = await this.json<{
@@ -1060,7 +1061,7 @@ export class Jira {
       const found = page.comments.find(
         (c) =>
           c.author?.accountId === accountId &&
-          isDeepStrictEqual(c.body, commentBody(text, actor)),
+          bodies.some((body) => isDeepStrictEqual(c.body, body)),
       );
       if (found) return found.id;
       startAt += page.comments.length;

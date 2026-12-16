@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
@@ -29,6 +30,7 @@ import {
   type Sample,
 } from "../../shared/sample-lab.ts";
 import {
+  canonical,
   flagged,
   type Measurement,
   type LookBackReport,
@@ -3614,7 +3616,9 @@ function onsetFixture() {
     },
   };
   const propose = (key = "LAB-EVT1", who = HOLDER, revision?: string) =>
-    f.containment.proposeOnset(SITE, f.failure.issueId, key, who, revision, access);
+    f.containment.proposeOnset(
+      SITE, f.failure.issueId, key, who, revision, access, "The dated audit records a label added to the standard.",
+    );
   const approve = async (generation: string, who = SIGNER, revision?: string) => {
     for (let step = 0; step < 30; step++) {
       const result = await f.containment.approveOnset(SITE, f.failure.issueId, generation, who, undefined, revision, access);
@@ -3628,6 +3632,52 @@ function onsetFixture() {
   const review = (report: LookBackReport) => report.results.filter(flagged).length;
   return Object.assign(f, { tickets, hidden, access, propose, approve, proposalOf, review });
 }
+
+test("onset: due and creation dates are preview-only, including fallback after proposal", async () => {
+  const f = onsetFixture();
+  const proposal = (await f.propose()).proposal!;
+  const ticket = f.issues.get("40001")!;
+  delete ticket.properties!["asfound-event"];
+  ticket.fields.created = TAG_AT;
+  f.issues.get("40002")!.properties = {};
+  f.issues.get("40002")!.fields.duedate = "2026-08-03";
+  const context = await f.lab.investigationContext(SITE, f.failure.issueId, f.access.readIssue);
+  assert.deepEqual(context.onsetCandidates.map((candidate) => candidate.dateSource), ["created", "due date"]);
+  await assert.rejects(f.approve(proposal.generation), { message: ONSET_UNAVAILABLE });
+  for (const ticket of f.tickets)
+    await assert.rejects(f.propose(ticket.key), { message: ONSET_UNAVAILABLE });
+  assert.equal((await f.panelNow()).report!.pinnedOnset, undefined);
+});
+
+test("onset: a reason is required and a second-person reversal never revives older approval", async () => {
+  const f = onsetFixture();
+  const before = await f.panelNow();
+  await assert.rejects(
+    f.containment.proposeOnset(SITE, f.failure.issueId, "LAB-EVT1", HOLDER, before.revision, f.access),
+    /written reason/i,
+  );
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, before.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, before.report!.hash, SIGNER, undefined, before.revision);
+  assert.equal((await f.release()).result, true);
+  const proposed = (await f.propose()).proposal!;
+  assert.match(proposed.rationale ?? "", /dated audit/);
+  await f.approve(proposed.generation);
+  const pinned = await f.panelNow();
+  const reversal = await f.containment.proposeOnset(
+    SITE, f.failure.issueId, "LAB-EVT1", HOLDER, pinned.revision, f.access,
+    "An independent check superseded the ticket.", true,
+  );
+  assert.equal(reversal.proposal!.effect.reviewAfter, 16);
+  assert.equal((await f.panelNow()).revision, pinned.revision);
+  await assert.rejects(f.approve(reversal.proposal!.generation, HOLDER, pinned.revision), /different person/);
+  await f.approve(reversal.proposal!.generation, SIGNER, pinned.revision);
+  await f.approve(reversal.proposal!.generation, SIGNER, pinned.revision);
+  const restored = await f.panelNow();
+  assert.equal(restored.report!.pinnedOnset, undefined);
+  assert.equal(restored.report!.hash, before.report!.hash);
+  assert.notEqual(restored.revision, before.revision);
+  assert.equal((await f.release()).result, false);
+});
 
 test("onset: a proposal changes nothing, and the second person's approval saves the ticket and date", async () => {
   const f = onsetFixture();
@@ -3671,6 +3721,7 @@ test("onset: a proposal changes nothing, and the second person's approval saves 
     issueKey: "LAB-EVT1",
     proposedBy: HOLDER,
     approvedBy: SIGNER,
+    rationale: "The dated audit records a label added to the standard.",
   });
   assert.equal(await f.proposalOf(), undefined, "the proposal is consumed");
   // The stored lab record itself is untouched.
@@ -3705,6 +3756,47 @@ test("onset: a summary-only ticket correction hides the stale proposal and refus
   assert.equal(fresh.summary, f.issues.get("40001")!.fields.summary);
   await f.approve(fresh.generation);
   assert.equal((await f.panelNow()).report!.pinnedOnset, TAG_AT);
+});
+
+test("onset: event edits while writing the reason cannot change the proposed source", async () => {
+  const f = onsetFixture();
+  const panel = await f.panelNow();
+  const [candidate] = (await f.lab.investigationContext(SITE, f.failure.issueId, f.access.readIssue)).onsetCandidates;
+  const fingerprint = createHash("sha256").update(canonical({
+    issueId: "40001", issueKey: candidate.issueKey, date: candidate.date, summary: candidate.summary,
+  })).digest("hex");
+  assert.equal(Reflect.get(candidate, "fingerprint"), fingerprint);
+  const propose = (displayed: string) => f.containment.proposeOnset(
+    SITE, f.failure.issueId, candidate.issueKey, HOLDER, panel.revision, f.access,
+    "The dated audit records a label added to the standard.", undefined, displayed,
+  );
+  const ticket = f.issues.get("40001")!;
+  ticket.fields.summary = "Corrected audit: a label was removed from the standard.";
+  assert.equal((await f.panelNow()).revision, panel.revision);
+  await assert.rejects(propose(fingerprint), /event changed.*review/i);
+  assert.equal(f.states.get(onsetKey(SAMPLES["mass-v3"].failureId)), undefined);
+  const [changed] = (await f.lab.investigationContext(SITE, f.failure.issueId, f.access.readIssue)).onsetCandidates;
+  assert.equal((await propose(changed.fingerprint!)).proposal?.summary, ticket.fields.summary);
+});
+
+test("computed evidence from before the trace presentation upgrade stays readable", async () => {
+  const f = massV3();
+  const panel = await f.panelNow();
+  const { readingTraces: _traces, ...stored } = panel.report!;
+  stored.exposures = stored.exposures.map(({ calibrationId: _id, ...entry }) => entry);
+  f.runs.set(stored.hash, { report: stored });
+  const access = {
+    issues: new Map(), readIssue: (id: string) => f.jira.issue(id),
+    async verifySnapshot() {},
+    jira: {
+      async evidenceReceipts() { return []; },
+      async evidenceHandoff() { return undefined; },
+      async evidenceComment() { return undefined; },
+    },
+  };
+  assert.match(await f.lab.storedComputed(SITE, f.failure.issueId, stored.hash, access), /REF-100G/);
+  const view = await f.lab.panel(SITE, f.failure.issueId, access);
+  assert(view.evidence.some((entry) => entry.hash === stored.hash && entry.computed));
 });
 
 test("onset: re-proposing the unchanged seeded source preserves the fictional proposer and generation on reload", async () => {
@@ -3763,13 +3855,12 @@ test("onset: a hidden, unlinked or missing ticket is refused with one message th
   assert.equal(await f.proposalOf(), undefined);
 });
 
-test("onset: a caller who cannot read the saved ticket is refused the panel without learning it", async () => {
+test("onset: unreadable saved tickets do not authorize a hold or disclose evidence", async () => {
   const f = onsetFixture();
   const view = await f.propose();
   await f.approve(view.proposal!.generation);
   f.hidden.add("40001");
   for (const attempt of [
-    () => f.containment.snapshot(SITE, f.failure.issueId, SIGNER, undefined, f.access),
     () => f.lab.snapshot(SITE, { issues: new Map(), readIssue: f.access.readIssue }),
     () => f.containment.hold(SITE, f.failure.issueId, f.lot.id, "a".repeat(64), HOLDER, undefined, "b".repeat(64), f.access),
   ]) {
@@ -3780,6 +3871,162 @@ test("onset: a caller who cannot read the saved ticket is refused the panel with
     assert(error instanceof EvidenceUnavailable);
     assert.doesNotMatch((error as Error).message, /LAB-EVT1|40001|2026-07-14/);
   }
+});
+
+for (const fault of ["deleted", "moved", "outside the window"] as const) {
+  test(`onset: two people can restore an onset whose source is ${fault}`, async () => {
+    const f = onsetFixture();
+    await f.approve((await f.propose()).proposal!.generation);
+    if (fault === "deleted") f.issues.delete("40001");
+    else if (fault === "moved") f.issues.get("40001")!.fields.project.id = "99999";
+    else {
+      const reset = f.panel.records.find(({ record }) =>
+        record.kind === "calibration" && record.data.instrumentId === "REF-100G" &&
+        record.data.at < TAG_AT,
+      )!;
+      assert.equal(reset.record.kind, "calibration");
+      reset.record.data.at = "2026-07-16T09:00:00.000Z";
+    }
+    const access = {
+      ...f.access,
+      async readIssue(id: string) {
+        const issue = await f.access.readIssue(id);
+        if (!issue || issue.fields.project.id !== f.panel.settings.projectId)
+          throw new EvidenceUnavailable();
+        return issue;
+      },
+    };
+    const panel = await f.lab.panel(SITE, f.failure.issueId, {
+      ...access, issues: new Map(), jira: f.jira,
+    });
+    assert.equal(panel.report, null);
+    assert.equal(panel.reports, null);
+    assert.deepEqual(panel.evidence, []);
+    assert.doesNotMatch(JSON.stringify(panel.lab.calibrations), /LAB-EVT1|40001|dated audit/);
+    assert.equal((await f.release(f.panel.lots.find(({ id }) => id === "GP-26Q2")!.issueId)).result, false);
+    const revision = panel.revision;
+    const propose = () => f.containment.proposeOnset(
+      SITE, f.failure.issueId, undefined, HOLDER, revision, access,
+      "Restore the original assessment for review.", true,
+    );
+    const reversal = (await propose()).proposal!;
+    const approve = (actor: string, displayed = revision, generation = reversal.generation) =>
+      f.containment.approveOnset(SITE, f.failure.issueId, generation, actor, undefined, displayed, access);
+    assert.equal(reversal.effect.reviewBefore, null);
+    assert.equal(typeof reversal.effect.reviewAfter, "number");
+    assert.doesNotMatch(JSON.stringify(reversal), /LAB-EVT1|40001|2026-07-14/);
+    assert.equal((await f.containment.snapshot(SITE, f.failure.issueId, SIGNER, revision, access)).onset?.proposal?.generation, reversal.generation);
+    await assert.rejects(approve(HOLDER), /different person/);
+    await assert.rejects(approve(SIGNER, "a".repeat(64)), /revision changed/);
+    await approve(SIGNER);
+    assert.equal((await f.panelNow()).report?.pinnedOnset, undefined);
+    assert.notEqual((await f.panelNow()).revision, revision);
+  });
+}
+
+test("the native resolver opens the Lab and restricts both missing-source restoration signatures", async () => {
+  const f = onsetFixture();
+  await f.approve((await f.propose()).proposal!.generation);
+  f.issues.delete("40001");
+  let hidden: string | undefined;
+  let commentAllowed = true;
+  const resolver = createLabResolver({
+    db: f.db, readDb: f.db, appContext: () => ({}), service: f.lab,
+    readService: f.lab, containment: f.containment,
+    user: {
+      async issue(id) {
+        if (id === hidden) throw new JiraError(403, "Private record");
+        return f.jira.issue(id);
+      },
+      async requirePermission(_project, permission) {
+        if (permission === "ADD_COMMENTS" && !commentAllowed) throw new Error("Comment denied");
+      },
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  const invoke = (functionKey: string, accountId: string, payload: Record<string, unknown> = {}) =>
+    resolver({
+      call: { functionKey, payload },
+      context: { cloudId: SITE, extension: {
+        project: { id: f.panel.settings.projectId }, issue: { id: f.failure.issueId },
+      } },
+    }, { principal: { accountId } });
+  const lab = await invoke("labSnapshot", HOLDER) as { ok: boolean; value: { lookBacks: unknown[] } };
+  assert.equal(lab.ok, true, JSON.stringify(lab));
+  assert.match(JSON.stringify(lab.value.lookBacks), /saved onset is unavailable/);
+  const panel = await invoke("panelSnapshot", HOLDER) as { ok: boolean; value: PanelView };
+  assert.equal(panel.ok, true, JSON.stringify(panel));
+  assert.equal(panel.value.onsetRecovery, true);
+  assert.doesNotMatch(JSON.stringify(panel), /LAB-EVT1|40001|dated audit/);
+  const revision = panel.value.revision;
+  const payload = { revision, restore: true, rationale: "Restore the original assessment for review." };
+  for (const issueKey of ["LAB-EVT1", "LAB-EVT2"])
+    assert.deepEqual(await invoke("proposeOnset", HOLDER, { ...payload, issueKey }), {
+      ok: false, error: "Propose restoration from the calibration panel without a source ticket.",
+    });
+  hidden = f.lot.issueId;
+  assert.deepEqual(await invoke("proposeOnset", HOLDER, payload), { ok: false, error: "The requested evidence is unavailable." });
+  hidden = undefined;
+  commentAllowed = false;
+  assert.deepEqual(await invoke("proposeOnset", HOLDER, payload), { ok: false, error: "Comment denied" });
+  commentAllowed = true;
+  const proposed = await invoke("proposeOnset", HOLDER, payload) as {
+    ok: boolean; value: { proposal: { generation: string } };
+  };
+  assert.equal(proposed.ok, true, JSON.stringify(proposed));
+  const { generation } = proposed.value.proposal;
+  commentAllowed = false;
+  assert.deepEqual(await invoke("approveOnset", SIGNER, { revision, generation }), { ok: false, error: "Comment denied" });
+  commentAllowed = true;
+  const resets = f.panel.records.find(({ record }) => record.kind === "calibration" &&
+    record.data.instrumentId === "REF-100G" && record.data.at < TAG_AT)!;
+  assert.equal(resets.record.kind, "calibration");
+  resets.record.data.asFound += 1;
+  const changed = await invoke("panelSnapshot", SIGNER) as { ok: boolean; value: PanelView };
+  const fresh = changed.value.revision;
+  assert.notEqual(fresh, revision);
+  assert.deepEqual(await invoke("approveOnset", SIGNER, { revision: fresh, generation }), {
+    ok: false, error: "The Lab revision changed. Propose restoration again.",
+  });
+  const renewed = await invoke("proposeOnset", HOLDER, { ...payload, revision: fresh }) as typeof proposed;
+  assert.equal(renewed.ok, true);
+  assert.deepEqual(await invoke("approveOnset", SIGNER, {
+    revision: fresh, generation: renewed.value.proposal.generation,
+  }), { ok: true, value: {} });
+  assert.equal((await f.panelNow()).report?.pinnedOnset, undefined);
+});
+
+test("onset: restoring a later dormant calibration keeps the original release approval stale", async () => {
+  const f = onsetFixture();
+  const second = structuredClone(f.panel.records.find(({ issueId }) => issueId === f.failure.issueId)!);
+  assert.equal(second.record.kind, "calibration");
+  second.record.data.id = "CAL-SECOND";
+  second.record.data.result = "pass";
+  second.record.data.asFound = 0;
+  second.issueId = "29999";
+  second.issueKey = "LAB-999";
+  f.panel.records.push(second);
+  f.issues.set(second.issueId, {
+    ...structuredClone(f.issues.get(f.failure.issueId)!),
+    id: second.issueId, key: second.issueKey,
+  });
+  const baseline = await f.panelNow();
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, baseline.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, baseline.report!.hash, SIGNER, undefined, baseline.revision);
+  assert.equal((await f.release()).result, true);
+  const issue = f.issues.get(second.issueId)!;
+  issue.fields.status.name = "Failed";
+  const adopt = (await f.containment.proposeOnset(SITE, second.issueId, "LAB-EVT1", HOLDER, undefined, f.access, "Dated audit.")).proposal!;
+  await f.containment.approveOnset(SITE, second.issueId, adopt.generation, SIGNER, undefined, undefined, f.access);
+  const restore = (await f.containment.proposeOnset(SITE, second.issueId, "LAB-EVT1", HOLDER, undefined, f.access, "Restore baseline.", true)).proposal!;
+  await f.containment.approveOnset(SITE, second.issueId, restore.generation, SIGNER, undefined, undefined, f.access);
+  issue.fields.status.name = "To Do";
+  const final = await f.panelNow();
+  assert.equal(final.report!.hash, baseline.report!.hash);
+  assert.notEqual(final.revision, baseline.revision);
+  assert.equal((await f.release()).result, false);
 });
 
 test("onset: a hold and an approval bound to the old identity go stale when the onset changes", async () => {

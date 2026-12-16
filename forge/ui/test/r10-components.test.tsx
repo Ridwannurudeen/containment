@@ -7,7 +7,7 @@ import {
   type LookBackReport,
   type Model,
 } from "../../../shared/engine.ts";
-import { SAMPLES, SAMPLE_V3_EVENTS } from "../../../shared/sample-lab.ts";
+import { MASS_V3_CORRECTIONS, SAMPLES, SAMPLE_V3_EVENTS } from "../../../shared/sample-lab.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import {
   parseWhatIf,
@@ -57,7 +57,7 @@ type Preview = {
   ranking: ReturnType<typeof rankChecks>;
 };
 
-function fixture() {
+function fixture(corrected = false) {
   const sample = SAMPLES["mass-v3"];
   const records = sampleRecords(sample).map((record, index) => ({
     record,
@@ -113,6 +113,13 @@ function fixture() {
   let delayPreview = false;
   function snapshot(): PanelData & LabView {
     const lab = sample.lab();
+    if (corrected) {
+      const corrections = new Map(MASS_V3_CORRECTIONS);
+      lab.measurements = lab.measurements.map((row) => ({
+        ...row,
+        value: corrections.get(row.id) ?? row.value,
+      }));
+    }
     lab.instruments = records.flatMap(({ record }) =>
       record.kind === "instrument" ? [record.data] : [],
     );
@@ -364,6 +371,53 @@ function fixture() {
     },
   };
 }
+
+test("the corrected October readings explain the July result and compare exact review sets", async () => {
+  const app = fixture(true);
+  const saved = app.snapshot();
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }));
+  const comparison = await view.findByRole("region", { name: "Calibration chains and arithmetic" });
+  const first = within(comparison).getByRole("group", { name: /GP-BAL03-08/ });
+  const second = within(comparison).getByRole("group", { name: /GP-BAL01-20/ });
+  assert.match(first.textContent!, /31 Aug 2026.*100142\.0496.*now fails/s);
+  assert.match(second.textContent!, /8 Jun 2026.*100114\.0272.*100034\.050017.*still conforms/s);
+  fireEvent.change(within(second).getByLabelText("Second reading"), { target: { value: "GP-BAL01-19" } });
+  assert(within(comparison).getByRole("group", { name: /GP-BAL01-19/ }));
+  fireEvent.click(within(comparison).getByRole("button", { name: "Compare hypotheses" }));
+  assert(await view.findByText(/14 Jul and 3 Aug flag the same 11 measurement IDs/));
+  assert.equal(app.calls.filter(({ name }) => name === "whatIf").length, 2);
+  fireEvent.click(view.getByRole("button", { name: "Clear preview" }));
+  assert(!view.queryByRole("region", { name: "Calibration chains and arithmetic" }));
+  assert.deepEqual(app.snapshot(), saved);
+  assert(app.calls.every(({ name }) => ["panelSnapshot", "onsetCandidates", "whatIf"].includes(name)));
+});
+
+test("equal review counts with different IDs remain distinct and a cleared comparison stays cleared", async () => {
+  const app = fixture(true);
+  const request = app.client.request.bind(app.client);
+  let substitute = true;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const value = await request<T>(name, payload);
+    if (substitute && name === "whatIf" && payload?.pinnedOnset === "2026-08-03T09:00:00.000Z") {
+      const report = (value as Preview).report;
+      report.results.find((row) => row.measurementId === "GP-BAL03-08")!.overall = "still conforms";
+      report.results.find((row) => row.measurementId === "GP-BAL01-20")!.overall = "now fails";
+    }
+    return value;
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }));
+  const compare = await view.findByRole("button", { name: "Compare hypotheses" });
+  fireEvent.click(compare);
+  assert(await view.findByText(/14 Jul flags 11 and 3 Aug flags 11. They flag different measurement IDs/));
+  substitute = false;
+  app.deferPreview();
+  fireEvent.click(compare);
+  fireEvent.click(view.getByRole("button", { name: "Clear preview" }));
+  await act(async () => app.finishPreview());
+  assert(!view.queryByRole("region", { name: "Calibration chains and arithmetic" }));
+});
 
 test("R10 candidate pin changes real v3 evidence while saved counts and decisions stay saved", async () => {
   const app = fixture();

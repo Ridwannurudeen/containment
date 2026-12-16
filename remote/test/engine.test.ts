@@ -12,6 +12,7 @@ import {
   type InterimCheck,
   rankChecks,
 } from "../../shared/engine.ts";
+import { readingCalibrationChains } from "../../shared/reading-trace.ts";
 import {
   sampleLab,
   SAMPLE_FAILURE,
@@ -29,6 +30,18 @@ import { verifyFigures } from "../../shared/verify-figures.ts";
 const T0 = "2026-01-01T00:00:00.000Z";
 const T_MID = "2026-01-11T00:00:00.000Z";
 const T_FAIL = "2026-01-21T00:00:00.000Z";
+
+test("the reading trace shows both calibration uses at an inclusive changeover", () => {
+  const lab = sampleLabV3();
+  const original = lab.calibrations.find((calibration) => calibration.id === "CAL-BAL01-0608")!;
+  const reading = lab.measurements.find((entry) => entry.id === "GP-BAL01-20")!;
+  lab.calibrations.push({ ...original, id: "CAL-BAL01-OCT", at: reading.at });
+  const report = lookBack(lab, SAMPLE_V3_FAILURE, "step");
+  const row = report.results.find((entry) => entry.measurementId === reading.id)!;
+  assert.deepEqual(readingCalibrationChains(report, row).map(({ links }) =>
+    links.map(({ from }) => from),
+  ), [[original.at], [reading.at]]);
+});
 
 function day(d: number, h = 0): string {
   return new Date(Date.UTC(2026, 0, d, h)).toISOString();

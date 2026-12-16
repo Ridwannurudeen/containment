@@ -515,6 +515,7 @@ function SampleLab({
             {"report" in lookBack ? (
               <LookBack
                 key={lookBack.failureId}
+                calibrationId={lookBack.failureId}
                 report={lookBack.report}
                 lab={data.lab}
                 records={data.records}

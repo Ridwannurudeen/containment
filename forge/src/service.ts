@@ -12,6 +12,7 @@ import {
   CALCULATION_SEMANTICS_VERSION,
   canonical,
   flagged,
+  PinnedOnsetError,
   rankChecks,
   validateCalibrations,
 } from "../../shared/engine.ts";
@@ -63,7 +64,7 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
-import { EvidenceUnavailable, verifyOnsetSources } from "./read-auth.ts";
+import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   parseRecord,
@@ -75,7 +76,6 @@ import {
   type CheckProposal,
   type LabRecord,
   type OnsetCalibration,
-  type SavedOnset,
   type SiteSettings,
 } from "./records.ts";
 
@@ -132,6 +132,7 @@ export interface LabSnapshot {
   lab: Lab;
   failures: { id: string; issueId: string; issueKey?: string }[];
   guardBandRepairs?: { lotId: string; instrumentId: string }[];
+  unavailableOnsetIds?: string[];
 }
 
 function invalidGuardBand(
@@ -167,6 +168,14 @@ export function snapshotRevision({
     .digest("hex");
 }
 
+function calculationReportIdentity(report: LookBackReport): string {
+  const { readingTraces: _traces, exposures, ...calculation } = report;
+  return canonical({
+    ...calculation,
+    exposures: exposures.map(({ calibrationId: _calibrationId, ...entry }) => entry),
+  });
+}
+
 /**
  * The Lab page reply: the saved-policy look-back of every failed calibration,
  * or why it cannot be computed.
@@ -188,6 +197,8 @@ export function labView(snapshot: LabSnapshot): LabView {
     ...snapshot,
     lookBacks: ready
       ? snapshot.failures.flatMap<LabView["lookBacks"][number]>((failure) => {
+          if (snapshot.unavailableOnsetIds?.includes(failure.id))
+            return [{ failureId: failure.id, error: "The saved onset is unavailable. Open its calibration panel to propose restoration." }];
           if (snapshot.guardBandRepairs?.length)
             return [{ failureId: failure.id, error: GUARD_BAND_REPAIR }];
           const calibration = snapshot.lab.calibrations.find(
@@ -222,6 +233,8 @@ export function labView(snapshot: LabSnapshot): LabView {
 }
 
 export interface PanelSnapshot extends LabSnapshot {
+  calibrationId?: string;
+  onsetRecovery?: true;
   report: LookBackReport | null;
   reports: Record<Model, LookBackReport> | null;
   lots: { id: string; issueId?: string; issueKey?: string }[];
@@ -335,6 +348,11 @@ export interface OnsetCandidate {
   dateSource: "asfound-event" | "due date" | "created";
   summary: string;
   source: "jira-link" | "teamwork-graph";
+  fingerprint?: string;
+}
+
+function onsetFingerprint({ issueId, issueKey, date, summary }: OnsetCandidate & { issueId: string }) {
+  return createHash("sha256").update(canonical({ issueId, issueKey, date, summary })).digest("hex");
 }
 
 export interface CheckProposalView {
@@ -1340,25 +1358,18 @@ export class LabService {
   ): Promise<void> {
     const store = this.containmentStore();
     if (!store) return;
-    for (const failure of failures) {
-      const applied = (await store.getContainment(site, onsetKey(failure.id)))
-        ?.onset?.applied;
-      if (!applied) continue;
-      const index = lab.calibrations.findIndex(
-        (entry) => entry.id === failure.id,
-      );
-      if (index < 0) continue;
-      const saved: SavedOnset = {
-        date: applied.date,
-        issueId: applied.issueId,
-        issueKey: applied.issueKey,
-        proposedBy: applied.proposedBy,
-        approvedBy: applied.approvedBy,
-      };
-      lab.calibrations[index] = {
-        ...lab.calibrations[index],
-        savedOnset: saved,
-      } as OnsetCalibration;
+    const active = new Set(failures.map(({ id }) => id));
+    const concurrency = 5;
+    for (let offset = 0; offset < lab.calibrations.length; offset += concurrency) {
+      await Promise.all(lab.calibrations.slice(offset, offset + concurrency).map(async (calibration, index) => {
+        const onset = (await store.getContainment(site, onsetKey(calibration.id)))?.onset;
+        if (!onset?.applied && !onset?.revision) return;
+        lab.calibrations[offset + index] = {
+          ...calibration,
+          ...(active.has(calibration.id) && onset.applied ? { savedOnset: { ...onset.applied } } : {}),
+          ...(onset.revision ? { onsetRevision: onset.revision } : {}),
+        } as OnsetCalibration;
+      }));
     }
   }
 
@@ -1367,6 +1378,7 @@ export class LabService {
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue?: (id: string) => Promise<JiraIssue>,
     allowEmpty = false,
+    display = false,
   ): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
       throw new Error("Finish the sample reset before opening the lab.");
@@ -1379,9 +1391,9 @@ export class LabService {
       readIssue,
       allowEmpty,
     );
-    // A caller who cannot read the ticket behind a saved onset is refused
-    // the lab, so the ticket is not disclosed through it.
-    if (readIssue) await verifyOnsetSources(notebook.lab, readIssue);
+    // Calculation and mutation paths require the saved sources. Display paths
+    // can withhold an assessment and expose its restoration controls.
+    if (readIssue && !display) await verifyOnsetSources(notebook.lab, readIssue);
     const guardBandRepairs = notebook.records.flatMap(({ record }) =>
       record.kind === "lot"
         ? record.data.specifications.flatMap((specification) =>
@@ -1415,17 +1427,32 @@ export class LabService {
     );
     notebook.failures.sort((a, b) => a.id.localeCompare(b.id));
     const value = { settings, ...notebook };
-    return {
+    const snapshot = {
       ...value,
       revision: snapshotRevision(value),
       ...(guardBandRepairs.length ? { guardBandRepairs } : {}),
     };
+    if (!display || !readIssue) return snapshot;
+    const unavailableOnsetIds = await unavailableOnsets(snapshot, readIssue);
+    return unavailableOnsetIds.length ? {
+      ...snapshot,
+      unavailableOnsetIds,
+      lab: {
+        ...snapshot.lab,
+        calibrations: snapshot.lab.calibrations.map((entry) => {
+          if (!unavailableOnsetIds.includes(entry.id)) return entry;
+          const { savedOnset: _saved, ...record } = entry as OnsetCalibration;
+          return record;
+        }),
+      },
+    } : snapshot;
   }
 
   async snapshot(
     site: string,
     access?: Pick<EvidenceVisibility, "issues" | "readIssue">,
     allowEmpty = false,
+    display = false,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, 300)))
@@ -1433,7 +1460,7 @@ export class LabService {
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
-      return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty);
+      return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
     } finally {
       await this.db.releaseLease(site, "sample", owner);
     }
@@ -1448,9 +1475,22 @@ export class LabService {
   ): Promise<PanelView> {
     const snapshot = cursor
       ? await this.readSnapshot(site, access?.issues, access?.readIssue)
-      : await this.snapshot(site, access);
+      : await this.snapshot(site, access, false, true);
     await access?.verifySnapshot(snapshot);
-    const view = this.panelSnapshot(snapshot, issueId);
+    const view = this.panelSnapshot(snapshot, issueId, true);
+    if (snapshot.unavailableOnsetIds?.length || view.onsetRecovery)
+      return {
+        ...view,
+        lab: {
+          ...view.lab,
+          calibrations: view.onsetRecovery ? view.lab.calibrations.map((entry) => {
+            if (entry.id !== view.calibrationId) return entry;
+            const { savedOnset: _saved, ...record } = entry as OnsetCalibration;
+            return record;
+          }) : view.lab.calibrations,
+        },
+        evidence: [],
+      };
     const lot = snapshot.records.find(
       (entry) => entry.issueId === issueId && entry.record.kind === "lot",
     );
@@ -1843,9 +1883,11 @@ export class LabService {
       loaded,
       linkedIssueId,
     );
-    return onsetCandidates.find(
-      (entry) => entry.issueKey === issueKey && entry.source === "jira-link",
+    const source = onsetCandidates.find(
+      (entry) => entry.issueKey === issueKey &&
+        entry.source === "jira-link" && entry.dateSource === "asfound-event",
     );
+    return source && { ...source, fingerprint: onsetFingerprint(source) };
   }
 
   async investigationContext(
@@ -1904,7 +1946,11 @@ export class LabService {
             a.date.localeCompare(b.date) ||
             a.issueKey.localeCompare(b.issueKey),
         )
-        .map(({ issueId: _issueId, ...entry }) => entry),
+        .map(({ issueId, ...entry }) =>
+          entry.source === "jira-link" && entry.dateSource === "asfound-event"
+            ? { ...entry, fingerprint: onsetFingerprint({ issueId, ...entry }) }
+            : entry,
+        ),
       checkProposals,
       ...(graphIssueIds.length ? { graphSkipped } : {}),
     };
@@ -2227,12 +2273,11 @@ export class LabService {
       const saved = await Promise.all(
         [...current.keys()].map((hash) => this.db.getRun(site, issueId, hash)),
       );
-      for (const row of saved)
-        if (
-          row && current.has(row.report.hash) &&
-          canonical(current.get(row.report.hash)) === canonical(row.report)
-        )
+      for (const row of saved) {
+        const report = row && current.get(row.report.hash);
+        if (row && report && calculationReportIdentity(report) === calculationReportIdentity(row.report))
           runs.push(row.report);
+      }
       const pending = new Set(confirmers.flatMap(({ hash, accountId }) => {
         const ids = visible.get(hash);
         return ids && !ids.has(accountId) ? [hash] : [];
@@ -2459,7 +2504,7 @@ export class LabService {
     const run = await this.db.getRun(site, issueId, hash);
     if (
       current &&
-      (!run || canonical(current.report) !== canonical(run.report))
+      (!run || calculationReportIdentity(current.report) !== calculationReportIdentity(run.report))
     )
       throw new EvidenceUnavailable();
     if (!run)
@@ -2469,11 +2514,11 @@ export class LabService {
     return summary(run.report);
   }
 
-  async panelUnderLease(site: string, issueId: string): Promise<PanelSnapshot> {
-    return this.panelSnapshot(await this.readSnapshot(site), issueId);
+  async panelUnderLease(site: string, issueId: string, allowOnsetRecovery = false): Promise<PanelSnapshot> {
+    return this.panelSnapshot(await this.readSnapshot(site), issueId, allowOnsetRecovery);
   }
 
-  private panelSnapshot(snapshot: LabSnapshot, issueId: string): PanelSnapshot {
+  private panelSnapshot(snapshot: LabSnapshot, issueId: string, allowOnsetRecovery = false): PanelSnapshot {
     if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
       throw new Error(
@@ -2485,16 +2530,24 @@ export class LabService {
     const calibration = failure
       ? snapshot.lab.calibrations.find((entry) => entry.id === failure.id)
       : undefined;
-    const reports = calibration
-      ? (Object.fromEntries(
+    let onsetRecovery = !!calibration && !!snapshot.unavailableOnsetIds?.includes(calibration.id);
+    let reports: PanelSnapshot["reports"] = null;
+    try {
+      if (calibration && !snapshot.unavailableOnsetIds?.length)
+        reports = Object.fromEntries(
           (["step", "linear", "bounded"] as Model[]).map((policy) => [
             policy,
             reportForCalibration(snapshot.lab, calibration, policy),
           ]),
-        ) as Record<Model, LookBackReport>)
-      : null;
+        ) as Record<Model, LookBackReport>;
+    } catch (error) {
+      if (!allowOnsetRecovery || !(error instanceof PinnedOnsetError)) throw error;
+      onsetRecovery = true;
+    }
     return {
       ...snapshot,
+      ...(calibration ? { calibrationId: calibration.id } : {}),
+      ...(onsetRecovery ? { onsetRecovery: true as const } : {}),
       report: reports?.[snapshot.settings.policy] ?? null,
       reports,
       lots: snapshot.records.flatMap((entry) =>

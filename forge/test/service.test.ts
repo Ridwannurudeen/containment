@@ -6526,13 +6526,13 @@ test("a calibration date edit expires an out-of-window onset proposal without cl
   assert.equal(view.onset?.proposal, undefined);
   await assert.rejects(containment.approveOnset(SITE, issueId, proposed.generation, "reviewer", undefined, edited.revision, access), { message: ONSET_UNAVAILABLE });
   const candidate = [...fake.issues.values()].find((issue) => issue.fields.summary === SAMPLE_V3_EVENTS[0].summary)!;
-  const replacement = await containment.proposeOnset(SITE, issueId, candidate.key, "proposer", edited.revision, access);
+  const replacement = await containment.proposeOnset(SITE, issueId, candidate.key, "proposer", edited.revision, access, "Review the dated event on the amended evidence.");
   assert.notEqual(replacement.proposal?.generation, proposed.generation);
   assert.equal(replacement.proposal?.date, SAMPLE_V3_EVENTS[0].at);
 });
 
 for (const mode of ["jira", "forge-storage"] as const)
-  test(`an approved native onset survives safe edits and refuses hidden or out-of-window sources in ${mode}`, async () => {
+  test(`an approved native onset survives safe edits and offers redacted recovery for hidden sources in ${mode}`, async () => {
     const { db, fake, service, issueId } = await fixture(mode, SAMPLES["mass-v3"]);
     const jira = new Jira(fake.transport);
     const containment = new ContainmentService(db, jira, service);
@@ -6562,7 +6562,16 @@ for (const mode of ["jira", "forge-storage"] as const)
         return jira.issue(id);
       },
     }, SITE, SETTINGS, issueId, true);
-    await assert.rejects(service.panel(SITE, issueId, { ...restricted, jira }), EvidenceUnavailable);
+    const recovery = await service.panel(SITE, issueId, { ...restricted, jira });
+    assert.equal(recovery.onsetRecovery, true);
+    assert.equal(recovery.report, null);
+    assert.equal(recovery.reports, null);
+    assert.deepEqual(recovery.evidence, []);
+    assert(!JSON.stringify(recovery).includes(source.key));
+    await assert.rejects(
+      service.storedComputed(SITE, issueId, saved.report!.hash, { ...restricted, jira }),
+      EvidenceUnavailable,
+    );
     fake.issues.get(issueId)!.fields.status.name = "To Do";
     const dormant = await service.saveRecord(SITE, saved.revision, {
       ...record, data: { ...record.data, result: "pass" },

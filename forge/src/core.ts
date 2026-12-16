@@ -19,6 +19,12 @@ export function jiraEvidenceAssumptions(report: LookBackReport): string[] {
   return report.pinnedOnset ? report.assumptions.map(jiraEvidenceText) : report.assumptions;
 }
 
+function calculationCalibration(calibration: Calibration): Calibration {
+  const { savedOnset: _saved, onsetRevision: _revision, ...input } =
+    calibration as OnsetCalibration;
+  return input;
+}
+
 export function reportForCalibration(
   lab: Lab,
   calibration: Calibration,
@@ -39,7 +45,9 @@ export function reportForCalibration(
   return lookBack(
     {
       ...lab,
-      calibrations: lab.calibrations.filter((row) => row.id !== calibration.id),
+      calibrations: lab.calibrations
+        .filter((row) => row.id !== calibration.id)
+        .map(calculationCalibration),
     },
     {
       instrumentId: calibration.instrumentId,
@@ -51,7 +59,7 @@ export function reportForCalibration(
       dateSource: context.dateSource ?? "Jira calibration property",
     },
     policy,
-    calibration,
+    calculationCalibration(calibration),
     {
       ...(storedStability
         ? { checkStability: "since-calibration" as const }

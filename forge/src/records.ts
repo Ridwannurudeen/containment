@@ -59,6 +59,7 @@ export interface SavedOnset {
   issueKey: string;
   proposedBy: string;
   approvedBy: string;
+  rationale?: string;
 }
 
 /** An onset waiting for a second person. It changes no evidence. */
@@ -69,11 +70,16 @@ export interface OnsetProposal {
   issueKey: string;
   summary: string;
   by: string;
+  rationale?: string;
+  restore?: true;
+  baseRevision?: string;
 }
 
 export interface OnsetState {
   proposal?: OnsetProposal;
   applied?: SavedOnset;
+  revision?: string;
+  reversal?: Pick<SavedOnset, "proposedBy" | "approvedBy" | "rationale">;
   approval?: {
     generation: string;
     baseRevision: string;
@@ -82,7 +88,7 @@ export interface OnsetState {
   };
 }
 
-export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset };
+export type OnsetCalibration = Calibration & { savedOnset?: SavedOnset; onsetRevision?: string };
 
 export interface WhatIfInput extends LookBackOptions {
   error?: number;

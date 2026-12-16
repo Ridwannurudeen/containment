@@ -902,6 +902,71 @@ describe("W1 cold database preparation", () => {
     assert.deepEqual(await cold.privacyAccounts(site), []);
   });
 
+  for (const change of ["applied", "reversal"] as const) {
+    test(`onset ${change} rationale and both actors are erased from durable storage while its revision survives`, async () => {
+      const { adapter, database } = fixture();
+      const site = "site-a";
+      const key = "asfound-onset:calibration";
+      const proposedBy = `${change}-proposer`;
+      const approvedBy = `${change}-approver`;
+      const rationale = `Written reason from ${proposedBy}`;
+      const source = { date: "2026-07-14T09:00:00.000Z", issueId: "200", issueKey: "LAB-2" };
+      const state: ContainmentRecord = {
+        version: 1,
+        lotId: "onset",
+        lotIssueId: key,
+        onset: {
+          revision: `${change}-technical-generation`,
+          ...(change === "applied"
+            ? { applied: { ...source, proposedBy, approvedBy, rationale } }
+            : { reversal: { proposedBy, approvedBy, rationale } }),
+          approval: { generation: "approved-generation", baseRevision: "before", phase: "complete" },
+        },
+      };
+      await database.putContainment(site, state);
+      await database.putContainment("site-b", state);
+      assert.deepEqual(
+        (await database.duePrivacyAccounts(site, Date.now())).map(({ accountId }) => accountId),
+        [approvedBy, proposedBy],
+      );
+      assert.deepEqual(await new Database(adapter).getContainment(site, key), state);
+
+      // Reconstruct the privacy census from persisted containment, as on an older installation.
+      adapter.db.prepare("DELETE FROM asfound_privacy_accounts WHERE site_id = ?").run(site);
+      assert.deepEqual(
+        (await new Database(adapter).privacyAccounts(site)).map(({ accountId }) => accountId),
+        [approvedBy, proposedBy],
+      );
+
+      for (const accountId of [approvedBy, proposedBy]) {
+        const cold = new Database(adapter);
+        await cold.recordPrivacyReport(site, accountId, 1, "closed");
+        await assert.rejects(cold.putContainment(site, state), /privacy request/);
+        assert.equal(await cold.erasePersonalData(site, accountId), true);
+        const persisted = adapter.db.prepare(
+          "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
+        ).get(site, key);
+        assert.ok(persisted);
+        assert.doesNotMatch(String(persisted.state_json), new RegExp(accountId));
+        const reopened = await new Database(adapter).getContainment(site, key);
+        assert.equal(reopened?.onset?.revision, state.onset!.revision);
+        const attribution = reopened?.onset?.[change];
+        assert.ok(attribution);
+        assert.equal(attribution.approvedBy, "asfound-erased-holder");
+        assert.equal(attribution.proposedBy, accountId === proposedBy ? "asfound-erased-holder" : proposedBy);
+        assert.equal(attribution.rationale, accountId === proposedBy ? undefined : rationale);
+        if (change === "applied") assert.deepEqual(reopened?.onset?.applied, {
+          ...source,
+          proposedBy: attribution.proposedBy,
+          approvedBy: "asfound-erased-holder",
+          ...(accountId === proposedBy ? {} : { rationale }),
+        });
+        assert.deepEqual(await new Database(adapter).getContainment("site-b", key), state);
+      }
+      assert.deepEqual(await new Database(adapter).privacyAccounts(site), []);
+    });
+  }
+
   test("core preparation can finish while optional case DDL fails", async () => {
     const adapter = await earlierSchema(20);
     adapter.failMigration = "asfound_022_imported_cases";

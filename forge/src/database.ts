@@ -83,7 +83,8 @@ function legacyReleaseGuardKey(issueId: string, changeId: string): string {
 
 function containmentAccounts({ hold, additionalHolds, onset }: ContainmentRecord): (string | undefined)[] {
   return [hold?.by, hold?.signer, ...(additionalHolds ?? []).flatMap((cause) => [cause.by, cause.signer]),
-    onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy];
+    onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy,
+    onset?.reversal?.proposedBy, onset?.reversal?.approvedBy];
 }
 
 function eraseContainmentActor(state: ContainmentRecord, accountId: string): void {
@@ -102,11 +103,20 @@ function eraseContainmentActor(state: ContainmentRecord, accountId: string): voi
   if (onset && applied && (applied.proposedBy === accountId || applied.approvedBy === accountId)) {
     // Keep the approved technical date. The new attribution changes the Lab
     // revision, so erasure cannot reactivate approval of pre-onset evidence.
-    if (applied.proposedBy === accountId) applied.proposedBy = "asfound-erased-holder";
+    if (applied.proposedBy === accountId) {
+      applied.proposedBy = "asfound-erased-holder";
+      delete applied.rationale;
+    }
     if (applied.approvedBy === accountId) applied.approvedBy = "asfound-erased-holder";
     if (onset.approval?.phase === "hold") delete onset.proposal;
     delete onset.approval;
   }
+  const reversal = onset?.reversal;
+  if (reversal?.proposedBy === accountId) {
+    reversal.proposedBy = "asfound-erased-holder";
+    delete reversal.rationale;
+  }
+  if (reversal?.approvedBy === accountId) reversal.approvedBy = "asfound-erased-holder";
 }
 
 export interface EvidenceConfirmer {
