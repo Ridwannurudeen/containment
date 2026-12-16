@@ -11,7 +11,9 @@ import {
   evidenceLinkOf,
   FIXTURE_HOLD_LOT,
   mirror,
+  RELEASE_APPROVAL_REQUIRED,
   type LotContainmentView,
+  type WorkflowProtection,
 } from "../src/containment.ts";
 import {
   Database,
@@ -754,7 +756,8 @@ describe("release regression suite", () => {
     old.sql.db.exec("INSERT INTO asfound_schema (version) VALUES (4)");
 
     // The current release starts on that install: storage is prepared, nothing is reset.
-    const w = createWorld("mass-v2", { sql: old.sql, issues: old.issues, recordsMode: "jira" });
+    // Production services carry the current default sample; mass-v2 must come from the stored records.
+    const w = createWorld("mass-v3", { sql: old.sql, issues: old.issues, recordsMode: "jira" });
     const issueCount = w.issues.size;
     for (let i = 0; i < 5; i++) {
       const prep = await w.invokeAdmin("prepareStorage");
@@ -776,11 +779,17 @@ describe("release regression suite", () => {
     assert.equal(sample.ready, true);
     assert.equal(sample.count, records.length);
     assert.equal((boot.value!.settings as { releaseStatus?: string }).releaseStatus, undefined);
+    assert.equal((boot.value!.settings as { recordsMode: string }).recordsMode, "jira");
     assert.equal(boot.value!.recordsMode, "jira");
     assert.deepEqual(boot.value!.failure, { id: failure.issueId, key: failure.issueKey });
 
     const self = await w.invokeAdmin("selfTest");
     assert.equal(self.ok, true, self.error);
+    const setup = self.value as unknown as { ok: boolean; sampleReady: boolean; checks: Array<{ name: string; ok: boolean; message: string }>; reference: { ok: boolean } };
+    assert.equal(setup.ok, true);
+    assert.equal(setup.sampleReady, true);
+    assert.deepEqual(setup.checks.filter((c) => !c.ok), []);
+    assert.equal(setup.reference.ok, true);
 
     const panel = await w.invokeLab("panelSnapshot", {}, ext);
     assert.equal(panel.ok, true, panel.error);
@@ -819,14 +828,15 @@ describe("release regression suite", () => {
     assert.equal(explained.release.destination, "Released");
 
     // The legacy "Released" target stays gated until the hold is repaired and approved again.
-    assert.equal((await releaseHeldLot(w)).result, false);
+    const refused = { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED };
+    assert.deepEqual(await releaseHeldLot(w), refused);
     const rev = panel.value!.revision as string;
     const repaired = await w.invokeLab("holdLot", { lotId: heldLotId, hash: report.hash, revision: rev }, ext);
     assert.equal(repaired.ok, true, repaired.error);
-    assert.equal((await releaseHeldLot(w)).result, false);
+    assert.deepEqual(await releaseHeldLot(w), refused);
     const resigned = await w.invokeLab("signRelease", { lotId: heldLotId, hash: report.hash, revision: rev }, ext, "account-signer");
     assert.equal(resigned.ok, true, resigned.error);
-    assert.equal((await releaseHeldLot(w)).result, true);
+    assert.deepEqual(await releaseHeldLot(w), { result: true });
     assert.equal(w.issues.size, issueCount, "the upgrade created no Jira work items");
   });
 
@@ -893,7 +903,7 @@ describe("release regression suite", () => {
       });
       const lab = panel.value!.lab as { instruments: Array<{ id: string; unit: string }> };
       const unit = lab.instruments.find((i) => i.id === report.failure.instrumentId)!.unit;
-      const record = impactRecord(report, unit, holds, complete);
+      const record = impactRecord(report, unit, holds, complete, panel.value!.protection as WorkflowProtection | undefined);
       return { report, revision: panel.value!.revision as string, holds, evidence, complete, record, unit };
     };
     const explainLot = async (lotId: string) => {
@@ -989,6 +999,8 @@ describe("release regression suite", () => {
       rows: [{ ...m03, value: m20.value }, { ...m20, value: m03.value }],
     });
     assert.equal(amended.ok, true, amended.error);
+    const restored = await w.invokeAdmin("runLookBack");
+    assert.equal(restored.ok, true, restored.error);
     const corrected = await panelRecord();
     assert.notEqual(corrected.report.hash, report.hash);
     const withdrawn = await w.invokeLab("withdrawNotice", {
@@ -1015,6 +1027,10 @@ describe("release regression suite", () => {
       original: { calibrationIssueId: failure.issueId, hash: report.hash, revision: base.revision },
       superseding: { calibrationIssueId: failure.issueId, hash: after.report.hash, revision: after.revision },
     }]);
+    const afterEvidence = after.record.evidence.find((e) => e.hash === after.report.hash);
+    assert.ok(afterEvidence, "the stored run of the corrected evidence is in the impact record");
+    const afterComputed = await w.invokeLab("storedEvidence", { hash: after.report.hash }, ext);
+    assert.equal(afterEvidence.computed, (afterComputed.value as { computed: string }).computed);
     assert.deepEqual(
       after.record.evidence.map((e) => e.hash),
       after.complete.map((e) => e.hash).sort(),
