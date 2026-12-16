@@ -14,24 +14,24 @@
 <text x="450" y="244" font-family="'Cascadia Mono', Consolas, monospace" font-size="22" font-weight="800" fill="#172B4D">GP-26Q4: 7 → 8</text>
 <rect x="796" y="154" width="340" height="106" rx="12" fill="#DCFFF1" stroke="#7EE2B8" stroke-width="1"/>
 <text x="816" y="180" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#1F845A">SHIPPED CUSTOMERS REQUIRING REVIEW</text>
-<text x="816" y="212" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#44546F">Fictional Customer B, Fictional Customer C</text>
+<text x="816" y="212" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#44546F">Fictional Customer B, Fictional Customer C</text>
 <text x="816" y="242" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="800" fill="#1F845A">→ Fictional Customer C</text>
 <rect x="64" y="282" width="524" height="154" rx="12" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1"/>
 <text x="84" y="310" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8" fill="#626F86">BEFORE · SAVED STEP</text>
 <text x="84" y="346" font-family="'Cascadia Mono', Consolas, monospace" font-size="14" font-weight="700" fill="#172B4D">GP-BAL01-03 (GP-26Q2)</text>
 <text x="84" y="368" font-family="'Cascadia Mono', Consolas, monospace" font-size="13" fill="#44546F">100034 mg → 100114.0272 mg</text>
-<rect x="434" y="344" width="96" height="26" rx="13" fill="#FFECEB" stroke="#FD9891" stroke-width="1"/><text x="482" y="361" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#C9372C">FAIL</text>
+<rect x="472" y="344" width="96" height="26" rx="13" fill="#FFECEB" stroke="#FD9891" stroke-width="1"/><text x="520" y="361" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#C9372C">FAIL</text>
 <text x="84" y="400" font-family="'Cascadia Mono', Consolas, monospace" font-size="14" font-weight="700" fill="#172B4D">GP-BAL01-20 (GP-26Q4)</text>
 <text x="84" y="422" font-family="'Cascadia Mono', Consolas, monospace" font-size="13" fill="#44546F">100015 mg → 100095.012 mg</text>
-<rect x="470" y="398" width="96" height="26" rx="13" fill="#DCFFF1" stroke="#7EE2B8" stroke-width="1"/><text x="518" y="415" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#1F845A">CONFORM</text>
+<rect x="472" y="398" width="96" height="26" rx="13" fill="#DCFFF1" stroke="#7EE2B8" stroke-width="1"/><text x="520" y="415" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#1F845A">CONFORM</text>
 <rect x="612" y="282" width="524" height="154" rx="12" fill="#FFFFFF" stroke="#85B8FF" stroke-width="1.5"/>
 <text x="632" y="310" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8" fill="#0055CC">AFTER · GP-BAL01-03 ↔ GP-BAL01-20</text>
 <text x="632" y="346" font-family="'Cascadia Mono', Consolas, monospace" font-size="14" font-weight="700" fill="#172B4D">GP-BAL01-03 (GP-26Q2)</text>
 <text x="632" y="368" font-family="'Cascadia Mono', Consolas, monospace" font-size="13" fill="#44546F">100015 mg → 100095.012 mg</text>
-<rect x="1018" y="344" width="96" height="26" rx="13" fill="#DCFFF1" stroke="#7EE2B8" stroke-width="1"/><text x="1066" y="361" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#1F845A">CONFORM</text>
+<rect x="1020" y="344" width="96" height="26" rx="13" fill="#DCFFF1" stroke="#7EE2B8" stroke-width="1"/><text x="1068" y="361" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#1F845A">CONFORM</text>
 <text x="632" y="400" font-family="'Cascadia Mono', Consolas, monospace" font-size="14" font-weight="700" fill="#172B4D">GP-BAL01-20 (GP-26Q4)</text>
 <text x="632" y="422" font-family="'Cascadia Mono', Consolas, monospace" font-size="13" fill="#44546F">100034 mg → 100114.0272 mg</text>
-<rect x="982" y="398" width="96" height="26" rx="13" fill="#FFECEB" stroke="#FD9891" stroke-width="1"/><text x="1030" y="415" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#C9372C">FAIL</text>
+<rect x="1020" y="398" width="96" height="26" rx="13" fill="#FFECEB" stroke="#FD9891" stroke-width="1"/><text x="1068" y="415" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#C9372C">FAIL</text>
 <text x="84" y="472" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#626F86">LOT</text>
 <text x="270" y="472" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#626F86">STATUS</text>
 <text x="580" y="472" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#626F86">BEFORE</text>

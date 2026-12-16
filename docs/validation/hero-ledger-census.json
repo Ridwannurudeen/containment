@@ -98,7 +98,13 @@
     "totalsPreserved": 151,
     "flaggedIdsChanged": 52,
     "shippedCustomersChanged": 16,
-    "caption": "Swaps cannot move totals; 16 of 151 change who must be told",
+    "caption": "Swapping two readings under the same correction cannot move the totals; 16 of these 151 swaps change who must be told",
+    "shippedCustomerChange": {
+      "removed": [
+        "Fictional Customer B"
+      ],
+      "added": []
+    },
     "byCategory": [
       {
         "category": "Same individual verdicts",
