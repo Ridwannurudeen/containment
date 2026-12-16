@@ -131,6 +131,10 @@ test("rejects cross-dimension, affine temperature and unknown units", () => {
     ["stone", "kg"],
     ["kpa", "bar"],
     ["constructor", "mg"],
+    ["Pa", "constructor"],
+    ["__proto__", "mV"],
+    ["toString", "valueOf"],
+    ["mV", "__proto__"],
   ])
     assert.equal(convert(1, from, to), undefined, `${from} to ${to}`);
 
