@@ -1,0 +1,144 @@
+{
+  "failureId": "CAL-REF100G-NOV-FAILED",
+  "amendment": [
+    "GP-BAL01-03",
+    "GP-BAL01-20"
+  ],
+  "swapLabel": "GP-BAL01-03 ↔ GP-BAL01-20",
+  "ledger": {
+    "baseline": {
+      "counts": {
+        "conform": 49,
+        "fail": 8,
+        "indeterminate": 8,
+        "out of scope": 6
+      },
+      "inScope": 65,
+      "total": 71,
+      "byLot": {
+        "GP-26Q1": 0,
+        "GP-26Q2": 1,
+        "GP-26Q3": 8,
+        "GP-26Q4": 7
+      },
+      "shippedCustomers": [
+        "Fictional Customer B",
+        "Fictional Customer C"
+      ],
+      "unshippedFlaggedLots": [
+        "GP-26Q4"
+      ],
+      "exchangedReadings": {
+        "GP-BAL01-03": {
+          "value": 100034,
+          "stepCorrected": 100114.0272,
+          "verdict": "fail",
+          "lot": "GP-26Q2"
+        },
+        "GP-BAL01-20": {
+          "value": 100015,
+          "stepCorrected": 100095.012,
+          "verdict": "conform",
+          "lot": "GP-26Q4"
+        }
+      }
+    },
+    "corrected": {
+      "counts": {
+        "conform": 49,
+        "fail": 8,
+        "indeterminate": 8,
+        "out of scope": 6
+      },
+      "inScope": 65,
+      "total": 71,
+      "byLot": {
+        "GP-26Q1": 0,
+        "GP-26Q2": 0,
+        "GP-26Q3": 8,
+        "GP-26Q4": 8
+      },
+      "shippedCustomers": [
+        "Fictional Customer C"
+      ],
+      "unshippedFlaggedLots": [
+        "GP-26Q4"
+      ],
+      "exchangedReadings": {
+        "GP-BAL01-03": {
+          "value": 100015,
+          "stepCorrected": 100095.012,
+          "verdict": "conform",
+          "lot": "GP-26Q2"
+        },
+        "GP-BAL01-20": {
+          "value": 100034,
+          "stepCorrected": 100114.0272,
+          "verdict": "fail",
+          "lot": "GP-26Q4"
+        }
+      }
+    },
+    "deltas": {
+      "totalsChanged": false,
+      "byLot": {
+        "GP-26Q1": 0,
+        "GP-26Q2": -1,
+        "GP-26Q3": 0,
+        "GP-26Q4": 1
+      },
+      "customersRemoved": [
+        "Fictional Customer B"
+      ],
+      "customersAdded": []
+    }
+  },
+  "census": {
+    "total": 151,
+    "totalsPreserved": 151,
+    "flaggedIdsChanged": 52,
+    "shippedCustomersChanged": 16,
+    "caption": "Swaps cannot move totals; 16 of 151 change who must be told",
+    "byCategory": [
+      {
+        "category": "Same individual verdicts",
+        "count": 97
+      },
+      {
+        "category": "Same flagged IDs, different verdicts",
+        "count": 2
+      },
+      {
+        "category": "Different flagged IDs, same customers",
+        "count": 36
+      },
+      {
+        "category": "Different shipped customers",
+        "count": 16
+      }
+    ],
+    "byLotPairing": [
+      {
+        "pairing": "Q2 ↔ Q3",
+        "eligible": 39,
+        "totalsPreserved": 39,
+        "flaggedIdsChanged": 16,
+        "shippedCustomersChanged": 10
+      },
+      {
+        "pairing": "Q2 ↔ Q4",
+        "eligible": 21,
+        "totalsPreserved": 21,
+        "flaggedIdsChanged": 8,
+        "shippedCustomersChanged": 6
+      },
+      {
+        "pairing": "Q3 ↔ Q4",
+        "eligible": 91,
+        "totalsPreserved": 91,
+        "flaggedIdsChanged": 28,
+        "shippedCustomersChanged": 0
+      }
+    ]
+  }
+}
