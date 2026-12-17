@@ -1257,6 +1257,7 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     ]);
     await database.registerHistoricalAccounts("site", ["holder-account"]);
     await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    updatedComments.length = 0;
     dropReviewBaseLabel = true;
     sql.db.prepare("DELETE FROM asfound_property_cleanup WHERE site_id = ? AND issue_id = ?").run("site", "301");
     sql.db.prepare("DELETE FROM asfound_privacy_progress WHERE site_id = ? AND issue_id = ?").run("site", "301");

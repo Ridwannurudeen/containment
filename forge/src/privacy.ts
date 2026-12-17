@@ -177,7 +177,6 @@ export function createPrivacyHandler(dependencies: {
       const issues = await database.privacyIssueIds(site, caseReviews);
       let jiraRateLimited = false;
       const unownedIssues = new Set<string>();
-      const unreadableUnowned = new Set<string>();
       const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
       if (issues.length && now() < cleanupDeadline) {
         try {
@@ -274,6 +273,7 @@ export function createPrivacyHandler(dependencies: {
           if (now() >= deadline || jiraRateLimited) break;
           await database.savePrivacyProgress(site, "erase", "", accountId, { attemptedAt: now() });
           const progress = await database.privacyProgress(site, "erase", accountId);
+          const unreadableUnowned = new Set<string>();
           if (!progress.get("")?.done) {
             if (!(await database.erasePersonalData(site, accountId, true, () => now() < deadline))) break;
             await database.savePrivacyProgress(site, "erase", accountId, "", { done: true });
