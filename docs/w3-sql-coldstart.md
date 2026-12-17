@@ -19,3 +19,8 @@
 
 ## Merge Note
 - `forge/src/service.ts:2398` is outside this lane's file list: one additive argument, `this.db.listRuns(site, issueId, currentHash)`. At merge with gate-scale (Wave 2B, `service.ts` edits near 593/1490/3039/3046) and lot-actions (Wave 3), confirm neither lane changes this `listRuns` call in the stored-evidence branch.
+
+## Follow-up: w3-privacy-excuse
+- A 403/404 inside `privacyCommentPage` on an unowned issue no longer excuses it by itself. The erase loop first requires a control read to succeed: `requirePermission(projectId, "BROWSE_PROJECTS")` on the project the issue was verified in, which reads `/mypermissions`, not an issue endpoint. It then re-reads the first comment page (`privacyCommentPage(issueId, 0)`, a plain GET with no rewrites) and excuses the issue only if that read also returns 403/404. A failed comment save (PUT 403/404) on a readable issue keeps the account pending. A failed control read (for example a blanket 403 or lost browse permission) keeps it pending too. A 429 on either read stops the run like any other 429.
+- If the cleanup's first read (`cleanupJira.issue`) returns 403/404, the issue is marked unowned. No property or record cleanup runs on that path, so the ownership guards are unchanged. Its erase-phase comment page then counts as resolved only after the same control read and confirming 403/404, and a 5xx keeps the account pending.
+- Still not excused: an issue the cleanup phase never reads in this run. That covers an issue past the 7 s cleanup budget (reached on a later run, oldest attempt first), one with no project ID, one whose cleanup already completed, and one whose `propertiesDone` checkpoint is set. A 403/404 on those keeps the account pending.
