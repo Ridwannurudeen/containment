@@ -32,7 +32,7 @@ Quoted from the G3 packet, question 8:
 
 > **Guard band.** Verdicts use the fixed guard band g, not U′ (in the pin example U′ = 0.255 mg, g = 0.2 mg). Is that acceptable for screening when U′ is shown alongside?
 
-Context. The packet writes the guard band as g; the app's disclosures write it as w. Under calculation semantics version 2, a verdict compares the bias-corrected value with the limits narrowed or widened by the fixed release guard band. U′, the combined expanded uncertainty, is shown as a coverage interval and is not added to the guard band (packet section 2). In the current integration build, the Rovo actions add a text advisory when U′ exceeds the guard band or the test uncertainty ratio is below 4:1; that advisory does not change any verdict. In the fictional sample, BAL-01, BAL-02 and BAL-03 readings carry U 0.2 mg and guard band 0.2 mg; DOSE-01 readings carry U 15 mg and guard band 15 mg ([v3-reference.csv](v3-reference.csv)). To see the effect of a different rule, change the guard-band column of the tolerance table on the oracle's Practitioner Pack tab; column L of every scenario tab reads it and all verdicts recalculate.
+Context. The packet writes the guard band as g. Under calculation semantics version 2, a verdict compares the bias-corrected value with the limits narrowed or widened by the fixed release guard band. U′, the combined expanded uncertainty, is shown as a coverage interval and is not added to the guard band (packet section 2). Once this brief is merged with integration commit `4c3d2fb` (the Rovo parity merge), the Rovo actions in `forge/src/actions.ts` add a text advisory, which writes the guard band as w, when U′ exceeds the guard band or the test uncertainty ratio is below 4:1; that advisory does not change any verdict. The advisory is not part of this brief's own base commit; re-check it is in the build before the brief is sent. In the fictional sample, BAL-01, BAL-02 and BAL-03 readings carry U 0.2 mg and guard band 0.2 mg; DOSE-01 readings carry U 15 mg and guard band 15 mg ([v3-reference.csv](v3-reference.csv)). To see the effect of a different rule, change the guard-band column of the tolerance table on the oracle's Practitioner Pack tab; column L of every scenario tab reads it and all verdicts recalculate.
 
 Please rule: is the fixed guard band, with U′ shown alongside, acceptable as a screening decision rule? If not, state the rule you require (for example, which multiple of U′ the guard band must cover).
 
@@ -42,22 +42,27 @@ Quoted from the G3 packet, question 10:
 
 > **Relative residual uncertainty.** Does the calibration evidence support treating the post-adjustment residual uncertainty as a span component at the comparison load? What would the certificate need to record to justify that choice?
 
-Context, from [comparison.md](comparison.md#expanded-uncertainty). The frozen workbook adds the as-left uncertainty in mg at each adjustment. The app treats it as the uncertainty of a span coefficient measured at the calibration load `p`, contributing `(U/k)*(v/p)` at the final weighing `v`. Over the three original runs this gives 195 row-scenario differences, one per in-scope row (BAL-01 23, BAL-02 19, BAL-03 12, DOSE-01 11 per run). For `GP-DOSE01-03` the span convention gives 15.033441697 mg against 15.033462881 mg additive. The largest absolute difference is 0.000088913 mg, on `GP-DOSE01-05`. None of these differences changes a verdict, lot or customer, because the fixed guard band decides the verdict.
+Context, from [comparison.md](comparison.md#expanded-uncertainty). The frozen workbook adds the as-left uncertainty in mg at each adjustment. The app treats it as the uncertainty of a span coefficient measured at the calibration load `p`, contributing `(U/k)*(v/p)` at the final weighing `v`. Over the three original runs this gives 195 row-scenario differences, one per in-scope row (BAL-01 23, BAL-02 19, BAL-03 12, DOSE-01 11 per run). For `GP-DOSE01-03` the span convention gives 15.033441697 mg against 15.033462881 mg additive. The largest absolute difference is 0.000088913 mg, on `GP-DOSE01-05`. Under the current fixed-guard-band rule (Q8), none of these differences changes a verdict, lot or customer; under a rule that uses U′ they could. Please base the ruling on the certificate evidence, not on the sample outcome.
 
 Please rule: does the calibration evidence support the span convention, the additive convention, or neither without further certificate data? What must a certificate record to justify the convention you accept?
 
 ### The other eight questions
 
-- **Q1 Pin hold.** Is holding the last pre-pin state (the 20 April check, about 12 weeks before the pin) with its own U and no drift allowance acceptable?
-- **Q2 Pin wording.** Do the on-screen and evidence texts present a pin as a screening assumption, not a finding of cause?
-- **Q3 Lot cutoff.** Is "unaffected if the fault began after `<date>`", as defined in packet section 3A, a correct statement for each lot?
-- **Q4 Stability conditions.** Do the conditions in packet section 3B justify projecting a check's error and full U backward, as screening guidance?
-- **Q5 Reference contribution.** Is it sound to treat a check's U as already containing the reference contribution and add nothing further?
-- **Q6 Worst case label.** Without stability, Step adopts a later good check for the earlier gap. Is "Worst case" still a fair name for Step?
-- **Q7 Ranking measure.** Is the count of settled rows, kept in three separate populations, a fair way to rank candidate checks?
-- **Q9 Screening label.** Where a feature is not approved as stated, is the packet section 4 wording, labelled "screening guidance", enough for it to ship?
+Quoted from the G3 packet, section 6. Section numbers inside the quotes refer to the packet, not to this brief.
 
-The packet's own text of each question governs if this summary differs from it.
+> 1. **Pin hold.** Is holding the last pre-pin state (here the 20 Apr check, about 12 weeks old) with its own U, and no drift allowance, until the pin acceptable?
+> 2. **Pin wording.** Do the on-screen and evidence texts present a pin as a screening assumption, not a finding of cause?
+> 3. **Lot cutoff.** Is "unaffected if the fault began after `<date>`", with the cutoff defined in section 3A, a correct statement for each lot?
+> 4. **Stability conditions.** Do the conditions in section 3B justify projecting a check's error and full U backward, as screening guidance?
+> 5. **Reference contribution.** Is it sound to treat the check's U as already containing the reference contribution and add nothing further?
+> 6. **Worst case label.** Without stability, Step adopts a later good check for the earlier gap. Is "Worst case" still a fair name for Step in that case?
+> 7. **Ranking measure.** Is the count of settled rows, kept in three separate populations, a fair way to rank candidate checks?
+
+(Questions 8 and 10 are quoted above.)
+
+> 9. **Screening label.** Where you do not approve a feature as stated, is the section 4 wording, labelled "screening guidance", enough for it to ship?
+
+The packet's own text governs if any copy here differs from it.
 
 ## 5. What the signed verdict must contain
 
