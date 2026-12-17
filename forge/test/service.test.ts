@@ -6059,7 +6059,8 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   const draft = await value<LotContainmentView>(lab, "draftNotice", evidence(original, "GP-26Q2"), true);
   const noticeIssueId = draft.noticeIssueId!;
   const notice = fake.issues.get(noticeIssueId)!;
-  assert.match(JSON.stringify(notice.fields.description), /Fictional Customer B/);
+  assert.doesNotMatch(JSON.stringify(notice.fields), /Fictional Customer B/);
+  assert.match(JSON.stringify(notice.fields.description), /Customer: \[held in protected Forge SQL — review in Look-back\]\. Lot: GP-26Q2\./);
   const edited = commentBody("Quality manager's edits to the unsent draft");
   notice.fields.description = edited;
   const stillFlagged = await call(lab, "withdrawNotice", {
