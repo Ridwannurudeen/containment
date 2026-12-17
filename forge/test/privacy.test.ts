@@ -974,16 +974,22 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
   const reviewLabel = "asfound-case-review-00000000-0000-0000-0000-000000000099";
   const updatedComments: { issueId: string; commentId: string; body: unknown }[] = [];
   const deletedProps: string[] = [];
+  const updatedProps: string[] = [];
   let dropNoticeSampleLabel = false;
   let dropReviewLabel = false;
   let dropReviewBaseLabel = false;
   let activeReviewLabel = reviewLabel;
+  let commentErrorFor201: { status: number; message: string } | undefined;
   const jira = new Jira(async (path, options) => {
     if (path === "/rest/api/3/myself")
       return { status: 200, ok: true, text: async () => '{"accountId":"app","accountType":"app"}' };
     const issueId = /\/issue\/(\d+)/.exec(path)?.[1];
     if (options.method === "DELETE") {
       deletedProps.push(path);
+      return { status: 200, ok: true, text: async () => "" };
+    }
+    if (options.method === "PUT" && path.includes("/properties/")) {
+      updatedProps.push(path);
       return { status: 200, ok: true, text: async () => "" };
     }
     if (options.method === "PUT" && path.includes("/comment/")) {
@@ -1038,6 +1044,14 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       };
     }
     if (path.includes("/comment?")) {
+      const commentError = issueId === "201" ? commentErrorFor201 : undefined;
+      if (commentError) {
+        return {
+          status: commentError.status,
+          ok: false,
+          text: async () => commentError.message,
+        };
+      }
       return {
         status: 200,
         ok: true,
@@ -1055,12 +1069,34 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
                   ],
                 },
               },
+              {
+                id: `c-human-${issueId}`,
+                author: { accountId: "human" },
+                body: {
+                  type: "doc",
+                  version: 1,
+                  content: [
+                    { type: "paragraph", content: [{ type: "mention", attrs: { id: "holder-account" } }] },
+                  ],
+                },
+              },
             ],
-            total: 1,
+            total: 2,
           }),
       };
     }
-    return { status: 200, ok: true, text: async () => JSON.stringify({ keys: [] }) };
+    return {
+      status: 200,
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          keys:
+            (dropNoticeSampleLabel && ["201", "202", "203"].includes(issueId!)) ||
+            ((dropReviewLabel || dropReviewBaseLabel || activeReviewLabel !== reviewLabel) && issueId === "301")
+              ? [{ key: "asfound-notebook" }]
+              : [],
+        }),
+    };
   });
   try {
     await database.ensureSchema("cases");
@@ -1118,26 +1154,64 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     ]);
     await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
 
-    // Ownership guard: missing SAMPLE_LABEL on notice draft must fail and block mention erasure on that issue,
-    // while still completing account erasure over the remaining owned issues so unowned issues never trap erasure forever.
+    const handler = createPrivacyHandler({
+      database,
+      jira,
+      report: async () => ({ updates: [], cycleSeconds: 604800 }),
+    });
+    const holderPending = async () =>
+      (await database.privacyAccounts("site")).some((a) => a.accountId === "holder-account");
+    const assertScrubbed = (issueId: string) => {
+      const updated = updatedComments.find((c) => c.issueId === issueId);
+      assert.ok(updated, `Expected mention erasure on issue ${issueId}`);
+      assert.equal(updated.commentId, `c-${issueId}`);
+      assert.doesNotMatch(JSON.stringify(updated.body), /holder-account/);
+      assert.match(JSON.stringify(updated.body), /Former user/);
+      assert.equal(updatedComments.some((c) => c.commentId.startsWith("c-human-")), false);
+    };
+    const assertPropertiesUntouched = (issueId: string) => {
+      assert.equal(
+        [...deletedProps, ...updatedProps].some((path) => path.includes(`/issue/${issueId}/`)),
+        false,
+        `Unowned issue ${issueId} properties must not be touched`,
+      );
+    };
+
+    // Ownership guard: missing SAMPLE_LABEL on notice drafts must reject the property cleanup, but the app's own
+    // comments on those issues are still scrubbed and the account completes erasure.
     dropNoticeSampleLabel = true;
-    await assert.rejects(
-      createPrivacyHandler({
-        database,
-        jira,
-        report: async () => ({ updates: [], cycleSeconds: 604800 }),
-      })("site"),
-      /owned sample work item/,
-    );
-    assert.equal(updatedComments.some((c) => ["201", "202", "203"].includes(c.issueId)), false);
-    assert.equal(
-      (await database.privacyAccounts("site")).some((a) => a.accountId === "holder-account"),
-      false,
-      "Unowned issues must not block completePrivacyErasure",
-    );
+    await assert.rejects(handler("site"), /owned sample work item/);
+    for (const issueId of ["201", "202", "203"]) {
+      assertScrubbed(issueId);
+      assertPropertiesUntouched(issueId);
+    }
+    assert.equal(await holderPending(), false, "Unowned issues must not block completePrivacyErasure");
+
+    // An unowned issue whose comments are no longer readable (404) never blocks erasure completion.
+    updatedComments.length = 0;
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    commentErrorFor201 = { status: 404, message: "gone" };
+    await assert.rejects(handler("site"), /owned sample work item/);
+    assert.equal(updatedComments.some((c) => c.issueId === "201"), false);
+    assertScrubbed("202");
+    assert.equal(await holderPending(), false, "An unreadable unowned issue must not block completePrivacyErasure");
+
+    // A transient failure on an unowned issue keeps the account pending until its comments are scrubbed.
+    updatedComments.length = 0;
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    commentErrorFor201 = { status: 500, message: "busy" };
+    await assert.rejects(handler("site"), /owned sample work item/);
+    assert.equal(await holderPending(), true, "A transient comment failure must keep the account pending");
+    commentErrorFor201 = undefined;
+    await assert.rejects(handler("site"), /owned sample work item/);
+    assertScrubbed("201");
+    assertPropertiesUntouched("201");
+    assert.equal(await holderPending(), false);
     dropNoticeSampleLabel = false;
 
-    // Ownership guard: missing asfound-case-review-* label on case-review issue must fail and block erasure on it.
+    // Ownership guard: missing asfound-case-review-* label on case-review issue must reject its property cleanup.
     updatedComments.length = 0;
     await database.registerHistoricalAccounts("site", ["holder-account"]);
     await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
@@ -1152,7 +1226,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       })("site"),
       /owned case-review work item/,
     );
-    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+    assertScrubbed("301");
+    assertPropertiesUntouched("301");
     dropReviewLabel = false;
 
     // Ownership guard: shared non-UUID label like asfound-case-review-stale or missing base label must fail.
@@ -1173,7 +1248,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       })("site"),
       /owned case-review work item/,
     );
-    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+    assertScrubbed("301");
+    assertPropertiesUntouched("301");
 
     activeReviewLabel = reviewLabel;
     await database.updateImportedCase("site", "1", doc, (await database.getImportedCase("site", "1", doc.caseId))!, "rev-1", settingsJson, [
@@ -1192,7 +1268,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       })("site"),
       /owned case-review work item/,
     );
-    assert.equal(updatedComments.some((c) => c.issueId === "301"), false);
+    assertScrubbed("301");
+    assertPropertiesUntouched("301");
     dropReviewBaseLabel = false;
     updatedComments.length = 0;
 
@@ -1213,12 +1290,7 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       1,
       "Privacy run must read each imported case only once",
     );
-    for (const issueId of ["123", "201", "202", "203", "301"]) {
-      const updated = updatedComments.find((c) => c.issueId === issueId);
-      assert.ok(updated, `Expected mention erasure on issue ${issueId}`);
-      assert.doesNotMatch(JSON.stringify(updated.body), /holder-account/);
-      assert.match(JSON.stringify(updated.body), /Former user/);
-    }
+    for (const issueId of ["123", "201", "202", "203", "301"]) assertScrubbed(issueId);
     assert.equal(deletedProps.length, 0);
   } finally {
     sql.db.close();

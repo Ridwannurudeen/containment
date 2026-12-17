@@ -15,4 +15,7 @@
    - Chunk `putMeasurements` and `putResults` at `100` rows; cap `listRuns` with `LIMIT 200` while always preserving `currentHash` (via `getRun` + 1-token additive pass from `service.ts:2398`).
 4. **Erasure coverage (`database.ts`, `privacy.ts`):**
    - Extend `privacyIssueIds()` with notice draft/withdrawal IDs and `asfound_imported_cases` review IDs; `listCaseReviews()` paginates by `CASE_PAGE_SIZE = 50` and runs once per privacy job.
-   - `privacy.ts` verifies `project` + `"asfound-case-review"` + UUID `/^asfound-case-review-[0-9a-f-]{36}$/` claim label for case-review issues, skips unowned issues during comment erasure, and computes erasure completion over owned issues only.
+   - `privacy.ts` verifies `project` + `"asfound-case-review"` + UUID `/^asfound-case-review-[0-9a-f-]{36}$/` claim label for case-review issues before any property/record cleanup; an issue that fails the check is never cleaned up, but the erase loop still scrubs the erased account from the app's own comments on it (`privacyCommentPage` only rewrites app-authored comments, as at base `363231c`). Erasure completes when every issue is scrubbed; an unowned issue counts as resolved only if its comment page returns 403/404, so it never blocks completion, while a 429/5xx on it keeps the account pending.
+
+## Merge Note
+- `forge/src/service.ts:2398` is outside this lane's file list: one additive argument, `this.db.listRuns(site, issueId, currentHash)`. At merge with gate-scale (Wave 2B, `service.ts` edits near 593/1490/3039/3046) and lot-actions (Wave 3), confirm neither lane changes this `listRuns` call in the stored-evidence branch.

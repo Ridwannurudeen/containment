@@ -177,6 +177,7 @@ export function createPrivacyHandler(dependencies: {
       const issues = await database.privacyIssueIds(site, caseReviews);
       let jiraRateLimited = false;
       const unownedIssues = new Set<string>();
+      const unreadableUnowned = new Set<string>();
       const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
       if (issues.length && now() < cleanupDeadline) {
         try {
@@ -279,7 +280,6 @@ export function createPrivacyHandler(dependencies: {
           }
           for (const issueId of [...issues].sort((a, b) => oldestAttempt(progress, a, b))) {
             if (now() >= deadline) break;
-            if (unownedIssues.has(issueId)) continue;
             const checkpoint = { ...progress.get(issueId), attemptedAt: now() };
             if (checkpoint.done) continue;
             try {
@@ -295,6 +295,8 @@ export function createPrivacyHandler(dependencies: {
               progress.set(issueId, checkpoint);
             } catch (error: unknown) {
               remember(error);
+              if (unownedIssues.has(issueId) && error instanceof JiraError && (error.status === 403 || error.status === 404))
+                unreadableUnowned.add(issueId);
               if (error instanceof JiraError && error.status === 429) {
                 jiraRateLimited = true;
                 break;
@@ -303,7 +305,7 @@ export function createPrivacyHandler(dependencies: {
           }
           if (
             now() < deadline &&
-            issues.every((id) => unownedIssues.has(id) || progress.get(id)?.done)
+            issues.every((id) => progress.get(id)?.done || unreadableUnowned.has(id))
           ) {
             await database.completePrivacyErasure(site, accountId);
             erased++;
