@@ -66,7 +66,32 @@
             Forge SQL fallback is enabled. Only failed calibrations and lots are
             mirrored into Jira.
           </p>
-          <button id="save" class="primary" type="submit">Save settings</button>
+          <div class="actions">
+            <button id="save" class="primary" type="submit">Save settings</button>
+            <button
+              id="prepare-walkthrough"
+              type="button"
+              aria-describedby="setup-rail-help"
+            >
+              Prepare hero walkthrough
+            </button>
+          </div>
+          <p id="setup-rail-help" class="subtle">
+            Runs these steps in order with the fictional mass-v3 sample and
+            stops at the first one that needs attention.
+          </p>
+          <ol id="setup-rail" class="steps" aria-label="Hero walkthrough setup">
+            <li>Save settings: <span class="rail-state">Not started</span></li>
+            <li>
+              Create mass-v3 sample &amp; fictional hold:
+              <span class="rail-state">Not started</span>
+            </li>
+            <li>Install release gate: <span class="rail-state">Not started</span></li>
+            <li>
+              Verify Jira refusal on held GP-26Q4:
+              <span class="rail-state">Not started</span>
+            </li>
+          </ol>
         </fieldset>
       </form>
       <section id="sample-lab" aria-labelledby="sample-title">
