@@ -68,8 +68,12 @@ async function fixture(
   const delays: number[] = [];
   const setTimeout = dom.window.setTimeout.bind(dom.window);
   dom.window.setTimeout = (handler, timeout, ...args) => {
-    if (timeout === 3000) delays.push(timeout);
-    return setTimeout(handler, timeout === 3000 ? 0 : timeout, ...args);
+    if (typeof timeout === "number" && timeout >= 1000) delays.push(timeout);
+    return setTimeout(
+      handler,
+      typeof timeout === "number" && timeout >= 1000 ? 0 : timeout,
+      ...args,
+    );
   };
   const calls: string[] = [];
   const navigation = { paths: [] as unknown[], fail: false };
@@ -1523,4 +1527,129 @@ test("SQL preparation that makes no progress yields to manual Retry", async () =
   (f.document.getElementById("retry") as HTMLButtonElement).click();
   await f.settled();
   assert.equal(f.document.getElementById("problem")!.hidden, true);
+});
+
+test("cooldown StoragePendingError with retryAfterSeconds waits cleanly without triggering #problem while non-cooldown stalls still abort at unchanged === 3", async () => {
+  let ready = false;
+  let prepareCalls = 0;
+  const f = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap" && !ready)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage for first use: 16 of 22 steps are ready.",
+      };
+    if (name === "prepareStorage" && !ready) {
+      prepareCalls++;
+      if (prepareCalls <= 4)
+        return {
+          ok: false,
+          pending: "storage",
+          error: "Preparing lab storage for first use: 20 of 22 steps are ready. Forge SQL DDL cooldown active (2 s).",
+          retryAfterSeconds: 2,
+        };
+      ready = true;
+      return { ok: true, value: {} };
+    }
+    return undefined;
+  });
+  assert.equal(prepareCalls, 5);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(
+    (f.document.getElementById("settings-fields") as HTMLFieldSetElement).disabled,
+    false,
+  );
+  assert.deepEqual(f.delays, [3000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]);
+
+  // Non-cooldown stall without retryAfterSeconds still aborts at unchanged === 3.
+  let stalledReady = false;
+  const stalled = await fixture(true, undefined, {}, undefined, (name) => {
+    if (["bootstrap", "prepareStorage"].includes(name) && !stalledReady)
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage for first use: 8 of 22 steps are ready.",
+      };
+    if (name === "prepareStorage") return { ok: true, value: {} };
+    return undefined;
+  });
+  assert.equal(stalled.calls.filter((name) => name === "prepareStorage").length, 3);
+  assert.equal(stalled.document.getElementById("problem")!.hidden, false);
+  stalledReady = true;
+  (stalled.document.getElementById("retry") as HTMLButtonElement).click();
+  await stalled.settled();
+  assert.equal(stalled.document.getElementById("problem")!.hidden, true);
+});
+
+test("admin wait loop caps 11 consecutive cooldowns and alternating cooldown/no-progress loops", async () => {
+  // 11 consecutive cooldown replies abort into #problem.
+  let consecutiveCalls = 0;
+  const consecutive = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap")
+      return { ok: false, pending: "storage", error: "Preparing lab storage for first use: 16 of 22 steps are ready." };
+    if (name === "prepareStorage") {
+      consecutiveCalls++;
+      return {
+        ok: false,
+        pending: "storage",
+        error: "Preparing lab storage for first use: 20 of 22 steps are ready. Forge SQL DDL cooldown active (2 s).",
+        retryAfterSeconds: 2,
+      };
+    }
+    return undefined;
+  });
+  assert.equal(consecutiveCalls, 11);
+  assert.equal(consecutive.document.getElementById("problem")!.hidden, false);
+
+  // Alternating cooldown and no-progress replies without step advancement must abort at unchanged === 3.
+  let altCalls = 0;
+  const alternatingStall = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap")
+      return { ok: false, pending: "storage", error: "Preparing lab storage for first use: 16 of 22 steps are ready." };
+    if (name === "prepareStorage") {
+      altCalls++;
+      assert.ok(altCalls <= 25, "Alternating cooldown and no-progress replies looped past upper bound");
+      return altCalls % 2 === 1
+        ? {
+            ok: false,
+            pending: "storage",
+            error: "Preparing lab storage for first use: 20 of 22 steps are ready. Forge SQL DDL cooldown active (2 s).",
+            retryAfterSeconds: 2,
+          }
+        : {
+            ok: false,
+            pending: "storage",
+            error: "Preparing lab storage for first use: 20 of 22 steps are ready.",
+          };
+    }
+    return undefined;
+  });
+  assert.equal(altCalls, 6);
+  assert.equal(alternatingStall.document.getElementById("problem")!.hidden, false);
+
+  // Alternating cooldown and advancing progress must still abort once total cooldowns exceed 10.
+  let advCalls = 0;
+  const alternatingAdvance = await fixture(true, undefined, {}, undefined, (name) => {
+    if (name === "bootstrap")
+      return { ok: false, pending: "storage", error: "Preparing lab storage for first use: 0 of 26 steps are ready." };
+    if (name === "prepareStorage") {
+      advCalls++;
+      assert.ok(advCalls <= 25, "Alternating cooldown and advancing replies looped past total cooldown cap");
+      return advCalls % 2 === 1
+        ? {
+            ok: false,
+            pending: "storage",
+            error: `Preparing lab storage for first use: ${advCalls} of 26 steps are ready. Forge SQL DDL cooldown active (2 s).`,
+            retryAfterSeconds: 2,
+          }
+        : {
+            ok: false,
+            pending: "storage",
+            error: `Preparing lab storage for first use: ${advCalls} of 26 steps are ready.`,
+          };
+    }
+    return undefined;
+  });
+  assert.equal(advCalls, 21);
+  assert.equal(alternatingAdvance.document.getElementById("problem")!.hidden, false);
 });

@@ -20,6 +20,7 @@ export type SqlValue = string | number | null;
 export interface SqlMigration {
   name: string;
   statement: string;
+  impliedApplied?: readonly string[];
 }
 
 export interface SqlAdapter {
@@ -32,6 +33,7 @@ export interface SqlAdapter {
     migrations: readonly SqlMigration[],
     proceed: () => boolean,
     withinDeadline?: () => boolean,
+    onRetryAfter?: (seconds: number) => void,
   ): Promise<number>;
   execute(
     statement: string,
@@ -154,8 +156,16 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
     statement: `CREATE TABLE IF NOT EXISTS asfound_settings (
       site_id VARCHAR(128) PRIMARY KEY,
       settings_json LONGTEXT NOT NULL,
-      resetting BOOLEAN NOT NULL DEFAULT FALSE
+      resetting BOOLEAN NOT NULL DEFAULT FALSE,
+      sample_id VARCHAR(64) NULL,
+      sample_creating BOOLEAN NOT NULL DEFAULT FALSE,
+      sample_operation VARCHAR(36) NULL
     )`,
+    impliedApplied: [
+      "asfound_019_sample_choice",
+      "asfound_020_sample_creating",
+      "asfound_021_sample_operation",
+    ],
   },
   {
     name: "asfound_002_records",
@@ -198,8 +208,10 @@ const CORE_MIGRATIONS: readonly SqlMigration[] = [
       run_hash CHAR(64) NOT NULL,
       report_json LONGTEXT NOT NULL,
       comment_id VARCHAR(128),
+      posting_state VARCHAR(16) NULL,
       PRIMARY KEY (site_id, issue_id, run_hash)
     )`,
+    impliedApplied: ["asfound_015_run_posting_state"],
   },
   {
     name: "asfound_006_results",
@@ -407,6 +419,8 @@ const SCHEMA_VERSION = 6;
 type SchemaFeature = "core" | "cases" | "privacy";
 
 const CASE_PAGE_SIZE = 50;
+const SQL_WRITE_CHUNK = 100;
+const RUNS_LIMIT = 200;
 
 /** One schema step starts at most this many DDL statements (Forge allows 25 a minute). */
 const SCHEMA_STEP_STATEMENTS = 8;
@@ -418,16 +432,29 @@ const MIGRATION_DDL_BUDGET = 22;
 const DDL_ATTEMPT = "asfound-ddl-attempt";
 
 /** The schema is still being prepared; retrying continues where it stopped. */
-export class StoragePendingError extends Error {}
+export class StoragePendingError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+  }
+}
 
 function storagePending(
   remaining: number,
   total = MIGRATIONS.length,
+  retryAfterSeconds?: number,
 ): StoragePendingError {
-  return new StoragePendingError(
+  const base =
     remaining > 0
       ? `Preparing lab storage for first use: ${total - remaining} of ${total} steps are ready. Retry continues setup.`
-      : "Finishing lab storage setup. Retry continues setup.",
+      : "Finishing lab storage setup. Retry continues setup.";
+  return new StoragePendingError(
+    retryAfterSeconds !== undefined
+      ? `${base} Forge SQL DDL cooldown active (${retryAfterSeconds} s).`
+      : base,
+    retryAfterSeconds,
   );
 }
 
@@ -553,7 +580,7 @@ export function forgeSqlAdapter(
     return Math.floor(seconds / DDL_WINDOW_SECONDS);
   };
   return {
-    async migrate(migrations, proceed, withinDeadline = () => true) {
+    async migrate(migrations, proceed, withinDeadline = () => true, onRetryAfter) {
       let pending: readonly SqlMigration[];
       try {
         pending = await pendingMigrations(migrations);
@@ -592,19 +619,22 @@ export function forgeSqlAdapter(
         .execute();
       try {
         // Expired attempts are safe to remove even if another worker owns the lease.
+        const expiry = DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1;
         await client
           .prepare(
             `DELETE FROM __migrations WHERE name = ?
              AND UNIX_TIMESTAMP(migratedAt) <= UNIX_TIMESTAMP() - ?`,
           )
-          .bindParams(
-            DDL_ATTEMPT,
-            DDL_WINDOW_SECONDS + SCHEMA_STEP_MS / 1000 + 1,
-          )
+          .bindParams(DDL_ATTEMPT, expiry)
           .execute();
         const { rows: ledger } = await client
-          .prepare<{ id: number | string; name: string }>(
-            "SELECT id, name FROM __migrations",
+          .prepare<{
+            id: number | string;
+            name: string;
+            migrated_ts?: number | string | null;
+            server_time?: number | string | null;
+          }>(
+            "SELECT id, name, UNIX_TIMESTAMP(migratedAt) AS migrated_ts, UNIX_TIMESTAMP() AS server_time FROM __migrations",
           )
           .execute();
         const applied = new Set(ledger.map(({ name }) => name));
@@ -612,24 +642,63 @@ export function forgeSqlAdapter(
         if (!ledger.some(({ id, name }) => String(id) === "-1" && name === owner))
           return pending.length;
         const spent = ledger.filter(({ name }) => name === DDL_ATTEMPT).length;
-        const available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
-        let done = 0;
-        for (const migration of pending.slice(0, available)) {
-          if (!proceed()) break;
+        let available = Math.max(0, MIGRATION_DDL_BUDGET - spent);
+        if (available <= 0 && pending.length > 0) {
+          const attemptTimes = ledger
+            .filter(({ name }) => name === DDL_ATTEMPT)
+            .map(({ migrated_ts }) => Number(migrated_ts))
+            .filter((ts) => Number.isFinite(ts))
+            .sort((a, b) => a - b);
+          const serverTime = Number(ledger[0]?.server_time);
+          const targetTs = attemptTimes[spent - MIGRATION_DDL_BUDGET];
+          onRetryAfter?.(
+            Number.isFinite(targetTs) && Number.isFinite(serverTime)
+              ? Math.max(1, Math.ceil(targetTs + expiry - serverTime))
+              : expiry,
+          );
+          return pending.length;
+        }
+        const newlyApplied = new Set<string>();
+        for (const migration of pending) {
+          if (newlyApplied.has(migration.name)) continue;
+          if (available <= 0 || !proceed()) break;
+          available--;
           // Keep the reservation even if the DDL or its checkpoint fails.
           await client
             .prepare("INSERT INTO __migrations (name) VALUES (?)")
             .bindParams(DDL_ATTEMPT)
             .execute();
           if (!withinDeadline()) break;
+          let tableCreated = false;
+          if (migration.impliedApplied?.length) {
+            const match = /^\s*CREATE TABLE IF NOT EXISTS (\w+)/i.exec(
+              migration.statement,
+            );
+            if (match) {
+              try {
+                await client
+                  .prepare(`SELECT 1 FROM ${match[1]} LIMIT 0`)
+                  .execute();
+              } catch (probeError: unknown) {
+                if (!missingTable(probeError)) throw probeError;
+                tableCreated = true;
+              }
+            }
+          }
           await client.executeDDL(migration.statement);
-          await client
-            .prepare("INSERT INTO __migrations (name) VALUES (?)")
-            .bindParams(migration.name)
-            .execute();
-          done++;
+          const recorded = [
+            migration.name,
+            ...(tableCreated ? (migration.impliedApplied ?? []) : []),
+          ].filter((name) => !applied.has(name) && !newlyApplied.has(name));
+          for (const name of recorded) {
+            await client
+              .prepare("INSERT INTO __migrations (name) VALUES (?)")
+              .bindParams(name)
+              .execute();
+            newlyApplied.add(name);
+          }
         }
-        return pending.length - done;
+        return pending.filter(({ name }) => !newlyApplied.has(name)).length;
       } finally {
         await client
           .prepare("DELETE FROM __migrations WHERE id = -1 AND name = ?")
@@ -795,15 +864,19 @@ export class Database {
     // Migration 013 is retired: its INSERT/SELECT could claim upgraded runs.
     // New inserts always have a state, so replaying this UPDATE is harmless.
     let statements = 0;
+    let retryAfterSeconds: number | undefined;
     const withinDeadline = () => this.now() - started < SCHEMA_STEP_MS;
     const migrations = feature !== "cases" ? CORE_MIGRATIONS : MIGRATIONS;
     const remaining = await this.adapter.migrate(
       migrations,
       () => statements++ < SCHEMA_STEP_STATEMENTS && withinDeadline(),
       withinDeadline,
+      (seconds) => {
+        retryAfterSeconds = seconds;
+      },
     );
     if (remaining > 0 || !withinDeadline())
-      throw storagePending(remaining, migrations.length);
+      throw storagePending(remaining, migrations.length, retryAfterSeconds);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
@@ -1280,17 +1353,20 @@ export class Database {
     }));
     if (values.length === 0) return;
     await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
-       VALUES ${values.map(() => "(?, ?, ?, ?)").join(", ")}
-       ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
-      values.flatMap(({ lotIssueId, row }) => [
-        site,
-        lotIssueId,
-        row.id,
-        JSON.stringify(row),
-      ]),
-    );
+    for (let offset = 0; offset < values.length; offset += SQL_WRITE_CHUNK) {
+      const chunk = values.slice(offset, offset + SQL_WRITE_CHUNK);
+      await this.adapter.execute(
+        `INSERT INTO asfound_measurements (site_id, lot_issue_id, row_id, row_json)
+         VALUES ${chunk.map(() => "(?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE row_json = VALUES(row_json)`,
+        chunk.flatMap(({ lotIssueId, row }) => [
+          site,
+          lotIssueId,
+          row.id,
+          JSON.stringify(row),
+        ]),
+      );
+    }
   }
 
   async listChecks(site: string): Promise<AcceptedCheck[]> {
@@ -1343,17 +1419,29 @@ export class Database {
     };
   }
 
-  async listRuns(site: string, issueId: string): Promise<LookBackReport[]> {
+  async listRuns(
+    site: string,
+    issueId: string,
+    currentHash?: string,
+  ): Promise<LookBackReport[]> {
+    const current = currentHash
+      ? await this.getRun(site, issueId, currentHash)
+      : undefined;
+    const limit = current ? RUNS_LIMIT - 1 : RUNS_LIMIT;
     const rows = await this.rows<{ run_hash: string; report_json: string }>(
-      "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash",
-      [site, issueId],
+      current
+        ? "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash <> ? ORDER BY run_hash LIMIT ?"
+        : "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ?",
+      current ? [site, issueId, currentHash!, limit] : [site, issueId, limit],
     );
-    return rows.map((row) => {
+    const runs = rows.map((row) => {
       const report = JSON.parse(row.report_json) as LookBackReport;
       if (report.hash !== row.run_hash)
         throw new Error("Stored look-back hash does not match the run");
       return report;
     });
+    if (current) runs.unshift(current.report);
+    return runs;
   }
 
   async saveRun(
@@ -1384,18 +1472,25 @@ export class Database {
   ): Promise<void> {
     if (report.results.length === 0) return;
     await this.ensureSchema();
-    await this.adapter.execute(
-      `INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
-       VALUES ${report.results.map(() => "(?, ?, ?, ?, ?)").join(", ")}
-       ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`,
-      report.results.flatMap((row) => [
-        site,
-        issueId,
-        report.hash,
-        row.measurementId,
-        JSON.stringify(row),
-      ]),
-    );
+    for (
+      let offset = 0;
+      offset < report.results.length;
+      offset += SQL_WRITE_CHUNK
+    ) {
+      const chunk = report.results.slice(offset, offset + SQL_WRITE_CHUNK);
+      await this.adapter.execute(
+        `INSERT INTO asfound_results (site_id, issue_id, run_hash, row_id, result_json)
+         VALUES ${chunk.map(() => "(?, ?, ?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE result_json = VALUES(result_json)`,
+        chunk.flatMap((row) => [
+          site,
+          issueId,
+          report.hash,
+          row.measurementId,
+          JSON.stringify(row),
+        ]),
+      );
+    }
   }
 
   async claimEvidencePost(
@@ -1740,7 +1835,84 @@ export class Database {
     await this.adapter.execute("DELETE FROM asfound_lot_customer_conflicts WHERE site_id = ? AND issue_id = ?", [site, issueId]);
   }
 
-  async privacyIssueIds(site: string): Promise<string[]> {
+  private async listCaseReviews(
+    site: string,
+  ): Promise<{ issueId: string; projectId: string; label: string }[]> {
+    const migrations = await this.rows<{ name: string }>(
+      "SELECT name FROM __migrations",
+      [],
+      "privacy",
+    );
+    if (!migrations.some(({ name }) => name === "asfound_022_imported_cases"))
+      return [];
+    try {
+      const reviews: { issueId: string; projectId: string; label: string }[] = [];
+      let cursor: { projectId: string; caseKey: string } | undefined;
+      for (;;) {
+        const after = cursor
+          ? " AND (project_id > ? OR (project_id = ? AND case_key > ?))"
+          : "";
+        const rows = await this.rows<{
+          project_id: string;
+          case_key: string;
+          case_json: string;
+        }>(
+          `SELECT project_id, case_key, case_json FROM asfound_imported_cases
+           WHERE site_id = ?${after}
+           ORDER BY project_id, case_key LIMIT ?`,
+          [
+            site,
+            ...(cursor ? [cursor.projectId, cursor.projectId, cursor.caseKey] : []),
+            CASE_PAGE_SIZE + 1,
+          ],
+          "privacy",
+        );
+        const page = rows.slice(0, CASE_PAGE_SIZE);
+        for (const row of page) {
+          const stored = JSON.parse(row.case_json) as
+            | CaseDocument
+            | { document: CaseDocument; reviews?: CaseReview[] };
+          if (!("document" in stored) || !Array.isArray(stored.reviews)) continue;
+          for (const review of stored.reviews) {
+            if (
+              typeof review.issueId === "string" &&
+              /^\d+$/.test(review.issueId) &&
+              typeof review.label === "string"
+            )
+              reviews.push({
+                issueId: review.issueId,
+                projectId: row.project_id,
+                label: review.label,
+              });
+          }
+        }
+        if (rows.length <= CASE_PAGE_SIZE) break;
+        const last = page[CASE_PAGE_SIZE - 1];
+        cursor = { projectId: last.project_id, caseKey: last.case_key };
+      }
+      return reviews;
+    } catch (error: unknown) {
+      if (missingTable(error)) return [];
+      throw error;
+    }
+  }
+
+  async privacyCaseReviewTargets(
+    site: string,
+  ): Promise<Map<string, { projectId: string; label: string }>> {
+    const reviews = await this.listCaseReviews(site);
+    return new Map(
+      reviews.map(({ issueId, projectId, label }) => [
+        issueId,
+        { projectId, label },
+      ]),
+    );
+  }
+
+  async privacyIssueIds(
+    site: string,
+    caseReviews?: ReadonlyMap<string, { projectId: string; label: string }>,
+  ): Promise<string[]> {
     const rows = await this.rows<{ issue_id: string | null }>(
       `SELECT issue_id FROM asfound_records WHERE site_id = ?
        UNION SELECT anchor_issue_id AS issue_id FROM asfound_notebook_sync WHERE site_id = ?
@@ -1751,7 +1923,27 @@ export class Database {
       [site, site, site, site, site, site],
       "privacy",
     );
-    return rows.flatMap(({ issue_id }) => issue_id && /^\d+$/.test(issue_id) ? [issue_id] : []).sort();
+    const containmentRows = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?",
+      [site, `${RELEASE_GUARD_PREFIX}%`],
+      "privacy",
+    );
+    const ids = new Set<string>();
+    const add = (id: unknown) => {
+      if (typeof id === "string" && /^\d+$/.test(id)) ids.add(id);
+    };
+    for (const { issue_id } of rows) add(issue_id);
+    for (const { state_json } of containmentRows) {
+      const state = JSON.parse(state_json) as ContainmentRecord;
+      add(state.notice?.issueId);
+      add(state.notice?.supersedes?.issueId);
+      for (const withdrawal of state.withdrawals ?? []) add(withdrawal.issueId);
+    }
+    const reviewIds = caseReviews
+      ? [...caseReviews.keys()]
+      : (await this.listCaseReviews(site)).map(({ issueId }) => issueId);
+    for (const issueId of reviewIds) add(issueId);
+    return [...ids].sort();
   }
 
   async privacyResetTargets(site: string): Promise<Map<string, string>> {

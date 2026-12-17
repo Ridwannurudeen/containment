@@ -2395,7 +2395,7 @@ export class LabService {
       }
     } else {
       const [runs, inputs, confirmers] = await Promise.all([
-        this.db.listRuns(site, issueId),
+        this.db.listRuns(site, issueId, currentHash),
         this.db.listEvidenceInputs(site, issueId),
         this.db.listEvidenceConfirmers(site, issueId),
       ]);

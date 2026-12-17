@@ -173,8 +173,10 @@ export function createPrivacyHandler(dependencies: {
         }
       }
 
-      const issues = await database.privacyIssueIds(site);
+      const caseReviews = await database.privacyCaseReviewTargets(site);
+      const issues = await database.privacyIssueIds(site, caseReviews);
       let jiraRateLimited = false;
+      const unownedIssues = new Set<string>();
       const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
       if (issues.length && now() < cleanupDeadline) {
         try {
@@ -187,34 +189,54 @@ export function createPrivacyHandler(dependencies: {
           const progress = await database.privacyProgress(site, "cleanup", "");
           for (const issueId of [...issues].sort((a, b) => oldestAttempt(progress, a, b))) {
             if (now() >= cleanupDeadline) break;
-            const projectId = targets.get(issueId) ?? settings?.projectId;
+            const caseReview =
+              targets.has(issueId) || lots.has(issueId)
+                ? undefined
+                : caseReviews.get(issueId);
+            const projectId =
+              targets.get(issueId) ?? caseReview?.projectId ?? settings?.projectId;
             if (!projectId || complete.has(issueId)) continue;
             try {
               const checkpoint = { ...progress.get(issueId), attemptedAt: now() };
               await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
               if (!checkpoint.propertiesDone) {
                 const issue = await cleanupJira.issue(issueId);
-                if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
-                  throw new Error("Privacy cleanup requires a verified, owned sample work item.");
-                const mapped = lots.get(issueId);
-                if (mapped?.kind === "lot") {
-                  const record = parseRecord(issue.properties?.asfound);
-                  if (record.kind !== "lot" || record.data.id !== mapped.data.id)
-                    throw new Error("Privacy cleanup requires the original mapped lot identity.");
-                  if (record.data.customer !== PRIVATE_LOT_CUSTOMER) {
-                    if (settings?.recordsMode === "jira" && record.data.customer !== mapped.data.customer)
-                      await database.preserveLotCustomerConflict(site, issueId, {
-                        projectId, lotId: record.data.id,
-                        jiraCustomer: record.data.customer, sqlCustomer: mapped.data.customer,
-                      });
-                    await cleanupJira.setRecord(issueId, settings?.recordsMode === "jira" ? record : mapped);
+                if (caseReview) {
+                  if (
+                    issue.id !== issueId ||
+                    issue.fields.project.id !== projectId ||
+                    !/^asfound-case-review-[0-9a-f-]{36}$/.test(caseReview.label) ||
+                    !issue.fields.labels.includes("asfound-case-review") ||
+                    !issue.fields.labels.includes(caseReview.label)
+                  ) {
+                    unownedIssues.add(issueId);
+                    throw new Error("Privacy cleanup requires a verified, owned case-review work item.");
                   }
-                } else if (targets.has(issueId) && issue.properties?.asfound !== undefined) {
-                  const record = parseRecord(issue.properties.asfound);
-                  if (record.kind === "lot" && record.data.customer !== PRIVATE_LOT_CUSTOMER)
-                    await cleanupJira.setRecord(issueId, record);
+                } else {
+                  if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL)) {
+                    unownedIssues.add(issueId);
+                    throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+                  }
+                  const mapped = lots.get(issueId);
+                  if (mapped?.kind === "lot") {
+                    const record = parseRecord(issue.properties?.asfound);
+                    if (record.kind !== "lot" || record.data.id !== mapped.data.id)
+                      throw new Error("Privacy cleanup requires the original mapped lot identity.");
+                    if (record.data.customer !== PRIVATE_LOT_CUSTOMER) {
+                      if (settings?.recordsMode === "jira" && record.data.customer !== mapped.data.customer)
+                        await database.preserveLotCustomerConflict(site, issueId, {
+                          projectId, lotId: record.data.id,
+                          jiraCustomer: record.data.customer, sqlCustomer: mapped.data.customer,
+                        });
+                      await cleanupJira.setRecord(issueId, settings?.recordsMode === "jira" ? record : mapped);
+                    }
+                  } else if (targets.has(issueId) && issue.properties?.asfound !== undefined) {
+                    const record = parseRecord(issue.properties.asfound);
+                    if (record.kind === "lot" && record.data.customer !== PRIVATE_LOT_CUSTOMER)
+                      await cleanupJira.setRecord(issueId, record);
+                  }
+                  if (!(await cleanupJira.reconcilePrivateProperties(issueId, projectId, issue))) continue;
                 }
-                if (!(await cleanupJira.reconcilePrivateProperties(issueId, projectId, issue))) continue;
                 checkpoint.propertiesDone = true;
                 await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
               }
@@ -251,6 +273,7 @@ export function createPrivacyHandler(dependencies: {
           if (now() >= deadline || jiraRateLimited) break;
           await database.savePrivacyProgress(site, "erase", "", accountId, { attemptedAt: now() });
           const progress = await database.privacyProgress(site, "erase", accountId);
+          const unreadableUnowned = new Set<string>();
           if (!progress.get("")?.done) {
             if (!(await database.erasePersonalData(site, accountId, true, () => now() < deadline))) break;
             await database.savePrivacyProgress(site, "erase", accountId, "", { done: true });
@@ -272,13 +295,18 @@ export function createPrivacyHandler(dependencies: {
               progress.set(issueId, checkpoint);
             } catch (error: unknown) {
               remember(error);
+              if (unownedIssues.has(issueId) && error instanceof JiraError && (error.status === 403 || error.status === 404))
+                unreadableUnowned.add(issueId);
               if (error instanceof JiraError && error.status === 429) {
                 jiraRateLimited = true;
                 break;
               }
             }
           }
-          if (now() < deadline && issues.every((id) => progress.get(id)?.done)) {
+          if (
+            now() < deadline &&
+            issues.every((id) => progress.get(id)?.done || unreadableUnowned.has(id))
+          ) {
             await database.completePrivacyErasure(site, accountId);
             erased++;
           }
