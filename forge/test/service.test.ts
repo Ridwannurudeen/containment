@@ -71,6 +71,7 @@ import {
   sampleOf,
   sampleRecords as seedRecords,
   snapshotRevision,
+  WRITE_LEASE_SECONDS,
   type LabView,
   type MeasurementSavePending,
   type PanelView,
@@ -430,6 +431,36 @@ class MemoryNotebook {
   }
 }
 
+/**
+ * Records every "sample" lease that is still held when its lifetime has
+ * passed in simulated time, which would let a second owner in mid-operation.
+ */
+function watchLeases(db: MemoryNotebook) {
+  const acquire = db.acquireLease.bind(db);
+  const release = db.releaseLease.bind(db);
+  const held = new Map<string, { at: number; ttl: number }>();
+  const lapsed: string[] = [];
+  const ttls = new Set<number>();
+  db.acquireLease = async (site, name, owner, ttl) => {
+    const acquired = await acquire(site, name, owner, ttl);
+    if (acquired && name === "sample") {
+      held.set(owner, { at: Date.now(), ttl });
+      ttls.add(ttl);
+    }
+    return acquired;
+  };
+  db.releaseLease = async (site, name, owner) => {
+    const lease = held.get(owner);
+    if (name === "sample" && lease) {
+      if (Date.now() - lease.at >= lease.ttl * 1000)
+        lapsed.push(`${owner} held ${Date.now() - lease.at} ms past a ${lease.ttl} s lease`);
+      held.delete(owner);
+    }
+    return release(site, name, owner);
+  };
+  return { lapsed, ttls };
+}
+
 for (const mode of ["jira", "forge-storage"] as const)
   for (const flow of ["continuous", "optional"] as const)
   test(`W1 slow Jira leaves each native v3 Create step under 25 seconds (${mode}, ${flow})`, async (context) => {
@@ -437,6 +468,7 @@ for (const mode of ["jira", "forge-storage"] as const)
     db.settings.set(SITE, { ...SETTINGS, recordsMode: mode });
     const fake = new FakeJira();
     context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const leases = watchLeases(db);
     const jira = new Jira(async (path, options) => {
       await new Promise<void>((resolve) => setTimeout(resolve, 1000));
       return fake.transport(path, options);
@@ -479,6 +511,8 @@ for (const mode of ["jira", "forge-storage"] as const)
       return result;
     });
     context.diagnostic(`Slowest Create step took ${Math.max(...durations)} simulated ms`);
+    assert.deepEqual(leases.lapsed, []);
+    assert.deepEqual([...leases.ttls], [WRITE_LEASE_SECONDS]);
     assert.deepEqual(eventBatches, [1, 1, 1]);
     assert.equal((await db.listRecords(SITE)).length, sampleRecords(DEFAULT_SAMPLE).length);
     assert.equal((await db.listMeasurements(SITE)).length, DEFAULT_SAMPLE.lab().measurements.length);
@@ -1687,6 +1721,38 @@ test("a raw customer restored in Jira blocks read and unrelated save until revie
   );
 });
 
+test("bootstrap lists raw Jira and saved lot customer conflicts by identity only", async () => {
+  const { db, fake, service } = await fixture();
+  const jira = new Jira(fake.transport);
+  const admin = createAdminResolver({
+    db, user: jira, service, appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+    jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
+    prepareStorage: async () => {},
+    installGate: async () => assert.fail("Unused."),
+    selfTest: async () => assert.fail("Unused."),
+  });
+  const bootstrap = async () => {
+    const reply = await admin({ call: { functionKey: "bootstrap", payload: {} }, context: { cloudId: SITE } },
+      { principal: { accountId: "fictional-admin" } }) as { ok: boolean; value: { lotCustomerConflicts: unknown }; error?: string };
+    assert(reply.ok, reply.error);
+    return reply.value;
+  };
+  assert.deepEqual((await bootstrap()).lotCustomerConflicts, []);
+  const [restored, saved] = (await db.listRecords(SITE)).filter((entry) => entry.record.kind === "lot");
+  const property = fake.issues.get(restored.issueId!)!.properties!.asfound as LabRecord;
+  assert.equal(property.kind, "lot");
+  property.data.customer = "Restored Jira customer";
+  db.lotCustomerConflicts = async () => new Map([[saved.issueId!, {
+    projectId: SETTINGS.projectId, lotId: saved.record.data.id, jiraCustomer: "Saved Jira customer",
+    sqlCustomer: "Saved SQL customer", observedAt: "2026-12-17T00:00:00.000Z",
+  }]]);
+  const value = await bootstrap();
+  assert.deepEqual(value.lotCustomerConflicts, [restored, saved].map(({ issueId, issueKey, record }) => ({
+    issueId, issueKey, lotId: record.data.id,
+  })));
+  assert.doesNotMatch(JSON.stringify(value), /Restored Jira customer|Saved (Jira|SQL) customer/);
+});
+
 test("write-back none preserves SQL and the evidence hash without a comment", async () => {
   const { service, fake, db, issueId } = await fixture();
   db.settings.set(SITE, { ...SETTINGS, writeBack: "none" });
@@ -2381,12 +2447,10 @@ test("fallback retains instrument edits in SQL and mirrors instrument and failed
   );
 });
 
-test("editor and panel reads share the setup/reset/look-back lease", async () => {
-  const { db, service, issueId } = await fixture();
+test("editor writes share the setup/reset/look-back lease", async () => {
+  const { db, service } = await fixture();
   const snapshot = await service.snapshot(SITE);
   await db.acquireLease(SITE, "sample", "other-operation", 300);
-  await assert.rejects(service.snapshot(SITE), /running/);
-  await assert.rejects(service.panel(SITE, issueId), /running/);
   await assert.rejects(
     service.saveRecord(SITE, snapshot.revision, snapshot.records[0].record),
     /running/,
@@ -2397,6 +2461,65 @@ test("editor and panel reads share the setup/reset/look-back lease", async () =>
     ]),
     /running/,
   );
+});
+
+test("authorizeLabRead caps concurrent Jira issue fetches at 6 and read-only snapshot does not block on or hold a 300 s write lease", async () => {
+  const mapped = Array.from({ length: 20 }, (_, index) => ({ issueId: String(500 + index) }));
+  const pending = Array.from({ length: 9 }, (_, index) => ({ issueId: String(600 + index) }));
+  let active = 0;
+  let peak = 0;
+  const read: string[] = [];
+  const user = {
+    async requirePermission() {},
+    async issue(id: string) {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      active--;
+      read.push(id);
+      return { id, fields: { project: { id: SETTINGS.projectId } } } as JiraIssue;
+    },
+  };
+  const access = await authorizeLabRead(
+    { listRecords: async () => mapped as MappedRecord[] }, user, SITE, SETTINGS,
+  );
+  assert.equal(peak, 6);
+  assert.deepEqual(read.toSorted(), mapped.map(({ issueId }) => issueId).toSorted());
+  peak = 0;
+  await access.verifyRecords([...mapped, ...pending] as MappedRecord[]);
+  assert.equal(peak, 6);
+  assert.equal(read.length, mapped.length + pending.length);
+  let reads = 0;
+  const failing = {
+    async requirePermission() {},
+    async issue(id: string): Promise<JiraIssue> {
+      reads++;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (id === "500") throw new JiraError(429, "Jira reached its rate limit (HTTP 429).", 2);
+      return { id, fields: { project: { id: SETTINGS.projectId } } } as JiraIssue;
+    },
+  };
+  await assert.rejects(
+    authorizeLabRead({ listRecords: async () => mapped as MappedRecord[] }, failing, SITE, SETTINGS),
+    (error) => error instanceof JiraError && error.status === 429,
+  );
+  // Let any remaining queued reads run before counting.
+  for (let tick = 0; tick < mapped.length; tick++) await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(reads, 6, `a failed pool kept reading (${reads} reads)`);
+
+  const { db, service, issueId } = await fixture();
+  const leases: string[] = [];
+  const acquire = db.acquireLease.bind(db);
+  db.acquireLease = async (site, name, owner, ttl) => {
+    leases.push(name);
+    return acquire(site, name, owner, ttl);
+  };
+  await db.acquireLease(SITE, "sample", "other-operation", 300);
+  leases.length = 0;
+  const snapshot = await service.snapshot(SITE);
+  assert.equal((await service.panel(SITE, issueId)).revision, snapshot.revision);
+  assert.deepEqual(leases, []);
+  assert.equal(await db.leaseSecondsRemaining(SITE, "sample") > 0, true);
 });
 
 test("a Jira write followed by interrupted SQL synchronisation recovers from the authoritative edit", async () => {
@@ -6694,6 +6817,7 @@ for (const mode of ["jira", "forge-storage"] as const)
 
 test("slow measurement save authorizes five distinct onset sources within the resolver budget", async (context) => {
   const { db, fake, service } = await fixture("jira", SAMPLES["mass-v3"]);
+  const leases = watchLeases(db);
   const source = [...fake.issues.values()].find(({ fields }) => fields.summary === SAMPLE_V3_EVENTS[0].summary)!;
   const sources = Array.from({ length: 5 }, (_, index) => {
     const id = String(40_000 + index);
@@ -6760,10 +6884,13 @@ test("slow measurement save authorizes five distinct onset sources within the re
   assert.ok(elapsed < 25_000, `save reply took ${elapsed} ms`);
   assert.deepEqual([...sourceReads.values()], [5, 5, 5, 5, 5]);
   assert.equal((await service.readSnapshot(SITE)).lab.measurements.find(({ id }) => id === row.id)?.value, revised.value);
+  assert.deepEqual(leases.lapsed, []);
+  assert.deepEqual([...leases.ttls], [WRITE_LEASE_SECONDS]);
 });
 
 test("the slow solo resolver resumes approval and keeps the saved onset after a fixture write failure", async (context) => {
   const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const leases = watchLeases(db);
   const before = await initial.panel(SITE, issueId);
   const judge = "fictional-solo-judge";
   const fast = new Jira(fake.transport);
@@ -6812,6 +6939,8 @@ test("the slow solo resolver resumes approval and keeps the saved onset after a 
   const final = await advance();
   assert.ok(final.ok && !final.value?.pending, JSON.stringify(final));
   assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
+  context.diagnostic(`Approval lease lifetimes: ${[...leases.ttls].join(", ")} s`);
+  assert.deepEqual(leases.lapsed, []);
 });
 
 test("approverGroup rejects signRelease and approveOnset when caller is not in group or groups expansion is missing, while unset approverGroup preserves solo-judge walkthrough", async () => {

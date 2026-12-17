@@ -12,7 +12,7 @@ import {
   type SampleId,
 } from "../../shared/sample-lab.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
-import { Jira, JiraError } from "./jira.ts";
+import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "./jira.ts";
 import { createPrivacyHandler } from "./privacy.ts";
 import {
   ContainmentService,
@@ -37,6 +37,7 @@ import {
   LabService,
   legacyResetGeneration,
   sampleOf,
+  WRITE_LEASE_SECONDS,
   type FullEvidence,
 } from "./service.ts";
 
@@ -64,7 +65,8 @@ interface AdminDependencies {
     | "listRecords"
     | "listMeasurements"
     | "listChecks"
-  >;
+  > &
+    Partial<Pick<Database, "lotCustomerConflicts">>;
   jira: Pick<Jira, "projects" | "project" | "linkTypes">;
   user: Pick<Jira, "requireAdmin" | "requirePermission" | "issue">;
   service: Pick<
@@ -189,7 +191,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     // supply a newer generation for a previously displayed lab.
     const generation = await dependencies.db.getSampleOperation(site, true);
     const resetting = await dependencies.db.isResetting(site);
-    const { records, mappedRecords } = await authorizeLabRead(
+    const { records, mappedRecords, issues } = await authorizeLabRead(
       dependencies.db, dependencies.user, site, settings,
       undefined, false, dependencies.resetItemRetired,
     );
@@ -201,6 +203,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       checks,
       choice,
       operation,
+      savedConflicts,
     ] = await Promise.all([
       dependencies.jira.projects(),
       dependencies.jira.linkTypes(),
@@ -208,7 +211,19 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       dependencies.db.listChecks(site),
       dependencies.db.getSampleChoice(site),
       dependencies.db.getSampleOperation(site),
+      dependencies.db.lotCustomerConflicts?.(site),
     ]);
+    // Identities only: customer names stay behind the EDIT_ISSUES-gated resolver.
+    const lotCustomerConflicts = records.flatMap((entry) => {
+      if (entry.record.kind !== "lot" || !entry.issueId) return [];
+      const raw = (issues.get(entry.issueId)?.properties?.asfound as
+        { data?: { customer?: unknown } } | undefined)?.data?.customer;
+      return savedConflicts?.has(entry.issueId) ||
+        (settings.recordsMode === "jira" && typeof raw === "string" &&
+          raw !== PRIVATE_LOT_CUSTOMER && raw !== entry.record.data.customer)
+        ? [{ issueId: entry.issueId, issueKey: entry.issueKey, lotId: entry.record.data.id }]
+        : [];
+    });
     const creating = operation !== undefined;
     const sample = configuredSample(choice, records);
     const failure = records.find(
@@ -263,6 +278,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       failure: failure?.issueId
         ? { id: failure.issueId, key: failure.issueKey }
         : null,
+      lotCustomerConflicts,
     };
   });
   define("prepareStorage", async () => {
@@ -587,21 +603,21 @@ export function createLabResolver(dependencies: LabDependencies) {
           action: "edit" | "transition" | "link",
         ) => {
           await readIssue(issueId);
-          await dependencies.user.requirePermission(
-            settings.projectId,
-            action === "transition"
-              ? "TRANSITION_ISSUES"
-              : action === "link"
-                ? "LINK_ISSUES"
-                : "EDIT_ISSUES",
-            issueId,
-          );
-          if (action === "edit")
-            await dependencies.user.requirePermission(
+          // Both read-only checks must pass; running them together saves a Jira round trip.
+          await Promise.all([
+            dependencies.user.requirePermission(
               settings.projectId,
-              "ADD_COMMENTS",
+              action === "transition"
+                ? "TRANSITION_ISSUES"
+                : action === "link"
+                  ? "LINK_ISSUES"
+                  : "EDIT_ISSUES",
               issueId,
-            );
+            ),
+            ...(action === "edit"
+              ? [dependencies.user.requirePermission(settings.projectId, "ADD_COMMENTS", issueId)]
+              : []),
+          ]);
         };
         // An optional QA group narrows who may approve; unset keeps the solo-judge path.
         const requireApprover = async () => {
@@ -1112,7 +1128,7 @@ export const handler = createAdminResolver({
   },
   async installGate(site) {
     const owner = randomUUID();
-    if (!(await db.acquireLease(site, "sample", owner, 300)))
+    if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       const settings = await service.settings(site);

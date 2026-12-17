@@ -8,7 +8,7 @@ import {
   referenceAgreement,
   type ReferenceAgreement,
 } from "./reference-check.ts";
-import { sampleOf, sampleRecords } from "./service.ts";
+import { sampleOf, sampleRecords, WRITE_LEASE_SECONDS } from "./service.ts";
 import type { WorkflowSetupResult } from "./workflow.ts";
 import type { WorkflowProtection } from "./containment.ts";
 
@@ -233,7 +233,7 @@ export class SetupSelfTest {
     let gateCheck: Promise<SetupCheck> | undefined;
     let permissionsCheck: Promise<SetupCheck[]> | undefined;
     try {
-      locked = await this.db.acquireLease(site, "sample", owner, 300);
+      locked = await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS);
       if (!locked) {
         for (const name of checkNames.filter((name) => name !== "SQL storage"))
           set(
@@ -516,7 +516,7 @@ export class SetupSelfTest {
               entry.record.kind === "calibration" &&
               entry.record.data.id === sample.failureId,
           )!;
-          if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+          if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
             throw new SetupError(
               "The lab operation lock expired. Wait for the current operation to finish, then run the self-test again.",
             );
@@ -566,7 +566,7 @@ export class SetupSelfTest {
           set(
             "SQL storage",
             false,
-            "The setup lock could not be removed from Forge SQL. Restore SQL access, wait five minutes for the lock to expire, then retry.",
+            "The setup lock could not be removed from Forge SQL. Restore SQL access, wait one minute for the lock to expire, then retry.",
           );
         }
       }

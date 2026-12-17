@@ -365,13 +365,11 @@ for (const interruption of ["read-back", "stale read-back", "lease release"] as 
     );
     interrupted = false;
     if (interruption === "lease release") {
-      for (const [seconds, delay] of [[300, 299_000], [1, 1_000]]) {
-        const locked = await invoke("labSnapshot", {}) as
-          { ok: true; value: LabSnapshot } | { ok: false; error: string };
-        assert(!locked.ok);
-        assert.match(locked.error, new RegExp(`Retry in ${seconds} second`, "i"));
-        context.mock.timers.tick(delay);
-      }
+      // Reads take no write lease; the stranded write lease lapses after 60 s.
+      assert((await invoke("labSnapshot", {}) as { ok: boolean }).ok);
+      assert.equal(await db.leaseSecondsRemaining(), 60);
+      context.mock.timers.tick(60_000);
+      assert.equal(await db.leaseSecondsRemaining(), 0);
     }
     const recovered = await invoke("labSnapshot", {}) as
       { ok: true; value: LabSnapshot } | { ok: false; error: string };
