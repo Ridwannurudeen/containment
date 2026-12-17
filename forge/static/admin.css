@@ -26,6 +26,8 @@ html[data-color-mode="dark"] {
   --blue-hover: #b3d4ff;
   --inverse: #092957;
   --danger: #ff9c8f;
+  --danger-hover: #ffd5cf;
+  --danger-hover-surface: #2c333a;
   --focus: #85b8ff;
   --error-surface: #42221f;
 }
@@ -43,6 +45,8 @@ html[data-color-mode="dark"] {
     --blue-hover: #b3d4ff;
     --inverse: #092957;
     --danger: #ff9c8f;
+    --danger-hover: #ffd5cf;
+    --danger-hover-surface: #2c333a;
     --focus: #85b8ff;
     --error-surface: #42221f;
   }
@@ -139,6 +143,14 @@ button.primary:hover {
 }
 button.danger {
   color: var(--ds-text-danger, var(--danger));
+}
+button.danger:hover,
+button.danger:active {
+  background: var(
+    --danger-hover-surface,
+    var(--ds-background-neutral-hovered, var(--hover))
+  );
+  color: var(--danger-hover, var(--ds-text-danger, var(--danger)));
 }
 button.link {
   padding-inline: 0;

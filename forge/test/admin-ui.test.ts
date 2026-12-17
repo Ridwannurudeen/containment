@@ -1882,3 +1882,26 @@ test("setup rail Retry after an attempted verification only reloads setup", asyn
   assert.doesNotMatch(r.protection(), /Workflow protection verified/);
   assert.ok(f.document.activeElement !== r.openFailure);
 });
+
+test("dark-mode Reset hover and press keep danger text at 7:1 or better", async () => {
+  const css = await readFile("static/admin.css", "utf8");
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: string, b: string) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  const blocks = [
+    css.match(/html\[data-color-mode="dark"\] \{([^}]*)\}/)![1],
+    css.match(/html:not\(\[data-color-mode\]\) \{([^}]*)\}/)![1],
+  ];
+  for (const block of blocks) {
+    const text = block.match(/--danger-hover: (#[0-9a-f]{6});/)![1];
+    const surface = block.match(/--danger-hover-surface: (#[0-9a-f]{6});/)![1];
+    assert.ok(ratio(text, surface) >= 7, `${text} on ${surface}`);
+  }
+  assert.match(css, /button\.danger:hover,\s*button\.danger:active \{\s*background: var\(\s*--danger-hover-surface,[\s\S]*?color: var\(--danger-hover,/);
+});
