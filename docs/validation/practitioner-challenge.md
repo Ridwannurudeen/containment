@@ -137,6 +137,8 @@ Devpost reports counts and times exactly as measured. It uses no percentages, av
 
 > In a pre-registered practitioner challenge on fictional data, [N] practitioners each worked two two-reading corrections, one with As-Found and one without. Swap 1 (Customer B leaves the review list): with As-Found, [a] correct, [b] wrong, [c] undecidable, times [list]; without, [d] correct, [e] wrong, [f] undecidable, times [list]. Swap 2 (one flagged reading moves into the held lot): with As-Found, [g] correct, [h] wrong, [i] undecidable, times [list]; without, [j] correct, [k] wrong, [l] undecidable, times [list]. Small convenience sample on synthetic data; not a statistical study, validation or accreditation claim. Full protocol and every session: [link to the results file].
 
+Add to the template, after the results: "[x] of [N] participants reported prior exposure to As-Found material before their session; their outcomes are listed beside the others in the results file." If the challenge was abandoned after session 1: "The challenge was abandoned after [k] of [N] planned sessions because [reason]; all [k] completed sessions are reported in the results file." If no session was run: "A practitioner challenge protocol was written and committed before any session; no session was run."
+
 Not allowed: "X% more accurate", "X times faster", any average or median time, any claim beyond the sessions run, and any wording implying accreditation, regulatory acceptance or general industry results.
 
 ---
