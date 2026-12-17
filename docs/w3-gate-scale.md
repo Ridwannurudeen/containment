@@ -1,7 +1,6 @@
 # w3-gate-scale design
 
 Six parts, no new scopes, no new Jira routes, no manifest edits.
-
 1. Multi-status workflow (`workflow.ts`). `WorkflowSetupInput` gains optional
    `additionalReleaseStatuses`; the guarded list is `releaseStatusesOf(input)`.
    `releaseTransitions` returns the matching transitions plus the configured
@@ -31,7 +30,10 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
    probe budget. It states that Rovo chat and MCP Connected apps are
    tenant-gated and not checked; the "MCP" and "Rovo agent" rows stay unchecked.
 
-Known dependency: `containment.validateRelease` (containment.ts ~1761) and the
-`issueUpdated` revert guard (index.ts ~1300) still match only the primary
-status. The validator installed on an additional-status transition passes until
-the multi-cause-closure lane switches those to `releaseStatusesOf`.
+Pool cost: +2 s per slow (1 s/call) solo approval step pushed it to 25 s; the
+EDIT_ISSUES and ADD_COMMENTS checks in `authorizeTarget` now run together (23 s).
+
+Open, unowned: `containment.validateRelease` (containment.ts ~1761),
+`revertRelease` (~1874) and the `issueUpdated` guard (index.ts ~1300) match only
+the primary status (multi-cause-closure lists only 274, 1952-1956). Until they use
+`releaseStatusesOf`, an additional-status transition passes the validator.
