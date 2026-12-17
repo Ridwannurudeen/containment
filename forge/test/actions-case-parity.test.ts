@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { createAgentActions } from "../src/actions.ts";
+import {
+  evaluateImportedCase,
+  previewCase,
+  type CaseDocument,
+  type CaseReview,
+} from "../src/case-import.ts";
+import { Database, type MappedRecord, type SqlAdapter } from "../src/database.ts";
+import { commentBody, Jira, JiraError, type JiraIssue } from "../src/jira.ts";
+import { readOnlyJira } from "../src/mcp.ts";
+import { EvidenceUnavailable } from "../src/read-auth.ts";
+import type { SiteSettings } from "../src/records.ts";
+import { LabService } from "../src/service.ts";
+
+const SITE = "fictional-site";
+
+async function makeCaseParityFixture() {
+  const settings: SiteSettings = {
+    projectId: "10000",
+    issueTypeId: "10001",
+    linkTypeId: "10003",
+    policy: "step",
+    writeBack: "none",
+    recordsMode: "jira",
+    releaseStatus: "Released",
+  };
+
+  const doc: CaseDocument = {
+    version: 1,
+    caseId: "pressure-torque-01",
+    title: "De-identified Pressure & Torque Case",
+    instruments: [
+      { id: "PT-101", kind: "instrument", unit: "kPa", resolution: 0.5 },
+      { id: "TW-202", kind: "instrument", unit: "N·m", resolution: 0.2 },
+    ],
+    calibrations: [
+      {
+        id: "CAL-PT-FAIL",
+        instrumentId: "PT-101",
+        at: "2026-09-01T00:00:00.000Z",
+        link: "offset",
+        result: "fail",
+        asFound: 15,
+        asFoundU: 1,
+        k: 2,
+        adjusted: false,
+        validUntil: "2027-09-01T00:00:00.000Z",
+        unit: "kPa",
+      },
+      {
+        id: "CAL-TW-PASS",
+        instrumentId: "TW-202",
+        at: "2026-09-01T00:00:00.000Z",
+        link: "offset",
+        result: "pass",
+        asFound: 0.1,
+        asFoundU: 0.5,
+        k: 2,
+        adjusted: false,
+        validUntil: "2027-09-01T00:00:00.000Z",
+        unit: "N·m",
+      },
+    ],
+    lots: [
+      {
+        id: "LOT-PT-1",
+        customer: "Customer P",
+        shipped: false,
+        specifications: [
+          {
+            instrumentId: "PT-101",
+            lower: 90,
+            upper: 110,
+            U: 4,
+            k: 2,
+            decisionRule: { kind: "guarded", guardBand: 2 },
+            unit: "kPa",
+          },
+        ],
+      },
+    ],
+    measurements: [
+      {
+        id: "M-PT-1",
+        instrumentId: "PT-101",
+        at: "2026-09-10T00:00:00.000Z",
+        value: 100,
+        lot: "LOT-PT-1",
+        unit: "kPa",
+      },
+    ],
+    evidence: [],
+  };
+
+  const preview = previewCase(doc, settings.policy);
+  const revision = "11111111-1111-4111-8111-111111111111";
+  const reportHash = evaluateImportedCase(doc, settings.policy, "CAL-PT-FAIL").report!.hash;
+  const reviewLabel = "asfound-case-review-abc123";
+  const staleLabel = "asfound-case-review-stale1";
+  const review: CaseReview = {
+    revision,
+    calibrationId: "CAL-PT-FAIL",
+    reportHash,
+    label: reviewLabel,
+    issueId: "501",
+  };
+  const staleReview: CaseReview = {
+    revision: "00000000-0000-4000-8000-000000000000",
+    calibrationId: "CAL-PT-FAIL",
+    reportHash: "0".repeat(64),
+    label: staleLabel,
+    issueId: "502",
+  };
+  const storedJson = JSON.stringify({ document: doc, reviews: [review, staleReview] });
+
+  const colonDoc: CaseDocument = {
+    ...doc,
+    caseId: "org:pressure-01",
+  };
+  const colonPreview = previewCase(colonDoc, settings.policy);
+  const colonJson = JSON.stringify({ document: colonDoc, reviews: [] });
+
+  const reviewIssue: JiraIssue = {
+    id: "501",
+    key: "LAB-501",
+    fields: {
+      summary: `Imported case review: ${doc.caseId}`,
+      status: { name: "To Do" },
+      labels: ["asfound-case-review", reviewLabel],
+      project: { id: settings.projectId },
+      issuelinks: [],
+      description: commentBody([
+        `Imported case: ${doc.caseId}`,
+        `Case revision: ${revision}`,
+        `Failed calibration: CAL-PT-FAIL`,
+        `Saved policy: ${settings.policy}`,
+        `Assessment evidence: ${reportHash}`,
+      ].join("\n")),
+    },
+  };
+
+  const staleIssue: JiraIssue = {
+    id: "502",
+    key: "LAB-502",
+    fields: {
+      summary: `Imported case review: ${doc.caseId}`,
+      status: { name: "To Do" },
+      labels: ["asfound-case-review", staleLabel],
+      project: { id: settings.projectId },
+      issuelinks: [],
+      description: commentBody([
+        `Imported case: ${doc.caseId}`,
+        `Case revision: ${staleReview.revision}`,
+        `Failed calibration: CAL-PT-FAIL`,
+        `Saved policy: ${settings.policy}`,
+        `Assessment evidence: ${staleReview.reportHash}`,
+      ].join("\n")),
+    },
+  };
+
+  let browse = true;
+  let reviewProjectId = settings.projectId;
+  let hide501 = false;
+  let rateLimit501 = false;
+  let hiddenLabRecord: MappedRecord | undefined;
+  const sqlStatements: string[] = [];
+
+  const appliedMigrations = new Set<string>();
+  const adapter: SqlAdapter = {
+    async migrate(migrations) {
+      for (const m of migrations) appliedMigrations.add(m.name);
+      return 0;
+    },
+    async execute(statement, parameters = []) {
+      sqlStatements.push(statement);
+      if (statement.includes("FROM asfound_schema"))
+        return { rows: appliedMigrations.size ? [{ version: parameters[0] }] : [] };
+      if (statement.includes("asfound_schema") || statement.startsWith("UPDATE "))
+        return { rows: [] };
+      if (statement === "SELECT name FROM __migrations")
+        return { rows: [...appliedMigrations].map((name) => ({ name })) };
+      if (statement.includes("settings_json"))
+        return { rows: [{ settings_json: JSON.stringify(settings) }] };
+      if (statement.includes("SELECT resetting"))
+        return { rows: [{ resetting: false }] };
+      if (statement.includes("FROM asfound_records"))
+        return {
+          rows: hiddenLabRecord
+            ? [
+                {
+                  record_json: JSON.stringify(hiddenLabRecord.record),
+                  issue_id: hiddenLabRecord.issueId ?? null,
+                  issue_key: hiddenLabRecord.issueKey ?? null,
+                  ready: hiddenLabRecord.ready,
+                },
+              ]
+            : [],
+        };
+      if (statement.includes("FROM asfound_measurements")) return { rows: [] };
+      if (statement.includes("FROM asfound_checks")) return { rows: [] };
+      if (statement.includes("FROM asfound_imported_cases")) {
+        const key = createHash("sha256").update(doc.caseId).digest("hex");
+        const colonKey = createHash("sha256").update(colonDoc.caseId).digest("hex");
+        if (parameters[2] === key)
+          return {
+            rows: [
+              {
+                case_json: storedJson,
+                policy: settings.policy,
+                source_digest: preview.digest,
+                revision,
+              },
+            ],
+          };
+        if (parameters[2] === colonKey)
+          return {
+            rows: [
+              {
+                case_json: colonJson,
+                policy: settings.policy,
+                source_digest: colonPreview.digest,
+                revision,
+              },
+            ],
+          };
+        return { rows: [] };
+      }
+      throw new Error(`Unexpected SQL: ${statement}`);
+    },
+  };
+
+  await new Database(adapter).ensureSchema("cases");
+  sqlStatements.length = 0;
+  const db = new Database(adapter).readOnly();
+  const user = new Jira(
+    readOnlyJira(async (path, options) => {
+      assert.equal(options.method, "GET");
+      const response = (status: number, value: unknown) => ({
+        status,
+        ok: status === 200,
+        async text() {
+          return JSON.stringify(value);
+        },
+      });
+      if (path.startsWith("/rest/api/3/mypermissions?"))
+        return response(200, {
+          permissions: { BROWSE_PROJECTS: { havePermission: browse } },
+        });
+      const id = /^\/rest\/api\/3\/issue\/([^?]+)/.exec(path)?.[1];
+      if (id === "501" || id?.toUpperCase() === "LAB-501") {
+        if (rateLimit501) return response(429, { errorMessages: ["Rate limited"] });
+        if (hide501) return response(404, {});
+        return response(200, {
+          ...reviewIssue,
+          fields: {
+            ...reviewIssue.fields,
+            project: { id: reviewProjectId },
+          },
+        });
+      }
+      if (id === "502" || id?.toUpperCase() === "LAB-502") {
+        return response(200, staleIssue);
+      }
+      return response(404, {});
+    }),
+  );
+
+  const service = new LabService(db, user);
+  const actions = createAgentActions({
+    db,
+    user,
+    service,
+    now: () => "2026-09-15T00:00:00.000Z",
+  });
+  return {
+    actions,
+    sqlStatements,
+    setBrowse(next: boolean) {
+      browse = next;
+    },
+    setReviewProjectId(next: string) {
+      reviewProjectId = next;
+    },
+    setHide501(next: boolean) {
+      hide501 = next;
+    },
+    setRateLimit501(next: boolean) {
+      rateLimit501 = next;
+    },
+    setHiddenLabRecord(next: MappedRecord | undefined) {
+      hiddenLabRecord = next;
+    },
+  };
+}
+
+test("run_lookback, list_suspect_results, explain_verdict, and check_fit_for_use read imported pressure/torque cases by review key or case URI with BROWSE_PROJECTS enforced and releaseAuthority false", async () => {
+  const {
+    actions,
+    sqlStatements,
+    setBrowse,
+    setReviewProjectId,
+    setHide501,
+    setRateLimit501,
+    setHiddenLabRecord,
+  } = await makeCaseParityFixture();
+
+  // 1. Read by case URI: check_fit_for_use
+  const fitFailed = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "case:pressure-torque-01:PT-101", at: "2026-09-15T00:00:00.000Z" },
+    SITE,
+  )) as { source: string; releaseAuthority: boolean; refused: boolean; reasons: string[] };
+  assert.equal(fitFailed.source, "imported-case");
+  assert.equal(fitFailed.releaseAuthority, false);
+  assert.equal(fitFailed.refused, true);
+
+  const fitPass = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "case:pressure-torque-01:TW-202", at: "2026-09-15T00:00:00.000Z" },
+    SITE,
+  )) as { source: string; releaseAuthority: boolean; refused: boolean };
+  assert.equal(fitPass.source, "imported-case");
+  assert.equal(fitPass.releaseAuthority, false);
+  assert.equal(fitPass.refused, false);
+
+  // 2. Read by case URI: run_lookback, list_suspect_results, explain_verdict
+  const uriRun = (await actions(
+    "run_lookback",
+    { issueId: "case:pressure-torque-01:CAL-PT-FAIL" },
+    SITE,
+  )) as {
+    source: string;
+    releaseAuthority: boolean;
+    continuationHash: string;
+    report: { hash: string; results: { measurementId: string }[] };
+  };
+  assert.equal(uriRun.source, "imported-case");
+  assert.equal(uriRun.releaseAuthority, false);
+  assert.equal(uriRun.report.results.length, 1);
+
+  const uriSuspects = (await actions(
+    "list_suspect_results",
+    { issueId: "case:pressure-torque-01:CAL-PT-FAIL", hash: uriRun.continuationHash, offset: "0" },
+    SITE,
+  )) as unknown as { source: string; releaseAuthority: boolean; total: number };
+  assert.equal(uriSuspects.source, "imported-case");
+  assert.equal(uriSuspects.releaseAuthority, false);
+  assert.equal(uriSuspects.total, 1);
+
+  const uriExplain = (await actions(
+    "explain_verdict",
+    {
+      issueId: "case:pressure-torque-01:CAL-PT-FAIL",
+      hash: uriRun.continuationHash,
+      lotId: "LOT-PT-1",
+    },
+    SITE,
+  )) as { source: string; releaseAuthority: boolean; release?: unknown };
+  assert.equal(uriExplain.source, "imported-case");
+  assert.equal(uriExplain.releaseAuthority, false);
+  assert.equal(uriExplain.release, undefined);
+
+  // 3. Read by asfound-case-review Jira key (LAB-501) and stale review key (LAB-502)
+  const keyRun = (await actions(
+    "run_lookback",
+    { issueId: "LAB-501" },
+    SITE,
+  )) as unknown as {
+    source: string;
+    releaseAuthority: boolean;
+    continuationHash: string;
+    issueKey: string;
+    reviewState: string;
+  };
+  assert.equal(keyRun.source, "imported-case");
+  assert.equal(keyRun.releaseAuthority, false);
+  assert.equal(keyRun.issueKey, "LAB-501");
+  assert.equal(keyRun.reviewState, "current");
+
+  const staleRun = (await actions(
+    "run_lookback",
+    { issueId: "LAB-502" },
+    SITE,
+  )) as unknown as {
+    source: string;
+    releaseAuthority: boolean;
+    issueKey: string;
+    reviewState: string;
+  };
+  assert.equal(staleRun.source, "imported-case");
+  assert.equal(staleRun.releaseAuthority, false);
+  assert.equal(staleRun.issueKey, "LAB-502");
+  assert.equal(staleRun.reviewState, "stale");
+
+  // Colon-bearing caseId works via case URI
+  const colonFit = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "case:org:pressure-01:PT-101", at: "2026-09-15T00:00:00.000Z" },
+    SITE,
+  )) as { source: string; caseId: string; refused: boolean };
+  assert.equal(colonFit.source, "imported-case");
+  assert.equal(colonFit.caseId, "org:pressure-01");
+  assert.equal(colonFit.refused, true);
+  const colonRun = (await actions(
+    "run_lookback",
+    { issueId: "case:org:pressure-01:CAL-PT-FAIL" },
+    SITE,
+  )) as { source: string; caseId: string };
+  assert.equal(colonRun.source, "imported-case");
+  assert.equal(colonRun.caseId, "org:pressure-01");
+
+  const keyExplain = (await actions(
+    "explain_verdict",
+    { issueId: "LAB-501", hash: keyRun.continuationHash, measurementId: "M-PT-1" },
+    SITE,
+  )) as unknown as { source: string; releaseAuthority: boolean; reviewState: string };
+  assert.equal(keyExplain.source, "imported-case");
+  assert.equal(keyExplain.releaseAuthority, false);
+  assert.equal(keyExplain.reviewState, "current");
+
+  // All SQL queries must be read-only SELECTs
+  assert(sqlStatements.every((q) => /^\s*SELECT\b/i.test(q)));
+
+  // 4. Enforce readEvidenceIssue project boundary on review key
+  const unavailable = (err: unknown) =>
+    err instanceof EvidenceUnavailable &&
+    err.message === "The requested evidence is unavailable.";
+  setReviewProjectId("99999");
+  await assert.rejects(() => actions("run_lookback", { issueId: "LAB-501" }, SITE), unavailable);
+  setReviewProjectId("10000");
+
+  // 5. Unreadable review issue (404) and nonexistent key (LAB-999) produce identical EvidenceUnavailable error
+  setHide501(true);
+  let hiddenError: unknown;
+  await assert.rejects(async () => {
+    try {
+      await actions("run_lookback", { issueId: "LAB-501" }, SITE);
+    } catch (err) {
+      hiddenError = err;
+      throw err;
+    }
+  }, unavailable);
+  let missingError: unknown;
+  await assert.rejects(async () => {
+    try {
+      await actions("run_lookback", { issueId: "LAB-999" }, SITE);
+    } catch (err) {
+      missingError = err;
+      throw err;
+    }
+  }, unavailable);
+  assert.equal((hiddenError as Error).message, (missingError as Error).message);
+  setHide501(false);
+
+  // 6. Readable review key succeeds even when a mapped Jira-lab record is unreadable, while 429 still propagates
+  setHiddenLabRecord({
+    record: { version: 1, kind: "instrument", sample: true, data: { id: "HIDDEN-1", kind: "instrument", unit: "mg" } },
+    issueId: "888",
+    issueKey: "LAB-888",
+    ready: true,
+  });
+  const withHiddenLab = (await actions("run_lookback", { issueId: "LAB-501" }, SITE)) as unknown as {
+    source: string;
+    issueKey: string;
+  };
+  assert.equal(withHiddenLab.source, "imported-case");
+  assert.equal(withHiddenLab.issueKey, "LAB-501");
+
+  setRateLimit501(true);
+  await assert.rejects(
+    () => actions("run_lookback", { issueId: "LAB-501" }, SITE),
+    (err: unknown) => err instanceof JiraError && err.status === 429,
+  );
+  setRateLimit501(false);
+  setHiddenLabRecord(undefined);
+
+  // 7. Enforce BROWSE_PROJECTS on both review key and case URI
+  setBrowse(false);
+  await assert.rejects(() => actions("run_lookback", { issueId: "LAB-501" }, SITE), unavailable);
+  await assert.rejects(
+    () => actions("run_lookback", { issueId: "case:pressure-torque-01:CAL-PT-FAIL" }, SITE),
+    unavailable,
+  );
+  await assert.rejects(
+    () => actions("check_fit_for_use", { instrumentId: "case:pressure-torque-01:PT-101" }, SITE),
+    unavailable,
+  );
+});

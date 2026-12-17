@@ -19,7 +19,7 @@ import { convert } from "../../shared/units.ts";
 import { reportForCalibration } from "./core.ts";
 import { StoragePendingError, type Database } from "./database.ts";
 import { assertValidEvidenceBody, type AdfNode } from "./evidence-comment.ts";
-import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira } from "./jira.ts";
+import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira, type JiraIssue } from "./jira.ts";
 import { readEvidenceIssue, trustedSite, type InstallationContext } from "./read-auth.ts";
 import {
   CASE_MAX_BYTES,
@@ -636,6 +636,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       `calibrationId: ${requested} is not a failed calibration in this case`,
     );
   let report: LookBackReport | undefined;
+  const reports = new Map<string, LookBackReport>();
   const reportHashes = new Map<string, string>();
   let largestReportBytes = 0;
   let remainingWork = MAX_CALCULATION_WORK;
@@ -666,6 +667,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
       },
     );
     if (id === calibrationId) report = result;
+    reports.set(id, result);
     reportHashes.set(id, result.hash);
     return {
       calibrationId: id,
@@ -701,7 +703,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
     throw new Error(
       "The saved case report exceeds the response size budget. Split independent chains into separate cases.",
     );
-  return { preview, lab, report, calibrationId, reportHashes };
+  return { preview, lab, report, reports, calibrationId, reportHashes };
 }
 
 function previewDigest(document: CaseDocument, policy: Model): string {
@@ -721,6 +723,59 @@ export function previewCase(
   policy: Model,
 ): CasePreview {
   return evaluate(document, policy).preview;
+}
+
+/**
+ * Evaluates a saved imported case read-only for Rovo/MCP parity without
+ * asserting release or hold authority.
+ */
+export function evaluateImportedCase(
+  document: CaseDocument,
+  policy: Model,
+  calibrationId?: string,
+) {
+  const evaluated = evaluate(document, policy, calibrationId);
+  return {
+    lab: evaluated.lab,
+    report: evaluated.report,
+    reports: evaluated.reports,
+    calibrationId: evaluated.calibrationId,
+    failedCalibrationIds: [...evaluated.reportHashes.keys()],
+  };
+}
+
+/**
+ * Extracts the imported caseId and calibrationId from a Jira
+ * asfound-case-review issue description, returning undefined if absent.
+ */
+export function extractCaseReviewRef(
+  issue: Pick<JiraIssue, "fields">,
+): { caseId: string; calibrationId: string; revision?: string; reportHash?: string } | undefined {
+  if (!Array.isArray(issue.fields.labels) || !issue.fields.labels.includes("asfound-case-review"))
+    return undefined;
+  const description = issue.fields.description as AdfNode | undefined;
+  const lines = Array.isArray(description?.content)
+    ? description.content.flatMap((node) =>
+        node?.type === "paragraph" &&
+        Array.isArray(node.content) &&
+        node.content.every((part) => part?.type === "text" && typeof part.text === "string")
+          ? [node.content.map(({ text }) => text).join("")]
+          : [],
+      )
+    : [];
+  const fieldLine = (prefix: string) => {
+    const match = lines.find((line) => line.startsWith(prefix));
+    return match ? match.slice(prefix.length).trim() : undefined;
+  };
+  const caseId = fieldLine("Imported case: ");
+  const calibrationId = fieldLine("Failed calibration: ");
+  if (!caseId || !calibrationId) return undefined;
+  return {
+    caseId,
+    calibrationId,
+    revision: fieldLine("Case revision: "),
+    reportHash: fieldLine("Assessment evidence: "),
+  };
 }
 
 function viewCase(

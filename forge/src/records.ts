@@ -108,6 +108,9 @@ export interface SiteSettings {
   writeBack: "system" | "none";
   recordsMode: "jira" | "forge-storage";
   releaseStatus?: string;
+  additionalReleaseStatuses?: string[];
+  approverGroup?: string;
+  refusalStatuses?: string[];
 }
 
 /**
@@ -115,6 +118,29 @@ export interface SiteSettings {
  * settings name one; the admin form starts at "Done".
  */
 export const LEGACY_RELEASE_STATUS = "Released";
+
+/**
+ * Returns the deduplicated list of release destination statuses for a site,
+ * starting with the primary releaseStatus (or LEGACY_RELEASE_STATUS).
+ */
+export function releaseStatusesOf(
+  settings?: Pick<
+    SiteSettings,
+    "releaseStatus" | "additionalReleaseStatuses"
+  > | null,
+): string[] {
+  const primary = settings?.releaseStatus?.trim() || LEGACY_RELEASE_STATUS;
+  const seen = new Set<string>([primary.toLowerCase()]);
+  const result = [primary];
+  for (const status of settings?.additionalReleaseStatuses ?? []) {
+    const trimmed = status.trim();
+    if (trimmed && !seen.has(trimmed.toLowerCase())) {
+      seen.add(trimmed.toLowerCase());
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
 export const CASE_MAX_BYTES = 256 * 1024;
 
 const OVERALL: Overall[] = [
@@ -667,6 +693,22 @@ export function parseWhatIf(input: unknown): WhatIfInput {
   };
 }
 
+function statusList(input: unknown, field: string): string[] {
+  if (!Array.isArray(input) || input.length > 50)
+    throw new Error(`Invalid ${field}`);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of input) {
+    const trimmed = text(item, field, 255).trim();
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
 export function parseSettings(input: unknown): SiteSettings {
   const value = object(input, [
     "projectId",
@@ -676,6 +718,9 @@ export function parseSettings(input: unknown): SiteSettings {
     "writeBack",
     "recordsMode",
     "releaseStatus",
+    "additionalReleaseStatuses",
+    "approverGroup",
+    "refusalStatuses",
   ]);
   return {
     projectId: id(value.projectId, "projectId"),
@@ -692,6 +737,24 @@ export function parseSettings(input: unknown): SiteSettings {
       ? {}
       : {
           releaseStatus: text(value.releaseStatus, "releaseStatus", 255).trim(),
+        }),
+    ...(value.additionalReleaseStatuses === undefined
+      ? {}
+      : {
+          additionalReleaseStatuses: statusList(
+            value.additionalReleaseStatuses,
+            "additionalReleaseStatuses",
+          ),
+        }),
+    ...(value.approverGroup === undefined
+      ? {}
+      : {
+          approverGroup: text(value.approverGroup, "approverGroup", 255).trim(),
+        }),
+    ...(value.refusalStatuses === undefined
+      ? {}
+      : {
+          refusalStatuses: statusList(value.refusalStatuses, "refusalStatuses"),
         }),
   };
 }
