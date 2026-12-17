@@ -24,6 +24,7 @@ import {
   parseCheck,
   parseMeasurement,
   parseRecord,
+  releaseStatusesOf,
   type OnsetCalibration,
   type OnsetProposal,
   type OnsetState,
@@ -56,6 +57,10 @@ export const FIXTURE_HOLD_LOT = "GP-26Q4";
 export const RELEASE_APPROVAL_REQUIRED =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
+const STILL_FLAGGED =
+  "This source still flags this lot on the current evidence. Use Repair hold and a second-person approval instead.";
+/** Notice drafts name no customer: the name stays in protected Forge SQL. */
+const REDACTED_CUSTOMER = "[held in protected Forge SQL — review in Look-back]";
 
 /** Exact sample content, independent of the order returned by storage. */
 const sampleContent = (rows: readonly unknown[]) =>
@@ -168,7 +173,11 @@ async function noticeCustomer(
   const saved = await originalRun?.(notice.calibrationIssueId, notice.hash);
   if (!saved || saved.report.hash !== notice.hash) return undefined;
   const customer = saved.report.results.find((row) => row.lot === lotId)?.customer;
-  if (customer === undefined || notice.text.split("\n", 3)[2] !== `Customer: ${customer}. Lot: ${lotId}.`)
+  if (
+    customer === undefined ||
+    ![`Customer: ${customer}. Lot: ${lotId}.`, `Customer: ${REDACTED_CUSTOMER}. Lot: ${lotId}.`]
+      .includes(notice.text.split("\n", 3)[2])
+  )
     return undefined;
   return flagsShipment(saved.report, lotId, customer) ? customer : null;
 }
@@ -275,7 +284,15 @@ const releaseStatusOf = (settings: SiteSettings) =>
   (settings.releaseStatus ?? LEGACY_RELEASE_STATUS).trim().toLowerCase();
 
 const protectionScope = (settings: SiteSettings) =>
-  canonical([settings.projectId, settings.issueTypeId, releaseStatusOf(settings)]);
+  canonical([
+    settings.projectId,
+    settings.issueTypeId,
+    releaseStatusOf(settings),
+    ...releaseStatusesOf(settings).slice(1).map((status) => status.toLowerCase()),
+  ]);
+
+const isReleaseStatus = (settings: SiteSettings | undefined, status: string) =>
+  releaseStatusesOf(settings).some((entry) => entry.toLowerCase() === status.trim().toLowerCase());
 
 export interface ContainmentRecord {
   version: 1;
@@ -555,6 +572,7 @@ async function verifyDecisionSources(
     state.hold?.calibrationIssueId,
     state.notice?.calibrationIssueId,
     state.notice?.supersedes?.calibrationIssueId,
+    ...(state.additionalHolds ?? []).map(({ calibrationIssueId }) => calibrationIssueId),
   ]);
   for (const id of sources)
     if (id && id !== currentSource) await access.readIssue(id);
@@ -572,7 +590,7 @@ export function draftNoticeText(
   return [
     "DRAFT CUSTOMER NOTICE — human review and sending required.",
     "Computed evidence; disposition by a qualified person.",
-    `Customer: ${rows[0].customer ?? "customer not recorded"}. Lot: ${lot.lot}.`,
+    `Customer: ${REDACTED_CUSTOMER}. Lot: ${lot.lot}.`,
     `Policy: ${report.policy}. Lot verdict: ${lot.verdict}. Measurements: ${lot.measurements}.`,
     `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
     ...rows.map((row) => {
@@ -1095,6 +1113,10 @@ export class ContainmentService {
         const historical = holdComment(` Evidence: ${evidenceLink}. Look-back ${expectedHash}.`);
         if (!(await this.jira.findComment(issue!.id, [text, historical], author)))
           await this.jira.comment(issue!.id, text, author);
+      } else {
+        const text = `Lot ${lotId} held for review for an additional cause. Computed evidence; disposition by a qualified person. Hold ${hold.generation}.`;
+        if (!(await this.jira.findComment(issue!.id, text, hold.by)))
+          await this.jira.comment(issue!.id, text, hold.by);
       }
       const fresh = await this.current(
         site,
@@ -1201,21 +1223,20 @@ export class ContainmentService {
       hold.ready = false;
       if (!additional) hold.privateEvidence = true;
       await this.db.putContainment(site, state);
-      if (!additional) {
+      if (!additional)
         await this.jira.setContainment(issue!.id, mirror(state, evidenceLink));
-        const prefix = `Second-person approval recorded for lot ${lotId}. Computed evidence; disposition by a qualified person.`;
-        const reference = ` Hold ${hold.generation}.`;
-        const fixture = hold.by === FIXTURE_HOLDER ? " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision." : "";
-        const scope = ` This approval covers this source only. Release requires current approval of every outstanding cause.${fixture}`;
-        const text = `${prefix}${reference}${scope}`;
-        const historical = `${prefix} Evidence: ${evidenceLink}. Look-back ${expectedHash}.${reference}`;
-        if (!(await this.jira.findComment(issue!.id, [
-          text,
-          `${historical}${scope}`,
-          `${historical} This approval permits the configured release transition; it does not send a customer notice.${fixture}`,
-        ], actor)))
-          await this.jira.comment(issue!.id, text, actor);
-      }
+      const prefix = `Second-person approval recorded for lot ${lotId}. Computed evidence; disposition by a qualified person.`;
+      const reference = ` Hold ${hold.generation}.`;
+      const fixture = hold.by === FIXTURE_HOLDER ? " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision." : "";
+      const scope = ` This approval covers this source only. Release requires current approval of every outstanding cause.${fixture}`;
+      const text = `${prefix}${reference}${scope}`;
+      const historical = `${prefix} Evidence: ${evidenceLink}. Look-back ${expectedHash}.${reference}`;
+      if (!(await this.jira.findComment(issue!.id, [
+        text,
+        `${historical}${scope}`,
+        `${historical} This approval permits the configured release transition; it does not send a customer notice.${fixture}`,
+      ], actor)))
+        await this.jira.comment(issue!.id, text, actor);
       const fresh = await this.current(
         site,
         calibrationIssueId,
@@ -1502,6 +1523,90 @@ export class ContainmentService {
     });
   }
 
+  /**
+   * Clears the hold of a source that no longer flags the lot, which the gate
+   * can never verify again. Refused while that source still flags the lot, or
+   * while another failure flags it without current second-person approval of
+   * its own hold. Another remaining hold is promoted to the Jira marker; with
+   * none left the marker is removed. Jira is written before SQL, so an
+   * interruption leaves the lot held and a retry repeats the same steps.
+   */
+  async clearStaleHold(
+    site: string,
+    lotIssueId: string,
+    calibrationIssueId: string,
+    actor: string,
+    authorize: Authorize,
+    access: EvidenceAccess,
+  ): Promise<{ lotId: string; held: boolean }> {
+    return this.locked(site, async () => {
+      await authorize(lotIssueId, "edit");
+      const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
+      await access.verifySnapshot(snapshot);
+      await verifyOnsetTicket(access, snapshot);
+      if (snapshot.unavailableOnsetIds?.length || (await unavailableOnsets(snapshot, access.readIssue)).length)
+        throw new EvidenceUnavailable();
+      const mapped = snapshot.records.find(
+        (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
+      );
+      if (!mapped) throw new Error("Choose a mapped lot from the current engine evidence.");
+      const lotId = mapped.record.data.id;
+      const issue = await this.lotIssue(snapshot, lotId);
+      const state = await this.db.getContainment(site, lotIssueId);
+      await verifyDecisionSources(access, state, calibrationIssueId);
+      if (state?.releaseCheck) throw new Error(UNCONFIRMED_RELEASE_CHECK);
+      const hold = holdForSource(state, calibrationIssueId);
+      if (!state || !hold || issue.id !== lotIssueId || state.lotIssueId !== lotIssueId || state.lotId !== lotId)
+        throw new Error("There is no hold for this source on this lot. Refresh the lot panel.");
+      // Staleness comes from the failures themselves, never from a missing report.
+      const reports = lotCauseReports(snapshot, calibrationIssueId);
+      const flags = (source: string) => {
+        const report = reports.get(source);
+        return !!report && flaggedLots(report).has(lotId);
+      };
+      if (flags(calibrationIssueId)) throw new Error(STILL_FLAGGED);
+      const remaining = [state.hold, ...(state.additionalHolds ?? [])].filter(
+        (entry): entry is NonNullable<ContainmentRecord["hold"]> => !!entry && entry !== hold,
+      );
+      for (const [source, report] of reports) {
+        if (source === calibrationIssueId || !flags(source)) continue;
+        const cause = remaining.find((entry) => entry.calibrationIssueId === source);
+        if (
+          !cause ||
+          !cause.ready || !cause.signer || cause.by === cause.signer ||
+          (cause.by === FIXTURE_HOLDER && cause !== state.hold) ||
+          !matchesHoldEvidence(cause, source, { ...snapshot, report })
+        )
+          throw new Error(RELEASE_APPROVAL_REQUIRED);
+      }
+      const generation = hold.generation;
+      if (hold === state.hold) {
+        const next = remaining.find((entry) => flags(entry.calibrationIssueId)) ?? remaining[0];
+        if (next) {
+          const key = snapshot.records.find((entry) => entry.issueId === next.calibrationIssueId)?.issueKey;
+          if (!key) throw new Error("The calibration has no evidence work-item link.");
+          next.privateEvidence = true;
+          state.hold = next;
+          state.additionalHolds = remaining.filter((entry) => entry !== next);
+          await this.jira.setContainment(issue.id, mirror(state, evidenceLinkOf(key)));
+        } else {
+          delete state.hold;
+          if (issue.fields.labels.includes(HELD_LABEL)) await this.jira.removeLabel(issue.id, HELD_LABEL);
+          if (Object.hasOwn(issue.properties ?? {}, "asfound-containment")) await this.jira.deleteContainment(issue.id);
+        }
+      } else state.additionalHolds = remaining.filter((entry) => entry !== state.hold);
+      if (!state.additionalHolds?.length) delete state.additionalHolds;
+      const outcome = state.hold
+        ? "Another cause still holds this lot; release requires current approval of every outstanding cause."
+        : "No hold remains.";
+      const text = `Stale hold cleared for lot ${lotId}: its source no longer flags this lot on the current evidence. ${outcome} Computed evidence; disposition by a qualified person. Hold ${generation}.`;
+      if (!(await this.jira.findComment(issue.id, text, actor)))
+        await this.jira.comment(issue.id, text, actor);
+      await this.db.putContainment(site, state);
+      return { lotId, held: !!state.hold };
+    });
+  }
+
   private async noticeIssue(
     state: ContainmentRecord,
     notice: NoticeReference,
@@ -1758,11 +1863,7 @@ export class ContainmentService {
     }
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
-    const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
-    if (
-      targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
-    )
-      return true;
+    if (!isReleaseStatus(settings, targetStatus)) return true;
     return this.locked(site, () =>
       this.releaseAllowed(site, lotIssueId, targetStatus, { onStale }),
     );
@@ -1871,12 +1972,10 @@ export class ContainmentService {
       if (error instanceof JiraError && error.status === 404) return;
       throw error;
     }
-    const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
     if (
       !settings ||
       issue.fields.project.id !== settings.projectId ||
-      issue.fields.status.name.trim().toLowerCase() !==
-        releaseStatus.trim().toLowerCase()
+      !isReleaseStatus(settings, issue.fields.status.name)
     )
       return;
     // A check that keeps failing is handled below as unverified (fail closed).
@@ -1949,11 +2048,7 @@ export class ContainmentService {
     } = {},
   ): Promise<boolean> {
     const settings = await this.db.getSettings(site);
-    const releaseStatus = settings?.releaseStatus ?? LEGACY_RELEASE_STATUS;
-    if (
-      targetStatus.trim().toLowerCase() !== releaseStatus.trim().toLowerCase()
-    )
-      return true;
+    if (!isReleaseStatus(settings, targetStatus)) return true;
     const state = await this.db.getContainment(site, lotIssueId);
     if (!state?.hold) {
       if (state?.additionalHolds?.length) return false;
