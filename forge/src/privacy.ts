@@ -147,6 +147,8 @@ export function createPrivacyHandler(dependencies: {
     };
     const oldestAttempt = (progress: Map<string, PrivacyProgress>, a: string, b: string) =>
       (progress.get(a)?.attemptedAt ?? 0) - (progress.get(b)?.attemptedAt ?? 0);
+    const unreadable = (error: unknown) =>
+      error instanceof JiraError && (error.status === 403 || error.status === 404);
     try {
       try {
         const batch = await database.duePrivacyAccounts(site, now());
@@ -176,7 +178,7 @@ export function createPrivacyHandler(dependencies: {
       const caseReviews = await database.privacyCaseReviewTargets(site);
       const issues = await database.privacyIssueIds(site, caseReviews);
       let jiraRateLimited = false;
-      const unownedIssues = new Set<string>();
+      const unownedIssues = new Map<string, string>();
       const cleanupDeadline = Math.min(now() + 7000, deadline - 6500);
       if (issues.length && now() < cleanupDeadline) {
         try {
@@ -200,7 +202,10 @@ export function createPrivacyHandler(dependencies: {
               const checkpoint = { ...progress.get(issueId), attemptedAt: now() };
               await database.savePrivacyProgress(site, "cleanup", "", issueId, checkpoint);
               if (!checkpoint.propertiesDone) {
-                const issue = await cleanupJira.issue(issueId);
+                const issue = await cleanupJira.issue(issueId).catch((error: unknown) => {
+                  if (unreadable(error)) unownedIssues.set(issueId, projectId);
+                  throw error;
+                });
                 if (caseReview) {
                   if (
                     issue.id !== issueId ||
@@ -209,12 +214,12 @@ export function createPrivacyHandler(dependencies: {
                     !issue.fields.labels.includes("asfound-case-review") ||
                     !issue.fields.labels.includes(caseReview.label)
                   ) {
-                    unownedIssues.add(issueId);
+                    unownedIssues.set(issueId, projectId);
                     throw new Error("Privacy cleanup requires a verified, owned case-review work item.");
                   }
                 } else {
                   if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL)) {
-                    unownedIssues.add(issueId);
+                    unownedIssues.set(issueId, projectId);
                     throw new Error("Privacy cleanup requires a verified, owned sample work item.");
                   }
                   const mapped = lots.get(issueId);
@@ -295,9 +300,21 @@ export function createPrivacyHandler(dependencies: {
               progress.set(issueId, checkpoint);
             } catch (error: unknown) {
               remember(error);
-              if (unownedIssues.has(issueId) && error instanceof JiraError && (error.status === 403 || error.status === 404))
-                unreadableUnowned.add(issueId);
-              if (error instanceof JiraError && error.status === 429) {
+              let failure = error;
+              const unownedProject = unownedIssues.get(issueId);
+              if (unownedProject !== undefined && unreadable(error)) {
+                try {
+                  await eraseJira.requirePermission(unownedProject, "BROWSE_PROJECTS");
+                  await eraseJira.privacyCommentPage(issueId, 0).catch((readError: unknown) => {
+                    if (!unreadable(readError)) throw readError;
+                    unreadableUnowned.add(issueId);
+                  });
+                } catch (readError: unknown) {
+                  remember(readError);
+                  failure = readError;
+                }
+              }
+              if (failure instanceof JiraError && failure.status === 429) {
                 jiraRateLimited = true;
                 break;
               }

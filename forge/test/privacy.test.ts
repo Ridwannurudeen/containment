@@ -980,9 +980,13 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
   let dropReviewBaseLabel = false;
   let activeReviewLabel = reviewLabel;
   let commentErrorFor201: { status: number; message: string } | undefined;
+  let commentPutErrorFor201: number | undefined;
+  let issueErrorFor201: number | undefined;
   const jira = new Jira(async (path, options) => {
     if (path === "/rest/api/3/myself")
       return { status: 200, ok: true, text: async () => '{"accountId":"app","accountType":"app"}' };
+    if (path.startsWith("/rest/api/3/mypermissions?"))
+      return { status: 200, ok: true, text: async () => '{"permissions":{"BROWSE_PROJECTS":{"havePermission":true}}}' };
     const issueId = /\/issue\/(\d+)/.exec(path)?.[1];
     if (options.method === "DELETE") {
       deletedProps.push(path);
@@ -993,6 +997,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       return { status: 200, ok: true, text: async () => "" };
     }
     if (options.method === "PUT" && path.includes("/comment/")) {
+      if (issueId === "201" && commentPutErrorFor201)
+        return { status: commentPutErrorFor201, ok: false, text: async () => "Comment write failed" };
       updatedComments.push({
         issueId: issueId!,
         commentId: path.split("/").at(-1)!,
@@ -1001,6 +1007,8 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
       return { status: 200, ok: true, text: async () => "" };
     }
     if (path.includes("?fields=")) {
+      if (issueId === "201" && issueErrorFor201)
+        return { status: issueErrorFor201, ok: false, text: async () => "Issue unreadable" };
       if (issueId === "201" || issueId === "202" || issueId === "203") {
         return {
           status: 200,
@@ -1209,6 +1217,38 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     assertScrubbed("201");
     assertPropertiesUntouched("201");
     assert.equal(await holderPending(), false);
+
+    // A failed write of a readable unowned issue's comment is not an unreadable issue: the account stays pending.
+    updatedComments.length = 0;
+    await database.registerHistoricalAccounts("site", ["holder-account"]);
+    await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+    commentPutErrorFor201 = 404;
+    await assert.rejects(handler("site"), /owned sample work item/);
+    assert.equal(updatedComments.some((c) => c.issueId === "201"), false);
+    assert.equal(await holderPending(), true, "A failed comment save on a readable issue must keep the account pending");
+    commentPutErrorFor201 = undefined;
+    await assert.rejects(handler("site"), /owned sample work item/);
+    assertScrubbed("201");
+    assertPropertiesUntouched("201");
+    assert.equal(await holderPending(), false);
+
+    // An issue whose first read is 403/404 runs no cleanup and is excused only if its comments are unreadable too.
+    for (const status of [404, 403]) {
+      updatedComments.length = 0;
+      await database.registerHistoricalAccounts("site", ["holder-account"]);
+      await database.recordPrivacyReport("site", "holder-account", 1800604800000, "closed");
+      issueErrorFor201 = status;
+      commentErrorFor201 = { status: 500, message: "busy" };
+      await assert.rejects(handler("site"));
+      assert.equal(await holderPending(), true, "A transient comment failure must keep the account pending");
+      commentErrorFor201 = { status, message: "gone" };
+      await assert.rejects(handler("site"));
+      assert.equal(updatedComments.some((c) => c.issueId === "201"), false);
+      assertPropertiesUntouched("201");
+      assert.equal(await holderPending(), false, `A first read ${status} must not block completePrivacyErasure`);
+    }
+    issueErrorFor201 = undefined;
+    commentErrorFor201 = undefined;
     dropNoticeSampleLabel = false;
 
     // Ownership guard: missing asfound-case-review-* label on case-review issue must reject its property cleanup.
