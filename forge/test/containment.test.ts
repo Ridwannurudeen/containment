@@ -4595,3 +4595,33 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   assert.equal((await obsolete())?.mayWithdraw, false);
   assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
 });
+
+test("the gate guards every configured release status and keeps legacy protection receipts", async () => {
+  const f = v3Fixture();
+  const state: ContainmentRecord = {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: f.lot.issueId!,
+    workflowProtection: {
+      correlated: true,
+      scope: canonical(["10000", "10001", "done"]),
+      receipt: { coverageId: "c" } as WorkflowProtection,
+    },
+  };
+  f.states.set(f.lot.issueId!, state);
+  assert.deepEqual(await f.service.workflowProtection(SITE, f.panel.settings, f.panel.records), { coverageId: "c" });
+  assert.equal(await f.release("Shipped"), true, "an unconfigured status is not guarded");
+  f.panel.settings.additionalReleaseStatuses = [" Shipped "];
+  // The flagged, unheld lot is refused on the additional status like the primary one.
+  assert.equal(await f.release("shipped"), false);
+  assert.equal(await f.release("Done"), false);
+  assert.equal(await f.release("In Review"), true);
+  // A receipt observed before the extra status was configured no longer counts.
+  assert.equal(await f.service.workflowProtection(SITE, f.panel.settings, f.panel.records), undefined);
+  // The revert guard acts on an item moved into the additional status.
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.fields.status = { name: "Shipped" };
+  await f.service.revertRelease(SITE, f.lot.issueId!, { id: "c1", from: "41" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+  assert.match(JSON.stringify(f.comments.get(f.lot.issueId!)), /moved back to Held by As-Found/);
+});
