@@ -644,3 +644,98 @@ for (const mode of ["shared", "usage unavailable"] as const)
       assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
       assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
     });
+
+function addShippedStatus(app: ReturnType<typeof fixture>) {
+  app.statuses.push({
+    id: "3",
+    statusReference: "3",
+    name: "Shipped",
+    statusCategory: "DONE",
+    scope: { type: "GLOBAL" },
+  });
+  const current = app.workflow();
+  const transitions = current.transitions as Record<string, unknown>[];
+  app.edit({
+    statuses: [
+      ...(current.statuses as unknown[]),
+      { statusReference: "3", properties: {}, layout: { x: 3, y: 1 }, deprecated: false },
+    ],
+    transitions: [
+      ...transitions,
+      { ...structuredClone(transitions[2]), id: "13", name: "Ship", toStatusReference: "3" },
+    ],
+  });
+}
+
+test("install and inspect enforce release validator across all configured releaseStatuses and refuse partial coverage", async () => {
+  const multi = { ...input, additionalReleaseStatuses: ["Shipped"] };
+  const app = fixture();
+  addShippedStatus(app);
+  assert.equal((await app.setup.install(input)).transitionCount, 2);
+  assert.equal((await app.setup.inspect(input)).installed, true);
+  const primaryOnly = await app.setup.inspect(multi);
+  assert.equal(primaryOnly.installed, false);
+  assert.equal(primaryOnly.transitionCount, 3);
+  assert.equal(primaryOnly.coverage, undefined);
+  const installed = await app.setup.install(multi);
+  assert.deepEqual([installed.installed, installed.transitionCount], [true, 3]);
+  const ship = (app.workflow().transitions as { id: string; validators: { parameters?: { key?: string } }[] }[])
+    .find(({ id }) => id === "13")!;
+  assert(ship.validators.some(({ parameters }) => parameters?.key === extension));
+  const inspected = await app.setup.inspect(multi);
+  assert.equal(inspected.installed, true);
+  assert.deepEqual(inspected.coverage?.transitions, [
+    { id: "11", statusId: "2" }, { id: "12", statusId: "2" }, { id: "13", statusId: "3" },
+  ]);
+  assert.notEqual(inspected.coverage?.id, (await app.setup.inspect(input)).coverage?.id);
+
+  for (const action of ["inspect", "install"] as const) {
+    const partial = fixture();
+    addShippedStatus(partial);
+    const result = await partial.setup[action]({ ...input, additionalReleaseStatuses: ["Shipped", "Archived"] });
+    assert.equal(result.installed, false);
+    assert.match(result.message, /"Archived"/);
+    assert.doesNotMatch(result.message, /"Shipped"/);
+    assert.equal(partial.calls.some(({ path }) => path.includes("/update")), false);
+  }
+});
+
+test("a single release status keeps its exact coverage hash and messages", async () => {
+  const app = fixture();
+  await app.setup.install(input);
+  const single = await app.setup.inspect(input);
+  const transitions = [{ id: "11", statusId: "2" }, { id: "12", statusId: "2" }];
+  const { createHash } = await import("node:crypto");
+  assert.equal(single.coverage?.id, createHash("sha256").update(JSON.stringify([
+    input.projectId, input.issueTypeId, "released", extension, "workflow-a", "version-a", 7, transitions,
+  ])).digest("hex"));
+  for (const additionalReleaseStatuses of [[], ["  released "]])
+    assert.deepEqual(await app.setup.inspect({ ...input, additionalReleaseStatuses }), single);
+  const missing = await fixture().setup.install({ ...input, releaseStatus: "Shipped" });
+  assert.equal(missing.message, 'No transition reaches a status named "Shipped" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.');
+  assert.equal((await fixture().setup.inspect({ ...input, releaseStatus: "Shipped" })).message,
+    "No transition reaches the configured release status. Choose the actual release status and check again.");
+});
+
+test("refusal observation treats every configured release status as already released", async () => {
+  const requests: string[] = [];
+  const setup = new WorkflowSetup(async (path, options) => {
+    requests.push(`${options.method} ${path}`);
+    return {
+      status: 200, ok: true,
+      async text() {
+        return JSON.stringify({
+          id: "500",
+          fields: { project: { id: "100" }, issuetype: { id: "101" }, status: { id: "3", name: "shipped" } },
+        });
+      },
+    };
+  });
+  const message = await setup.observeReleaseRefusal(
+    { ...input, additionalReleaseStatuses: ["Shipped"] }, "500",
+    { id: "coverage", transitions: [{ id: "13", statusId: "3" }] },
+    async () => assert.fail("No transition may be attempted."),
+  );
+  assert.match(String(message), /already in the release status/);
+  assert.deepEqual(requests, ["GET /rest/api/3/issue/500?fields=project,issuetype,status"]);
+});

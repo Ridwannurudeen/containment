@@ -6176,6 +6176,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   assert.equal(fresh.state?.hold?.by, FIXTURE_HOLDER);
   assert.equal(fresh.state?.hold?.signer, undefined);
   assert.equal(fixtureComments(fake, fresh.lot.issueId!).length, 1);
+  assert(!fake.requests.some(({ path }) => path.includes("expand=groups")));
 });
 
 test("a lost draft acknowledgement can be recovered after a human edit and shipment clearance", async () => {
@@ -6811,6 +6812,85 @@ test("the slow solo resolver resumes approval and keeps the saved onset after a 
   const final = await advance();
   assert.ok(final.ok && !final.value?.pending, JSON.stringify(final));
   assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
+});
+
+test("approverGroup rejects signRelease and approveOnset when caller is not in group or groups expansion is missing, while unset approverGroup preserves solo-judge walkthrough", async () => {
+  const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
+  const judge = "fictional-solo-judge";
+  let groups: unknown;
+  let groupReads = 0;
+  const jira = new Jira(async (path, options) => {
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      const permission = new URL(path, "https://fictional.invalid").searchParams.get("permissions")!;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ permissions: { [permission]: { havePermission: true } } }) };
+    }
+    if (path === "/rest/api/3/myself?expand=groups") {
+      groupReads++;
+      // Without a groups value the fake returns an identity with no groups expansion.
+      if (groups !== undefined)
+        return { ok: true, status: 200, text: async () => JSON.stringify({ accountId: judge, groups }) };
+    }
+    return fake.transport(path, options);
+  });
+  const service = new LabService(db, jira);
+  const resolver = createLabResolver({
+    db, readDb: db, service, readService: service, user: jira,
+    appContext: () => ({}), containment: new ContainmentService(db, jira, service),
+  });
+  const call = async (functionKey: string, payload: object) => await resolver({
+    call: { functionKey, payload },
+    context: { cloudId: SITE, extension: { issue: { id: issueId } } },
+  }, { principal: { accountId: judge } }) as { ok: boolean; value?: { pending?: boolean; gate?: string }; error?: string };
+  db.settings.set(SITE, { ...db.settings.get(SITE)!, approverGroup: "QA Approvers" });
+  const before = await initial.panel(SITE, issueId);
+  const proposal = (await new ContainmentService(db, jira, initial).snapshot(SITE, issueId, judge, before.revision, {
+    async verifySnapshot() {}, readIssue: (id) => jira.issue(id),
+  })).onset!.proposal!;
+  const approve = () => call("approveOnset", { generation: proposal.generation, revision: before.revision });
+  const outsiders = [undefined, { size: 0 }, { size: 1, items: [{ name: "QA Approvers Backup", groupId: "QA Approvers" }] }];
+  for (const value of outsiders) {
+    groups = value;
+    const refused = await approve();
+    assert.equal(refused.ok, false);
+    assert.match(refused.error!, /"QA Approvers"/);
+  }
+  assert.equal(groupReads, outsiders.length);
+  assert.equal((await initial.panel(SITE, issueId)).report!.pinnedOnset, undefined);
+  groups = { size: 1, items: [{ name: "qa approvers", groupId: "fictional-group" }] };
+  await untilDone(async () => {
+    const result = await approve();
+    assert(result.ok, result.error);
+    return { done: !result.value?.pending };
+  });
+  const approved = await initial.panel(SITE, issueId);
+  assert.equal(approved.report!.pinnedOnset, proposal.date);
+  assert.equal((await fixtureHoldState(db)).state?.hold?.ready, true);
+  const sign = () => call("signRelease", { lotId: "GP-26Q4", hash: approved.report!.hash, revision: approved.revision });
+  for (const value of outsiders) {
+    groups = value;
+    const refused = await sign();
+    assert.equal(refused.ok, false);
+    assert.match(refused.error!, /"QA Approvers"/);
+  }
+  assert.equal((await fixtureHoldState(db)).state?.hold?.signer, undefined);
+  groups = { size: 1, items: [{ name: "QA Approvers" }] };
+  const signed = await sign();
+  assert(signed.ok, signed.error);
+  assert.equal(signed.value?.gate, "approved");
+
+  const missing = createLabResolver({
+    db, readDb: db, service, readService: service,
+    user: { requirePermission: jira.requirePermission.bind(jira), issue: jira.issue.bind(jira),
+      evidenceHandoff: jira.evidenceHandoff.bind(jira), evidenceComment: jira.evidenceComment.bind(jira),
+      evidenceReceipts: jira.evidenceReceipts.bind(jira) },
+    appContext: () => ({}), containment: new ContainmentService(db, jira, service),
+  });
+  const unavailable = await missing({
+    call: { functionKey: "signRelease", payload: { lotId: "GP-26Q4", hash: approved.report!.hash, revision: approved.revision } },
+    context: { cloudId: SITE, extension: { issue: { id: issueId } } },
+  }, { principal: { accountId: judge } }) as { ok: boolean; error?: string };
+  assert.equal(unavailable.ok, false);
+  assert.match(unavailable.error!, /"QA Approvers"/);
 });
 
 // Lane o: Create proposes the dated sample ticket as the onset; a lone judge approves it.

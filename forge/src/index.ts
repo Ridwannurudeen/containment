@@ -444,7 +444,8 @@ interface LabDependencies {
   db: Pick<Database, "getSettings" | "listRecords">;
   readDb: Pick<Database, "getSettings" | "listRecords">;
   readService: Pick<LabService, "whatIf" | "investigationContext">;
-  user: Pick<Jira, "requirePermission" | "issue" | "evidenceHandoff" | "evidenceComment" | "evidenceReceipts">;
+  user: Pick<Jira, "requirePermission" | "issue" | "evidenceHandoff" | "evidenceComment" | "evidenceReceipts"> &
+    Partial<Pick<Jira, "callerInGroup">>;
   service: Pick<
     LabService,
     | "snapshot"
@@ -602,6 +603,16 @@ export function createLabResolver(dependencies: LabDependencies) {
               issueId,
             );
         };
+        // An optional QA group narrows who may approve; unset keeps the solo-judge path.
+        const requireApprover = async () => {
+          if (
+            settings.approverGroup &&
+            !(await dependencies.user.callerInGroup?.(settings.approverGroup))
+          )
+            throw new Error(
+              `Only members of the Jira group "${settings.approverGroup}" can approve releases and onsets.`,
+            );
+        };
         if (readOnly) {
           const previewInput = { ...investigationInput };
           delete previewInput.issueId;
@@ -756,6 +767,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             !/^[0-9a-f-]{36}$/.test(input.generation)
           )
             throw new Error("Reload the Look-back panel before approving the onset.");
+          await requireApprover();
           const value = await approveOnset.call(
             dependencies.containment,
             site,
@@ -826,6 +838,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               settings.projectId,
               "CREATE_ISSUES",
             );
+          if (name === "signRelease") await requireApprover();
           const operation =
             name === "holdLot"
               ? "hold"
@@ -1053,6 +1066,7 @@ function workflowInput(settings: SiteSettings): WorkflowSetupInput {
     projectId: settings.projectId,
     issueTypeId: settings.issueTypeId,
     releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+    additionalReleaseStatuses: settings.additionalReleaseStatuses,
     appId: runtime.appAri.appId,
     environmentId: runtime.environmentAri.environmentId,
     moduleKey: "asfound-release-gate",
