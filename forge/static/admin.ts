@@ -111,6 +111,7 @@ let busy = false;
 let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
+let railRunning = false;
 
 function evidenceReady(sample: Bootstrap["sample"]): boolean {
   return !sample.resetting && !sample.resetRequired && sample.ready;
@@ -262,6 +263,7 @@ function sampleState(): void {
 }
 
 function clearSelfTest(): void {
+  if (!railRunning) clearRail();
   gateProtection.textContent =
     "Run Self-test to check workflow protection and any recorded Jira refusal.";
   selfTestResults.hidden = true;
@@ -433,7 +435,6 @@ async function action(
 form.addEventListener("input", () => {
   dirty = true;
   clearSelfTest();
-  clearRail();
   controls();
 });
 project.addEventListener("change", () => {
@@ -631,6 +632,7 @@ prepare.addEventListener("click", () => {
       return;
     }
     clearRail();
+    railRunning = true;
     try {
       begin(0);
       if (dirty || project.value !== state?.settings?.projectId) await save();
@@ -683,6 +685,8 @@ prepare.addEventListener("click", () => {
     } catch (error: unknown) {
       railStates[step].textContent = "Stopped";
       throw error;
+    } finally {
+      railRunning = false;
     }
   }, "Preparing hero walkthrough…", () => (verified ? openFailure : prepare));
 });

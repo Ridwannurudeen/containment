@@ -27,7 +27,9 @@ Scope: `forge/static/admin.ts`, `forge/static/index.html`, `forge/static/admin.c
     release transition is never re-posted blindly.
 - Any `ok: false` reply (including non-admin denial) throws in `request()` and aborts
   the rail at that step; later resolvers are not called.
-- Editing the settings form clears the rail display.
+- The rail display clears whenever the protection receipt does (`clearSelfTest()`: settings
+  edits, Create, Reset, Install, Self-test, reloads), except mid-run reloads of the rail
+  itself, so a stale "Done" never outlives the receipt.
 
 ## Contrast (L41)
 - Dark-mode Reset hover was `#ff9c8f` on `#454f59` (4.14:1). Both dark token blocks gain

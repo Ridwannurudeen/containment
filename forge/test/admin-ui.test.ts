@@ -1905,3 +1905,19 @@ test("dark-mode Reset hover and press keep danger text at 7:1 or better", async 
   }
   assert.match(css, /button\.danger:hover,\s*button\.danger:active \{\s*background: var\(\s*--danger-hover-surface,[\s\S]*?color: var\(--danger-hover,/);
 });
+
+test("setup rail Done steps clear when another action withdraws the protection receipt", async () => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+    if (name === "verifyReleaseGate") return verifiedReply;
+  });
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  (f.document.getElementById("install-gate") as HTMLButtonElement).click();
+  await f.settled();
+  assert.doesNotMatch(r.protection(), /Workflow protection verified/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
