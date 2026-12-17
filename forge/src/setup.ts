@@ -117,6 +117,10 @@ export class SetupSelfTest {
     private readonly readProtection?: (
       site: string, settings: SiteSettings, records: MappedRecord[],
     ) => Promise<WorkflowProtection | undefined>,
+    /** Runs the app's own read-only run_lookback action, as Rovo and MCP do. */
+    private readonly probeAgent?: (
+      site: string, issueId: string,
+    ) => Promise<{ issueKey: string; results: number; hash: string }>,
   ) {}
 
   /** Recomputes the fictional reference workbook; needs no site access. */
@@ -187,6 +191,14 @@ export class SetupSelfTest {
         message: "Rovo access is not checked here. The investigation opens in Lab with Jira access.",
       },
     ];
+    const tenantGated = "Rovo chat and MCP Connected apps are tenant-gated and are not checked here.";
+    const agentRow: SetupCheck = {
+      name: "Rovo/MCP handlers",
+      ok: false,
+      checked: false,
+      message: `The app's Rovo/MCP handler probe could not finish. Run Self-test again to retry. ${tenantGated}`,
+    };
+    if (this.probeAgent) optional.push(agentRow);
     const result = (): SetupResult => ({
       ok: reference.ok && checks.every((check) => check.ok),
       sampleReady,
@@ -232,6 +244,7 @@ export class SetupSelfTest {
     let settings: SiteSettings | undefined;
     let gateCheck: Promise<SetupCheck> | undefined;
     let permissionsCheck: Promise<SetupCheck[]> | undefined;
+    let agentCheck: Promise<SetupCheck> | undefined;
     try {
       locked = await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS);
       if (!locked) {
@@ -304,6 +317,35 @@ export class SetupSelfTest {
           };
         });
       }
+      const probeAgent = this.probeAgent;
+      if (probeAgent)
+        agentCheck = probe<SetupCheck>(OPTIONAL_PROBE_TIMEOUT_MS, agentRow, async () => {
+          const [records, choice] = await Promise.all([
+            readStoredMappings(), this.db.getSampleChoice(site),
+          ]);
+          const failureId = configuredSample(choice, records).failureId;
+          const failure = records.find((entry) =>
+            entry.ready && entry.record.kind === "calibration" && entry.record.data.id === failureId,
+          );
+          if (!failure?.issueId)
+            return { ...agentRow, message: `Create the sample lab, then run Self-test to probe the app's Rovo/MCP handlers. ${tenantGated}` };
+          try {
+            const answer = await probeAgent(site, failure.issueId);
+            return {
+              name: agentRow.name,
+              ok: true,
+              checked: true,
+              message: `The app's read-only run_lookback handler, used by Rovo and MCP, answered for ${answer.issueKey} with ${answer.results} results (evidence ${answer.hash.slice(0, 12)}). This checks the app's own handler only. ${tenantGated}`,
+            };
+          } catch (error: unknown) {
+            return {
+              name: agentRow.name,
+              ok: false,
+              checked: true,
+              message: `The app's read-only run_lookback handler did not answer: ${error instanceof Error ? error.message : "unknown failure"} Panel and Lab remain available. ${tenantGated}`,
+            };
+          }
+        });
       await check(
         "App permissions",
         "The app could not check its software-space capabilities. Restore Jira API access and run the self-test again.",
@@ -558,6 +600,7 @@ export class SetupSelfTest {
         );
     } finally {
       if (gateCheck) optional[0] = await gateCheck;
+      if (agentCheck) optional[optional.indexOf(agentRow)] = await agentCheck;
       if (permissionsCheck) permissionChecks.splice(0, permissionChecks.length, ...await permissionsCheck);
       if (locked) {
         try {

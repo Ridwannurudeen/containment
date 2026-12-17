@@ -1094,6 +1094,12 @@ const setup = new SetupSelfTest(
   (settings) => workflows.inspect(workflowInput(settings)),
   undefined,
   (site, settings, records) => containment.workflowProtection(site, settings, records),
+  async (site, issueId) => {
+    const value = await agentActions("run_lookback", { issueId }, site);
+    if (!("report" in value) || !("issueKey" in value) || typeof value.issueKey !== "string")
+      throw new Error("The handler returned no look-back evidence.");
+    return { issueKey: value.issueKey, results: value.report.results.length, hash: value.report.hash };
+  },
 );
 
 export const handler = createAdminResolver({
