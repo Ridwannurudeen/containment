@@ -72,9 +72,8 @@ export function UncertaintyNotes({
             <abbr title="test uncertainty ratio">TUR</abbr> is below 4:1.
           </p>
           <p>
-            Verdicts still compare the corrected value with the limits, less
-            any fixed guard band agreed at release. This note changes no
-            verdict.
+            Verdicts still compare the corrected value with the limits and any
+            fixed guard band agreed at release. This note changes no verdict.
           </p>
         </div>
       )}
@@ -1037,7 +1036,7 @@ export function CaseImport({
               <section aria-labelledby={`${ids}-jira-review`}>
                 <h3 id={`${ids}-jira-review`}>Jira review</h3>
                 <p className="field-note">
-                  Rovo: ask with this case's Jira review key. MCP and direct
+                  Rovo: ask with this case’s Jira review key. MCP and direct
                   tools:{" "}
                   <code>
                     case:{saved.caseId}:{saved.calibrationId}
