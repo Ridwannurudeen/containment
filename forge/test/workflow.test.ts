@@ -96,6 +96,7 @@ function fixture() {
   ]);
   let shareAfterValidation = false;
   let omitStatusAfterUpdate = false;
+  let afterUpdate = () => {};
   let reads = 0;
   const calls: { path: string; method: string; body: unknown }[] = [];
   const request: JiraTransport = async (path, options) => {
@@ -145,6 +146,7 @@ function fixture() {
           taskId: pending ? "pending-task" : null,
         };
         if (omitStatusAfterUpdate) statuses.shift();
+        afterUpdate();
       }
       value = {
         workflows: [workflow],
@@ -193,6 +195,9 @@ function fixture() {
     },
     omitStatusAfterUpdate: () => {
       omitStatusAfterUpdate = true;
+    },
+    afterUpdate: (hook: () => void) => {
+      afterUpdate = hook;
     },
     edit: (changes: Record<string, unknown>) => {
       workflow = { ...workflow, ...changes };
@@ -738,4 +743,53 @@ test("refusal observation treats every configured release status as already rele
   );
   assert.match(String(message), /already in the release status/);
   assert.deepEqual(requests, ["GET /rest/api/3/issue/500?fields=project,issuetype,status"]);
+});
+
+test("inspect refuses an unreached additional status even when every reachable release transition carries the validator", async () => {
+  const app = fixture();
+  assert.equal((await app.setup.install(input)).installed, true);
+  assert.equal((await app.setup.inspect(input)).installed, true);
+  const result = await app.setup.inspect({ ...input, additionalReleaseStatuses: ["Shipped"] });
+  assert.equal(result.installed, false);
+  assert.equal(result.transitionCount, 2);
+  assert.equal(result.coverage, undefined);
+  assert.equal(result.message, 'No transition reaches the configured release status "Shipped". Every configured release status needs a guarded transition; choose existing statuses and check again.');
+});
+
+test("install is not verified when the read-back no longer reaches an additional status, even with the same gated transition count", async () => {
+  const app = fixture();
+  addShippedStatus(app);
+  app.afterUpdate(() => {
+    const transitions = app.workflow().transitions as { id: string; toStatusReference: string }[];
+    app.edit({ transitions: transitions.map((transition) =>
+      transition.id === "13" ? { ...transition, toStatusReference: "2" } : transition) });
+  });
+  const result = await app.setup.install({ ...input, additionalReleaseStatuses: ["Shipped"] });
+  assert.equal(result.installed, false);
+  assert.match(result.message, /accepted, but the release gate was not verified/);
+  assert.equal(app.calls.filter(({ path }) => path === "/rest/api/3/workflows/update").length, 1);
+});
+
+test("inspect and install reject an additional release status that is blank, too long or contains a control character", async () => {
+  for (const status of ["Ship\u0007ped", "   ", "x".repeat(256)])
+    for (const action of ["inspect", "install"] as const) {
+      const app = fixture();
+      await assert.rejects(
+        app.setup[action]({ ...input, additionalReleaseStatuses: [status] }),
+        /Invalid release-gate workflow configuration/,
+      );
+      assert.equal(app.calls.length, 0);
+    }
+});
+
+test("with several statuses configured and none reachable, inspect and install name every configured status", async () => {
+  const configured = { ...input, releaseStatus: "Shipped", additionalReleaseStatuses: ["Archived"] };
+  const inspected = await fixture().setup.inspect(configured);
+  assert.equal(inspected.installed, false);
+  assert.match(inspected.message, /release statuses "Shipped", "Archived"\./);
+  const app = fixture();
+  const installed = await app.setup.install(configured);
+  assert.equal(installed.installed, false);
+  assert.match(installed.message, /release statuses "Shipped", "Archived"\..*Nothing was changed\./);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
 });

@@ -209,7 +209,7 @@ export class WorkflowSetup {
       targets.every((transition) => gatePresent(transition, extension));
     const result = { installed, transitionCount: targets.length, workflowId };
     if (!installed) {
-      if (!targets.length)
+      if (!targets.length && releaseStatuses.length === 1)
         return { ...result, message: "No transition reaches the configured release status. Choose the actual release status and check again." };
       if (missing.length) return { ...result, message: partialCoverage(missing) };
       const coverageMessage = `Checked all ${targets.length} release transitions. At least one is missing this installation's enabled release validator.`;
@@ -445,7 +445,7 @@ export class WorkflowSetup {
     const found = releaseTransitions(workflow, statuses, releaseStatuses);
     if (!found) return manual(unresolvedDestinations);
     const { targets, missing } = found;
-    if (targets.length === 0)
+    if (targets.length === 0 && releaseStatuses.length === 1)
       return manual(
         `No transition reaches a status named "${input.releaseStatus.trim()}" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.`,
       );
