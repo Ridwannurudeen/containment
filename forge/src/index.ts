@@ -839,6 +839,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             authorizeTarget,
             revision,
             access,
+            settings.approverGroup,
           );
           return { ok: true, value };
         }
