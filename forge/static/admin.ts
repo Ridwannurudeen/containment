@@ -1,6 +1,7 @@
-import { invoke, router, view } from "@forge/bridge";
+import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
+import { linkedIssueIds } from "../ui/src/graph.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -22,6 +23,13 @@ interface Bootstrap {
   samples: { id: string; name: string }[];
   defaultSample: string;
   failure: { id: string; key?: string } | null;
+  lotCustomerConflicts?: { issueId: string; issueKey?: string; lotId: string }[];
+}
+interface CustomerConflict {
+  jiraCustomer: string;
+  sqlCustomer: string;
+  previous: { jiraCustomer: string } | null;
+  version: string;
 }
 interface Progress {
   done: boolean;
@@ -34,12 +42,15 @@ interface SelfTest {
   checks: { name: string; ok: boolean; message: string }[];
   /** This build's engine against the frozen reference workbook. */
   reference?: { name: string; ok: boolean; message: string };
-  optional?: {
-    name: string;
-    ok: boolean;
-    checked?: boolean;
-    message: string;
-  }[];
+  optional?: OptionalCheck[];
+}
+interface OptionalCheck {
+  name: string;
+  ok: boolean;
+  checked?: boolean;
+  /** Set by the browser Teamwork Graph probe when an empty answer proves nothing. */
+  inconclusive?: boolean;
+  message: string;
 }
 type Reply<T> =
   | { ok: true; value: T }
@@ -73,6 +84,11 @@ const linkType = element<HTMLSelectElement>("link-type");
 const policy = element<HTMLSelectElement>("policy");
 const writeBack = element<HTMLSelectElement>("write-back");
 const releaseStatus = element<HTMLInputElement>("release-status");
+const additionalStatuses = element<HTMLTextAreaElement>("additional-release-statuses");
+const approverGroup = element<HTMLInputElement>("approver-group");
+const refusalStatuses = element<HTMLTextAreaElement>("refusal-statuses");
+const conflicts = element("customer-conflicts");
+const conflictList = element<HTMLUListElement>("conflict-list");
 const installGate = element<HTMLButtonElement>("install-gate");
 const verifyGate = document.createElement("button");
 verifyGate.id = "verify-gate";
@@ -180,6 +196,8 @@ function controls(): void {
     !!state.sample.resetting ||
     !!state.sample.resetRequired;
   selfTest.disabled = busy || dirty;
+  for (const button of conflictList.querySelectorAll("button"))
+    button.disabled = busy;
   root.setAttribute("aria-busy", String(busy));
 }
 
@@ -260,6 +278,175 @@ function sampleState(): void {
   create.classList.toggle("primary", !ready);
   if (ready && sampleLab.previousElementSibling === form) form.before(sampleLab);
   if (!ready && form.previousElementSibling === sampleLab) form.after(sampleLab);
+}
+
+/** Non-blank lines of `field`, with its validity set to the backend's limits. */
+function statusLines(field: HTMLTextAreaElement, reserved = ""): string[] {
+  const lines = field.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const seen = new Set(reserved.trim() ? [reserved.trim().toLowerCase()] : []);
+  const repeated = lines.find((line) => {
+    const key = line.toLowerCase();
+    if (seen.has(key)) return true;
+    seen.add(key);
+    return false;
+  });
+  field.setCustomValidity(
+    lines.length > 50
+      ? "List at most 50 statuses."
+      : lines.some((line) => line.length > 255)
+        ? "Each status must be 255 characters or fewer."
+        : lines.some((line) => /[\u0000-\u001f\u007f]/.test(line))
+          ? "A status cannot contain tabs or control characters."
+          : repeated
+            ? `List "${repeated}" once${reserved.trim() ? ", and not as the release status" : ""}.`
+            : "",
+  );
+  return lines;
+}
+
+/** The optional settings; blank ones are omitted so saved settings stay unchanged. */
+function optionalSettings(): Partial<SiteSettings> {
+  const additional = statusLines(additionalStatuses, releaseStatus.value);
+  const refusal = statusLines(refusalStatuses);
+  const group = approverGroup.value.trim();
+  return {
+    ...(additional.length ? { additionalReleaseStatuses: additional } : {}),
+    ...(group ? { approverGroup: group } : {}),
+    ...(refusal.length ? { refusalStatuses: refusal } : {}),
+  };
+}
+
+function renderConflicts(list: NonNullable<Bootstrap["lotCustomerConflicts"]>): void {
+  conflictList.replaceChildren(
+    ...list.map((conflict) => {
+      const item = document.createElement("li");
+      const label = document.createElement("p");
+      label.textContent = `Lot ${conflict.lotId}${conflict.issueKey ? ` (${conflict.issueKey})` : ""}`;
+      const review = document.createElement("button");
+      review.type = "button";
+      review.textContent = "Review customer";
+      review.setAttribute("aria-label", `Review customer for lot ${conflict.lotId}`);
+      review.addEventListener("click", () => reviewConflict(conflict, item, review));
+      item.append(label, review);
+      return item;
+    }),
+  );
+  conflicts.hidden = !list.length;
+}
+
+function reviewConflict(
+  conflict: NonNullable<Bootstrap["lotCustomerConflicts"]>[number],
+  item: HTMLLIElement,
+  review: HTMLButtonElement,
+): void {
+  let first: HTMLButtonElement | undefined;
+  void action(async () => {
+    const found = await request<CustomerConflict | null>("legacyLotCustomer", {
+      issueId: conflict.issueId,
+    });
+    if (!found) {
+      await load(true);
+      status.textContent = `Lot ${conflict.lotId} no longer has a customer conflict.`;
+      return;
+    }
+    const details = document.createElement("dl");
+    details.id = `conflict-${conflict.issueId}`;
+    const entry = (term: string, value: string) => {
+      const name = document.createElement("dt");
+      name.textContent = term;
+      const text = document.createElement("dd");
+      text.textContent = value;
+      details.append(name, text);
+    };
+    entry("Jira value", found.jiraCustomer);
+    entry("SQL value", found.sqlCustomer);
+    if (found.previous) entry("Earlier Jira value", found.previous.jiraCustomer);
+    const choices = document.createElement("div");
+    choices.className = "actions";
+    for (const [use, text] of [["jira", "Keep Jira value"], ["sql", "Keep SQL value"]] as const) {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.textContent = text;
+      choice.setAttribute("aria-describedby", details.id);
+      choice.addEventListener("click", () => resolveConflict(conflict, found.version, use));
+      choices.append(choice);
+    }
+    first = choices.querySelector("button") ?? undefined;
+    review.remove();
+    item.append(details, choices);
+    status.textContent = `Choose which customer lot ${conflict.lotId} keeps.`;
+  }, `Reading lot ${conflict.lotId}'s customers…`, () => first ?? review);
+}
+
+function resolveConflict(
+  conflict: NonNullable<Bootstrap["lotCustomerConflicts"]>[number],
+  version: string,
+  use: "jira" | "sql",
+): void {
+  let attempted = false;
+  void action(async () => {
+    if (attempted) {
+      await load(true);
+      return;
+    }
+    attempted = true;
+    await request("legacyLotCustomer", { issueId: conflict.issueId, use, version });
+    await load(true);
+    status.textContent = `Lot ${conflict.lotId} now keeps the ${use === "jira" ? "Jira" : "SQL"} customer.`;
+  }, "Saving the customer choice…");
+}
+
+const GRAPH_PREVIEW =
+  "Teamwork Graph is an Atlassian Preview feature: availability depends on the site, user consent and graph access, so other people can see different results. Look-back uses directly linked Jira evidence without it.";
+
+/** Replaces the backend's unchecked Teamwork Graph row with a live query run as the current user. */
+async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
+  const failure = state?.failure;
+  if (!state || !failure || !evidenceReady(state.sample) || state.recordsMode !== "jira")
+    return check;
+  const target = failure.key ?? "the failed sample calibration";
+  let timer: number | undefined;
+  try {
+    const linked = await Promise.race([
+      linkedIssueIds(
+        {
+          async cloudId() {
+            const { cloudId } = await view.getContext();
+            if (!cloudId) throw new Error("The site id is unavailable.");
+            return cloudId;
+          },
+          query: requestTeamworkGraph,
+        },
+        failure.id,
+      ),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error("The Teamwork Graph did not answer within 10 seconds.")),
+          10_000,
+        );
+      }),
+    ]);
+    return linked.length
+      ? {
+          name: check.name,
+          ok: true,
+          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length} work item${linked.length === 1 ? "" : "s"} linked to ${target}. ${GRAPH_PREVIEW}`,
+        }
+      : {
+          name: check.name,
+          ok: false,
+          inconclusive: true,
+          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to its instrument and standard in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed. ${GRAPH_PREVIEW}`,
+        };
+  } catch (error: unknown) {
+    return {
+      name: check.name,
+      ok: false,
+      message: `Live browser probe: ${error instanceof Error ? error.message : "The Teamwork Graph query failed."} ${GRAPH_PREVIEW}`,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function clearSelfTest(): void {
@@ -356,10 +543,17 @@ async function load(preserve = false): Promise<void> {
       writeBack.value = next.settings.writeBack;
       releaseStatus.value =
         next.settings.releaseStatus ?? LEGACY_RELEASE_STATUS;
+      additionalStatuses.value = (next.settings.additionalReleaseStatuses ?? []).join("\n");
+      approverGroup.value = next.settings.approverGroup ?? "";
+      refusalStatuses.value = (next.settings.refusalStatuses ?? []).join("\n");
     } else {
       project.value = "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
+      additionalStatuses.value = "";
+      approverGroup.value = "";
+      refusalStatuses.value = "";
     }
+    optionalSettings();
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
   }
@@ -369,6 +563,7 @@ async function load(preserve = false): Promise<void> {
   )
     confirmation.value = "";
   state = next;
+  renderConflicts(next.lotCustomerConflicts ?? []);
   sampleChoice.replaceChildren(
     ...next.samples.map(
       (entry) =>
@@ -433,6 +628,7 @@ async function action(
 }
 
 form.addEventListener("input", () => {
+  optionalSettings();
   dirty = true;
   clearSelfTest();
   controls();
@@ -453,6 +649,7 @@ async function save(): Promise<string> {
     policy: policy.value,
     writeBack: writeBack.value,
     releaseStatus: releaseStatus.value,
+    ...optionalSettings(),
   });
   dirty = false;
   await load(true);
@@ -721,18 +918,23 @@ selfTest.addEventListener("click", () => {
       item.append(name, message);
       selfTestResults.append(item);
     }
-    for (const check of result.optional ?? []) {
+    const optional = await Promise.all(
+      (result.optional ?? []).map((check) =>
+        check.name === "Teamwork Graph" ? graphProbe(check) : check,
+      ),
+    );
+    for (const check of optional) {
       if (check.name === "Workflow protection")
         gateProtection.textContent = check.message;
       const item = document.createElement("li");
       const name = document.createElement("strong");
-      name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.ok ? "ready" : "needs attention"}`;
+      name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.inconclusive ? "not confirmed" : check.ok ? "ready" : "needs attention"}`;
       const message = document.createElement("p");
       message.textContent = check.message;
       item.append(name, message);
       optionalResults.append(item);
     }
-    optionalChecks.hidden = !result.optional?.length;
+    optionalChecks.hidden = !optional.length;
     optionalResults.hidden = optionalChecks.hidden;
     selfTestResults.hidden = false;
     selfTestResults.focus();
