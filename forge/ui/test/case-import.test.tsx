@@ -1159,7 +1159,7 @@ test("measurement preview explicitly compares saved and proposed consequences", 
   }
 });
 
-test("Jira review acknowledgement binds the shown revision and opens the stored issue", async () => {
+test("Jira review acknowledgement binds the shown revision, displays the key and opens the stored issue", async () => {
   const app = fixture();
   const messages: { name: string; payload?: Record<string, unknown> }[] = [];
   const opened: string[] = [];
@@ -1178,6 +1178,7 @@ test("Jira review acknowledgement binds the shown revision and opens the stored 
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   const create = await view.findByRole("button", { name: "Create Jira review" });
+  assert.ok(view.queryByText("LAB-321") === null);
   assert.equal((create as HTMLButtonElement).disabled, true);
   fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
   fireEvent.click(create);
@@ -1188,7 +1189,12 @@ test("Jira review acknowledgement binds the shown revision and opens the stored 
     reportHash: app.saved.report?.hash,
     acknowledged: true,
   });
-  fireEvent.click(await view.findByRole("button", { name: /open current jira review/i }));
+  const openReview = await view.findByRole("button", { name: /open current jira review/i });
+  const key = await view.findByText("LAB-321");
+  assert.match(key.parentElement!.textContent!, /^Jira review key: LAB-321$/);
+  assert.ok(key.parentElement!.parentElement === openReview.parentElement);
+  assert.deepEqual(opened, []);
+  fireEvent.click(openReview);
   await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
 });
 
@@ -1222,6 +1228,7 @@ test("an interrupted Jira create reconciles a pending claim and exposes its chec
   assert.match((await view.findByRole("alert")).textContent!, /Jira create acknowledgement interrupted/);
   const check = await view.findByRole("button", { name: "Check Jira review" });
   assert.ok(view.queryByRole("button", { name: "Create Jira review" }) === null);
+  assert.ok(view.queryByText(/^Jira review key:/) === null);
   fireEvent.click(check);
   await view.findByRole("button", { name: "Open current Jira review" });
 });
