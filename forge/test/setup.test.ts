@@ -8,7 +8,7 @@ import {
   type SqlAdapter,
   type SqlValue,
 } from "../src/database.ts";
-import { createAdminResolver } from "../src/index.ts";
+import { createAdminResolver, workflowInput } from "../src/index.ts";
 import {
   Jira,
   JiraError,
@@ -22,6 +22,7 @@ import { LabService, sampleRecords } from "../src/service.ts";
 import { SAMPLES, SELECTABLE_SAMPLES, type Sample } from "../../shared/sample-lab.ts";
 import { referenceAgreement, type ReferenceAgreement } from "../src/reference-check.ts";
 import { SetupSelfTest } from "../src/setup.ts";
+import { WorkflowSetup } from "../src/workflow.ts";
 
 const configured: SiteSettings = {
   projectId: "100",
@@ -36,6 +37,7 @@ function fixture(
   mode: SiteSettings["recordsMode"] = "jira",
   sample: Sample = SAMPLES["mass-v2"],
   probeAgent?: ConstructorParameters<typeof SetupSelfTest>[5],
+  inspectWorkflow?: NonNullable<ConstructorParameters<typeof SetupSelfTest>[2]>,
 ) {
   const records: MappedRecord[] = sampleRecords(sample).map(
     (record, index) => ({
@@ -193,6 +195,7 @@ function fixture(
       },
     },
     async (saved) => {
+      if (inspectWorkflow) return inspectWorkflow(saved);
       assert.deepEqual(saved, settings);
       await optionalWait;
       fail("validator");
@@ -246,6 +249,9 @@ function fixture(
       app.run("site-a", verify),
     noSettings() {
       settings = undefined;
+    },
+    setSettings(next: SiteSettings) {
+      settings = next;
     },
     resetting() {
       resetting = true;
@@ -413,6 +419,57 @@ describe("admin setup diagnostics", () => {
         verified ? /verified in Jira.*refused "Release" \(Jira transition ID 31\).*stayed "Held".*coverage inspected separately on all 2/i : /workflow protection is unverified/i,
       );
     });
+  for (const covered of [true, false]) {
+    test(`Self-test ${covered ? "verifies all configured release statuses" : "stays unverified when an additional release status is unreached"}`, async () => {
+      const settings = { ...configured, releaseStatus: "Done", additionalReleaseStatuses: ["Shipped"] };
+      const runtime = { appAri: { appId: "app-a" }, environmentAri: { environmentId: "env-a" } } as Parameters<typeof workflowInput>[1];
+      const validators = [{
+        ruleKey: "forge:expression-validator",
+        parameters: { key: "ari:cloud:ecosystem::extension/app-a/env-a/static/asfound-release-gate" },
+      }];
+      const statuses = [
+        { id: "9", statusReference: "done", name: "Done" },
+        { id: "10", statusReference: "shipped", name: "Shipped" },
+      ];
+      const transitions = [
+        { id: "31", toStatusReference: "done", validators },
+      ];
+      if (covered) transitions.push({ id: "32", toStatusReference: "shipped", validators });
+      const workflows = new WorkflowSetup(async (path, { method }) => {
+        assert.equal(path, "/rest/api/3/workflows");
+        assert.equal(method, "POST");
+        return {
+          status: 200, ok: true,
+          text: async () => JSON.stringify({
+            statuses,
+            workflows: [{
+              id: "workflow-a",
+              version: { id: "version-a", versionNumber: 1 },
+              statuses: statuses.map(({ statusReference }) => ({ statusReference })),
+              transitions,
+            }],
+          }),
+        };
+      });
+      const inspect = (saved: SiteSettings) => workflows.inspect(workflowInput(saved, runtime));
+      const app = fixture("jira", SAMPLES["mass-v2"], undefined, inspect);
+      app.setSettings(settings);
+      // The incomplete workflow previously had a valid refusal for Done alone.
+      const original = await inspect(covered ? settings : { ...settings, additionalReleaseStatuses: [] });
+      assert.ok(original.coverage);
+      app.recordRefusal(original.coverage.id);
+
+      const result = await app.run();
+      assert.equal(result.ok, true);
+      const row = result.optional.find(({ name }) => name === "Workflow protection");
+      assert.ok(row);
+      assert.equal(row.checked, true);
+      assert.equal(row.ok, covered);
+      assert.match(row.message, covered
+        ? /Workflow protection verified in Jira.*coverage inspected separately on all 2/
+        : /Workflow protection is unverified.*No transition reaches the configured release status "Shipped"/);
+    });
+  }
   test("a validator diagnostic failure preserves core readiness and sanitizes its response", async () => {
     const app = fixture();
     app.failures.set("validator", new Error("sensitive integration response"));

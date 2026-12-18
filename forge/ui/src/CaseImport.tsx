@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type {
   Instrument,
   LookBackReport,
@@ -19,6 +19,7 @@ type AmendmentRow = Pick<
   Measurement,
   "id" | "instrumentId" | "at" | "value" | "lot"
 >;
+type CaseReview = NonNullable<CaseView["reviews"]>[number];
 
 /** Mirrors the Rovo advisories: read-only notes that never change a verdict. */
 export function uncertaintyNotes(
@@ -504,6 +505,7 @@ export function CaseImport({
   const [json, setJson] = useState("");
   const [preview, setPreview] = useState<CasePreview>();
   const [saved, setSaved] = useState<CaseView>();
+  const [reviewKeys, setReviewKeys] = useState(() => new Map<CaseReview, string>());
   const [csv, setCsv] = useState("");
   const [amendment, setAmendment] = useState<{
     view: CaseView;
@@ -540,6 +542,26 @@ export function CaseImport({
       listing.current++;
     };
   }, [client]);
+
+  useEffect(() => {
+    let active = true;
+    setReviewKeys(new Map());
+    if (!saved?.report || !saved.calibrationId || !saved.reviews?.length) return;
+    const { caseId, reviews } = saved;
+    void (async () => {
+      for (const review of reviews) {
+        if (!active) break;
+        if (!review.hasIssue) continue;
+        const { revision, calibrationId, reportHash } = review;
+        // Use the caller's Jira access; an unreadable issue has no display key.
+        const key = await client.request<string>("openCaseReview", {
+          caseId, revision, calibrationId, reportHash,
+        }).catch(() => undefined);
+        if (active && key) setReviewKeys((keys) => new Map(keys).set(review, key));
+      }
+    })();
+    return () => { active = false; };
+  }, [client, saved]);
 
   async function listCases(cursor?: CasePage["nextCursor"]) {
     const request = ++listing.current;
@@ -1056,6 +1078,9 @@ export function CaseImport({
                             : " · Awaiting Jira confirmation")}
                         </p>
                         <div className="actions">
+                          {reviewKeys.has(review) && (
+                            <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
+                          )}
                           {review.hasIssue && (
                             <button
                               type="button"
