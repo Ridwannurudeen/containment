@@ -1538,11 +1538,14 @@ export class ContainmentService {
     actor: string,
     authorize: Authorize,
     access: EvidenceAccess,
+    expectedRevision?: string,
   ): Promise<{ lotId: string; held: boolean }> {
     return this.locked(site, async () => {
       await authorize(lotIssueId, "edit");
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
       await access.verifySnapshot(snapshot);
+      if (expectedRevision !== undefined && snapshot.revision !== expectedRevision)
+        throw new Error("The Lab revision changed. Refresh the lot panel.");
       await verifyOnsetTicket(access, snapshot);
       if (snapshot.unavailableOnsetIds?.length || (await unavailableOnsets(snapshot, access.readIssue)).length)
         throw new EvidenceUnavailable();
@@ -1580,7 +1583,7 @@ export class ContainmentService {
           throw new Error(RELEASE_APPROVAL_REQUIRED);
       }
       const generation = hold.generation;
-      if (hold === state.hold) {
+      if (hold === state.hold || !state.hold) {
         const next = remaining.find((entry) => flags(entry.calibrationIssueId)) ?? remaining[0];
         if (next) {
           const key = snapshot.records.find((entry) => entry.issueId === next.calibrationIssueId)?.issueKey;
@@ -1591,6 +1594,7 @@ export class ContainmentService {
           await this.jira.setContainment(issue.id, mirror(state, evidenceLinkOf(key)));
         } else {
           delete state.hold;
+          state.additionalHolds = remaining;
           if (issue.fields.labels.includes(HELD_LABEL)) await this.jira.removeLabel(issue.id, HELD_LABEL);
           if (Object.hasOwn(issue.properties ?? {}, "asfound-containment")) await this.jira.deleteContainment(issue.id);
         }

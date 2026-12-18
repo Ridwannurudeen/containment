@@ -29,6 +29,7 @@ import {
   LEGACY_RELEASE_STATUS,
   parseMeasurement,
   parseRecord,
+  releaseStatusesOf,
   type SiteSettings,
 } from "./records.ts";
 import {
@@ -1297,10 +1298,9 @@ export function createIssueUpdated(dependencies: {
       if (
         settings &&
         (project === undefined || project === settings.projectId) &&
-        change.to.trim().toLowerCase() ===
-          (settings.releaseStatus ?? LEGACY_RELEASE_STATUS)
-            .trim()
-            .toLowerCase() &&
+        releaseStatusesOf(settings).some(
+          (status) => status.toLowerCase() === change.to.trim().toLowerCase(),
+        ) &&
         (await dependencies.containment.queueReleaseGuard(site, issueId, guard))
       )
         for (let attempt = 1; ; attempt++) {

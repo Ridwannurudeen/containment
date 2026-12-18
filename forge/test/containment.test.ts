@@ -39,7 +39,7 @@ import type {
   EvidenceConfirmer,
   EvidencePostClaim,
 } from "../src/database.ts";
-import { createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createIssueUpdated, createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
   LEGACY_RELEASE_STATUS,
   type OnsetCalibration,
@@ -4363,7 +4363,8 @@ function twoCauses() {
       source: string,
       authorize: (issueId: string, action: "edit" | "transition" | "link") => Promise<void> = async () => {},
       evidence: typeof access = access,
-    ) => service.clearStaleHold(SITE, f.lot.issueId!, source, JUDGE, authorize, evidence),
+      expectedRevision?: string,
+    ) => service.clearStaleHold(SITE, f.lot.issueId!, source, JUDGE, authorize, evidence, expectedRevision),
     release: () => service.validateRelease(SITE, f.lot.issueId!, "Done"),
     writes: () => f.calls.filter(({ method }) => method !== "GET").length,
   };
@@ -4528,6 +4529,63 @@ test("clearStaleHold refuses an unheld second flagging cause and an in-flight re
   assert.equal(t.f.states.get(t.lotIssueId)?.hold?.calibrationIssueId, t.first);
 });
 
+test("clearStaleHold refuses past another cause with changed evidence, an interrupted approval, a self-approval or a fictional secondary holder", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.sign(t.first, JUDGE);
+  await t.hold(t.second.issueId, JUDGE);
+  await t.sign(t.second.issueId, HOLDER);
+  t.passed.add(t.first);
+  const approved = structuredClone(t.f.states.get(t.lotIssueId)!);
+  const mirror = structuredClone(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"]);
+  const refused = async (why: string, change: (cause: NonNullable<ContainmentRecord["hold"]>) => void) => {
+    const state = structuredClone(approved);
+    change(state.additionalHolds![0]);
+    t.f.states.set(t.lotIssueId, structuredClone(state));
+    const writes = t.writes();
+    await assert.rejects(t.clear(t.first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)), why);
+    assert.equal(t.writes(), writes, why);
+    assert.deepEqual(t.f.states.get(t.lotIssueId), state, why);
+    assert.deepEqual(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"], mirror, why);
+  };
+  await refused("changed evidence", (cause) => { cause.revision = "an-earlier-lab-revision"; });
+  await refused("changed look-back", (cause) => { cause.hash = "an-earlier-look-back"; });
+  await refused("interrupted approval", (cause) => { cause.ready = false; });
+  await refused("self-approval", (cause) => { cause.signer = cause.by; });
+  await refused("fictional secondary holder", (cause) => { cause.by = FIXTURE_HOLDER; });
+  // The unchanged approved cause lets the stale primary go.
+  t.f.states.set(t.lotIssueId, structuredClone(approved));
+  assert.deepEqual(await t.clear(t.first), { lotId: "GP-26Q4", held: true });
+});
+
+test("clearStaleHold refuses a stale displayed revision and removes the Jira marker when its last hold was an additional one", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.hold(t.second.issueId, JUDGE);
+  t.passed.add(t.first);
+  t.passed.add(t.second.issueId);
+  // A state with additionalHolds and no primary hold, as releaseAllowed and actions.ts allow.
+  const state = t.f.states.get(t.lotIssueId)!;
+  delete state.hold;
+  const before = structuredClone(state);
+  const writes = t.writes();
+  await assert.rejects(t.clear(t.second.issueId, async () => {}, t.access, "an-earlier-lab-revision"), /Refresh the lot panel/);
+  assert.equal(t.writes(), writes);
+  assert.deepEqual(t.f.states.get(t.lotIssueId), before);
+  assert.deepEqual(
+    await t.clear(t.second.issueId, async () => {}, t.access, t.f.panel.revision),
+    { lotId: "GP-26Q4", held: false },
+  );
+  const cleared = t.f.states.get(t.lotIssueId)!;
+  assert.equal(cleared.hold, undefined);
+  assert.equal(cleared.additionalHolds, undefined);
+  const lot = t.f.issues.get(t.lotIssueId)!;
+  assert(!lot.fields.labels.includes(HELD_LABEL));
+  assert(!Object.hasOwn(lot.properties ?? {}, "asfound-containment"));
+  assert.match(JSON.stringify(t.f.comments.get(t.lotIssueId)), /No hold remains/);
+  assert.equal(await t.release(), true);
+});
+
 test("promotion never moves the fictional technician's hold into additionalHolds", async () => {
   const t = twoCauses();
   // The sample places the fictional hold on the unmodified mass-v3 lab as the primary hold.
@@ -4624,4 +4682,27 @@ test("the gate guards every configured release status and keeps legacy protectio
   await f.service.revertRelease(SITE, f.lot.issueId!, { id: "c1", from: "41" }, labPath);
   assert.equal(issue.fields.status.name, "Held");
   assert.match(JSON.stringify(f.comments.get(f.lot.issueId!)), /moved back to Held by As-Found/);
+  // The issueUpdated trigger queues and runs that guard for a direct move into the additional status.
+  const issueUpdated = createIssueUpdated({
+    appContext: () => ({}),
+    releaseIntake: { getSettings: async () => f.panel.settings },
+    async prepareStorage() {},
+    service: { run: async () => undefined },
+    containment: f.service,
+    labPath,
+    async pause() {},
+  });
+  issue.fields.status = { name: "Shipped" };
+  await issueUpdated(
+    {
+      issue: { id: f.lot.issueId, fields: { project: { id: f.panel.settings.projectId } } },
+      changelog: {
+        id: "c2",
+        items: [{ field: "status", fieldId: "status", from: "41", fromString: "Held", to: "42", toString: "Shipped" }],
+      },
+    },
+    { cloudId: SITE },
+  );
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by As-Found").length - 1, 2);
 });
