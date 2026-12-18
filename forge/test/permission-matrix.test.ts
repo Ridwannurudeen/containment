@@ -470,6 +470,7 @@ async function setupMassV3World() {
     recordsMode: "forge-storage",
     selectable: ["mass-v3", "mass-v2"],
     prepareStorage: async () => { await db.ensureSchema("cases"); },
+    preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
     installGate: async () => {
       world.setGateInstalled(true);
       return { message: "Installed" };
@@ -631,7 +632,7 @@ async function setupMassV3World() {
 }
 
 describe("full permission matrix through real resolvers", () => {
-  test("all 11 admin endpoints enforce ADMINISTER, BROWSE_PROJECTS, visible mappings, and trusted site", async () => {
+  test("all 12 admin endpoints enforce ADMINISTER, BROWSE_PROJECTS, visible mappings, and trusted site as applicable", async () => {
     const f = await setupMassV3World();
     const boot = (await f.invokeAdmin("bootstrap")) as { ok: boolean; value: { sample: { generation?: string } } };
     assert.equal(boot.ok, true);
@@ -642,6 +643,7 @@ describe("full permission matrix through real resolvers", () => {
       ["prepareStorage", {}],
       ["projectDetails", { projectId: PROJECT_ID }],
       ["saveSettings", { projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, linkTypeId: LINK_TYPE_ID, policy: "step", writeBack: "system", releaseStatus: "Done" }],
+      ["preflightWorkflow", { projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, linkTypeId: LINK_TYPE_ID, policy: "step", writeBack: "system", releaseStatus: "Done" }],
       ["createSample", { sample: "mass-v3", projectId: PROJECT_ID }],
       ["installReleaseGate", {}],
       ["verifyReleaseGate", { generation, projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, releaseStatus: "Done" }],
@@ -665,7 +667,7 @@ describe("full permission matrix through real resolvers", () => {
     const legacyOk = (await f.invokeAdmin("legacyLotCustomer", { issueId: f.lotQ4.issueId! }, "account-admin")) as { ok: boolean; error?: string };
     assert.equal(legacyOk.ok, true, legacyOk.error);
 
-    // Every Browse-guarded admin endpoint (10 of 11; prepareStorage is DDL only) refuses admin without BROWSE_PROJECTS
+    // Every Browse-guarded admin endpoint refuses admin without BROWSE_PROJECTS; prepareStorage is DDL only.
     f.world.principals.get("account-admin")!.browse = false;
     for (const [name, payload] of adminCalls.filter(([n]) => n !== "prepareStorage")) {
       const res = (await f.invokeAdmin(name, payload, "account-admin")) as { ok: boolean; error?: string };

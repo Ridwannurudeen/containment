@@ -26,6 +26,32 @@ export interface WorkflowSetupResult {
   };
 }
 
+export interface WorkflowPreflight {
+  /** Whether sample setup can proceed. Automatic gate installation is checked separately. */
+  compatible: boolean;
+  message: string;
+}
+
+interface InstallationPlan {
+  kind: "update";
+  workflowId: string;
+  workflow: JsonObject;
+  read: JsonObject;
+  selection: { projectAndIssueTypes: { projectId: string; issueTypeId: string }[] };
+  statuses: JsonObject[];
+  releaseStatuses: string[];
+  targets: JsonObject[];
+  extension: string;
+  ruleKey: string;
+  sharedMessage: string;
+  message: string;
+}
+
+type InstallationCheck =
+  | InstallationPlan
+  | { kind: "installed"; workflowId: string; transitionCount: number; message: string }
+  | { kind: "blocked" | "install-only"; workflowId?: string; message: string };
+
 export interface ReleaseObservation {
   transitionId: string;
   transition: string;
@@ -96,6 +122,7 @@ function releaseTransitions(
   workflow: JsonObject,
   statuses: JsonObject[],
   releaseStatuses: string[],
+  requireIncoming = false,
 ): { targets: JsonObject[]; missing: string[] } | undefined {
   const releaseNames = releaseStatuses.map((status) => status.trim().toLowerCase());
   const reached = new Set<string>();
@@ -119,7 +146,10 @@ function releaseTransitions(
     const name = status.name.trim().toLowerCase();
     if (releaseNames.includes(name)) {
       targets.push(transition);
-      reached.add(name);
+      if (!requireIncoming || transition.type !== "DIRECTED" ||
+          objects(transition.links ?? []).some(({ fromStatusReference }) =>
+            typeof fromStatusReference === "string" && fromStatusReference !== reference && references.has(fromStatusReference)))
+        reached.add(name);
     }
   }
   return {
@@ -146,23 +176,27 @@ function gatePresent(transition: JsonObject, extension: string): boolean {
   });
 }
 
+function validateInput(input: WorkflowSetupInput): void {
+  if (
+    !/^\d+$/.test(input.projectId) ||
+    !/^\d+$/.test(input.issueTypeId) ||
+    !/^[A-Za-z0-9-]+$/.test(input.appId) ||
+    !/^[A-Za-z0-9-]+$/.test(input.environmentId) ||
+    !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
+    input.releaseStatus.trim().length === 0 ||
+    input.releaseStatus.length > 255 ||
+    /[\u0000-\u001f]/.test(input.releaseStatus) ||
+    (input.additionalReleaseStatuses ?? []).some((status) =>
+      !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
+  )
+    throw new Error("Invalid release-gate workflow configuration.");
+}
+
 export class WorkflowSetup {
   constructor(private readonly request: JiraTransport) {}
 
   async inspect(input: WorkflowSetupInput): Promise<WorkflowSetupResult> {
-    if (
-      !/^\d+$/.test(input.projectId) ||
-      !/^\d+$/.test(input.issueTypeId) ||
-      !/^[A-Za-z0-9-]+$/.test(input.appId) ||
-      !/^[A-Za-z0-9-]+$/.test(input.environmentId) ||
-      !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
-      input.releaseStatus.trim().length === 0 ||
-      input.releaseStatus.length > 255 ||
-      /[\u0000-\u001f]/.test(input.releaseStatus) ||
-      (input.additionalReleaseStatuses ?? []).some((status) =>
-        !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
-    )
-      throw new Error("Invalid release-gate workflow configuration.");
+    validateInput(input);
     const read = object(
       await this.json("/rest/api/3/workflows", "POST", {
         projectAndIssueTypes: [
@@ -193,6 +227,7 @@ export class WorkflowSetup {
       workflow,
       objects(read.statuses ?? []),
       releaseStatuses,
+      true,
     );
     if (!found)
       return {
@@ -337,7 +372,9 @@ export class WorkflowSetup {
     if (!response.ok)
       throw new JiraError(
         response.status,
-        `Jira workflow setup returned ${response.status}. Check the workflow permissions and app consent, then retry from a fresh workflow version or use the workflow editor.`,
+        response.status === 429 || response.status >= 500
+          ? `Jira is busy (HTTP ${response.status}). Try again in a minute.`
+          : `Jira workflow setup returned ${response.status}. Check the workflow permissions and app consent, then retry from a fresh workflow version or use the workflow editor.`,
       );
     return JSON.parse(await response.text()) as unknown;
   }
@@ -345,7 +382,7 @@ export class WorkflowSetup {
   private async exclusiveProject(
     workflowId: string,
     projectId: string,
-  ): Promise<boolean> {
+  ): Promise<boolean | undefined> {
     const projects = new Set<string>();
     const tokens = new Set<string>();
     let nextPageToken: string | undefined;
@@ -375,62 +412,127 @@ export class WorkflowSetup {
       tokens.add(token);
       nextPageToken = token;
     }
-    return projects.size === 1 && projects.has(projectId);
+    return projects.size ? projects.size === 1 && projects.has(projectId) : undefined;
   }
 
-  private async readOnlyGuidance(workflowId: string, projectId: string): Promise<string> {
-    const exclusive = await this.exclusiveProject(workflowId, projectId).catch(() => false);
+  private async readOnlyGuidance(workflowId: string, projectId: string, requireUsage = false): Promise<string> {
+    const exclusive = await this.exclusiveProject(workflowId, projectId).catch((error: unknown) => {
+      if (requireUsage) throw error;
+      return false;
+    });
     const usage = exclusive
       ? ""
       : " The workflow is shared with another space or its exclusive use could not be established.";
     return `This workflow is read-only.${usage} Ask a Jira administrator to copy it to an editable workflow, associate the copy with the configured work-item type in this space, and add this installation's validator to every release transition.`;
   }
 
-  async install(input: WorkflowSetupInput): Promise<WorkflowSetupResult> {
-    if (
-      !/^\d+$/.test(input.projectId) ||
-      !/^\d+$/.test(input.issueTypeId) ||
-      !/^[A-Za-z0-9-]+$/.test(input.appId) ||
-      !/^[A-Za-z0-9-]+$/.test(input.environmentId) ||
-      !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
-      input.releaseStatus.trim().length === 0 ||
-      input.releaseStatus.length > 255 ||
-      /[\u0000-\u001f]/.test(input.releaseStatus) ||
-      (input.additionalReleaseStatuses ?? []).some((status) =>
-        !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
-    )
-      throw new Error("Invalid release-gate workflow configuration.");
-
+  private async prepareInstall(
+    input: WorkflowSetupInput,
+    preflight = false,
+  ): Promise<InstallationCheck> {
+    validateInput(input);
+    const releaseStatuses = releaseStatusesOf(input);
+    const destinations = releaseStatuses.map((status) => `"${status}"`).join(", ");
     const selection = {
       projectAndIssueTypes: [
         { projectId: input.projectId, issueTypeId: input.issueTypeId },
       ],
     };
-    const read = object(
-      await this.json("/rest/api/3/workflows", "POST", selection),
-    );
-    const workflows = objects(read.workflows);
-    if (workflows.length !== 1)
+    let workflowId: string | undefined;
+    let workflowName: string | undefined;
+    try {
+      const read = object(await this.json("/rest/api/3/workflows", "POST", selection));
+      const workflows = objects(read.workflows);
+      if (workflows.length !== 1)
+        return {
+          kind: "blocked",
+          message: `Jira did not identify one workflow for work-item type ${input.issueTypeId} in space ${input.projectId} (release destinations: ${destinations}). Check the workflow assigned to that work-item type in Jira.`,
+        };
+      const workflow = workflows[0];
+      workflowId = text(workflow.id);
+      workflowName = typeof workflow.name === "string" && workflow.name ? workflow.name : workflowId;
+      return await this.readInstallation(input, {
+        workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations,
+      }, preflight);
+    } catch (error: unknown) {
+      const label = workflowName ? `workflow "${workflowName}"` : "the configured workflow";
+      const subject = `${label} (release destinations: ${destinations})`;
+      if (error instanceof JiraError) {
+        if (error.status === 401 || error.status === 403)
+          return {
+            kind: "blocked", workflowId,
+            message: `Jira denied access to ${subject} (HTTP ${error.status}). Update the app's installation consent to grant workflow and project read permissions, then retry.`,
+          };
+        if (error.status === 429 || error.status >= 500)
+          return {
+            kind: "blocked", workflowId,
+            message: `Jira is busy and could not check ${subject} (HTTP ${error.status}). Try again in a minute.`,
+          };
+      }
+      if (!preflight) throw error;
       return {
-        installed: false,
-        transitionCount: 0,
-        message:
-          "The configured work-item type does not identify one editable workflow. Open its workflow editor and add the release gate manually.",
+        kind: "blocked", workflowId,
+        message: `Jira returned no valid response for ${subject}. Retry the workflow check or open the workflow editor to review the release gate.`,
       };
-    const workflow = workflows[0];
-    const workflowId = text(workflow.id);
-    const manual = (message: string): WorkflowSetupResult => ({
-      installed: false,
-      transitionCount: 0,
-      workflowId,
-      message,
-    });
+    }
+  }
+
+  private async readInstallation(
+    input: WorkflowSetupInput,
+    inventory: Pick<InstallationPlan, "workflowId" | "workflow" | "read" | "selection" | "releaseStatuses"> & {
+      workflowName: string;
+      destinations: string;
+    },
+    preflight: boolean,
+  ): Promise<InstallationCheck> {
+    const { workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations } = inventory;
+    const label = `Workflow "${workflowName}"`;
+    const installOnly = (message: string) => ({ kind: "install-only" as const, workflowId, message });
+    const blocked = (message: string) => ({ kind: "blocked" as const, workflowId, message });
     if (workflow.taskId)
-      return manual(
-        "A workflow update is pending. Wait for Jira to finish, then check the release gate again.",
-      );
-    if (workflow.isEditable !== true)
-      return manual(await this.readOnlyGuidance(workflowId, input.projectId));
+      return blocked(`${label} has an update pending (release destinations: ${destinations}). Wait for Jira to finish, then check again.`);
+    const statuses = objects(read.statuses ?? []);
+    const found = releaseTransitions(workflow, statuses, releaseStatuses, true);
+    if (!found) return blocked(`${label} has incomplete destination details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
+    const { targets, missing } = found;
+    if (missing.length) {
+      const names = new Set<string>();
+      for (const { statusReference } of objects(workflow.statuses)) {
+        const details = statuses.filter((status) => status.statusReference === statusReference);
+        if (!details.length || details.some(({ name }) => typeof name !== "string" || name !== details[0].name))
+          return blocked(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
+        names.add(text(details[0].name).trim().toLowerCase());
+      }
+      const unresolved = missing.filter((status) => !names.has(status.toLowerCase()));
+      if (unresolved.length)
+        return blocked(`${label} has no ${unresolved.length === 1 ? "status" : "statuses"} named ${unresolved.map((status) => `"${status}"`).join(", ")}. In Configure, choose release statuses that exist in this workflow. Nothing was changed.`);
+      return blocked(`${label}: no transition reaches ${missing.map((status) => `"${status}"`).join(", ")}. Add a transition into each listed status in the Jira workflow editor.`);
+    }
+
+    const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
+    if (targets.length > 0 && targets.every((transition) => gatePresent(transition, extension)))
+      return {
+        kind: "installed", workflowId, transitionCount: targets.length,
+        message: configuredMessage(targets.length),
+      };
+    if (workflow.isEditable === false)
+      return blocked(`${label} (release destinations: ${destinations}): ${await this.readOnlyGuidance(workflowId, input.projectId, preflight)}`);
+    const editabilityMessage = workflow.isEditable !== true
+      ? `${label} did not report whether it is editable (release destinations: ${destinations}). Check it in the Jira workflow editor.`
+      : undefined;
+    if (!preflight && editabilityMessage) return installOnly(editabilityMessage);
+    if (workflow.isEditable != null && typeof workflow.isEditable !== "boolean")
+      return blocked(`${label} returned invalid editability details for ${destinations}. Retry the workflow check.`);
+
+    const sharedMessage =
+      `${label} is shared with another space or Jira could not confirm exclusive use (release destinations: ${destinations}). Ask a Jira administrator to associate a copy used only by this space.`;
+    const exclusive = await this.exclusiveProject(workflowId, input.projectId);
+    if (exclusive === false) return blocked(sharedMessage);
+    const usageMessage = exclusive === undefined
+      ? `${label}: Jira could not confirm exclusive use (release destinations: ${destinations}). Check its space associations in Jira.`
+      : undefined;
+    if (!preflight && usageMessage) return installOnly(usageMessage);
+
     const version = object(workflow.version);
     text(version.id);
     if (
@@ -440,45 +542,54 @@ export class WorkflowSetup {
       throw new Error(
         "Jira returned an invalid workflow response: missing workflow version.",
       );
-    const statuses = objects(read.statuses ?? []);
-    const releaseStatuses = releaseStatusesOf(input);
-    const found = releaseTransitions(workflow, statuses, releaseStatuses);
-    if (!found) return manual(unresolvedDestinations);
-    const { targets, missing } = found;
-    if (targets.length === 0 && releaseStatuses.length === 1)
-      return manual(
-        `No transition reaches a status named "${input.releaseStatus.trim()}" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.`,
-      );
-    if (missing.length) return manual(`${partialCoverage(missing)} Nothing was changed.`);
-
-    const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
     const query = new URLSearchParams({ workflowId });
     const capabilities = object(
       await this.json(`/rest/api/3/workflows/capabilities?${query}`, "GET"),
     );
-    const rule = objects(capabilities.forgeRules ?? []).find(
+    const rule = objects(capabilities.forgeRules === undefined ? [] : capabilities.forgeRules).find(
       (candidate) =>
         candidate.id === extension &&
         candidate.ruleType === "Validator" &&
         candidate.ruleKey === "forge:expression-validator",
     );
+    const installOnlyMessage = editabilityMessage ?? usageMessage;
+    if (installOnlyMessage) return installOnly(installOnlyMessage);
     if (!rule)
-      return manual(
-        "This installation's release validator is not available through the workflow API. In the new workflow editor, select each release transition, add this app's release gate validator, and save the workflow.",
+      return installOnly(
+        `${label} does not expose this installation's release validator for ${destinations} through Jira's workflow API. In the Jira workflow editor, select each release transition, add this app's release gate validator, and save the workflow.`,
       );
-    if (targets.every((transition) => gatePresent(transition, extension)))
-      return {
-        installed: true,
-        transitionCount: targets.length,
-        workflowId,
-        message: configuredMessage(targets.length),
-      };
+    return {
+      kind: "update", workflowId, workflow, read, selection, statuses, releaseStatuses, targets,
+      extension, ruleKey: text(rule.ruleKey), sharedMessage,
+      message: `${label} is ready for setup. Each configured release status has an incoming transition: ${destinations}.`,
+    };
+  }
 
-    const sharedMessage =
-      "The workflow is shared with another space or its exclusive use could not be verified. Nothing was changed. A Jira administrator must copy and associate a workflow used only by the configured space, then retry, or review the shared workflow and add the release gate manually.";
-    if (!(await this.exclusiveProject(workflowId, input.projectId)))
-      return manual(sharedMessage);
+  async preflight(input: WorkflowSetupInput): Promise<WorkflowPreflight> {
+    const result = await this.prepareInstall(input, true);
+    return { compatible: result.kind !== "blocked", message: result.message };
+  }
 
+  async install(
+    input: WorkflowSetupInput,
+    withWriteLease: (update: () => Promise<WorkflowSetupResult>) => Promise<WorkflowSetupResult> = (update) => update(),
+  ): Promise<WorkflowSetupResult> {
+    const plan = await this.prepareInstall(input);
+    if (plan.kind !== "update") {
+      const { workflowId, message } = plan;
+      return plan.kind === "installed"
+        ? { installed: true, transitionCount: plan.transitionCount, workflowId, message }
+        : { installed: false, transitionCount: 0, ...(workflowId ? { workflowId } : {}), message };
+    }
+
+    return withWriteLease(() => this.update(input.projectId, plan));
+  }
+
+  private async update(projectId: string, plan: InstallationPlan): Promise<WorkflowSetupResult> {
+    const { workflowId, workflow, read, selection, statuses, releaseStatuses, targets, extension, ruleKey, sharedMessage } = plan;
+    const manual = (message: string): WorkflowSetupResult => ({
+      installed: false, transitionCount: 0, workflowId, message,
+    });
     const changed = mutableWorkflow(workflow);
     const targetTransitions = new Set(targets);
     changed.transitions = objects(workflow.transitions).map((transition) => {
@@ -486,7 +597,7 @@ export class WorkflowSetup {
       const validators = objects(transition.validators ?? []);
       const present = validators.find(
         (candidate) =>
-          candidate.ruleKey === rule.ruleKey &&
+          candidate.ruleKey === ruleKey &&
           candidate.parameters !== undefined &&
           object(candidate.parameters).key === extension,
       );
@@ -511,7 +622,7 @@ export class WorkflowSetup {
         validators: [
           ...validators,
           {
-            ruleKey: rule.ruleKey,
+            ruleKey,
             parameters: {
               key: extension,
               config: "{}",
@@ -559,7 +670,7 @@ export class WorkflowSetup {
       throw new Error(
         "The workflow changed during release-gate validation. Nothing was changed; reload and retry from its current version.",
       );
-    if (!(await this.exclusiveProject(workflowId, input.projectId)))
+    if (!(await this.exclusiveProject(workflowId, projectId)))
       return manual(sharedMessage);
     const updated = object(
       await this.json("/rest/api/3/workflows/update", "POST", payload),
@@ -574,7 +685,7 @@ export class WorkflowSetup {
     const after = objects(verified.workflows);
     const verifiedTargets =
       after.length === 1 && after[0].id === workflowId && !after[0].taskId
-        ? releaseTransitions(after[0], objects(verified.statuses ?? []), releaseStatuses)
+        ? releaseTransitions(after[0], objects(verified.statuses ?? []), releaseStatuses, true)
         : undefined;
     if (
       !verifiedTargets || verifiedTargets.missing.length ||

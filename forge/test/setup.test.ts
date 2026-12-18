@@ -942,8 +942,79 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
+  for (const workflowPath of [
+    "/rest/api/3/workflows",
+    "/rest/api/3/workflow/workflow-a/projectUsages",
+    "/rest/api/3/workflows/capabilities",
+  ])
+    for (const status of [401, 403])
+      test(`preflight HTTP ${status} on ${workflowPath} prevents sample creation without SQL or Jira writes`, async (t) => {
+        const { sqlite, db, calls } = sqlFixture();
+        t.after(() => sqlite.close());
+        const site = "site-a";
+        await db.ensureSchema();
+        await db.saveSettings(site, configured);
+        const sqlStart = calls.length;
+        const jiraWrites: string[] = [];
+        const deniedReads: string[] = [];
+        const transport: JiraTransport = async (path, { method }) => {
+          const { pathname, searchParams } = new URL(path, "http://localhost");
+          if (method !== "GET" && !(method === "POST" && pathname === "/rest/api/3/workflows"))
+            jiraWrites.push(`${method} ${path}`);
+          if (pathname === workflowPath) {
+            deniedReads.push(method);
+            return { status, ok: false, text: async () => "Private Jira error" };
+          }
+          let value: unknown;
+          if (pathname.endsWith("/mypermissions")) {
+            const permission = searchParams.get("permissions")!;
+            value = { permissions: { [permission]: { havePermission: true } } };
+          } else if (pathname === "/rest/api/3/workflows") {
+            value = {
+              statuses: [{ id: "9", name: "Released", statusReference: "released" }],
+              workflows: [{
+                id: "workflow-a", name: "Workshop", isEditable: true,
+                version: { id: "version-a", versionNumber: 1 },
+                statuses: [{ statusReference: "released" }],
+                transitions: [{ id: "31", type: "GLOBAL", toStatusReference: "released" }],
+              }],
+            };
+          } else if (pathname.endsWith("/projectUsages")) {
+            value = { workflowId: "workflow-a", projects: { values: [{ id: configured.projectId }] } };
+          } else {
+            assert.fail(`Unexpected Jira request: ${method} ${path}`);
+          }
+          return { status: 200, ok: true, text: async () => JSON.stringify(value) };
+        };
+        const jira = new Jira(transport);
+        const workflow = new WorkflowSetup(transport);
+        const runtime = { appAri: { appId: "app-a" }, environmentAri: { environmentId: "env-a" } } as Parameters<typeof workflowInput>[1];
+        const resolver = createAdminResolver({
+          db, jira, user: jira, service: new LabService(db, jira),
+          appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+          prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+          preflightWorkflow: (settings) => workflow.preflight(workflowInput(settings, runtime)),
+          installGate: async () => assert.fail("Unexpected gate installation"),
+          selfTest: async () => assert.fail("Unexpected setup test"),
+        });
+        const result = await resolver({
+          call: { functionKey: "createSample", payload: { sample: "mass-v3", projectId: configured.projectId } },
+          context: { cloudId: site },
+        });
+        assert.deepEqual(deniedReads, [workflowPath === "/rest/api/3/workflows" ? "POST" : "GET"]);
+        assert.deepEqual(calls.slice(sqlStart).filter(({ statement }) => !statement.startsWith("SELECT")), []);
+        assert.deepEqual(jiraWrites, []);
+        assert.deepEqual(await db.listRecords(site), []);
+        assert.equal(await db.getSampleOperation(site, true), undefined);
+        const subject = workflowPath === "/rest/api/3/workflows" ? "the configured workflow" : 'workflow "Workshop"';
+        assert.deepEqual(result, {
+          ok: false,
+          error: `Jira denied access to ${subject} (release destinations: "Released") (HTTP ${status}). Update the app's installation consent to grant workflow and project read permissions, then retry.`,
+        });
+      });
+
   test("admin creation pauses with populated evidence before placing the fictional hold", async (t) => {
-    const { sqlite, db } = sqlFixture();
+    const { sqlite, db, calls } = sqlFixture();
     t.after(() => sqlite.close());
     const site = "site-a";
     const app = fixture("jira", SAMPLES["mass-v3"]);
@@ -956,8 +1027,10 @@ describe("Forge SQL diagnostic round trip", () => {
       insert.run(site, record.kind, record.data.id, JSON.stringify(record), issueId!, issueKey!);
 
     let optionalWriteAttempted = false;
+    let jiraWrites = 0;
     const jira = new Jira(async (path, { method }) => {
       const { pathname, searchParams } = new URL(path, "http://localhost");
+      if (method !== "GET") jiraWrites++;
       if (method === "PUT" && pathname.endsWith("/properties/asfound-containment")) {
         optionalWriteAttempted = true;
         return { status: 403, ok: false, text: async () => "Forbidden" };
@@ -978,19 +1051,31 @@ describe("Forge SQL diagnostic round trip", () => {
     t.mock.method(jira, "projects", async () => [app.project]);
     t.mock.method(jira, "linkTypes", async () => [{ id: "102", name: "Relates" }]);
     const service = new LabService(db, jira);
+    let compatible = false;
+    const message = 'Workflow "Workshop" is read-only for this installation. Associate an editable copy with this space.';
     const resolver = createAdminResolver({
       db, jira, user: jira, service,
       appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
       prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      preflightWorkflow: async (settings: SiteSettings) => {
+        assert.equal(settings.projectId, "100");
+        return { compatible, message };
+      },
       installGate: async () => assert.fail("Unexpected gate installation"),
       selfTest: async () => assert.fail("Unexpected setup test"),
     });
     function invoke(functionKey: string, payload: object = {}) {
       return resolver({ call: { functionKey, payload }, context: { cloudId: site } });
     }
-    const progress = await invoke("createSample", {
+    const start = {
       sample: "mass-v3", projectId: configured.projectId, pauseAfterEvidence: true,
-    });
+    };
+    const before = calls.length;
+    assert.deepEqual(await invoke("createSample", start), { ok: false, error: message });
+    assert.equal(calls.slice(before).filter(({ statement }) => !statement.startsWith("SELECT")).length, 0);
+    assert.equal(jiraWrites, 0);
+    compatible = true;
+    const progress = await invoke("createSample", start);
     assert.partialDeepStrictEqual(progress, { ok: true, value: { done: true } });
     assert.equal(await db.isSampleCreating(site), false);
     const generation = await db.getSampleOperation(site, true);
@@ -1013,6 +1098,12 @@ describe("Forge SQL diagnostic round trip", () => {
       held: false, gate: "no-hold", maySign: false,
     });
     const optional = { operation: generation, optionalSetup: true };
+    compatible = false;
+    const beforeResume = calls.length;
+    assert.deepEqual(await invoke("createSample", optional), { ok: false, error: message });
+    assert.equal(calls.slice(beforeResume).filter(({ statement }) => !statement.startsWith("SELECT")).length, 0);
+    assert.equal(jiraWrites, 0);
+    compatible = true;
     assert.partialDeepStrictEqual(await invoke("createSample", optional), {
       ok: true, value: { done: false, operation: generation },
     });
@@ -1140,6 +1231,7 @@ describe("Forge SQL diagnostic round trip", () => {
       db, jira, user, service: new LabService(db, jira),
       appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
       prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      preflightWorkflow: async () => assert.fail("Self-test uses the protection inspection"),
       installGate: async () => assert.fail("Unexpected gate installation"),
       selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
     });

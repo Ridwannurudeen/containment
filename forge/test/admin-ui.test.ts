@@ -110,6 +110,8 @@ async function fixture(
         calls.push(name);
         const response = await respond?.(name, payload);
         if (response !== undefined) return response;
+        if (name === "preflightWorkflow")
+          return { ok: true, value: { compatible: true, message: "Workflow is ready for setup." } };
         if (
           (name === "bootstrap" &&
             flags.loadError &&
@@ -1694,6 +1696,32 @@ const verifiedReply = {
     message: "Workflow protection verified. Recorded Jira refusal on transition 31. Status stayed Held.",
   },
 };
+
+test("setup rail shows a draft workflow refusal before saving settings or creating the sample", async () => {
+  const message = 'Workflow "Fictional workflow" is shared with another space. Associate an editable copy with this space.';
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+    if (name !== "preflightWorkflow") return;
+    assert.partialDeepStrictEqual(structuredClone(payload), {
+      projectId: "5", issueTypeId: "2", releaseStatus: "Dispatch",
+      additionalReleaseStatuses: ["Released"],
+    });
+    return { ok: true, value: { compatible: false, message } };
+  });
+  const r = rail(f);
+  await chooseSpace(f, "5");
+  (f.document.getElementById("release-status") as HTMLInputElement).value = "Dispatch";
+  (f.document.getElementById("additional-release-statuses") as HTMLTextAreaElement).value = "Released";
+  (f.document.getElementById("check-workflow") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), message);
+  assert.deepEqual(r.resolvers(), []);
+  r.prepare.click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "preflightWorkflow").length, 2);
+  assert.deepEqual(r.resolvers(), []);
+  assert.equal(r.error(), message);
+  assert.deepEqual(r.states(), [`Stopped: ${message}`, "Not started", "Not started", "Not started"]);
+});
 
 test("setup rail refuses to start when no software space is explicitly selected", async () => {
   const saved: Record<string, string> = {};
