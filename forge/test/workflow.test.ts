@@ -98,10 +98,13 @@ function fixture() {
   let omitStatusAfterUpdate = false;
   let afterUpdate = () => {};
   let reads = 0;
+  const readFailures = new Map<string, number>();
   const calls: { path: string; method: string; body: unknown }[] = [];
   const request: JiraTransport = async (path, options) => {
     const body: unknown = options.body ? JSON.parse(options.body) : undefined;
     calls.push({ path, method: options.method, body });
+    const failure = readFailures.get(path.split("?")[0]);
+    if (failure) return { status: failure, ok: false, text: async () => "private Jira error" };
     let value: unknown;
     let status = 200;
     if (path === "/rest/api/3/workflows") {
@@ -166,6 +169,7 @@ function fixture() {
     calls,
     workflow: () => structuredClone(workflow),
     statuses,
+    failRead: (path: string, status: number) => readFailures.set(path, status),
     capabilities: (value: unknown) => {
       capabilities = value;
     },
@@ -643,14 +647,10 @@ for (const mode of ["shared", "usage unavailable"] as const)
       const result = await app.setup[action](input);
       assert.equal(result.installed, false);
       assert.match(result.message, /read-only/i);
-      if (action === "inspect") {
-        assert.match(result.message, /shared|exclusive use could not be established/i);
-        assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
-        assert.match(result.message, /every release transition/i);
-      } else {
-        assert.match(result.message, /associate an editable copy.*work-item type/i);
-      }
-      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, action === "inspect" ? 1 : 0);
+      assert.match(result.message, /shared|exclusive use could not be established/i);
+      assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
+      assert.match(result.message, /every release transition/i);
+      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
       assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
     });
 
@@ -721,7 +721,7 @@ test("a single release status keeps its exact coverage hash and messages", async
   for (const additionalReleaseStatuses of [[], ["  released "]])
     assert.deepEqual(await app.setup.inspect({ ...input, additionalReleaseStatuses }), single);
   const missing = await fixture().setup.install({ ...input, releaseStatus: "Shipped" });
-  assert.match(missing.message, /Fictional workflow.*no status named "Shipped".*Configure/i);
+  assert.equal(missing.message, 'Workflow "Fictional workflow" has no status named "Shipped". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
   assert.equal((await fixture().setup.inspect({ ...input, releaseStatus: "Shipped" })).message,
     "No transition reaches the configured release status. Choose the actual release status and check again.");
 });
@@ -794,7 +794,7 @@ test("with several statuses configured and none reachable, inspect and install n
   const app = fixture();
   const installed = await app.setup.install(configured);
   assert.equal(installed.installed, false);
-  assert.match(installed.message, /no statuses named "Shipped", "Archived"\./i);
+  assert.equal(installed.message, 'Workflow "Fictional workflow" has no statuses named "Shipped", "Archived". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
   assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
 });
 
@@ -804,7 +804,7 @@ for (const [problem, arrange, settings, guidance] of [
     next: { workflowId: "workflow-a", projects: { values: [{ id: "999" }] } },
   }), input, /shared.*copy/i],
   ["read-only", (app: ReturnType<typeof fixture>) => app.edit({ isEditable: false }),
-    input, /read-only.*editable copy/i],
+    input, /read-only.*copy.*editable/i],
   ["unresolved", (app: ReturnType<typeof fixture>) => {
     // A status from the top-level list is not a member of this workflow.
     app.statuses.push({ ...app.statuses[1], id: "3", statusReference: "3", name: "Archived" });
@@ -856,14 +856,94 @@ test("workflow preflight leaves a compatible workflow untouched and installation
   assert.equal(app.calls.filter(({ path }) => path === "/rest/api/3/workflows/update").length, 1);
 });
 
-test("workflow preflight reports denied Jira workflow access without routing to a write", async () => {
-  const calls: string[] = [];
-  const setup = new WorkflowSetup(async (path, { method }) => {
-    calls.push(`${method} ${path}`);
-    return { status: 403, ok: false, text: async () => "private Jira error" };
+for (const mode of ["shared", "read-only"] as const)
+  test(`an already gated ${mode} workflow needs only the inventory read`, async () => {
+    const app = fixture();
+    assert.equal((await app.setup.install(input)).installed, true);
+    app.calls.length = 0;
+    app.capabilities({});
+    if (mode === "read-only") app.edit({ isEditable: false });
+    else app.usages({
+      "": { workflowId: "workflow-a", projects: { values: [{ id: "100" }, { id: "999" }] } },
+    });
+    const preflight = await app.setup.preflight(input);
+    const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
+    assert.equal(preflight.compatible, true);
+    assert.equal(installed.installed, true);
+    assert.equal(installed.transitionCount, 2);
+    assert.equal(preflight.message, installed.message);
+    assert.deepEqual(app.calls.map(({ path, method }) => `${method} ${path}`), [
+      "POST /rest/api/3/workflows", "POST /rest/api/3/workflows",
+    ]);
   });
-  const result = await setup.preflight(input);
-  assert.equal(result.compatible, false);
-  assert.match(result.message, /403.*"Released".*workflow access/);
-  assert.deepEqual(calls, ["POST /rest/api/3/workflows"]);
+
+for (const [condition, arrange, guidance] of [
+  ["validator unavailable", (app: ReturnType<typeof fixture>) => app.capabilities({}),
+    /select each release transition, add this app's release gate validator, and save the workflow/],
+  ["update pending", (app: ReturnType<typeof fixture>) => app.edit({ taskId: "pending-task" }),
+    /update pending/],
+  ["workflow ambiguous", (app: ReturnType<typeof fixture>) => app.broad(),
+    /did not identify one workflow/],
+  ["usage unknown", (app: ReturnType<typeof fixture>) => app.usages({
+    "": { workflowId: "workflow-a", projects: { values: [] } },
+  }), /could not confirm exclusive use/],
+] as const)
+  test(`${condition} allows sample setup but refuses gate installation without writes`, async () => {
+    const app = fixture();
+    arrange(app);
+    const preflight = await app.setup.preflight(input);
+    const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
+    assert.equal(preflight.compatible, true);
+    assert.match(preflight.message, guidance);
+    assert.equal(installed.installed, false);
+    assert.equal(installed.message, preflight.message);
+    assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+  });
+
+for (const [path, status, workflow] of [
+  ["/rest/api/3/workflows", 403, /configured workflow/],
+  ["/rest/api/3/workflow/workflow-a/projectUsages", 401, /workflow "Fictional workflow"/i],
+  ["/rest/api/3/workflows/capabilities", 403, /workflow "Fictional workflow"/i],
+  ["/rest/api/3/workflow/workflow-a/projectUsages", 429, /workflow "Fictional workflow"/i],
+  ["/rest/api/3/workflows/capabilities", 503, /workflow "Fictional workflow"/i],
+] as const)
+  test(`HTTP ${status} on ${path} allows sample setup and gives gate guidance without writes`, async () => {
+    const app = fixture();
+    app.failRead(path, status);
+    const preflight = await app.setup.preflight(input);
+    const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
+    assert.equal(preflight.compatible, true);
+    assert.equal(installed.installed, false);
+    assert.equal(installed.message, preflight.message);
+    assert.match(preflight.message, workflow);
+    assert.match(preflight.message, new RegExp(`HTTP ${status}`));
+    assert.match(preflight.message, /"Released"/);
+    assert.doesNotMatch(preflight.message, /private Jira error/);
+    if (status === 401 || status === 403) {
+      assert.match(preflight.message, /update the app's installation consent.*workflow and project read permissions/i);
+    } else {
+      assert.match(preflight.message, /Jira is busy.*try again in a minute/i);
+      assert.doesNotMatch(preflight.message, /permissions|consent/i);
+    }
+    assert.equal(app.calls.filter((call) => call.path.split("?")[0] === path).length, 2);
+    assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+  });
+
+test("inspection does not report coverage for an already gated status reached only from itself", async () => {
+  const app = fixture();
+  assert.equal((await app.setup.install(input)).installed, true);
+  const transitions = app.workflow().transitions as {
+    toStatusReference: string;
+    links: { fromStatusReference: string }[];
+  }[];
+  for (const transition of transitions.filter(({ toStatusReference }) => toStatusReference === "2"))
+    transition.links[0].fromStatusReference = "2";
+  app.edit({ transitions });
+  app.calls.length = 0;
+  const inspected = await app.setup.inspect(input);
+  const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
+  assert.equal(inspected.installed, false);
+  assert.equal(inspected.coverage, undefined);
+  assert.equal(installed.installed, false);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
 });
