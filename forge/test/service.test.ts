@@ -7017,7 +7017,7 @@ test("the slow solo resolver resumes approval and keeps the saved onset after a 
 });
 
 for (const interrupted of [false, true]) {
-  test(`onset QA group changes restore the flagged lot until re-approval (${interrupted ? "interrupted" : "completed"} approval)`, async () => {
+  test(`onset QA group changes restore the flagged lot until re-approval (${interrupted ? "interrupted" : "completed"} approval)`, async (context) => {
     const sample = SAMPLES["mass-v3"];
     const { db, fake, issueId } = await fixture("jira", sample);
     const lotId = "GP-26Q2";
@@ -7102,6 +7102,13 @@ for (const interrupted of [false, true]) {
       assert.equal(source?.onsetNeedsReapproval, true);
       const rovo = await actions("run_lookback", { issueId }, SITE);
       assert.match(JSON.stringify(rovo), /Onset needs re-approval under the current QA group\./);
+      await context.test(`fit-for-use notes stale onsets for affected instruments (${group ?? "no group"})`, async () => {
+        const fit = await actions("check_fit_for_use", { instrumentId: "REF-100G" }, SITE);
+        assert("onsetNote" in fit);
+        assert.equal(fit.onsetNote, message);
+        const unrelatedFit = await actions("check_fit_for_use", { instrumentId: "REF-B" }, SITE);
+        assert.equal(Object.hasOwn(unrelatedFit, "onsetNote"), false);
+      });
       assert("continuationHash" in rovo);
       const explanation = await actions("explain_verdict", { issueId, lotId, hash: rovo.continuationHash }, SITE);
       assert(JSON.stringify(explanation).includes(message));
@@ -7139,6 +7146,14 @@ for (const interrupted of [false, true]) {
           ok: false, error: "The QA approver group changed. Refresh the Look-back panel before approving the onset.",
         });
         assert.equal((await release()).result, false);
+        await context.test("a case-only edit during authorization still checks the evidence revision", async () => {
+          memberOf = " qa reviewers ";
+          changeGroupDuringAuthorization = () => configure("QA REVIEWERS");
+          assert.deepEqual(await call("approveOnset", payload), {
+            ok: false, error: "The Lab revision changed. Refresh the Look-back panel before approving the onset.",
+          });
+        });
+        await configure(group);
       }
       memberOf = group;
       await value("approveOnset", payload);
@@ -7148,6 +7163,19 @@ for (const interrupted of [false, true]) {
       assert.equal((await panel()).report!.pinnedOnset, original.date);
       assert.equal((await release()).result, true);
       assert(!JSON.stringify(await actions("run_lookback", { issueId }, SITE)).includes(message));
+      assert.equal(Object.hasOwn(await actions("check_fit_for_use", { instrumentId: "REF-100G" }, SITE), "onsetNote"), false);
+      if (group === "QA Reviewers") {
+        await context.test("a case-only edit preserves the saved onset and its evidence hash", async () => {
+          const pinned = (await panel()).report!;
+          await configure(" qa reviewers ");
+          const sameGroup = await panel();
+          assert.equal(sameGroup.report!.pinnedOnset, original.date);
+          assert.equal(sameGroup.report!.hash, pinned.hash);
+          assert.equal(sameGroup.onsetNeedsReapproval, undefined);
+          assert.deepEqual((await onsetState())!.onset!.applied, saved);
+          assert.equal((await release()).result, true);
+        });
+      }
     }
   });
 }

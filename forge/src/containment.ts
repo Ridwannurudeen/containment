@@ -15,6 +15,7 @@ import {
   JiraError,
   SAMPLE_LABEL,
   commentBody,
+  normalizeJiraGroupName,
   type JiraIssue,
 } from "./jira.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
@@ -2386,7 +2387,7 @@ export class ContainmentService {
       const snapshot = await this.onsetSnapshot(site, calibrationIssueId, access);
       // The resolver verified membership before the lease; bind that check to
       // the settings read under the same lease as the approval write.
-      if (approverGroup !== snapshot.settings.approverGroup)
+      if (normalizeJiraGroupName(approverGroup) !== normalizeJiraGroupName(snapshot.settings.approverGroup))
         throw new Error("The QA approver group changed. Refresh the Look-back panel before approving the onset.");
       const found = failureOf(snapshot, calibrationIssueId);
       if (!found || (!snapshot.report && !snapshot.onsetRecovery)) throw new NoCurrentFailure(snapshot);

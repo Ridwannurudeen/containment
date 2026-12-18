@@ -36,6 +36,7 @@ import {
   PRIVATE_LOT_CUSTOMER,
   SAMPLE_LABEL,
   CHECK_PROPOSAL_LABEL,
+  normalizeJiraGroupName,
   type JiraIssue,
 } from "./jira.ts";
 import {
@@ -1431,7 +1432,8 @@ export class LabService {
         const onset = (await store.getContainment(site, onsetKey(calibration.id)))?.onset;
         if (!onset?.applied && !onset?.revision) return;
         const applied = active.has(calibration.id) ? onset.applied : undefined;
-        const groupMismatch = !!applied && applied.approverGroup !== approverGroup;
+        const groupMismatch = !!applied &&
+          normalizeJiraGroupName(applied.approverGroup) !== normalizeJiraGroupName(approverGroup);
         if (groupMismatch) needsReapproval.push(calibration.id);
         lab.calibrations[offset + index] = {
           ...calibration,
