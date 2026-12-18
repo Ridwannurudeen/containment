@@ -1250,6 +1250,19 @@ describe("lot panel actions through real resolvers", () => {
     assert.equal(restricted.revision, undefined);
     assert(restricted.sources.every(({ hash, clearable, maySign }) => !hash && !clearable && maySign === undefined));
     assert(!JSON.stringify(restricted).includes(calibration.value.revision), "restricted lot panel exposed the revision");
+    f.world.principals.get("account-limited")!.hiddenIssues.delete(f.failure.issueId!);
+    // The source stays visible, but another mapped item is hidden: still no binding.
+    f.world.principals.get("account-limited")!.hiddenIssues.add(f.bal01.issueId!);
+    const partial = await lotPanel("account-limited");
+    const visibleSource = sourceOf(partial)!;
+    assert.equal(visibleSource.readingsUnavailable, true);
+    assert.equal(partial.revision, undefined);
+    assert.deepEqual([visibleSource.hash, visibleSource.clearable, visibleSource.maySign], [undefined, undefined, undefined]);
+    await refused("holdLot", {
+      lotId: "GP-26Q3", calibrationIssueId: f.failure.issueId!, hash: unheld.hash!, revision: before.revision!,
+    }, DENIED_MESSAGE, "account-limited");
+    f.world.principals.get("account-limited")!.hiddenIssues.delete(f.bal01.issueId!);
+    f.world.principals.get("account-limited")!.hiddenIssues.add(f.failure.issueId!);
 
     const bound = {
       lotId: "GP-26Q3",
