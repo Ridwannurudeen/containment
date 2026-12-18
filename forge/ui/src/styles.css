@@ -1270,13 +1270,15 @@ footer {
   gap: 6px;
 }
 .glossary dt {
+  flex: none;
   color: var(--ink);
   font-weight: 600;
 }
 .glossary dd {
   margin: 0;
 }
-abbr[title] {
+.glossary abbr,
+.advisory abbr {
   text-decoration: underline dotted;
   cursor: help;
 }

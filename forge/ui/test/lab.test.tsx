@@ -114,7 +114,7 @@ test("renders plain-English opener and resolution readability metadata note with
     view.container.querySelector(".opener")!.textContent!,
     /finds an instrument out of tolerance.*Lab recalculates each of those readings/s,
   );
-  assert(view.getByText("how far a corrected reading could still be off"));
+  assert(view.getByText("the uncertainty around a corrected reading, not a guaranteed bound"));
   assert.match(
     view.getByRole("note", { name: "Uncertainty advisory" }).textContent!,
     /changes no verdict/,

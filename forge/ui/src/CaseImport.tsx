@@ -80,7 +80,7 @@ export function UncertaintyNotes({
       {recorded && (
         <p className="field-note readability-note" role="note" aria-label="Resolution note">
           Instrument resolution is recorded metadata. It is not added again to
-          U′, because each measurement’s U already includes readability.
+          U′, because each measurement’s U is expected to include readability.
           {lowReadability &&
             " For one or more readings the measurement’s standard uncertainty (U/k) is below resolution ÷ (2√3), so check that U covers readability."}
         </p>
@@ -100,7 +100,7 @@ export function Glossary() {
         <dt>
           <abbr title="combined expanded uncertainty">U′</abbr>
         </dt>
-        <dd>how far a corrected reading could still be off</dd>
+        <dd>the uncertainty around a corrected reading, not a guaranteed bound</dd>
       </div>
       <div>
         <dt>
