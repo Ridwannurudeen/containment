@@ -21,15 +21,16 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
    At release time: settings, the group included, are hashed into the Lab
    revision, so setting, changing or clearing the group makes every outstanding
    hold stale. The validator refuses until a fresh hold on the current revision
-   is approved, and that approval passes the group check. Not detected: a signer
-   removed from the group after approving a hold on the current revision, and
-   saved onset approvals, which are not re-checked. Checking another account's
-   groups at release time needs a Jira route absent from `jira-openapi.json`.
-   A saved onset approval made before the group was set stays valid, so lots
-   it moves outside the suspect window release without a group member's
-   signature; re-propose and re-approve saved onsets after setting the group.
-   Configure has a "QA approver group (optional)" field (lane admin-closure)
-   whose help text carries this disclosure.
+    is approved, and that approval passes the group check. Onset approval also
+    records the QA group in force. If the recorded group differs from the
+    current setting, the saved onset stops narrowing the suspect window and
+    the gate assesses lots against the unpinned window. The Look-back and Rovo
+    say “Onset needs re-approval under the current QA group.” A fresh onset
+    approval under the current rules can restore the narrowing. An unstamped
+    approval remains valid while no group is configured.
+    Group membership is not re-checked after signing. Checking another
+    account's groups at release time needs a Jira route absent from
+    `jira-openapi.json`. Configure explains both behaviors.
 3. `bootstrap` returns `lotCustomerConflicts: [{ issueId, issueKey, lotId }]`
    (saved SQL conflicts plus Jira-mode lots whose Jira property carries a raw
    customer that differs from SQL). No customer names leave the

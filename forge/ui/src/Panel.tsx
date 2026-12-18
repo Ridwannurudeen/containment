@@ -23,7 +23,7 @@ import type {
   OnsetView,
   WorkflowProtection,
 } from "../../src/containment.ts";
-import type { OnsetCalibration } from "../../src/records.ts";
+import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
@@ -1538,6 +1538,7 @@ export function Panel({
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             <h2>{entry.calibrationId}</h2>
+            {entry.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
             <p>{entry.readingsUnavailable
               ? "Saved readings are unavailable in this view."
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
@@ -1711,6 +1712,7 @@ export function Panel({
         onset={onset}
         intro={
           <>
+            {data.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
             <p className="opener">
               This calibration found the instrument out of tolerance, so
               readings made with it since its last passing calibration may
