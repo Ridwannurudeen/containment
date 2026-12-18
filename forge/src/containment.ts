@@ -2025,7 +2025,7 @@ export class ContainmentService {
       back = (await this.jira.transitions(lotIssueId)).find(
         (entry) => entry.to.id === change.from,
       );
-      if (back) {
+      if (back && !isReleaseStatus(settings, back.to.name)) {
         await this.jira.transition(lotIssueId, back.id);
         moved = true;
       }
@@ -2035,6 +2035,10 @@ export class ContainmentService {
         ? `is in the release status without approval of its current evidence and could not be moved back: Jira refused the move back to ${back.to.name}.`
         : "is in the release status without approval of its current evidence and could not be moved back: its transitions could not be read.";
     }
+    if (back && isReleaseStatus(settings, back.to.name))
+      return flag(
+        "is in the release status without approval of its current evidence and was left in place: its previous status is also a release status.",
+      );
     if (!moved || !back) return flag(cause);
     await postGuardComment(`Lot ${issue.key} moved back to ${back.to.name} by As-Found.`);
   }

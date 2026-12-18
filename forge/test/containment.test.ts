@@ -2457,6 +2457,52 @@ test("revert guard is idle when the release has second-person approval", async (
   assert.equal(guardComments(f, issue.id).length, 0);
 });
 
+test("revert guard labels, and never moves, a lot whose previous status is another release status, in either direction", async () => {
+  // Moves between the primary and an additional release status, both ways.
+  for (const [primary, additional] of [["Done", "Shipped"], ["Shipped", "Done"]]) {
+    const f = fixture();
+    const issue = await releasedUnapproved(f);
+    f.panel.settings.releaseStatus = primary;
+    f.panel.settings.additionalReleaseStatuses = [additional];
+    f.back.push({ id: "52", name: "Return", to: { id: "43", name: "Shipped" } });
+    const before = f.calls.length;
+    await f.service.revertRelease(SITE, issue.id, { id: "9010", from: "43" }, labPath);
+    assert.equal(issue.fields.status.name, "Done", primary);
+    assert.equal(
+      f.calls.slice(before).filter((call) => call.method === "POST" && call.path.endsWith("/transitions")).length,
+      0,
+      primary,
+    );
+    assert(issue.fields.labels.includes(UNAPPROVED_LABEL), primary);
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1, primary);
+    assert.match(posted[0], /left in place: its previous status is also a release status/);
+    assert.match(posted[0], new RegExp(`Label ${UNAPPROVED_LABEL} added`));
+    assert.doesNotMatch(posted[0], /moved back/);
+  }
+});
+
+test("revert guard leaves an approved lot moved between release statuses alone, and labels it in place once its evidence changes", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.additionalReleaseStatuses = ["Shipped"];
+  issue.fields.status = { name: "Held" };
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, SIGNER);
+  issue.fields.status = { name: "Done" };
+  f.back.push({ id: "52", name: "Return", to: { id: "43", name: "Shipped" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9011", from: "43" }, labPath);
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(f.calls.slice(before).filter((call) => call.method !== "GET").length, 0);
+  assert.equal(guardComments(f, issue.id).length, 0);
+  // A later Lab save makes the approval stale: the lot is labelled where it is, not moved back.
+  f.panel.revision = "b".repeat(64);
+  await f.service.revertRelease(SITE, issue.id, { id: "9012", from: "43" }, labPath);
+  assert.equal(issue.fields.status.name, "Done");
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+  assert.match(guardComments(f, issue.id)[0], /previous status is also a release status/);
+});
+
 test("revert guard without a transition back comments once and labels the item, idempotently", async () => {
   const f = fixture();
   const issue = await releasedUnapproved(f);
@@ -4584,6 +4630,33 @@ test("clearStaleHold refuses a stale displayed revision and removes the Jira mar
   assert(!Object.hasOwn(lot.properties ?? {}, "asfound-containment"));
   assert.match(JSON.stringify(t.f.comments.get(t.lotIssueId)), /No hold remains/);
   assert.equal(await t.release(), true);
+});
+
+test("clearStaleHold promotes the remaining additional hold to primary when a row has no primary hold", async () => {
+  for (const approved of [true, false]) {
+    const t = twoCauses();
+    await t.hold(t.first, HOLDER);
+    await t.hold(t.second.issueId, JUDGE);
+    if (approved) await t.sign(t.second.issueId, HOLDER);
+    else t.passed.add(t.second.issueId);
+    t.passed.add(t.first);
+    // Both holds recorded as additional, with no primary hold.
+    const state = t.f.states.get(t.lotIssueId)!;
+    state.additionalHolds = [state.hold!, ...state.additionalHolds!];
+    delete state.hold;
+    const remaining = structuredClone(state.additionalHolds[1]);
+    assert.deepEqual(await t.clear(t.first), { lotId: "GP-26Q4", held: true });
+    const promoted = t.f.states.get(t.lotIssueId)!;
+    assert.equal(promoted.hold?.calibrationIssueId, t.second.issueId);
+    assert.equal(promoted.hold?.generation, remaining.generation);
+    assert.equal(promoted.hold?.signer, remaining.signer);
+    assert.equal(promoted.additionalHolds, undefined);
+    const lot = t.f.issues.get(t.lotIssueId)!;
+    assert(lot.fields.labels.includes(HELD_LABEL));
+    assert.deepEqual(lot.properties?.["asfound-containment"], { version: 2, held: true, generation: remaining.generation });
+    // Release follows only the promoted hold's own current approval.
+    assert.equal(await t.release().catch(() => false), approved);
+  }
 });
 
 test("promotion never moves the fictional technician's hold into additionalHolds", async () => {
