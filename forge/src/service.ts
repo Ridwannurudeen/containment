@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { guardBandFits } from "../../shared/decimal.ts";
 import type {
   Instrument,
@@ -159,6 +160,33 @@ interface MeasurementConfirmation {
   deadline: number;
   expired: boolean;
   cacheWrite?: Promise<void>;
+  validation?: MeasurementValidation;
+}
+
+interface MeasurementValidation {
+  key: string;
+  inputs: ReturnType<typeof measurementValidationInputs>;
+  reports: ReadonlyMap<string, LookBackReport>;
+}
+
+const measurementViews = new WeakMap<LabSnapshot, MeasurementValidation>();
+
+function measurementValidationInputs({ lab, settings, records, failures }: LabSnapshot) {
+  return [lab, settings.policy, records, failures] as const;
+}
+
+function measurementValidationKey(inputs: MeasurementValidation["inputs"]): string {
+  return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+}
+
+function matchesMeasurementValidation(
+  prior: MeasurementValidation,
+  inputs: MeasurementValidation["inputs"],
+  key: string,
+): boolean {
+  // The hash checks byte order; strict equality also distinguishes values
+  // that JSON can collapse (for example -0 and 0).
+  return prior.key === key && isDeepStrictEqual(prior.inputs, inputs);
 }
 
 function invalidGuardBand(
@@ -219,6 +247,14 @@ export interface LabView extends LabSnapshot {
  */
 export function labView(snapshot: LabSnapshot): LabView {
   const ready = snapshot.records.every((entry) => entry.ready);
+  const validation = measurementViews.get(snapshot);
+  measurementViews.delete(snapshot);
+  let reports: MeasurementValidation["reports"] | undefined;
+  if (validation) {
+    const inputs = measurementValidationInputs(snapshot);
+    if (matchesMeasurementValidation(validation, inputs, measurementValidationKey(inputs)))
+      reports = validation.reports;
+  }
   return {
     ...snapshot,
     lookBacks: ready
@@ -235,7 +271,7 @@ export function labView(snapshot: LabSnapshot): LabView {
             return [
               {
                 failureId: failure.id,
-                report: reportForCalibration(
+                report: reports?.get(failure.id) ?? reportForCalibration(
                   snapshot.lab,
                   calibration,
                   snapshot.settings.policy,
@@ -419,7 +455,9 @@ export function validateLabEdit({
   settings,
   records = [],
 }: Pick<LabSnapshot, "lab" | "settings"> &
-  Partial<Pick<LabSnapshot, "records">>): Map<string, LookBackReport> {
+  Partial<Pick<LabSnapshot, "records">>,
+  keepReportsFor?: ReadonlySet<string>,
+): Map<string, LookBackReport> {
   if (
     records.some(
       ({ record }) =>
@@ -429,13 +467,57 @@ export function validateLabEdit({
   )
     throw new Error(GUARD_BAND_REPAIR);
   validateCalibrations(lab);
+  const validationLab = keepReportsFor ? labWithDistinctReadings(lab) : lab;
   const reports = new Map<string, LookBackReport>();
   for (const calibration of lab.calibrations) {
-    const report = reportForCalibration(lab, calibration, settings.policy);
+    const keep = !keepReportsFor || keepReportsFor.has(calibration.id);
+    const report = reportForCalibration(keep ? lab : validationLab, calibration, settings.policy);
     assertFiniteEvidence(report);
-    reports.set(calibration.id, report);
+    if (keep) reports.set(calibration.id, report);
   }
   return reports;
+}
+
+function labWithDistinctReadings(lab: Lab): Lab {
+  const ids = new Set<string>();
+  const readings = new Map<string, Measurement>();
+  for (const row of lab.measurements) {
+    if (ids.has(row.id)) return lab; // The engine uses ids to collect scope hits.
+    ids.add(row.id);
+    const { id: _id, ...reading } = row;
+    const key = canonical(reading);
+    if (!readings.has(key)) readings.set(key, row);
+  }
+  // For finite-evidence checks only: lookBack matches rows independently by
+  // instrument and time and rejudge uses no other readings or the row id for
+  // metrology. Counts and membership can differ, so never retain these reports.
+  return readings.size === lab.measurements.length
+    ? lab
+    : { ...lab, measurements: [...readings.values()] };
+}
+
+function validateMeasurementEdit(
+  snapshot: LabSnapshot,
+  confirmation?: MeasurementConfirmation,
+): MeasurementValidation {
+  const inputs = measurementValidationInputs(snapshot);
+  const key = measurementValidationKey(inputs);
+  const prior = confirmation?.validation;
+  if (prior && matchesMeasurementValidation(prior, inputs, key)) return prior;
+  const failures = new Set(snapshot.failures.map(({ id }) => id));
+  // A changed authoritative snapshot takes the original full validation path.
+  const reports = validateLabEdit(snapshot, confirmation ? undefined : failures);
+  for (const id of reports.keys())
+    if (!failures.has(id)) reports.delete(id);
+  return { key, inputs, reports };
+}
+
+function byTime(a: { at: string; id: string }, b: { at: string; id: string }): number {
+  return a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b);
+}
+
+function byId(a: { id: string }, b: { id: string }): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 class NotebookConflictError extends Error {}
@@ -1385,12 +1467,6 @@ export class LabService {
       throw new Error(
         "Finish creating the sample measurements and checks before running a look-back.",
       );
-    const byId = (a: { id: string }, b: { id: string }) =>
-      a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    const byTime = (
-      a: { at: string; id: string },
-      b: { at: string; id: string },
-    ) => (a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b));
     lab.instruments.sort(byId);
     lab.calibrations.sort(byTime);
     lab.measurements.sort(byTime);
@@ -2837,7 +2913,9 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
-      if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
+      if (confirmation)
+        confirmation.validation = validateMeasurementEdit(fresh, confirmation);
+      else if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
         validateLabEdit(fresh);
       for (const entry of fresh.records) {
         checkDeadline();
@@ -3136,10 +3214,14 @@ export class LabService {
       const rows = input.map(parseMeasurement);
       if (new Set(rows.map((row) => row.id)).size !== rows.length)
         throw new Error("Duplicate measurement ids in the import batch.");
+      const proposed = new Map(
+        snapshot.lab.measurements.map((row) => [row.id, row]),
+      );
+      const uniqueIds = proposed.size === snapshot.lab.measurements.length;
       for (const row of rows) {
-        const previous = snapshot.lab.measurements.find(
-          (entry) => entry.id === row.id,
-        );
+        const previous = uniqueIds
+          ? proposed.get(row.id)
+          : snapshot.lab.measurements.find((entry) => entry.id === row.id);
         if (
           previous &&
           (previous.lot !== row.lot ||
@@ -3171,12 +3253,19 @@ export class LabService {
         row.customer = lot.record.data.customer;
         row.shipped = lot.record.data.shipped;
       }
-      const proposed = new Map(
-        snapshot.lab.measurements.map((row) => [row.id, row]),
-      );
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
-      validateLabEdit(snapshot);
+      try {
+        // Match notebook order so validation produces the exact reports the
+        // saved snapshot needs, including its order-sensitive report hashes.
+        confirmation.validation = validateMeasurementEdit({
+          ...snapshot,
+          lab: { ...snapshot.lab, measurements: snapshot.lab.measurements.toSorted(byTime) },
+        });
+      } catch {
+        // Report the original first refusal if several readings fail.
+        validateLabEdit(snapshot);
+      }
       const confirmed = await Promise.race([
         this.persistEdit(
           site, snapshot, verifySnapshot, undefined, rows,
@@ -3189,6 +3278,8 @@ export class LabService {
         const saved = byId.get(id);
         return saved?.at === at && saved.value === value;
       }) ? confirmed : { measurementSave: "reconciling" };
+      if (result === confirmed && confirmation.validation)
+        measurementViews.set(confirmed, confirmation.validation);
     } catch (error: unknown) {
       if (timer === undefined) throw error;
       result = { measurementSave: "reconciling" };

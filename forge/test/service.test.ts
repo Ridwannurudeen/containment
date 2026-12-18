@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, Hash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import type {
   InterimCheck,
@@ -2928,6 +2928,107 @@ test("the saved snapshot reloads authoritative edits made after the requested SQ
     )!.record,
     property,
   );
+  assert.deepEqual(labView(after), labView(await service.snapshot(SITE)));
+});
+
+test("a measurement save revalidates an invalid onset that appeared after the write", async () => {
+  const { service, db, issueId } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    await db.putContainment(site, {
+      version: 1,
+      lotId: "onset",
+      lotIssueId: onsetKey(SAMPLE_FAILURE_ID),
+      onset: { applied: {
+        date: "2099-01-01T00:00:00.000Z",
+        issueId,
+        issueKey: before.failures[0].issueKey!,
+        proposedBy: "proposer",
+        approvedBy: "approver",
+      } },
+    });
+  };
+  assert.deepEqual(
+    await service.saveMeasurements(SITE, before.revision, [row]),
+    { measurementSave: "reconciling" },
+  );
+  assert.equal((await db.listMeasurements(SITE)).find(({ id }) => id === row.id)?.value, row.value);
+
+  const current = await service.snapshot(SITE);
+  await assert.rejects(
+    service.saveMeasurements(SITE, current.revision, [{ ...row, value: row.value + 1 }]),
+    { message: "pinned onset: choose a timestamp inside the suspect window, no later than the failure" },
+  );
+  assert.equal((await db.listMeasurements(SITE)).find(({ id }) => id === row.id)?.value, row.value);
+});
+
+// The revisions and full report digests were captured on 55f5ae4. The digest
+// covers every calibration's serialized report, including its evidence hash.
+for (const [count, revision, reportBytesHash] of [
+  [1, "aec53270e557e3112b1c2b4962355099ec0e404985f200b0b016103976f46aae", "4f20bb4623e95c8cf57ddb001a11dd4fab279b53fa30753b105b0d72f2ce7515"],
+  [500, "654e6c6ea1b73b696da8adffb49b3786f0c86f22f69a82499a933bd49a77536c", "8fa343c27159f67bbc057c3c8fb1285db3d137fb568547726fcccb123a91ef28"],
+] as const) {
+  test(`a ${count}-row measurement save reuses validation and preserves report bytes`, async (context) => {
+    const { db, fake, service } = await fixture("forge-storage");
+    const before = await service.snapshot(SITE);
+    const rows = Array.from({ length: count }, (_, i) => ({
+      ...before.lab.measurements[0],
+      id: `IMPORT-${String(count - i).padStart(3, "0")}`,
+      value: before.lab.measurements[0].value + i / 100,
+    }));
+    context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const update = context.mock.method(Hash.prototype, "update");
+    const saved = await service.saveMeasurements(SITE, before.revision, rows);
+    assert("revision" in saved);
+    const response = labView(saved);
+    // The engine hashes { lab, input } once for every full look-back.
+    const lookBacks = update.mock.calls.filter(({ arguments: [data] }) =>
+      typeof data === "string" && data.startsWith('{"input":'),
+    ).length;
+    update.mock.restore();
+
+    const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
+    assert.equal(saved.revision, revision);
+    assert.equal(saved.revision, reloaded.revision);
+    assert.equal(saved.lab.measurements.length, before.lab.measurements.length + count);
+    assert.equal(JSON.stringify(response), JSON.stringify(labView(reloaded)));
+    const reports = reloaded.lab.calibrations.map((calibration) =>
+      reportForCalibration(reloaded.lab, calibration, reloaded.settings.policy),
+    );
+    assert.equal(createHash("sha256").update(JSON.stringify(reports)).digest("hex"), reportBytesHash);
+    assert.equal(lookBacks, saved.lab.calibrations.length);
+  });
+}
+
+test("measurement validation shares exact repeats and refuses a distinct non-finite reading before writing", async (context) => {
+  const { db, service } = await fixture("forge-storage");
+  const mapped = (await db.listRecords(SITE)).find(({ record }) => record.data.id === "CAL-BAL01-JUN")!;
+  assert(mapped.record.kind === "calibration");
+  mapped.record.data.asFound = -40;
+  await db.putRecord(SITE, mapped.record, mapped.issueId, mapped.issueKey, mapped.ready);
+
+  const before = await service.snapshot(SITE);
+  const original = before.lab.measurements[0];
+  const row = { ...original, id: `${original.id}-REPEAT` };
+  const update = context.mock.method(Hash.prototype, "update");
+  const saved = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in saved);
+  const reports = update.mock.calls.flatMap(({ arguments: [data] }) =>
+    typeof data === "string" && data.startsWith('{"input":') ? [data] : [],
+  );
+  update.mock.restore();
+  assert.equal(reports.length, saved.lab.calibrations.length);
+  assert.equal(reports.filter((report) => report.includes(`"id":"${row.id}"`)).length, 1);
+  assert.equal(saved.lab.measurements.length, before.lab.measurements.length + 1);
+
+  await assert.rejects(
+    service.saveMeasurements(SITE, saved.revision, [{ ...row, id: "DISTINCT-READING", value: Number.MAX_VALUE }]),
+    { message: "The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load." },
+  );
+  assert.equal((await service.snapshot(SITE)).revision, saved.revision);
 });
 
 for (const mode of ["jira", "forge-storage"] as const) {
@@ -2961,7 +3062,8 @@ for (const mode of ["jira", "forge-storage"] as const) {
   });
 }
 
-test("a native measurement import can exceed the retired export size limit without writing Jira properties", async () => {
+test("a native measurement import can exceed the retired export size limit without writing Jira properties", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const { db, fake, service } = await fixture("forge-storage");
   const seed = await db.listMeasurements(SITE);
   db.measurements.set(SITE, [
