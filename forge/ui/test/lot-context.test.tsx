@@ -374,10 +374,10 @@ test("the lot panel opens in plain English and acts on each cause with that caus
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
   const held = within(view.getByRole("region", { name: `Source calibration ${snapshot.lotContext!.sources[0].calibrationId}` }));
   const unheld = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
-  assert.equal(held.queryByRole("button", { name: /Hold for|Repair hold for/ }), null, "an awaiting hold needs no repair");
+  assert.ok(held.queryByRole("button", { name: /Hold for|Repair hold for/ }) === null, "an awaiting hold needs no repair");
   fireEvent.click(held.getByRole("button", { name: /^Approve release for / }));
   fireEvent.click(unheld.getByRole("button", { name: /^Hold for SECOND-FAILURE/ }));
-  assert.equal(unheld.queryByRole("button", { name: /Approve release/ }), null, "an unheld cause has nothing to approve");
+  assert.ok(unheld.queryByRole("button", { name: /Approve release/ }) === null, "an unheld cause has nothing to approve");
   assert.deepEqual(calls, [
     ["signRelease", snapshot.lotContext!.sources[0].issueId],
     ["holdLot", "19999"],
@@ -399,7 +399,7 @@ test("the lot panel explains a refused approval, offers repair for older evidenc
   );
   const stale = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
   assert.match(stale.getByText(/no longer flags the lot/).textContent!, /Clear its stale hold/);
-  assert.equal(stale.queryByRole("button", { name: /Repair hold|Approve release/ }), null);
+  assert.ok(stale.queryByRole("button", { name: /Repair hold|Approve release/ }) === null);
   fireEvent.click(stale.getByRole("button", { name: "Clear stale hold from SECOND-FAILURE on lot GP-26Q4" }));
   lot.sources[0].approval = "stale";
   view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={(action) => calls.push(action)} />);
@@ -412,7 +412,7 @@ test("a lot viewer without the evidence binding sees no lot actions", () => {
   delete snapshot.lotContext!.revision;
   snapshot.lotContext!.approval = "resume-approval";
   const view = render(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => assert.fail("no action")} />);
-  assert.equal(view.queryByRole("button", { name: /Hold for|Approve release|Clear stale hold/ }), null);
+  assert.ok(view.queryByRole("button", { name: /Hold for|Approve release|Clear stale hold/ }) === null);
   assert.match(view.container.textContent!, /Open the source calibration and use Approve release to finish/);
 });
 
@@ -479,12 +479,12 @@ test("App binds a lot approval to the displayed evidence, shows a stale refusal 
       revision: "b".repeat(64),
     },
   ]]);
-  assert.equal(view.queryByRole("button", { name: /^Approve release for / }), null, "the refused display is withdrawn");
+  assert.ok(view.queryByRole("button", { name: /^Approve release for / }) === null, "the refused display is withdrawn");
   read = fresh;
   reply = async () => ({});
   fireEvent.click(view.getByRole("button", { name: "Retry" }));
   await view.findByText("Second-person approval is current for the held source calibration.");
-  assert.equal(view.queryByRole("alert"), null);
+  assert.ok(view.queryByRole("alert") === null);
   fireEvent.click(view.getByRole("button", { name: /^Hold for SECOND-FAILURE/ }));
   await waitFor(() => assert.equal(requests.length, 2));
   assert.deepEqual(requests[1], ["holdLot", {
