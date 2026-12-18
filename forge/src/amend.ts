@@ -14,6 +14,7 @@ import {
   FIXTURE_HOLDER,
   FIXTURE_HOLD_LOT,
   HELD_LABEL,
+  holdForSource,
   matchesFixtureCalibration,
   matchesFixtureEvidence,
   matchesLotIssue,
@@ -334,7 +335,8 @@ export function compareAmendment(
   });
   const comparedIds = new Set(entries.map((entry) => entry.id));
 
-  const remainingHolds = new Map(holds);
+  /** Holds matched to a current failure, by lot issue and source. */
+  const matched = new Set<string>();
   const failures = snapshot.failures.flatMap<FailureComparison>((failure) => {
     const calibration = snapshot.lab.calibrations.find(
       (entry) => entry.id === failure.id,
@@ -442,18 +444,18 @@ export function compareAmendment(
       );
     }
     let held = false;
-    const sourceKey = snapshot.records.find(
-      (entry) => entry.issueId === failure.issueId,
-    )?.issueKey;
     for (const lotId of [...lots.keys()].sort()) {
       const issueId = lots.get(lotId)!.issueId;
       if (!issueId) continue;
       const state = holds.get(issueId);
-      const hold = state?.hold;
-      if (!state || !hold || hold.calibrationIssueId !== failure.issueId)
-        continue;
+      const hold = holdForSource(state, failure.issueId);
+      if (!state || !hold) continue;
       held = true;
-      remainingHolds.delete(issueId);
+      matched.add(`${issueId}:${failure.issueId}`);
+      // The Jira marker mirrors the primary hold, whichever cause this is.
+      const sourceKey = snapshot.records.find(
+        (entry) => entry.issueId === state.hold?.calibrationIssueId,
+      )?.issueKey;
       const mirrored =
         !issues ||
         approvalMirror(
@@ -563,10 +565,10 @@ export function compareAmendment(
       },
     ];
   });
-  const unmatchedApprovals: ComparisonRow[] = [
-    ...remainingHolds.values(),
-  ].flatMap(({ hold, lotId }) => {
-    if (!hold) return [];
+  const unmatchedApprovals: ComparisonRow[] = [...holds].flatMap(
+    ([issueId, { hold: primary, additionalHolds, lotId }]) =>
+      [primary, ...(additionalHolds ?? [])].flatMap((hold) => {
+    if (!hold || matched.has(`${issueId}:${hold.calibrationIssueId}`)) return [];
     const source = snapshot.records.find(
       (entry) => entry.issueId === hold.calibrationIssueId,
     );
@@ -583,7 +585,7 @@ export function compareAmendment(
         changed: false,
       },
     ];
-  });
+  }));
   return {
     revision: snapshot.revision,
     policy: snapshot.settings.policy,
@@ -674,7 +676,12 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
           state.lotId === record.data.id &&
           calibrations.has(state.hold.calibrationIssueId)
         )
-          holds.set(issueId, state);
+          holds.set(issueId, {
+            ...state,
+            ...(state.additionalHolds
+              ? { additionalHolds: state.additionalHolds.filter(({ calibrationIssueId }) => calibrations.has(calibrationIssueId)) }
+              : {}),
+          });
       }
       return {
         ok: true,

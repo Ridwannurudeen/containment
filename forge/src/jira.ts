@@ -880,6 +880,17 @@ export class Jira {
     );
   }
 
+  async deleteContainment(issueId: string): Promise<void> {
+    try {
+      await this.json(
+        `/rest/api/3/issue/${segment(issueId)}/properties/asfound-containment`,
+        "DELETE",
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof JiraError && error.status === 404)) throw error;
+    }
+  }
+
   async reconcilePrivateProperties(issueId: string, projectId: string, verifiedIssue?: JiraIssue): Promise<boolean> {
     const issue = verifiedIssue ?? await this.issue(issueId);
     if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
@@ -963,6 +974,12 @@ export class Jira {
   async addLabel(issueId: string, label: string): Promise<void> {
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
       update: { labels: [{ add: label }] },
+    });
+  }
+
+  async removeLabel(issueId: string, label: string): Promise<void> {
+    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "PUT", {
+      update: { labels: [{ remove: label }] },
     });
   }
 
