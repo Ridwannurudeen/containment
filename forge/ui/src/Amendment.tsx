@@ -520,7 +520,9 @@ function OutcomeColumn({
           ? "conforms"
           : "";
   const pair = exchanged.map((entry) => entry.id).join(" ↔ ");
-  const failure = comparison.failures[0];
+  const failure =
+    comparison.failures.find((entry) => entry.failureId === challengeFailure) ??
+    comparison.failures[0];
   if (!failure || !("rows" in failure)) {
     const message =
       failure && "error" in failure
@@ -618,8 +620,8 @@ export function ThreeOutcomes({
       aria-label="Three exchange outcomes side by side"
     >
       <p className="three-outcome-caption">
-        Each column previews one preset exchange from the saved evidence. Nothing
-        is saved until you import.
+        Each column previews one preset exchange from the saved evidence.
+        Read-only: nothing is saved.
       </p>
       <ol className="three-outcome-grid" aria-label="Exchange outcomes">
         {comparisons.map((comparison, index) => (
