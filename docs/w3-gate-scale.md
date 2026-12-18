@@ -6,16 +6,27 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
    `releaseTransitions` returns the matching transitions plus the configured
    statuses no transition reaches. `inspect` reports `installed: false` and
    `install` changes nothing while any configured status is unreached (partial
-   coverage is refused). With one status the messages and the coverage hash are
-   byte-identical to before. `observeReleaseRefusal` treats every configured
+   coverage is refused). When several statuses are configured and none is
+   reachable, both messages name every configured status. With one status the
+   messages and the coverage hash are byte-identical to before. `observeReleaseRefusal` treats every configured
    status as "already released". `index.ts` passes the saved list through.
 2. Optional QA approver group. `Jira.callerInGroup(name)` reads
    `GET /rest/api/3/myself?expand=groups` (route already in
-   `scripts/jira-openapi.json`, scope `read:jira-user` already declared) and
-   throws unless `groups.items` is an array containing the group by name
-   (case-insensitive) or group ID. `index.ts` calls it before `signRelease` and
-   `approveOnset` only when `settings.approverGroup` is set; unset leaves the
-   solo-judge walkthrough untouched.
+   `forge/scripts/jira-openapi.json`, scope `read:jira-user` already declared)
+   and returns false unless `groups.items` is an array containing the group by
+   name (case-insensitive); a group ID alone never matches. `index.ts` refuses
+   `signRelease` and `approveOnset` when it is false (or the method is absent),
+   only when `settings.approverGroup` is set; unset leaves the solo-judge
+   walkthrough untouched.
+   At release time: settings, the group included, are hashed into the Lab
+   revision, so setting, changing or clearing the group makes every outstanding
+   hold stale. The validator refuses until a fresh hold on the current revision
+   is approved, and that approval passes the group check. Not detected: a signer
+   removed from the group after approving a hold on the current revision, and
+   saved onset approvals, which are not re-checked. Checking another account's
+   groups at release time needs a Jira route absent from `jira-openapi.json`.
+   The Configure field and its help text belong to the admin UI lane
+   (`static/admin.ts` has no group field yet); it should carry this wording.
 3. `bootstrap` returns `lotCustomerConflicts: [{ issueId, issueKey, lotId }]`
    (saved SQL conflicts plus Jira-mode lots whose Jira property carries a raw
    customer that differs from SQL). No customer names leave the
@@ -33,7 +44,12 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
 Pool cost: +2 s per slow (1 s/call) solo approval step pushed it to 25 s; the
 EDIT_ISSUES and ADD_COMMENTS checks in `authorizeTarget` now run together (23 s).
 
-Open, unowned: `containment.validateRelease` (containment.ts ~1761),
-`revertRelease` (~1874) and the `issueUpdated` guard (index.ts ~1300) match only
-the primary status (multi-cause-closure lists only 274, 1952-1956). Until they use
-`releaseStatusesOf`, an additional-status transition passes the validator.
+Merge dependency on multi-cause-closure (merged into this branch): that lane
+switched `validateRelease`, `settleRelease` and `releaseAllowed` to
+`releaseStatusesOf` and made the `issueUpdated` revert-guard trigger fire on every
+configured status. Without it, inspect and the protection receipt would cover an
+additional status the validator still let through. A cross-lane test in
+`containment.test.ts` drives `createReleaseValidator`, `WorkflowSetup` built from
+the app's own `workflowInput`, and `verifyWorkflowProtection` together: an
+unapproved move into an additional status is refused until approved, and no
+receipt is recorded unless every configured status is reached and gated.
