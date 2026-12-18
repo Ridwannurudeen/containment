@@ -21,6 +21,7 @@ import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
+import { Walkthrough } from "./Walkthrough.tsx";
 
 export function App({
   mode,
@@ -887,6 +888,8 @@ export function App({
           </p>
         )}
       </header>
+      <Walkthrough data={data} available={!busy && !error && !containment.unresolved &&
+        !unconfirmedOnset && !reconcilingMeasurements} />
       <div
         className="notebook-feedback"
         data-floating={Boolean(opening || pendingAction || (loading && data))}
