@@ -21,6 +21,7 @@ import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
+  ONSET_REAPPROVAL,
   parseCheck,
   parseMeasurement,
   parseRecord,
@@ -2199,6 +2200,7 @@ export class ContainmentService {
     if (!proposal) return undefined;
     if (snapshot.onsetRecovery && !proposal.restore) return undefined;
     const resuming = !proposal.restore && onset?.approval && onset.approval.phase !== "complete";
+    if (resuming && snapshot.onsetNeedsReapproval) return undefined;
     if (!resuming && !proposal.rationale) return undefined;
     if (resuming) {
       if (!(await visibleTo(access, proposal.issueId))) return undefined;
@@ -2319,10 +2321,12 @@ export class ContainmentService {
         { pinnedOnset: restore ? undefined : source.date },
       );
       const state = await this.onsetState(site, found.failure.id);
-      if (state.onset?.approval && state.onset.approval.phase !== "complete" &&
+      const interrupted = state.onset?.approval && state.onset.approval.phase !== "complete";
+      if (interrupted && !snapshot.onsetNeedsReapproval &&
           !(restore && snapshot.onsetRecovery))
         throw new Error("Finish applying the approved onset before proposing another.");
-      const proposal = state.onset?.proposal;
+      const replaceInterrupted = interrupted && snapshot.onsetNeedsReapproval;
+      const proposal = replaceInterrupted ? undefined : state.onset?.proposal;
       if (
         proposal?.issueId === source.issueId &&
         proposal.issueKey === source.issueKey &&
@@ -2335,6 +2339,7 @@ export class ContainmentService {
             await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
       )
         return (await this.onsetView(site, snapshot, calibrationIssueId, actor, access)) ?? {};
+      if (replaceInterrupted) delete state.onset?.approval;
       state.onset = {
         ...state.onset,
         proposal: {
@@ -2373,11 +2378,16 @@ export class ContainmentService {
     authorize: Authorize | undefined,
     expectedRevision: string | undefined,
     access: EvidenceAccess,
+    approverGroup?: string,
   ): Promise<OnsetView> {
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
     if (!onsetSource) throw new Error("Saved onsets are unavailable.");
     return this.locked(site, async () => {
       const snapshot = await this.onsetSnapshot(site, calibrationIssueId, access);
+      // The resolver verified membership before the lease; bind that check to
+      // the settings read under the same lease as the approval write.
+      if (approverGroup !== snapshot.settings.approverGroup)
+        throw new Error("The QA approver group changed. Refresh the Look-back panel before approving the onset.");
       const found = failureOf(snapshot, calibrationIssueId);
       if (!found || (!snapshot.report && !snapshot.onsetRecovery)) throw new NoCurrentFailure(snapshot);
       const state = await this.onsetState(site, found.failure.id);
@@ -2391,6 +2401,7 @@ export class ContainmentService {
         if (snapshot.onsetRecovery) throw new NoCurrentFailure(snapshot);
       }
       if (approval && ((!proposal?.restore && approval.phase !== "complete") || approval.generation === generation)) {
+        if (snapshot.onsetNeedsReapproval) throw new Error(ONSET_REAPPROVAL);
         if (approval.generation !== generation ||
             (state.onset?.applied?.approvedBy ?? state.onset?.reversal?.approvedBy) !== actor)
           throw new Error("The person who approved this onset must finish applying it.");
@@ -2424,6 +2435,12 @@ export class ContainmentService {
         );
       if (!proposal.rationale)
         throw new Error("Propose the onset again with a written reason.");
+      const signature = {
+        proposedBy: proposal.by,
+        approvedBy: actor,
+        rationale: proposal.rationale,
+        ...(approverGroup === undefined ? {} : { approverGroup }),
+      };
       if (proposal.restore) {
         if (proposal.baseRevision !== snapshot.revision)
           throw new Error("The Lab revision changed. Propose restoration again.");
@@ -2433,7 +2450,7 @@ export class ContainmentService {
         reportForCalibration(snapshot.lab, found.calibration, snapshot.settings.policy, { pinnedOnset: undefined });
         state.onset = {
           revision: generation,
-          reversal: { rationale: proposal.rationale, proposedBy: proposal.by, approvedBy: actor },
+          reversal: signature,
           approval: { generation, baseRevision: snapshot.revision, phase: "complete" },
         };
         await this.db.putContainment(site, state);
@@ -2473,9 +2490,7 @@ export class ContainmentService {
         date: proposal.date,
         issueId: proposal.issueId,
         issueKey: proposal.issueKey,
-        proposedBy: proposal.by,
-        approvedBy: actor,
-        rationale: proposal.rationale,
+        ...signature,
       };
       const phase = fixture ? "hold" : "complete";
       const fixtureRevision = fixture ? snapshotRevision({

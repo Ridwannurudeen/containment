@@ -35,6 +35,7 @@ import {
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
 import { createAdminResolver, createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
+import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
 import type {
   MappedRecord,
@@ -7003,6 +7004,141 @@ test("the slow solo resolver resumes approval and keeps the saved onset after a 
   context.diagnostic(`Approval lease lifetimes: ${[...leases.ttls].join(", ")} s`);
   assert.deepEqual(leases.lapsed, []);
 });
+
+for (const interrupted of [false, true]) {
+  test(`onset QA group changes restore the flagged lot until re-approval (${interrupted ? "interrupted" : "completed"} approval)`, async () => {
+    const sample = SAMPLES["mass-v3"];
+    const { db, fake, issueId } = await fixture("jira", sample);
+    const lotId = "GP-26Q2";
+    const lotIssueId = (await db.listRecords(SITE)).find(({ record }) => record.data.id === lotId)!.issueId!;
+    const onsetState = () => db.getContainment(SITE, onsetKey(sample.failureId));
+    const message = "Onset needs re-approval under the current QA group.";
+    let memberOf: string | undefined;
+    let changeGroupDuringAuthorization: (() => Promise<void>) | undefined;
+    const jira = new Jira(async (path, options) => {
+      if (path.startsWith("/rest/api/3/mypermissions?")) {
+        const permission = new URL(path, "https://fictional.invalid").searchParams.get("permissions")!;
+        if (permission === "EDIT_ISSUES" && changeGroupDuringAuthorization) {
+          const change = changeGroupDuringAuthorization;
+          changeGroupDuringAuthorization = undefined;
+          await change();
+        }
+        return new Response(JSON.stringify({ permissions: { [permission]: { havePermission: true } } }));
+      }
+      if (path === "/rest/api/3/myself?expand=groups")
+        return new Response(JSON.stringify({ groups: { items: memberOf ? [{ name: memberOf }] : [] } }));
+      return fake.transport(path, options);
+    });
+    const service = new LabService(db, jira);
+    const containment = new ContainmentService(db, jira, service);
+    const appContext = () => ({});
+    const resolver = createLabResolver({ db, readDb: db, service, readService: service, user: jira, appContext, containment });
+    const validator = createReleaseValidator({ appContext, containment, jira: { status: async () => ({ name: "Released" }) } });
+    const actions = createAgentActions({
+      db: {
+        getSettings: db.getSettings.bind(db),
+        listRecords: db.listRecords.bind(db),
+        getContainment: db.getContainment.bind(db),
+        getImportedCase: async () => assert.fail("A mapped calibration must use the live notebook."),
+      },
+      service, user: jira, now: () => sample.failure.at,
+    });
+    const call = async <T,>(functionKey: string, payload: object, actor = "reviewer", id = issueId) =>
+      await resolver({
+        call: { functionKey, payload },
+        context: { cloudId: SITE, extension: { issue: { id } } },
+      }, { principal: { accountId: actor } }) as { ok: true; value: T } | { ok: false; error: string };
+    const value = async <T,>(name: string, payload: object, actor?: string, id?: string) => {
+      const reply = await call<T>(name, payload, actor, id);
+      assert(reply.ok, JSON.stringify(reply));
+      return reply.value;
+    };
+    const panel = (id = issueId) => value<PanelView & { containment?: ContainmentView }>("panelSnapshot", {}, undefined, id);
+    const release = () => validator({ context: { cloudId: SITE }, issue: { id: lotIssueId }, transition: { to: { id: "50" } } });
+    const flagsLot = (report: LookBackReport) => report.results.some((row) => row.lot === lotId && flagged(row));
+    const configure = (group?: string) => service.configure(
+      SITE,
+      { ...SETTINGS, ...(group ? { approverGroup: group } : {}) },
+      "jira",
+    );
+
+    const baseline = await panel();
+    assert(flagsLot(baseline.report!));
+    assert.equal((await release()).result, false);
+    const original = baseline.containment!.onset!.proposal!;
+    const originalApproval = { revision: baseline.revision, generation: original.generation };
+    assert.equal((await value<{ pending?: boolean }>("approveOnset", originalApproval)).pending, true);
+    assert.equal((await panel()).report!.pinnedOnset, original.date, "no-group approval remains effective");
+    if (!interrupted) await value("approveOnset", originalApproval);
+    assert.equal((await release()).result, true);
+    assert.equal(Object.hasOwn((await onsetState())!.onset!.applied!, "approverGroup"), false);
+    assert.equal(JSON.stringify(db.settings.get(SITE)), JSON.stringify(SETTINGS));
+
+    for (const group of ["QA Reviewers", "Other QA Reviewers", undefined]) {
+      await configure(group);
+      const stale = await panel();
+      assert.equal((await release()).result, false, "the workflow validator must refuse the previously excluded lot");
+      assert.equal(stale.report!.pinnedOnset, undefined);
+      assert.equal(stale.report!.hash, baseline.report!.hash);
+      assert.equal(stale.onsetNeedsReapproval, true);
+      assert(flagsLot(stale.report!));
+      const lotPanel = await panel(lotIssueId);
+      const lot = lotPanel.lotContext!;
+      assert.equal(lot.releaseBlocked, true);
+      const source = lot.sources.find((source) => source.issueId === issueId);
+      assert.equal(source?.readings.length, 1);
+      assert.equal(source?.onsetNeedsReapproval, true);
+      const rovo = await actions("run_lookback", { issueId }, SITE);
+      assert.match(JSON.stringify(rovo), /Onset needs re-approval under the current QA group\./);
+      assert("continuationHash" in rovo);
+      const explanation = await actions("explain_verdict", { issueId, lotId, hash: rovo.continuationHash }, SITE);
+      assert(JSON.stringify(explanation).includes(message));
+      assert.equal(stale.containment?.onset?.pending, undefined, "do not offer to resume obsolete evidence");
+      if (group === "QA Reviewers") {
+        memberOf = group;
+        assert.deepEqual(await call("approveOnset", { ...originalApproval, revision: stale.revision }), {
+          ok: false, error: message,
+        });
+        memberOf = undefined;
+      }
+
+      const candidates = await value<Awaited<ReturnType<LabService["investigationContext"]>>>("onsetCandidates", {});
+      const candidate = candidates.onsetCandidates.find(({ date }) => date === original.date)!;
+      const replacement = await value<NonNullable<ContainmentView["onset"]>>("proposeOnset", {
+        issueKey: candidate.issueKey, fingerprint: candidate.fingerprint, revision: stale.revision,
+        rationale: "Review the same dated event under the current approval rules.",
+      }, "proposer");
+      assert.ok(replacement.proposal, "a fresh proposal replaces the interrupted approval");
+      const generation = replacement.proposal.generation;
+      assert.notEqual(generation, original.generation);
+      assert.equal((await release()).result, false, "a fresh proposal is not an approval");
+      const payload = { revision: stale.revision, generation };
+      if (group) {
+        const outsider = await call("approveOnset", payload);
+        assert(!outsider.ok, "a nonmember must not approve an onset");
+        assert(outsider.error.includes(group));
+        assert.equal((await release()).result, false);
+      }
+      if (!interrupted && group === "QA Reviewers") {
+        memberOf = "Previous QA Reviewers";
+        await configure(memberOf);
+        changeGroupDuringAuthorization = () => configure(group);
+        assert.deepEqual(await call("approveOnset", payload), {
+          ok: false, error: "The QA approver group changed. Refresh the Look-back panel before approving the onset.",
+        });
+        assert.equal((await release()).result, false);
+      }
+      memberOf = group;
+      await value("approveOnset", payload);
+      const saved = (await onsetState())!.onset!.applied!;
+      assert.equal(saved.approvedBy, "reviewer");
+      assert.equal(Object.hasOwn(saved, "approverGroup"), group !== undefined);
+      assert.equal((await panel()).report!.pinnedOnset, original.date);
+      assert.equal((await release()).result, true);
+      assert(!JSON.stringify(await actions("run_lookback", { issueId }, SITE)).includes(message));
+    }
+  });
+}
 
 test("approverGroup rejects signRelease and approveOnset when caller is not in group or groups expansion is missing, while unset approverGroup preserves solo-judge walkthrough", async () => {
   const { db, fake, service: initial, issueId } = await fixture("jira", SAMPLES["mass-v3"]);
