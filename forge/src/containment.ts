@@ -102,7 +102,7 @@ export function matchesFixtureEvidence(
 }
 
 /** Lots with a flagged measurement in the report, shipped or not. */
-function flaggedLots(report: LookBackReport): Set<string> {
+export function flaggedLots(report: LookBackReport): Set<string> {
   return new Set([
     ...report.held,
     ...report.customers.flatMap(({ lots }) => lots),

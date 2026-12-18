@@ -23,7 +23,7 @@ type CaseReview = NonNullable<CaseView["reviews"]>[number];
 
 /** Mirrors the Rovo advisories: read-only notes that never change a verdict. */
 export function uncertaintyNotes(
-  report: LookBackReport,
+  report: Pick<LookBackReport, "results" | "policy">,
   instruments: Instrument[],
 ) {
   const resolutions = new Map(
@@ -55,7 +55,7 @@ export function UncertaintyNotes({
   report,
   instruments,
 }: {
-  report: LookBackReport;
+  report: Pick<LookBackReport, "results" | "policy">;
   instruments: Instrument[];
 }) {
   const { advisory, recorded, lowReadability } = uncertaintyNotes(

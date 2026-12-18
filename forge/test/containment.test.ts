@@ -4780,6 +4780,113 @@ test("the gate guards every configured release status and keeps legacy protectio
   assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by As-Found").length - 1, 2);
 });
 
+test("the lot panel acts on each cause with its own evidence binding and release waits for every cause", async () => {
+  const f = massV3();
+  const second = structuredClone(f.failure);
+  if (second.record.kind !== "calibration") throw new Error("fixture");
+  second.issueId = "29999";
+  second.issueKey = "LAB-9999";
+  second.record.data.id = "SECOND-CALIBRATION";
+  f.panel.records.push(second);
+  f.issues.set(second.issueId, {
+    ...structuredClone(f.issues.get(f.failure.issueId)!),
+    id: second.issueId,
+    key: second.issueKey,
+    properties: { asfound: second.record },
+  });
+  const first = await f.panelNow();
+  const other = await f.lab.panelUnderLease(SITE, second.issueId);
+  assert(first.report && other.report);
+  assert.notEqual(first.report.hash, other.report.hash);
+  const resolver = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: f.containment,
+    user: {
+      issue: (id) => f.jira.issue(id),
+      async requirePermission() {},
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  const invoke = (functionKey: string, payload: Record<string, unknown>, accountId: string) =>
+    resolver({
+      call: { functionKey, payload },
+      context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
+    }, { principal: { accountId } }) as Promise<{ ok: boolean; error?: string; value: PanelView }>;
+  const lot = async (accountId = HOLDER) => {
+    const reply = await invoke("panelSnapshot", {}, accountId);
+    assert(reply.ok, reply.error);
+    return reply.value.lotContext!;
+  };
+  const act = async (name: string, source: string, accountId: string) => {
+    const view = await lot(accountId);
+    const entry = view.sources.find(({ issueId }) => issueId === source)!;
+    const reply = await invoke(name, { lotId: view.lotId, calibrationIssueId: source, hash: entry.hash, revision: view.revision }, accountId);
+    assert(reply.ok, reply.error);
+  };
+
+  const unheld = await lot();
+  assert.deepEqual(
+    unheld.sources.map(({ issueId, hash, heldSource }) => [issueId, hash, heldSource]),
+    [[f.failure.issueId, first.report.hash, false], [second.issueId, other.report.hash, false]],
+  );
+  await act("holdLot", f.failure.issueId, HOLDER);
+  await act("holdLot", second.issueId, JUDGE);
+  const state = f.states.get(f.lot.issueId!)!;
+  assert.equal(state.hold?.calibrationIssueId, f.failure.issueId);
+  assert.equal(state.additionalHolds?.[0]?.calibrationIssueId, second.issueId);
+  const reviewer = await lot(SIGNER);
+  assert.deepEqual(reviewer.sources.map(({ approval, maySign }) => [approval, maySign]), [["awaiting", true], ["awaiting", true]]);
+  const holder = await lot(HOLDER);
+  assert.deepEqual(holder.sources.map(({ maySign }) => maySign), [false, true]);
+
+  await act("signRelease", f.failure.issueId, SIGNER);
+  const partly = await lot();
+  assert.deepEqual(partly.sources.map(({ approval }) => approval), ["current", "awaiting"]);
+  assert.equal(partly.releaseBlocked, true);
+  assert.equal((await f.release()).result, false, "one approved cause must not release the lot");
+  // Binding one cause's approval to another cause's displayed hash is refused.
+  const crossed = await invoke("signRelease", {
+    lotId: partly.lotId,
+    calibrationIssueId: second.issueId,
+    hash: first.report.hash,
+    revision: partly.revision,
+  }, HOLDER);
+  assert.equal(crossed.ok, false);
+  assert.match(crossed.error ?? "", /^Reload the source Look-back and confirm a current hold before second-person approval\./);
+  assert.equal(f.states.get(f.lot.issueId!)?.additionalHolds?.[0]?.signer, undefined);
+  await act("signRelease", second.issueId, HOLDER);
+  const approved = await lot();
+  assert.deepEqual(approved.sources.map(({ approval }) => approval), ["current", "current"]);
+  assert.equal(approved.releaseBlocked, false);
+  assert.equal((await f.release()).result, true);
+
+  const withoutClear = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: Object.assign(Object.create(f.containment), { clearStaleHold: undefined }),
+    user: {
+      issue: (id) => f.jira.issue(id),
+      async requirePermission() {},
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  assert.deepEqual(await withoutClear({
+    call: { functionKey: "clearStaleHold", payload: { calibrationIssueId: second.issueId, revision: approved.revision } },
+    context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
+  }, { principal: { accountId: HOLDER } }), { ok: false, error: "Clearing a stale hold is unavailable." });
+});
+
 for (const shipping of ["gated", "ungated", "unreached"] as const)
   test(`an additional release status is refused by the workflow validator until approved, and a protection receipt needs every configured status gated (${shipping})`, async () => {
     const f = massV3();

@@ -25,6 +25,7 @@ import type {
 } from "../../src/containment.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
+import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import {
   WhatIf,
@@ -38,6 +39,8 @@ export type ContainmentAction =
   | "recoverNotice"
   | "withdrawNotice"
   | "signRelease";
+/** What the lot's own panel can do for one source calibration (one cause). */
+export type LotAction = "holdLot" | "signRelease" | "clearStaleHold";
 /** Loads a run's complete computed evidence, or one complete remote input when `receipt` is given. */
 export type EvidenceLoader = (
   hash: string,
@@ -1049,6 +1052,7 @@ export function LookBack({
   investigation,
   imported = false,
   onset,
+  intro,
 }: {
   report: LookBackReport;
   calibrationId?: string;
@@ -1063,6 +1067,8 @@ export function LookBack({
   investigation?: InvestigationProps;
   imported?: boolean;
   onset?: OnsetAction;
+  /** Orientation shown under the consequence headline. */
+  intro?: ReactNode;
 }) {
   const group = useId();
   const savedOnset = (
@@ -1112,6 +1118,7 @@ export function LookBack({
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
         <p className="consequence">{consequence(report)}</p>
+        {intro}
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
           {format(report.failure.asFound)} ± {format(report.failure.asFoundU)}{" "}
@@ -1324,6 +1331,7 @@ export function Panel({
   investigation,
   attachRecord,
   impact,
+  onLotAction,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1348,6 +1356,8 @@ export function Panel({
     containmentGeneration: number;
     refresh(button: HTMLButtonElement): void;
   };
+  /** Hold, approve or clear one source calibration's hold from the lot's own panel. */
+  onLotAction?(action: LotAction, calibrationIssueId: string): void;
 }) {
   const historyTitle = useId();
   const reasonId = useId();
@@ -1450,25 +1460,41 @@ export function Panel({
     const review = lot.sources.some(({ readings }) => readings.length > 0)
       ? "Review the current sources below."
       : "Ask a qualified person to review the recorded hold before release.";
+    // Actions bind to the displayed evidence, which only a viewer of every source receives.
+    const actionable = Boolean(onLotAction && lot.revision);
     const approval = {
       none: "No second-person approval is visible in this view.",
       awaiting: "The hold needs approval from a different person.",
       current:
         "Second-person approval is current for the held source calibration.",
       stale: lot.holdRenewalAvailable
-        ? "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
+        ? actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+          ? "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
+          : actionable && lot.sources.some(({ clearable }) => clearable)
+            ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause has current approval."
+            : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
         : `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`,
-      repair:
-        "The Jira hold needs repair. Open the source calibration and use Repair hold.",
-      "resume-approval":
-        "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
-      "approval-interrupted":
-        "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
+      repair: actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+        ? "The Jira hold needs repair. Use Repair hold below."
+        : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
+      "resume-approval": actionable
+        ? "Your approval was interrupted. Finish it: use Approve release below."
+        : "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
+      "approval-interrupted": actionable
+        ? "Approval was interrupted. The reviewer who started it must finish it."
+        : "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
     }[lot.approval];
     return (
       <>
         <header className="failure-heading">
           <h1>Lot {lot.lotId}</h1>
+          <p className="opener">
+            A lot should be held when an instrument used to measure it later
+            fails calibration, because its readings may carry that error. A
+            person places each hold, and release needs a different person to
+            approve the current evidence for every cause below that still flags
+            the lot.
+          </p>
           <p className="consequence">
             Jira status {lot.status}.{" "}
             {lot.held
@@ -1516,13 +1542,17 @@ export function Panel({
               ? "Saved readings are unavailable in this view."
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
-              {entry.approval ? {
+              {entry.clearable
+                ? "This source no longer flags the lot. Clear its stale hold once every other cause has current approval."
+                : entry.approval ? {
                 none: "Place a hold and ask a different person to approve this source.",
                 awaiting: "A different person needs to approve this source.",
                 current: "Current approval covers this source.",
                 stale: "Review this source again. Its hold or approval is for older evidence.",
                 repair: "Repair this source's hold before approval.",
-                "resume-approval": "Open this source and use Approve release to finish.",
+                "resume-approval": actionable
+                  ? "Use Approve release to finish."
+                  : "Open this source and use Approve release to finish.",
                 "approval-interrupted": "The person who started approving this source must finish.",
               }[entry.approval] : entry.approvedSource && lot.approval === "current"
                 ? "Current approval covers this source."
@@ -1538,6 +1568,62 @@ export function Panel({
             >
               Open source calibration {entry.issueKey}
             </button>
+            {actionable && (entry.clearable || entry.hash) && (
+              <div className="actions">
+                {entry.clearable ? (
+                  <button
+                    type="button"
+                    aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
+                    aria-disabled={busy}
+                    onClick={() => {
+                      if (!busy) onLotAction!("clearStaleHold", entry.issueId);
+                    }}
+                  >
+                    Clear stale hold
+                  </button>
+                ) : (
+                  <>
+                    {(!entry.heldSource || entry.approval === "stale" || entry.approval === "repair") && (
+                      <button
+                        type="button"
+                        aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}
+                        aria-disabled={busy}
+                        onClick={() => {
+                          if (!busy) onLotAction!("holdLot", entry.issueId);
+                        }}
+                      >
+                        {entry.heldSource ? "Repair hold" : "Hold"}
+                      </button>
+                    )}
+                    {entry.maySign !== undefined && (
+                      <button
+                        type="button"
+                        aria-label={`Approve release for ${entry.calibrationId} on lot ${lot.lotId}`}
+                        disabled={!entry.maySign}
+                        aria-disabled={busy || !entry.maySign}
+                        aria-describedby={entry.signReason ? `${reasonId}-${entry.issueId}` : undefined}
+                        onClick={() => {
+                          if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);
+                        }}
+                      >
+                        Approve release
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            {actionable && entry.signReason && (
+              <p className="muted gate-reason" id={`${reasonId}-${entry.issueId}`}>
+                {entry.signReason}
+              </p>
+            )}
+            {entry.readings.length > 0 && (
+              <UncertaintyNotes
+                report={{ results: entry.readings, policy: data.settings.policy }}
+                instruments={entry.instruments ?? []}
+              />
+            )}
             {entry.readings.length > 0 && (
               <table className="lots-table">
                 <thead>
@@ -1623,6 +1709,18 @@ export function Panel({
         protection={data.protection}
         investigation={investigation}
         onset={onset}
+        intro={
+          <>
+            <p className="opener">
+              This calibration found the instrument out of tolerance, so
+              readings made with it since its last passing calibration may
+              carry that error. Below, each of those readings is recalculated,
+              and every affected lot can be held until a different person
+              approves the current evidence.
+            </p>
+            <UncertaintyNotes report={data.report} instruments={data.lab.instruments} />
+          </>
+        }
         disposition={(lotId) => {
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
