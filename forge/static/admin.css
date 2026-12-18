@@ -103,7 +103,8 @@ label {
   font-weight: 600;
 }
 select,
-input {
+input,
+textarea {
   width: 100%;
   min-width: 0;
   min-height: 40px;
@@ -114,6 +115,12 @@ input {
   color: var(--ds-text, var(--text));
   font: inherit;
   caret-color: var(--ds-text, var(--text));
+}
+textarea {
+  resize: vertical;
+}
+.field .subtle {
+  margin: 0;
 }
 button {
   max-width: 100%;
@@ -161,13 +168,15 @@ button.link {
 }
 button:disabled,
 select:disabled,
-input:disabled {
+input:disabled,
+textarea:disabled {
   cursor: default;
   opacity: 0.6;
 }
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--ds-border-focused, var(--focus));
   outline-offset: 3px;
@@ -193,6 +202,21 @@ section {
 }
 .steps p {
   margin: 4px 0 0;
+}
+#conflict-list dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+#conflict-list dt {
+  font-weight: 600;
+}
+#conflict-list dd {
+  margin: 0;
+}
+#conflict-list .actions {
+  margin: 8px 0 0;
 }
 #start-here {
   margin-top: 0;
@@ -248,6 +272,7 @@ details[open] summary {
   button,
   select,
   input,
+  textarea,
   summary {
     min-height: 44px;
   }

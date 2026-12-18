@@ -649,7 +649,7 @@ test("run_lookback and explain_verdict include non-mutating uncertaintyAdvisory 
   assert.equal(run.report.hash, expectedReport.hash);
   assert.equal(
     run.uncertaintyAdvisory,
-    "Verdicts compare bias-corrected values with the limits, less any fixed release guard band w; combined uncertainty U′ exceeds the guard band or TUR < 4:1 for one or more readings.",
+    "Verdicts compare bias-corrected values with the limits and any fixed release guard band w; combined uncertainty U′ exceeds the guard band or TUR < 4:1 for one or more readings.",
   );
   assert.equal(
     run.resolutionNote,

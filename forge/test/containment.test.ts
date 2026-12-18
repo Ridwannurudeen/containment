@@ -39,7 +39,7 @@ import type {
   EvidenceConfirmer,
   EvidencePostClaim,
 } from "../src/database.ts";
-import { createIssueUpdated, createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createIssueUpdated, createLabResolver, createReleaseValidator, workflowInput } from "../src/index.ts";
 import {
   LEGACY_RELEASE_STATUS,
   type OnsetCalibration,
@@ -4885,4 +4885,126 @@ test("the lot panel acts on each cause with its own evidence binding and release
     call: { functionKey: "clearStaleHold", payload: { calibrationIssueId: second.issueId, revision: approved.revision } },
     context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
   }, { principal: { accountId: HOLDER } }), { ok: false, error: "Clearing a stale hold is unavailable." });
+});
+
+for (const shipping of ["gated", "ungated", "unreached"] as const)
+  test(`an additional release status is refused by the workflow validator until approved, and a protection receipt needs every configured status gated (${shipping})`, async () => {
+    const f = massV3();
+    f.panel.settings.additionalReleaseStatuses = ["Shipped"];
+    const start = await f.panelNow();
+    const { settings } = start;
+    assert.deepEqual(settings.additionalReleaseStatuses, ["Shipped"]);
+    assert.equal(await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, SAMPLES["mass-v3"].failureId), true);
+    const item = f.issues.get(f.lot.issueId!)!;
+    Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
+    const extension = "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate";
+    const gate = { ruleKey: "forge:expression-validator", parameters: { key: extension } };
+    const posts: string[] = [];
+    const reply = (value: unknown, status = 200) => ({
+      ok: status < 400, status, text: async () => (value === undefined ? "" : JSON.stringify(value)),
+    });
+    let validate: ReturnType<typeof createReleaseValidator> | undefined;
+    const transport: JiraTransport = async (path, options) => {
+      if (path === "/rest/api/3/status/44") return reply({ name: "Shipped" });
+      if (path === "/rest/api/3/status/45") return reply({ name: "In Review" });
+      if (path === "/rest/api/3/workflows")
+        return reply({
+          statuses: [
+            { id: "42", statusReference: "release", name: "Done" },
+            { id: "44", statusReference: "ship", name: "Shipped" },
+          ],
+          workflows: [{
+            id: "fictional-workflow",
+            version: { id: "workflow-version", versionNumber: 1 },
+            statuses: [{ statusReference: "release" }, { statusReference: "ship" }],
+            transitions: [
+              { id: "32", toStatusReference: "release", validators: [gate] },
+              ...(shipping === "unreached" ? [] : [{ id: "34", toStatusReference: "ship", validators: shipping === "gated" ? [gate] : [] }]),
+            ],
+          }],
+        });
+      if (path === `/rest/api/3/issue/${item.id}/transitions`) {
+        if (options.method === "GET")
+          return reply({ transitions: item.fields.status.name === "Held" ? [{ id: "34", name: "Ship", to: { id: "44" } }] : [] });
+        posts.push(String((JSON.parse(options.body!) as { transition: { id: string } }).transition.id));
+        const verdict = await validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: "44" } } });
+        if (!verdict.result) return reply({ errorMessages: [verdict.errorMessage] }, 400);
+        item.fields.status = { id: "44", name: "Shipped" } as typeof item.fields.status;
+        return reply(undefined, 204);
+      }
+      return f.transport(path, options);
+    };
+    const jira = new Jira(transport);
+    validate = createReleaseValidator({ appContext: () => ({}), jira, containment: f.containment });
+    const into = (statusId: string) =>
+      validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: statusId } } });
+    // The app's own wiring: both closures build their input from the settings they are passed.
+    const runtime = {
+      appAri: { appId: "fictional-app" }, environmentAri: { environmentId: "fictional-environment" },
+    } as unknown as Parameters<typeof workflowInput>[1];
+    const workflow = new WorkflowSetup(transport);
+    const result = await f.containment.verifyWorkflowProtection(
+      SITE,
+      {
+        projectId: settings.projectId, issueTypeId: settings.issueTypeId, releaseStatus: "Done",
+        generation: legacyResetGeneration(await f.db.listRecords()),
+      },
+      { verifySnapshot: async () => {}, readIssue: (id) => f.jira.issue(id) },
+      (saved) => workflow.inspect(workflowInput(saved, runtime)),
+      (saved, issueId, coverage, beforePost) =>
+        workflow.observeReleaseRefusal(workflowInput(saved, runtime), issueId, coverage, beforePost),
+    );
+    const proof = await f.containment.workflowProtection(SITE, settings, start.records);
+    assert.equal(item.fields.status.name, "Held");
+    if (shipping === "gated") {
+      assert.equal(result.verified, true, result.message);
+      assert.deepEqual(posts, ["34"]);
+      assert.match(result.message, /refused "Ship" \(Jira transition ID 34\).*coverage inspected separately on all 2 configured release transitions/);
+      assert.equal(proof?.transitionId, "34");
+      const primaryOnly = { ...settings };
+      delete primaryOnly.additionalReleaseStatuses;
+      assert.equal(await f.containment.workflowProtection(SITE, primaryOnly, start.records), undefined);
+    } else {
+      assert.equal(result.verified, false);
+      assert.deepEqual(posts, []);
+      assert.equal(proof, undefined);
+      assert.match(result.message, shipping === "unreached" ? /unverified.*"Shipped"/ : /unverified.*missing this installation's enabled release validator/);
+    }
+    // The ordinary gate: unapproved, the additional status is refused with the approval message.
+    assert.deepEqual(await into("44"), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+    assert.deepEqual(await into("45"), { result: true }, "an unconfigured status is not gated");
+    await assert.rejects(jira.transition(item.id, "34"), (error) => error instanceof JiraError && error.status === 400);
+    assert.equal(item.fields.status.name, "Held");
+    await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+    assert.deepEqual(await into("44"), { result: true });
+    await jira.transition(item.id, "34");
+    assert.equal(item.fields.status.name, "Shipped");
+  });
+
+test("setting or changing the QA approver group invalidates outstanding approvals until a fresh hold is approved", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  assert.equal(await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, SAMPLES["mass-v3"].failureId), true);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+  assert.deepEqual(await f.release(), { result: true });
+  // Settings are part of the Lab revision, so the group invalidates the earlier approval.
+  f.panel.settings.approverGroup = "QA Approvers";
+  const grouped = await f.panelNow();
+  assert.notEqual(grouped.revision, start.revision);
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED },
+    "an approval given before the group was set no longer releases");
+  const view = (await f.containment.snapshot(SITE, f.failure.issueId, "fictional-qa-member")).holds.find(({ lotId }) => lotId === f.lot.id)!;
+  assert.deepEqual([view.approved, view.gate], [false, "stale"]);
+  await assert.rejects(
+    f.containment.sign(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, "fictional-qa-member"),
+    /evidence changed|Repair hold|place a new hold/i,
+  );
+  // The way out: a fresh hold on the current revision, approved by another person, releases again.
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, SIGNER);
+  assert.deepEqual(await f.release(), { result: true });
+  f.panel.settings.approverGroup = "Other QA";
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  delete f.panel.settings.approverGroup;
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
 });
