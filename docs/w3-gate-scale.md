@@ -25,8 +25,9 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
    removed from the group after approving a hold on the current revision, and
    saved onset approvals, which are not re-checked. Checking another account's
    groups at release time needs a Jira route absent from `jira-openapi.json`.
-   The Configure field and its help text belong to the admin UI lane
-   (`static/admin.ts` has no group field yet); it should carry this wording.
+   No Configure field exists for the group yet (nothing in `forge/static` or
+   `forge/ui/src`); it is accepted only in the saved settings parsed by
+   `records.ts`. When a field is added it should carry this wording.
 3. `bootstrap` returns `lotCustomerConflicts: [{ issueId, issueKey, lotId }]`
    (saved SQL conflicts plus Jira-mode lots whose Jira property carries a raw
    customer that differs from SQL). No customer names leave the
