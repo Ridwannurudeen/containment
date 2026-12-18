@@ -1,0 +1,800 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { afterEach, test } from "node:test";
+import { JSDOM } from "jsdom";
+import {
+  flagged,
+  type LookBackReport,
+  type Measurement,
+} from "../../../shared/engine.ts";
+import { MASS_V3_CORRECTIONS, SAMPLES } from "../../../shared/sample-lab.ts";
+import { reportForCalibration } from "../../src/core.ts";
+import {
+  ContainmentService,
+  FIXTURE_HOLDER,
+  HELD_LABEL,
+  mirror,
+  type ContainmentRecord,
+} from "../../src/containment.ts";
+import type { MappedRecord } from "../../src/database.ts";
+import { SAMPLE_LABEL, commentBody, type JiraIssue } from "../../src/jira.ts";
+import { correctionKey } from "../../src/onset-key.ts";
+import type { SiteSettings } from "../../src/records.ts";
+import {
+  changedMeasurements,
+  correctionSide,
+  customerReviewChanges,
+  flaggedForReview,
+  totalsEqual,
+  type CorrectionView,
+} from "../../src/reversal.ts";
+import {
+  LabService,
+  sampleRecords,
+  type LabSnapshot,
+} from "../../src/service.ts";
+import { Panel, type PanelData } from "../src/Panel.tsx";
+import { recordTime } from "../src/Reversal.tsx";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://fictional.invalid",
+});
+class TestResizeObserver implements ResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe() {
+    this.callback(
+      [{ contentRect: { width: 600 } } as ResizeObserverEntry],
+      this,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  FormData: { value: dom.window.FormData, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, render, within } = await import("@testing-library/react");
+afterEach(cleanup);
+
+const V3 = SAMPLES["mass-v3"];
+const SITE = "fictional-site";
+const JUDGE = "fictional-judge-account";
+const SETTINGS: SiteSettings = {
+  projectId: "10000",
+  issueTypeId: "10001",
+  linkTypeId: "10002",
+  policy: "step",
+  writeBack: "system",
+  recordsMode: "jira",
+};
+/** Writes Jira would receive; reads stay out of this list. */
+const JIRA_READS = new Set(["issue", "findSample", "findComment", "transitions"]);
+
+const byTime = (a: { at: string; id: string }, b: { at: string; id: string }) =>
+  a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+/**
+ * A fictional Forge SQL and Jira for the mass-v3 walkthrough: records,
+ * measurements, containment state and notice work items in memory. Saves are
+ * written through the real LabService and ContainmentService.
+ */
+function heroFixture() {
+  const records: MappedRecord[] = sampleRecords(V3).map((record, index) => ({
+    record,
+    issueId: String(20000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const base = V3.lab();
+  const failureRecord = records.find(
+    (entry) => entry.record.data.id === V3.failureId,
+  )!;
+  const failureIssueId = failureRecord.issueId!;
+  const measurements = new Map<string, Measurement>(
+    [...base.measurements].sort(byTime).map((row) => [row.id, structuredClone(row)]),
+  );
+  const checks = base.checks ?? [];
+  const states = new Map<string, ContainmentRecord>();
+  const extraIssues = new Map<string, JiraIssue>();
+  const comments: { issueId: string; text: string; author?: string }[] = [];
+  let notices = 0;
+  const dbWrites = { putMeasurements: 0, putContainment: 0, putRecord: 0 };
+  const jiraCalls: string[] = [];
+  let lease: { owner: string; expiry: number } | undefined;
+
+  const issueFor = (id: string): JiraIssue => {
+    const entry = records.find((item) => item.issueId === id);
+    if (entry) {
+      const state = states.get(id);
+      const source = state?.hold
+        ? records.find((item) => item.issueId === state.hold!.calibrationIssueId)
+        : undefined;
+      return {
+        id,
+        key: entry.issueKey!,
+        fields: {
+          project: { id: SETTINGS.projectId },
+          status: { name: state?.hold ? "Held" : "Open" },
+          labels: [SAMPLE_LABEL, ...(state?.hold ? [HELD_LABEL] : [])],
+          issuelinks: records.flatMap((item) =>
+            item.record.kind === "instrument"
+              ? [
+                  {
+                    type: { id: SETTINGS.linkTypeId },
+                    outwardIssue: { id: item.issueId! },
+                  },
+                ]
+              : [],
+          ),
+        },
+        properties: {
+          asfound: entry.record,
+          ...(state?.hold && source
+            ? {
+                "asfound-containment": mirror(
+                  state,
+                  `/browse/${source.issueKey}`,
+                ),
+              }
+            : {}),
+        },
+      };
+    }
+    const issue = extraIssues.get(id);
+    if (!issue) throw new Error(`Unknown work item ${id}`);
+    return issue;
+  };
+
+  const jira = {
+    async issue(id: string) {
+      jiraCalls.push("issue");
+      return issueFor(id);
+    },
+    async findSample(projectId: string, label: string) {
+      jiraCalls.push("findSample");
+      const found = [...extraIssues.values()].find(
+        (issue) =>
+          issue.fields.project.id === projectId &&
+          issue.fields.labels.includes(label),
+      );
+      return found && { id: found.id, key: found.key };
+    },
+    async createNotice(
+      projectId: string,
+      _issueTypeId: string,
+      lotId: string,
+      label: string,
+      text: string,
+      property: unknown,
+    ) {
+      jiraCalls.push("createNotice");
+      notices++;
+      const id = String(90000 + notices);
+      extraIssues.set(id, {
+        id,
+        key: `NOTICE-${notices}`,
+        fields: {
+          project: { id: projectId },
+          status: { name: "To Do" },
+          labels: [SAMPLE_LABEL, label, "asfound-draft-notice"],
+          issuelinks: [],
+          summary: `Draft customer notice: ${lotId}`,
+          description: commentBody(text),
+        },
+        properties: { "asfound-notice": property },
+      });
+      return { id, key: `NOTICE-${notices}` };
+    },
+    async link() {
+      jiraCalls.push("link");
+      return true;
+    },
+    async markNoticeWithdrawn(issueId: string, evidence: unknown) {
+      jiraCalls.push("markNoticeWithdrawn");
+      const issue = extraIssues.get(issueId);
+      if (!issue) throw new Error(`Unknown notice ${issueId}`);
+      issue.fields.labels.push("asfound-notice-withdrawn");
+      issue.properties = {
+        ...issue.properties,
+        "asfound-notice-withdrawal": evidence,
+      };
+    },
+    async setContainment(issueId: string, value: unknown) {
+      jiraCalls.push("setContainment");
+      const issue = extraIssues.get(issueId);
+      if (issue) issue.properties = { ...issue.properties, "asfound-containment": value };
+    },
+    async addLabel(issueId: string, label: string) {
+      jiraCalls.push("addLabel");
+      const issue = extraIssues.get(issueId);
+      if (issue && !issue.fields.labels.includes(label))
+        issue.fields.labels.push(label);
+    },
+    async removeLabel(issueId: string, label: string) {
+      jiraCalls.push("removeLabel");
+      const issue = extraIssues.get(issueId);
+      if (issue)
+        issue.fields.labels = issue.fields.labels.filter((entry) => entry !== label);
+    },
+    async deleteContainment(issueId: string) {
+      jiraCalls.push("deleteContainment");
+      const issue = extraIssues.get(issueId);
+      if (issue?.properties) delete issue.properties["asfound-containment"];
+    },
+    async findComment() {
+      jiraCalls.push("findComment");
+      return undefined;
+    },
+    async comment(issueId: string, text: string, author?: string) {
+      jiraCalls.push("comment");
+      comments.push({ issueId, text, author });
+    },
+    async transitions() {
+      jiraCalls.push("transitions");
+      return [];
+    },
+    async transition() {
+      jiraCalls.push("transition");
+    },
+  };
+
+  const db = {
+    async getSettings() {
+      return structuredClone(SETTINGS);
+    },
+    async isResetting() {
+      return false;
+    },
+    async isSampleCreating() {
+      return false;
+    },
+    async listRecords() {
+      return structuredClone(records);
+    },
+    async lotCustomerConflicts() {
+      return new Map();
+    },
+    async listMeasurements() {
+      return structuredClone([...measurements.values()]);
+    },
+    async listChecks() {
+      return structuredClone(checks);
+    },
+    async listRuns() {
+      return [];
+    },
+    async listEvidenceInputs() {
+      return [];
+    },
+    async listEvidenceConfirmers() {
+      return [];
+    },
+    async getRun() {
+      return undefined;
+    },
+    async getContainment(_site: string, issueId: string) {
+      return structuredClone(states.get(issueId));
+    },
+    async putContainment(_site: string, state: ContainmentRecord) {
+      dbWrites.putContainment++;
+      states.set(state.lotIssueId, structuredClone(state));
+    },
+    async leaseSecondsRemaining() {
+      return lease
+        ? Math.max(0, lease.expiry - Math.floor(Date.now() / 1000))
+        : 0;
+    },
+    async acquireLease(
+      _site: string,
+      _name: string,
+      owner: string,
+      ttl: number,
+    ) {
+      const now = Math.floor(Date.now() / 1000);
+      if (lease && lease.expiry > now && lease.owner !== owner) return false;
+      lease = { owner, expiry: now + ttl };
+      return true;
+    },
+    async releaseLease(_site: string, _name: string, owner: string) {
+      if (lease?.owner === owner) lease = undefined;
+    },
+    async putRecord() {
+      dbWrites.putRecord++;
+    },
+    async putMeasurements(
+      _site: string,
+      rows: { row: Measurement }[],
+    ) {
+      dbWrites.putMeasurements++;
+      for (const { row } of rows) measurements.set(row.id, structuredClone(row));
+    },
+  };
+
+  const service = new LabService(
+    db as unknown as ConstructorParameters<typeof LabService>[0],
+    jira as unknown as ConstructorParameters<typeof LabService>[1],
+    V3,
+  );
+  const containment = new ContainmentService(
+    db as unknown as ConstructorParameters<typeof ContainmentService>[0],
+    jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
+    service,
+  );
+  const dataWrites = () =>
+    dbWrites.putMeasurements + dbWrites.putContainment + dbWrites.putRecord;
+  const jiraWrites = () =>
+    jiraCalls.filter((name) => !JIRA_READS.has(name)).length;
+  const lotIssueId = (lotId: string) =>
+    records.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
+    )!.issueId!;
+  return {
+    records,
+    failureIssueId,
+    states,
+    extraIssues,
+    db,
+    jira,
+    service,
+    containment,
+    dataWrites,
+    jiraWrites,
+    lotIssueId,
+    resetCalls: () => {
+      jiraCalls.length = 0;
+    },
+  };
+}
+
+type Fixture = ReturnType<typeof heroFixture>;
+
+function snapshotReport(snapshot: LabSnapshot): LookBackReport {
+  const calibration = snapshot.lab.calibrations.find(
+    (entry) => entry.id === V3.failureId,
+  )!;
+  return reportForCalibration(snapshot.lab, calibration, snapshot.settings.policy);
+}
+
+/** The two recorded values swapped, read from the snapshot being amended. */
+function exchange(
+  snapshot: LabSnapshot,
+  first: string,
+  second: string,
+): Measurement[] {
+  const a = snapshot.lab.measurements.find((row) => row.id === first)!;
+  const b = snapshot.lab.measurements.find((row) => row.id === second)!;
+  return [
+    { ...a, value: b.value },
+    { ...b, value: a.value },
+  ];
+}
+
+async function panelData(f: Fixture): Promise<PanelData> {
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const panel = await f.service.panel(SITE, f.failureIssueId);
+  return { ...panel, containment: view };
+}
+
+/**
+ * The hero walkthrough up to the withdrawn draft: the fictional technician's
+ * hold on GP-26Q4 approved by the judge, a draft for Customer B on GP-26Q2,
+ * the saved 03 and 20 exchange, then the obsolete draft withdrawn.
+ */
+async function runHero() {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const reportBefore = snapshotReport(initial);
+  const q4 = f.lotIssueId("GP-26Q4");
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: q4,
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: reportBefore.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: reportBefore.calculationSemanticsVersion,
+      generation: "fixture-hold-1",
+      by: FIXTURE_HOLDER,
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  const approved = await f.containment.sign(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q4",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.equal(approved.approved, true);
+  const signedAt = f.states.get(q4)!.hold!.signedAt;
+  assert.ok(signedAt, "the approval records when it was approved");
+  const drafted = await f.containment.draftNotice(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q2",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.ok(drafted.noticeIssueId);
+  assert.ok(drafted.noticeIssueKey);
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const afterSave = await f.service.readSnapshot(SITE);
+  const reportAfter = snapshotReport(afterSave);
+  const access = {
+    verifySnapshot: async () => {},
+    readIssue: async (id: string) => f.jira.issue(id),
+  };
+  await f.containment.withdrawNotice(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q2",
+    drafted.noticeIssueId!,
+    reportAfter.hash,
+    afterSave.revision,
+    async () => {},
+    access as unknown as Parameters<ContainmentService["withdrawNotice"]>[7],
+  );
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  return {
+    f,
+    initial,
+    afterSave,
+    reportBefore,
+    reportAfter,
+    signedAt: signedAt!,
+    noticeKey: drafted.noticeIssueKey!,
+    view,
+  };
+}
+
+const card = (region: HTMLElement, index = 0) => {
+  const cards = region.querySelectorAll("article.correction-card");
+  assert.ok(cards.length > index, "the correction card is shown");
+  return cards[index] as HTMLElement;
+};
+
+function rowValues(scope: HTMLElement, rowHeading: string) {
+  const rows = [...scope.querySelectorAll("tr")];
+  const row = rows.find(
+    (entry) => entry.querySelector('th[scope="row"]')?.textContent === rowHeading,
+  );
+  assert.ok(row, `row ${rowHeading}`);
+  return [...row.querySelectorAll("td")].map((cell) => cell.textContent);
+}
+
+test("the hero correction shows equal totals, Customer B leaving review, the stale approval, the withdrawn draft and two different hashes", async () => {
+  const hero = await runHero();
+  const corrections = hero.view.corrections;
+  assert.equal(corrections?.length, 1);
+  const correction = corrections![0];
+  assert.equal(correction.before.hash, hero.reportBefore.hash);
+  assert.equal(correction.after.hash, hero.reportAfter.hash);
+  assert.notEqual(correction.before.hash, correction.after.hash);
+  assert.equal(totalsEqual(correction.before, correction.after), true);
+  assert.deepEqual(customerReviewChanges(correction.before, correction.after), {
+    left: ["Fictional Customer B"],
+    entered: [],
+    stayed: ["Fictional Customer C"],
+  });
+  const stale = correction.staleApprovals[0];
+  assert.equal(stale?.lotId, "GP-26Q4");
+  assert.equal(stale?.approvedBy, JUDGE);
+  assert.equal(stale?.heldBy, FIXTURE_HOLDER);
+  assert.equal(stale?.fictionalHolder, true);
+  assert.equal(stale?.approvedAt, hero.signedAt);
+  assert.equal(correction.notices.withdrawn.length, 1);
+  assert.equal(correction.notices.withdrawn[0].issueKey, hero.noticeKey);
+  assert.equal(correction.notices.withdrawn[0].customer, "Fictional Customer B");
+  assert.equal(correction.notices.withdrawn[0].lotId, "GP-26Q2");
+
+  const data = await panelData(hero.f);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const region = view.getByRole("region", {
+    name: "What the correction changed",
+  });
+  const first = card(region);
+  assert.equal(first.querySelector("h3")?.textContent, "Correction 1 (latest)");
+  assert.ok(
+    within(first).getByText("Totals are equal before and after."),
+    "the equal totals line is shown",
+  );
+  assert.deepEqual(rowValues(first, "Still conforms"), ["49", "49", "Same"]);
+  assert.deepEqual(rowValues(first, "Now fails"), ["8", "8", "Same"]);
+  assert.deepEqual(rowValues(first, "Indeterminate"), ["8", "8", "Same"]);
+  assert.deepEqual(rowValues(first, "Readings needing review"), [
+    "16",
+    "16",
+    "Same",
+  ]);
+  assert.deepEqual(rowValues(first, "GP-BAL01-03"), [
+    "GP-26Q2",
+    "100,034 mg",
+    "100,015 mg",
+  ]);
+  assert.deepEqual(rowValues(first, "GP-BAL01-20"), [
+    "GP-26Q4",
+    "100,015 mg",
+    "100,034 mg",
+  ]);
+  assert.deepEqual(rowValues(first, "GP-26Q2"), [
+    "1",
+    "0",
+    "now fails",
+    "still conforms",
+  ]);
+  assert.deepEqual(rowValues(first, "GP-26Q4"), [
+    "7",
+    "8",
+    "now fails",
+    "now fails",
+  ]);
+  const text = first.textContent ?? "";
+  assert.match(text, /Fictional Customer B left review\./);
+  assert.match(text, /Fictional Customer C stays in review\./);
+  assert.doesNotMatch(text, /Fictional Customer B (?:stays|entered)/);
+  assert.match(text, /GP-26Q4: approval by Atlassian account fictional-judge-account/);
+  assert.ok(
+    text.includes(`recorded ${recordTime(hero.signedAt)}`),
+    "the approval time is shown",
+  );
+  assert.match(text, /fictional sample technician's hold/);
+  assert.match(text, /no longer covers the corrected evidence/);
+  assert.ok(text.includes(`Draft ${hero.noticeKey} for Fictional Customer B on GP-26Q2 was withdrawn.`));
+  assert.ok(text.includes(hero.reportBefore.hash));
+  assert.ok(text.includes(hero.reportAfter.hash));
+  assert.ok(first.querySelectorAll(".hash").length >= 2);
+  // Neither dashes nor assurance words appear in the new record's text.
+  assert.doesNotMatch(text, /[\u2013\u2014]/);
+  assert.doesNotMatch(
+    text,
+    /\b(signed|compliant|certified|validated|tamper-evident|immutable|recall|safe|first)\b/i,
+  );
+});
+
+test("the correction record survives a reload from stored state", async () => {
+  const hero = await runHero();
+  const first = render(
+    <Panel data={await panelData(hero.f)} openIssue={() => {}} />,
+  );
+  assert.ok(
+    first.getByRole("region", { name: "What the correction changed" }),
+  );
+  first.unmount();
+  // A reload reads storage again through fresh service instances.
+  const reloadedService = new LabService(
+    hero.f.db as unknown as ConstructorParameters<typeof LabService>[0],
+    hero.f.jira as unknown as ConstructorParameters<typeof LabService>[1],
+    V3,
+  );
+  const reloadedContainment = new ContainmentService(
+    hero.f.db as unknown as ConstructorParameters<typeof ContainmentService>[0],
+    hero.f.jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
+    reloadedService,
+  );
+  const view = await reloadedContainment.snapshot(
+    SITE,
+    hero.f.failureIssueId,
+    JUDGE,
+  );
+  const panel = await reloadedService.panel(SITE, hero.f.failureIssueId);
+  const stored = hero.f.states.get(correctionKey(hero.f.failureIssueId));
+  assert.equal(stored?.corrections?.length, 1);
+  const view2 = render(
+    <Panel
+      data={{ ...panel, containment: view }}
+      openIssue={() => {}}
+    />,
+  );
+  const region = view2.getByRole("region", {
+    name: "What the correction changed",
+  });
+  const text = region.textContent ?? "";
+  assert.match(text, /Totals are equal before and after\./);
+  assert.match(text, /Fictional Customer B left review\./);
+  assert.match(text, /no longer covers the corrected evidence/);
+  assert.match(text, new RegExp(`Draft ${hero.noticeKey} .* was withdrawn\\.`));
+  assert.ok(text.includes(hero.reportBefore.hash));
+  assert.ok(text.includes(hero.reportAfter.hash));
+  // The rendered record is the stored record, unchanged by the first view.
+  assert.deepEqual(view.corrections, hero.view.corrections);
+});
+
+test("a second correction appends and the record lists corrections newest first", async () => {
+  const hero = await runHero();
+  const second = await hero.f.service.saveMeasurements(
+    SITE,
+    hero.afterSave.revision,
+    exchange(hero.afterSave, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in second));
+  const stored = hero.f.states.get(correctionKey(hero.f.failureIssueId))!
+    .corrections!;
+  assert.equal(stored.length, 2);
+  assert.equal(stored[0].after.hash, hero.reportAfter.hash);
+  assert.equal(stored[1].before.hash, hero.reportAfter.hash);
+  assert.equal(stored[1].after.hash, hero.reportBefore.hash);
+  const data = await panelData(hero.f);
+  assert.equal(data.containment!.corrections!.length, 2);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const region = view.getByRole("region", {
+    name: "What the correction changed",
+  });
+  const headings = [...region.querySelectorAll("article.correction-card h3")].map(
+    (heading) => heading.textContent,
+  );
+  assert.deepEqual(headings, ["Correction 2 (latest)", "Correction 1 (earlier)"]);
+  const newest = card(region, 0);
+  const older = card(region, 1);
+  const newestText = newest.textContent ?? "";
+  const olderText = older.textContent ?? "";
+  assert.match(newestText, /Totals are equal before and after\./);
+  assert.ok(newestText.includes(hero.reportAfter.hash));
+  assert.ok(newestText.includes(hero.reportBefore.hash));
+  assert.ok(!newestText.includes(hero.noticeKey), "the earlier withdrawal stays on the earlier correction");
+  // The earlier correction keeps its facts after the later save.
+  assert.match(olderText, /Fictional Customer B left review\./);
+  assert.match(olderText, /no longer covers the corrected evidence/);
+  assert.ok(olderText.includes(`Draft ${hero.noticeKey} for Fictional Customer B on GP-26Q2 was withdrawn.`));
+  const newestRows = rowValues(newest, "GP-BAL01-03");
+  assert.deepEqual(newestRows, ["GP-26Q2", "100,015 mg", "100,034 mg"]);
+});
+
+test("viewing the correction record makes zero Jira writes and changes no stored data", async () => {
+  const hero = await runHero();
+  hero.f.resetCalls();
+  const dataWrites = hero.f.dataWrites();
+  const data = await panelData(hero.f);
+  let attached = 0;
+  const view = render(
+    <Panel
+      data={data}
+      openIssue={() => {}}
+      attachRecord={async () => {
+        attached++;
+      }}
+    />,
+  );
+  const region = view.getByRole("region", {
+    name: "What the correction changed",
+  });
+  assert.ok(region);
+  assert.equal(hero.f.dataWrites(), dataWrites, "no stored row changed");
+  assert.equal(hero.f.jiraWrites(), 0, "Jira received no writes");
+  assert.equal(attached, 0, "nothing was attached");
+  view.unmount();
+  assert.equal(hero.f.jiraWrites(), 0);
+});
+
+test("correction sums, review membership and flagged status come from the two computed look-backs", () => {
+  const lab = V3.lab();
+  const calibration = lab.calibrations.find((entry) => entry.id === V3.failureId) ??
+    sampleRecords(V3).flatMap((record) =>
+      record.kind === "calibration" ? [record.data] : [],
+    ).find((entry) => entry.id === V3.failureId)!;
+  const sorted = {
+    ...lab,
+    calibrations: [...lab.calibrations, calibration],
+    measurements: [...lab.measurements].sort(byTime),
+  };
+  const before = reportForCalibration(sorted, calibration, "step");
+  const corrections = new Map(MASS_V3_CORRECTIONS);
+  const correctedLab = {
+    ...sorted,
+    measurements: sorted.measurements.map((row) =>
+      corrections.has(row.id) ? { ...row, value: corrections.get(row.id)! } : row,
+    ),
+  };
+  const after = reportForCalibration(correctedLab, calibration, "step");
+  // The local flagged copy matches the engine's for every result on both sides.
+  for (const result of [...before.results, ...after.results])
+    assert.equal(flaggedForReview(result), flagged(result));
+  const beforeSide = correctionSide(before, "1".repeat(64));
+  const afterSide = correctionSide(after, "2".repeat(64));
+  assert.equal(totalsEqual(beforeSide, afterSide), true);
+  assert.deepEqual(
+    {
+      still: [beforeSide.counts["still conforms"], afterSide.counts["still conforms"]],
+      fails: [beforeSide.counts["now fails"], afterSide.counts["now fails"]],
+      indeterminate: [beforeSide.counts.indeterminate, afterSide.counts.indeterminate],
+      review: [beforeSide.needingReview, afterSide.needingReview],
+    },
+    { still: [49, 49], fails: [8, 8], indeterminate: [8, 8], review: [16, 16] },
+  );
+  const changed = { ...afterSide, counts: { ...afterSide.counts, "now fails": 7 } };
+  assert.equal(totalsEqual(beforeSide, changed), false);
+  assert.deepEqual(customerReviewChanges(beforeSide, afterSide), {
+    left: ["Fictional Customer B"],
+    entered: [],
+    stayed: ["Fictional Customer C"],
+  });
+  assert.deepEqual(
+    customerReviewChanges(beforeSide, {
+      customers: [{ customer: "Fictional Customer D", lots: ["GP-26Q1"] }],
+    }),
+    { left: ["Fictional Customer B", "Fictional Customer C"], entered: ["Fictional Customer D"], stayed: [] },
+  );
+  const changes = changedMeasurements(sorted.measurements, correctedLab.measurements);
+  assert.deepEqual(
+    changes.map(({ id, lot, before: was, after: now }) => ({ id, lot, was, now })),
+    [
+      { id: "GP-BAL01-03", lot: "GP-26Q2", was: 100034, now: 100015 },
+      { id: "GP-BAL01-20", lot: "GP-26Q4", was: 100015, now: 100034 },
+    ],
+  );
+});
+
+test("the correction record reflows on narrow screens and is absent without a correction", async () => {
+  const css = await readFile("ui/src/styles.css", "utf8");
+  const block = css.slice(css.indexOf(".correction-record"));
+  assert.ok(block.length > 0);
+  assert.match(block, /\.correction-card \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
+  assert.match(
+    block,
+    /@media screen and \(max-width: 650px\) \{[\s\S]*\.correction-table thead \{[\s\S]*\.correction-table td \{\s*display: grid;[\s\S]*\.correction-table td::before \{\s*content: attr\(data-label\);/,
+  );
+  assert.ok(block.includes(".correction-hashes {\n    grid-template-columns: minmax(0, 1fr);"));
+
+  const hero = heroFixture();
+  const initial = await hero.service.readSnapshot(SITE);
+  const report = snapshotReport(initial);
+  const panel = await hero.service.panel(SITE, hero.failureIssueId);
+  const data: PanelData = {
+    ...panel,
+    report,
+    containment: { holds: [] },
+  };
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  assert.ok(view.queryByRole("region", { name: "What the correction changed" }) === null);
+  cleanup();
+});
+
+test("each saved correction view carries its own notices and corrections stay ordered oldest first in storage", async () => {
+  const hero = await runHero();
+  const view1 = (await hero.f.containment.snapshot(SITE, hero.f.failureIssueId, JUDGE))
+    .corrections as CorrectionView[];
+  assert.equal(view1[0].notices.drafted.length, 0);
+  assert.equal(view1[0].notices.withdrawn[0].superseding.hash, hero.reportAfter.hash);
+  // Drafting a notice for the corrected evidence is recorded under that correction.
+  const drafted = await hero.f.containment.draftNotice(
+    SITE,
+    hero.f.failureIssueId,
+    "GP-26Q3",
+    hero.reportAfter.hash,
+    JUDGE,
+    undefined,
+    hero.afterSave.revision,
+  );
+  assert.ok(drafted.noticeIssueKey);
+  const view2 = (await hero.f.containment.snapshot(SITE, hero.f.failureIssueId, JUDGE))
+    .corrections as CorrectionView[];
+  assert.equal(view2.length, 1);
+  assert.ok(
+    view2[0].notices.drafted.some(
+      (notice) =>
+        notice.issueKey === drafted.noticeIssueKey &&
+        notice.lotId === "GP-26Q3" &&
+        notice.customer === "Fictional Customer C",
+    ),
+    "the new draft is listed for the corrected evidence",
+  );
+  assert.ok(
+    !view2[0].notices.drafted.some((notice) => notice.issueKey === hero.noticeKey),
+    "a withdrawn draft is not listed as drafted for the corrected evidence",
+  );
+});

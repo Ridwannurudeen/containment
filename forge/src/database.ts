@@ -83,10 +83,12 @@ function legacyReleaseGuardKey(issueId: string, changeId: string): string {
   );
 }
 
-function containmentAccounts({ hold, additionalHolds, onset }: ContainmentRecord): (string | undefined)[] {
+function containmentAccounts({ hold, additionalHolds, onset, corrections }: ContainmentRecord): (string | undefined)[] {
   return [hold?.by, hold?.signer, ...(additionalHolds ?? []).flatMap((cause) => [cause.by, cause.signer]),
     onset?.proposal?.by, onset?.applied?.proposedBy, onset?.applied?.approvedBy,
-    onset?.reversal?.proposedBy, onset?.reversal?.approvedBy];
+    onset?.reversal?.proposedBy, onset?.reversal?.approvedBy,
+    ...(corrections ?? []).flatMap((correction) =>
+      correction.staleApprovals.flatMap((approval) => [approval.heldBy, approval.approvedBy]))];
 }
 
 function eraseContainmentActor(state: ContainmentRecord, accountId: string): void {
@@ -96,10 +98,16 @@ function eraseContainmentActor(state: ContainmentRecord, accountId: string): voi
     hold.by = "asfound-erased-holder";
     hold.ready = false;
     delete hold.signer;
+    delete hold.signedAt;
     delete hold.reviewedLot;
     delete state.releaseCheck;
     delete state.workflowProtection;
   }
+  for (const correction of state.corrections ?? [])
+    for (const approval of correction.staleApprovals) {
+      if (approval.heldBy === accountId) approval.heldBy = "asfound-erased-holder";
+      if (approval.approvedBy === accountId) approval.approvedBy = "asfound-erased-holder";
+    }
   if (onset?.proposal?.by === accountId) delete onset.proposal;
   const applied = onset?.applied;
   if (onset && applied && (applied.proposedBy === accountId || applied.approvedBy === accountId)) {
@@ -1105,7 +1113,7 @@ export class Database {
       typeof value.lotId !== "string"
     )
       throw new Error("Stored containment identity or version is invalid.");
-    if (value.hold || value.additionalHolds?.length || value.onset)
+    if (value.hold || value.additionalHolds?.length || value.onset || value.corrections?.length)
       for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
         eraseContainmentActor(value, accountId);
     return value;
@@ -1114,7 +1122,7 @@ export class Database {
   async putContainment(site: string, state: ContainmentRecord): Promise<void> {
     await this.ensureSchema();
     const accounts = containmentAccounts(state);
-    if ((state.hold || state.additionalHolds?.length || state.onset) && (await this.pendingPrivacyActors(site, accounts)).length)
+    if ((state.hold || state.additionalHolds?.length || state.onset || state.corrections?.length) && (await this.pendingPrivacyActors(site, accounts)).length)
       throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
     await this.trackPrivacyAccounts(site, accounts);
     await this.adapter.execute(

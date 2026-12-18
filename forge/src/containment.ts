@@ -19,7 +19,8 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
-import { onsetKey } from "./onset-key.ts";
+import { correctionKey, onsetKey } from "./onset-key.ts";
+import type { CorrectionRecord, CorrectionView } from "./reversal.ts";
 import {
   LEGACY_RELEASE_STATUS,
   ONSET_REAPPROVAL,
@@ -304,6 +305,8 @@ export interface ContainmentRecord {
     generation: string;
     by: string;
     signer?: string;
+    /** When the second-person approval was recorded. */
+    signedAt?: string;
     ready: boolean;
     privateEvidence?: true;
     reviewedLot?: ReturnType<typeof approvedLotEvidence>;
@@ -319,6 +322,8 @@ export interface ContainmentRecord {
   withdrawals?: StoredWithdrawal[];
   /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
   onset?: OnsetState;
+  /** Present only on the row keyed by `correctionKey`: saved corrections, oldest first. */
+  corrections?: CorrectionRecord[];
 }
 
 export function holdForSource(state: ContainmentRecord | undefined, source: string) {
@@ -451,6 +456,8 @@ export interface ContainmentView {
   holds: LotContainmentView[];
   historicalNoticeLots?: string[];
   onset?: OnsetView;
+  /** Saved reading corrections for this failed calibration, oldest first. */
+  corrections?: CorrectionView[];
 }
 
 /** Said for a hidden, unlinked, undated or absent ticket alike. */
@@ -773,6 +780,80 @@ async function view(
   return value;
 }
 
+/**
+ * Saved corrections for one failed calibration, with notices derived from the
+ * lot containment records: a draft withdrawn after this correction's evidence
+ * (its superseding hash and revision) or a draft made for the corrected
+ * evidence. Reads storage only; callers have already filtered visibility.
+ */
+async function correctionViews(
+  db: Pick<Store, "getContainment">,
+  site: string,
+  calibrationIssueId: string,
+  snapshot: PanelSnapshot,
+  holds: LotContainmentView[],
+  states: ReadonlyMap<string, ContainmentRecord>,
+): Promise<CorrectionView[]> {
+  const saved = await db.getContainment(site, correctionKey(calibrationIssueId));
+  const records = saved?.corrections;
+  if (!records?.length) return [];
+  const withdrawn = holds.flatMap((hold) =>
+    (hold.withdrawals ?? []).flatMap((entry) =>
+      entry.original.calibrationIssueId === calibrationIssueId
+        ? [{ lotId: hold.lotId, ...entry }]
+        : [],
+    ),
+  );
+  return records.map((record) => ({
+    ...record,
+    notices: {
+      drafted: [...states].flatMap(([lotId, state]) => {
+        const notice = state.notice;
+        if (
+          !notice?.issueId ||
+          notice.calibrationIssueId !== calibrationIssueId ||
+          notice.hash !== record.after.hash ||
+          notice.revision !== record.after.revision
+        )
+          return [];
+        const hold = holds.find((entry) => entry.lotId === lotId);
+        const issueKey =
+          hold?.noticeIssueId === notice.issueId
+            ? hold.noticeIssueKey
+            : hold?.obsoleteNotice?.issueId === notice.issueId
+              ? hold.obsoleteNotice.issueKey
+              : hold?.withdrawals?.find((entry) => entry.issueId === notice.issueId)
+                  ?.issueKey;
+        if (!issueKey) return [];
+        // A withdrawn draft is history, not a draft on the corrected evidence.
+        if (
+          hold?.withdrawals?.some((entry) => entry.issueId === notice.issueId)
+        )
+          return [];
+        const customer =
+          notice.flaggedCustomer ??
+          snapshot.report?.results.find((row) => row.lot === lotId)?.customer ??
+          NO_CUSTOMER;
+        return [{ lotId, issueKey, customer }];
+      }),
+      withdrawn: withdrawn
+        .filter(
+          (entry) =>
+            entry.original.calibrationIssueId === calibrationIssueId &&
+            entry.superseding.hash === record.after.hash &&
+            entry.superseding.revision === record.after.revision,
+        )
+        .map(({ lotId, issueKey, customer, original, superseding }) => ({
+          lotId,
+          issueKey,
+          customer,
+          original,
+          superseding,
+        })),
+    },
+  }));
+}
+
 export class ContainmentService {
   constructor(
     private readonly db: Store,
@@ -879,11 +960,13 @@ export class ContainmentService {
             ? await this.onsetView(site, snapshot, calibrationIssueId, actor, access)
             : undefined,
         };
+      const states = new Map<string, ContainmentRecord>();
       const lots = await Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
             : undefined;
+          if (state) states.set(lot.id, state);
           await verifyDecisionSources(access, state, calibrationIssueId);
           const historical = await historicalNotice(
             snapshot,
@@ -975,10 +1058,20 @@ export class ContainmentService {
         actor,
         access,
       );
+      const holds = lots.flatMap(({ value }) => (value ? [value] : []));
+      const corrections = await correctionViews(
+        this.db,
+        site,
+        calibrationIssueId,
+        snapshot,
+        holds,
+        states,
+      );
       return {
-        holds: lots.flatMap(({ value }) => (value ? [value] : [])),
+        holds,
         ...(historicalNoticeLots.length ? { historicalNoticeLots } : {}),
         ...(onset ? { onset } : {}),
+        ...(corrections.length ? { corrections } : {}),
       };
     });
   }
@@ -1221,6 +1314,7 @@ export class ContainmentService {
           "The held state changed. Repair the hold before approving.",
         );
       hold.signer = actor;
+      hold.signedAt ??= new Date().toISOString();
       hold.reviewedLot = approvedLotEvidence(snapshot, lotId);
       hold.ready = false;
       if (!additional) hold.privateEvidence = true;

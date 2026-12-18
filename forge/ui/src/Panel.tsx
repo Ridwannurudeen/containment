@@ -27,6 +27,7 @@ import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
+import { CorrectionChanges } from "./Reversal.tsx";
 import {
   WhatIf,
   useInvestigation,
@@ -1840,6 +1841,9 @@ export function Panel({
           </p>
         }
       />
+      {data.containment?.corrections?.length ? (
+        <CorrectionChanges corrections={data.containment.corrections} />
+      ) : null}
       {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList

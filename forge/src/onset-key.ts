@@ -12,3 +12,16 @@ export const onsetKey = (calibrationId: string) =>
   ONSET_PREFIX.length + calibrationId.length <= 128
     ? `${ONSET_PREFIX}${calibrationId}`
     : `${ONSET_PREFIX}sha256-${createHash("sha256").update(calibrationId).digest("hex")}`;
+
+const CORRECTION_PREFIX = "asfound-correction:";
+
+/**
+ * Saved correction records live in the containment table under this key, next
+ * to onset state, so they need no schema change and a sample reset removes
+ * them with every other decision. Long calibration ids are hashed to fit the
+ * 128-character column.
+ */
+export const correctionKey = (calibrationId: string) =>
+  CORRECTION_PREFIX.length + calibrationId.length <= 128
+    ? `${CORRECTION_PREFIX}${calibrationId}`
+    : `${CORRECTION_PREFIX}sha256-${createHash("sha256").update(calibrationId).digest("hex")}`;

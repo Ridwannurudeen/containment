@@ -68,7 +68,14 @@ import {
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
 import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
-import { onsetKey } from "./onset-key.ts";
+import { correctionKey, onsetKey } from "./onset-key.ts";
+import {
+  changedMeasurements,
+  correctionSide,
+  type CorrectionChange,
+  type CorrectionRecord,
+  type StaleApproval,
+} from "./reversal.ts";
 import {
   SETTINGS_CHANGED,
   parseRecord,
@@ -2839,6 +2846,7 @@ export class LabService {
         );
       if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
         validateLabEdit(fresh);
+      await this.recordCorrection(site, current, fresh);
       for (const entry of fresh.records) {
         checkDeadline();
         const write = this.db.putRecord(
@@ -2879,6 +2887,123 @@ export class LabService {
         for (const check of checks ?? [])
           await this.db.deleteCheck(site, check.id);
       throw error;
+    }
+  }
+
+  /**
+   * Records what a saved measurement change did to each failed calibration's
+   * look-back: totals, affected lots and customers, approvals made stale, and
+   * the evidence hashes before and after. Appended to the correction row in
+   * the containment store, which the sample write lease already serializes.
+   */
+  private async recordCorrection(
+    site: string,
+    before: LabSnapshot,
+    after: LabSnapshot,
+  ): Promise<void> {
+    const store = this.containmentStore();
+    if (!store) return;
+    const changed = changedMeasurements(
+      before.lab.measurements,
+      after.lab.measurements,
+    );
+    if (changed.length === 0) return;
+    for (const failure of after.failures) {
+      const previous = before.failures.find(
+        (entry) => entry.id === failure.id && entry.issueId === failure.issueId,
+      );
+      if (!previous) continue;
+      const priorCalibration = before.lab.calibrations.find(
+        (entry) => entry.id === failure.id,
+      );
+      const nextCalibration = after.lab.calibrations.find(
+        (entry) => entry.id === failure.id,
+      );
+      if (!priorCalibration || !nextCalibration) continue;
+      let priorReport: LookBackReport;
+      try {
+        priorReport = reportForCalibration(
+          before.lab,
+          priorCalibration,
+          before.settings.policy,
+        );
+      } catch {
+        continue;
+      }
+      const nextReport = reportForCalibration(
+        after.lab,
+        nextCalibration,
+        after.settings.policy,
+      );
+      // A look-back the save did not touch has no change to record.
+      if (priorReport.hash === nextReport.hash) continue;
+      const inLookBack = new Set([
+        ...priorReport.results.map((row) => row.measurementId),
+        ...nextReport.results.map((row) => row.measurementId),
+      ]);
+      const changes: CorrectionChange[] = changed.flatMap((row) => {
+        if (!inLookBack.has(row.id)) return [];
+        const unit =
+          nextReport.results.find((entry) => entry.measurementId === row.id)?.unit ??
+          priorReport.results.find((entry) => entry.measurementId === row.id)?.unit ??
+          after.lab.instruments.find((entry) => entry.id === row.instrumentId)?.unit ??
+          "";
+        return [{ ...row, unit }];
+      });
+      const staleApprovals: StaleApproval[] = [];
+      for (const entry of after.records) {
+        if (entry.record.kind !== "lot" || !entry.issueId) continue;
+        const lotId = entry.record.data.id;
+        const state = await store.getContainment(site, entry.issueId);
+        if (!state) continue;
+        for (const hold of [state.hold, ...(state.additionalHolds ?? [])]) {
+          if (!hold || hold.calibrationIssueId !== failure.issueId) continue;
+          if (
+            (hold.calculationSemanticsVersion ?? 1) !==
+            priorReport.calculationSemanticsVersion
+          )
+            continue;
+          // Only a current second-person approval can be made stale.
+          if (!hold.ready || !hold.signer || hold.signer === hold.by) continue;
+          if (hold.hash !== priorReport.hash || hold.revision !== before.revision)
+            continue;
+          if (!priorReport.lots.some((lot) => lot.lot === lotId)) continue;
+          if (hold.hash === nextReport.hash && hold.revision === after.revision)
+            continue;
+          staleApprovals.push({
+            lotId,
+            lotIssueId: entry.issueId,
+            calibrationId: failure.id,
+            generation: hold.generation,
+            heldBy: hold.by,
+            approvedBy: hold.signer,
+            ...(hold.signedAt ? { approvedAt: hold.signedAt } : {}),
+            ...(hold.by === FIXTURE_HOLDER
+              ? { fictionalHolder: true as const }
+              : {}),
+            approvedHash: hold.hash,
+            approvedRevision: hold.revision,
+          });
+        }
+      }
+      const key = correctionKey(failure.issueId);
+      const state = (await store.getContainment(site, key)) ?? {
+        version: 1 as const,
+        lotId: "correction",
+        lotIssueId: key,
+      };
+      const correction: CorrectionRecord = {
+        recordedAt: new Date().toISOString(),
+        calibrationId: failure.id,
+        calibrationIssueId: failure.issueId,
+        policy: after.settings.policy,
+        changes,
+        before: correctionSide(priorReport, before.revision),
+        after: correctionSide(nextReport, after.revision),
+        staleApprovals,
+      };
+      state.corrections = [...(state.corrections ?? []), correction];
+      await store.putContainment(site, state);
     }
   }
 
