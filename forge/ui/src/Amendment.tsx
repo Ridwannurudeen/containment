@@ -1,6 +1,10 @@
 import { useId, useRef, useState } from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
-import type { MeasurementResult, Model } from "../../../shared/engine.ts";
+import type {
+  MeasurementResult,
+  Model,
+  Overall,
+} from "../../../shared/engine.ts";
 import { SAMPLES } from "../../../shared/sample-lab.ts";
 import type {
   AmendmentComparison,
@@ -435,6 +439,202 @@ type ExchangeState =
   | { kind: "error"; message: string }
   | { kind: "ready"; comparison: AmendmentComparison };
 
+type OutcomeState =
+  | { kind: "pending" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; comparisons: AmendmentComparison[] };
+
+const OUTCOME_HEADINGS: Partial<Record<Overall, string>> = {
+  "now fails": "Fail",
+  indeterminate: "Indeterminate",
+  "still conforms": "Conform",
+};
+
+const TOTALS = [
+  "Still conforms",
+  "Now fails",
+  "Indeterminate",
+  "Measurements needing review",
+];
+
+const customerNames = (value: string) =>
+  value === "None" ? [] : value.split(", ").filter(Boolean);
+
+const listNames = (values: string[]) =>
+  values.length < 2
+    ? (values[0] ?? "")
+    : `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
+
+/** Who enters or leaves the shipped-customer review list, from the engine row. */
+function reviewChange(row: ComparisonRow) {
+  const before = customerNames(row.saved);
+  const after = customerNames(row.proposed);
+  const entering = after.filter((name) => !before.includes(name));
+  const leaving = before.filter((name) => !after.includes(name));
+  const staying = after.filter((name) => !entering.includes(name));
+  const changes: string[] = [];
+  if (entering.length > 0)
+    changes.push(
+      `${listNames(entering)} ${entering.length === 1 ? "enters" : "enter"} review`,
+    );
+  if (leaving.length > 0)
+    changes.push(
+      `${listNames(leaving)} ${leaving.length === 1 ? "leaves" : "leave"} review`,
+    );
+  const opening =
+    changes.length > 0
+      ? `${changes.join(". ")}.`
+      : "No customer enters or leaves review.";
+  const stayingText =
+    staying.length > 0
+      ? `${listNames(staying)} ${staying.length === 1 ? "stays" : "stay"} in review.`
+      : "";
+  return {
+    changed: changes.length > 0,
+    line: stayingText ? `${opening} ${stayingText}` : opening,
+  };
+}
+
+function OutcomeColumn({
+  comparison,
+  headingId,
+}: {
+  comparison: AmendmentComparison;
+  headingId: string;
+}) {
+  const exchanged = comparison.exchanged ?? [];
+  const challenge =
+    exchanged.find((entry) => entry.id === CHALLENGE_READING) ?? exchanged[0];
+  const challengeFailure = SAMPLES["mass-v3"].failureId;
+  const verdict =
+    challenge?.results.find(({ failureId }) => failureId === challengeFailure) ??
+    challenge?.results[0];
+  const overall = verdict?.proposed?.result.overall;
+  const heading = (overall && OUTCOME_HEADINGS[overall]) ?? overall ?? "Outcome";
+  const tone =
+    overall === "now fails"
+      ? "fails"
+      : overall === "indeterminate"
+        ? "indeterminate"
+        : overall === "still conforms"
+          ? "conforms"
+          : "";
+  const pair = exchanged.map((entry) => entry.id).join(" ↔ ");
+  const failure = comparison.failures[0];
+  if (!failure || !("rows" in failure)) {
+    const message =
+      failure && "error" in failure
+        ? `The look-back for ${failure.failureId} cannot be computed: ${failure.error}`
+        : "The outcome could not be computed for this exchange.";
+    return (
+      <article
+        className={`three-outcome-column${tone ? ` three-outcome-column-${tone}` : ""}`}
+        aria-labelledby={headingId}
+      >
+        <p className="three-outcome-pair">{pair}</p>
+        <h3 id={headingId} className={`three-outcome-heading${tone ? ` ${tone}` : ""}`}>
+          {heading}
+        </h3>
+        <p className="problem" role="alert">
+          {message}
+        </p>
+      </article>
+    );
+  }
+  const { rows } = failure;
+  const rowFor = (label: string) => {
+    const row = rows.find((entry) => entry.label === label);
+    if (!row) throw new Error(`The comparison did not report "${label}".`);
+    return row;
+  };
+  const change = reviewChange(rowFor("Shipped customers needing review"));
+  const approvals = rows.filter(
+    (row) =>
+      row.kind === "approval" &&
+      !(row.saved === "None recorded" && row.proposed === "None recorded"),
+  );
+  return (
+    <article
+      className={`three-outcome-column${tone ? ` three-outcome-column-${tone}` : ""}`}
+      aria-labelledby={headingId}
+    >
+      <p className="three-outcome-pair">{pair}</p>
+      <h3 id={headingId} className={`three-outcome-heading${tone ? ` ${tone}` : ""}`}>
+        {heading}
+      </h3>
+      {overall && (
+        <p className="three-outcome-verdict">
+          {challenge?.id} after exchange: {overall}
+        </p>
+      )}
+      <h4 className="three-outcome-label">Totals after exchange</h4>
+      <dl className="three-outcome-totals">
+        {TOTALS.map((label) => (
+          <div key={label} className="three-outcome-stat">
+            <dt>{label}</dt>
+            <dd>{rowFor(label).proposed}</dd>
+          </div>
+        ))}
+      </dl>
+      <div
+        className={`three-outcome-customers${change.changed ? " three-outcome-customers-changed" : ""}`}
+      >
+        <p className="three-outcome-customers-label">
+          {change.changed
+            ? "Customer review list changes"
+            : "Customer review list unchanged"}
+        </p>
+        <p className="three-outcome-customers-line">{change.line}</p>
+      </div>
+      {approvals.length > 0 && (
+        <ul className="three-outcome-approvals" aria-label="Approval after exchange">
+          {approvals.map((row) => (
+            <li
+              key={row.label}
+              className={row.changed ? "three-outcome-approval-changed" : undefined}
+            >
+              {row.changed
+                ? `${row.label}: ${row.saved} → ${row.proposed}`
+                : `${row.label}: ${row.proposed}`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+/** The three preset exchanges side by side, each read from its engine preview. */
+export function ThreeOutcomes({
+  comparisons,
+}: {
+  comparisons: AmendmentComparison[];
+}) {
+  const id = useId();
+  return (
+    <div
+      className="three-outcome"
+      role="region"
+      aria-label="Three exchange outcomes side by side"
+    >
+      <p className="three-outcome-caption">
+        Each column previews one preset exchange from the saved evidence. Nothing
+        is saved until you import.
+      </p>
+      <ol className="three-outcome-grid" aria-label="Exchange outcomes">
+        {comparisons.map((comparison, index) => (
+          <li
+            key={comparison.exchanged?.map((entry) => entry.id).join("↔") ?? index}
+            className="three-outcome-item"
+          >
+            <OutcomeColumn comparison={comparison} headingId={`${id}-${index}`} />
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export function ExchangeChallenge({
   results,
   client,
@@ -450,10 +650,17 @@ export function ExchangeChallenge({
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [state, setState] = useState<ExchangeState>();
+  const [outcomes, setOutcomes] = useState<OutcomeState>();
   const sequence = useRef(0);
   const readings = results.filter((row) => row.instrumentId === "BAL-01");
   const lots = new Map(readings.map((row) => [row.measurementId, row.lot]));
   const partners = readings.filter((row) => row.lot !== lots.get(first));
+  const presetPartners = PRESETS.map((suffix) => `GP-BAL01-${suffix}`).filter(
+    (partner) =>
+      lots.has(CHALLENGE_READING) &&
+      lots.has(partner) &&
+      lots.get(CHALLENGE_READING) !== lots.get(partner),
+  );
   if (new Set(lots.values()).size < 2) return null;
 
   function choose(left: string, right: string) {
@@ -461,12 +668,14 @@ export function ExchangeChallenge({
     setFirst(left);
     setSecond(right);
     setState(undefined);
+    setOutcomes(undefined);
   }
 
   async function preview(left: string, right: string) {
     setFirst(left);
     setSecond(right);
     const request = ++sequence.current;
+    setOutcomes(undefined);
     setState({ kind: "pending" });
     try {
       const comparison = await client.request<AmendmentComparison>(
@@ -494,6 +703,39 @@ export function ExchangeChallenge({
     }
   }
 
+  async function compareOutcomes() {
+    setFirst(CHALLENGE_READING);
+    setSecond("");
+    const request = ++sequence.current;
+    setState(undefined);
+    setOutcomes({ kind: "pending" });
+    try {
+      const comparisons = await Promise.all(
+        presetPartners.map((partner) =>
+          client.request<AmendmentComparison>("previewAmendment", {
+            revision,
+            exchange: [CHALLENGE_READING, partner],
+          }),
+        ),
+      );
+      if (request !== sequence.current) return;
+      if (comparisons.some((comparison) => comparison.revision !== revision))
+        throw new Error(
+          "The lab changed. Reload before previewing the exchange.",
+        );
+      setOutcomes({ kind: "ready", comparisons });
+    } catch (problem: unknown) {
+      if (request === sequence.current)
+        setOutcomes({
+          kind: "error",
+          message:
+            problem instanceof Error
+              ? problem.message
+              : "The three outcomes could not be previewed. Try again.",
+        });
+    }
+  }
+
   const options = (rows: MeasurementResult[]) =>
     rows.map(({ measurementId, lot }) => (
       <option key={measurementId} value={measurementId}>
@@ -504,11 +746,21 @@ export function ExchangeChallenge({
     <section className="amendment" aria-labelledby={id}>
       <h2 id={id}>Preview a reading exchange</h2>
       <p className="muted">
-        Explore two BAL-01 readings from different lots in a read-only preview.
+        Compare the three presets side by side, or explore any two BAL-01
+        readings from different lots in a read-only preview.
       </p>
       <fieldset disabled={busy}>
         <legend className="sr-only">BAL-01 readings</legend>
         <div className="actions">
+          {presetPartners.length === PRESETS.length && (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void compareOutcomes()}
+            >
+              Compare all three outcomes side by side
+            </button>
+          )}
           {PRESETS.map((suffix) => {
             const partner = `GP-BAL01-${suffix}`;
             return lots.has(CHALLENGE_READING) &&
@@ -563,14 +815,30 @@ export function ExchangeChallenge({
         {state?.kind === "pending" && (
           <p className="muted">Comparing with the saved evidence…</p>
         )}
+        {outcomes?.kind === "pending" && (
+          <p className="muted">
+            Comparing all three outcomes with the saved evidence…
+          </p>
+        )}
         {state?.kind === "ready" && (
           <p className="sr-only">Exchange preview ready.</p>
+        )}
+        {outcomes?.kind === "ready" && (
+          <p className="sr-only">Three exchange outcomes ready side by side.</p>
         )}
       </div>
       {state?.kind === "error" && (
         <p className="problem" role="alert">
           {state.message}
         </p>
+      )}
+      {outcomes?.kind === "error" && (
+        <p className="problem" role="alert">
+          {outcomes.message}
+        </p>
+      )}
+      {outcomes?.kind === "ready" && (
+        <ThreeOutcomes comparisons={outcomes.comparisons} />
       )}
       {state?.kind === "ready" && (
         <Amendment key={sequence.current} comparison={state.comparison} />
