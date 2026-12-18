@@ -869,9 +869,11 @@ prepare.addEventListener("click", () => {
     }
     clearRail();
     railRunning = true;
+    let preflightPassed = false;
     try {
       begin(0);
       await preflightWorkflow();
+      preflightPassed = true;
       if (dirty || project.value !== state?.settings?.projectId) await save();
       railStates[0].textContent = "Done";
       begin(1);
@@ -920,7 +922,9 @@ prepare.addEventListener("click", () => {
       railStates[3].textContent = "Done";
       status.textContent = "Hero walkthrough ready. Open the failed calibration to begin.";
     } catch (error: unknown) {
-      railStates[step].textContent = "Stopped";
+      railStates[step].textContent = !preflightPassed && error instanceof Error
+        ? `Stopped: ${error.message}`
+        : "Stopped";
       throw error;
     } finally {
       railRunning = false;

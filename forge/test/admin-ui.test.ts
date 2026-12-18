@@ -1720,6 +1720,7 @@ test("setup rail shows a draft workflow refusal before saving settings or creati
   assert.equal(f.calls.filter((name) => name === "preflightWorkflow").length, 2);
   assert.deepEqual(r.resolvers(), []);
   assert.equal(r.error(), message);
+  assert.deepEqual(r.states(), [`Stopped: ${message}`, "Not started", "Not started", "Not started"]);
 });
 
 test("setup rail refuses to start when no software space is explicitly selected", async () => {

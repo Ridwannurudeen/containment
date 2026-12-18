@@ -942,6 +942,77 @@ describe("Forge SQL diagnostic round trip", () => {
     };
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
+  for (const workflowPath of [
+    "/rest/api/3/workflows",
+    "/rest/api/3/workflow/workflow-a/projectUsages",
+    "/rest/api/3/workflows/capabilities",
+  ])
+    for (const status of [401, 403])
+      test(`preflight HTTP ${status} on ${workflowPath} prevents sample creation without SQL or Jira writes`, async (t) => {
+        const { sqlite, db, calls } = sqlFixture();
+        t.after(() => sqlite.close());
+        const site = "site-a";
+        await db.ensureSchema();
+        await db.saveSettings(site, configured);
+        const sqlStart = calls.length;
+        const jiraWrites: string[] = [];
+        const deniedReads: string[] = [];
+        const transport: JiraTransport = async (path, { method }) => {
+          const { pathname, searchParams } = new URL(path, "http://localhost");
+          if (method !== "GET" && !(method === "POST" && pathname === "/rest/api/3/workflows"))
+            jiraWrites.push(`${method} ${path}`);
+          if (pathname === workflowPath) {
+            deniedReads.push(method);
+            return { status, ok: false, text: async () => "Private Jira error" };
+          }
+          let value: unknown;
+          if (pathname.endsWith("/mypermissions")) {
+            const permission = searchParams.get("permissions")!;
+            value = { permissions: { [permission]: { havePermission: true } } };
+          } else if (pathname === "/rest/api/3/workflows") {
+            value = {
+              statuses: [{ id: "9", name: "Released", statusReference: "released" }],
+              workflows: [{
+                id: "workflow-a", name: "Workshop", isEditable: true,
+                version: { id: "version-a", versionNumber: 1 },
+                statuses: [{ statusReference: "released" }],
+                transitions: [{ id: "31", type: "GLOBAL", toStatusReference: "released" }],
+              }],
+            };
+          } else if (pathname.endsWith("/projectUsages")) {
+            value = { workflowId: "workflow-a", projects: { values: [{ id: configured.projectId }] } };
+          } else {
+            assert.fail(`Unexpected Jira request: ${method} ${path}`);
+          }
+          return { status: 200, ok: true, text: async () => JSON.stringify(value) };
+        };
+        const jira = new Jira(transport);
+        const workflow = new WorkflowSetup(transport);
+        const runtime = { appAri: { appId: "app-a" }, environmentAri: { environmentId: "env-a" } } as Parameters<typeof workflowInput>[1];
+        const resolver = createAdminResolver({
+          db, jira, user: jira, service: new LabService(db, jira),
+          appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+          prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+          preflightWorkflow: (settings) => workflow.preflight(workflowInput(settings, runtime)),
+          installGate: async () => assert.fail("Unexpected gate installation"),
+          selfTest: async () => assert.fail("Unexpected setup test"),
+        });
+        const result = await resolver({
+          call: { functionKey: "createSample", payload: { sample: "mass-v3", projectId: configured.projectId } },
+          context: { cloudId: site },
+        });
+        assert.deepEqual(deniedReads, [workflowPath === "/rest/api/3/workflows" ? "POST" : "GET"]);
+        assert.deepEqual(calls.slice(sqlStart).filter(({ statement }) => !statement.startsWith("SELECT")), []);
+        assert.deepEqual(jiraWrites, []);
+        assert.deepEqual(await db.listRecords(site), []);
+        assert.equal(await db.getSampleOperation(site, true), undefined);
+        const subject = workflowPath === "/rest/api/3/workflows" ? "the configured workflow" : 'workflow "Workshop"';
+        assert.deepEqual(result, {
+          ok: false,
+          error: `Jira denied access to ${subject} (release destinations: "Released") (HTTP ${status}). Update the app's installation consent to grant workflow and project read permissions, then retry.`,
+        });
+      });
+
   test("admin creation pauses with populated evidence before placing the fictional hold", async (t) => {
     const { sqlite, db, calls } = sqlFixture();
     t.after(() => sqlite.close());

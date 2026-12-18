@@ -50,7 +50,7 @@ interface InstallationPlan {
 type InstallationCheck =
   | InstallationPlan
   | { kind: "installed"; workflowId: string; transitionCount: number; message: string }
-  | { kind: "blocked" | "unavailable"; workflowId?: string; message: string };
+  | { kind: "blocked" | "install-only"; workflowId?: string; message: string };
 
 export interface ReleaseObservation {
   transitionId: string;
@@ -415,8 +415,11 @@ export class WorkflowSetup {
     return projects.size ? projects.size === 1 && projects.has(projectId) : undefined;
   }
 
-  private async readOnlyGuidance(workflowId: string, projectId: string): Promise<string> {
-    const exclusive = await this.exclusiveProject(workflowId, projectId).catch(() => false);
+  private async readOnlyGuidance(workflowId: string, projectId: string, requireUsage = false): Promise<string> {
+    const exclusive = await this.exclusiveProject(workflowId, projectId).catch((error: unknown) => {
+      if (requireUsage) throw error;
+      return false;
+    });
     const usage = exclusive
       ? ""
       : " The workflow is shared with another space or its exclusive use could not be established.";
@@ -442,7 +445,7 @@ export class WorkflowSetup {
       const workflows = objects(read.workflows);
       if (workflows.length !== 1)
         return {
-          kind: "unavailable",
+          kind: "blocked",
           message: `Jira did not identify one workflow for work-item type ${input.issueTypeId} in space ${input.projectId} (release destinations: ${destinations}). Check the workflow assigned to that work-item type in Jira.`,
         };
       const workflow = workflows[0];
@@ -450,26 +453,26 @@ export class WorkflowSetup {
       workflowName = typeof workflow.name === "string" && workflow.name ? workflow.name : workflowId;
       return await this.readInstallation(input, {
         workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations,
-      });
+      }, preflight);
     } catch (error: unknown) {
       const label = workflowName ? `workflow "${workflowName}"` : "the configured workflow";
       const subject = `${label} (release destinations: ${destinations})`;
       if (error instanceof JiraError) {
         if (error.status === 401 || error.status === 403)
           return {
-            kind: "unavailable", workflowId,
+            kind: "blocked", workflowId,
             message: `Jira denied access to ${subject} (HTTP ${error.status}). Update the app's installation consent to grant workflow and project read permissions, then retry.`,
           };
         if (error.status === 429 || error.status >= 500)
           return {
-            kind: "unavailable", workflowId,
+            kind: "blocked", workflowId,
             message: `Jira is busy and could not check ${subject} (HTTP ${error.status}). Try again in a minute.`,
           };
       }
       if (!preflight) throw error;
       return {
-        kind: "unavailable", workflowId,
-        message: `Jira could not check ${subject}. Retry the workflow check or open the workflow editor to review the release gate.`,
+        kind: "blocked", workflowId,
+        message: `Jira returned no valid response for ${subject}. Retry the workflow check or open the workflow editor to review the release gate.`,
       };
     }
   }
@@ -480,23 +483,24 @@ export class WorkflowSetup {
       workflowName: string;
       destinations: string;
     },
+    preflight: boolean,
   ): Promise<InstallationCheck> {
     const { workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations } = inventory;
     const label = `Workflow "${workflowName}"`;
-    const unavailable = (message: string) => ({ kind: "unavailable" as const, workflowId, message });
+    const installOnly = (message: string) => ({ kind: "install-only" as const, workflowId, message });
     const blocked = (message: string) => ({ kind: "blocked" as const, workflowId, message });
     if (workflow.taskId)
-      return unavailable(`${label} has an update pending (release destinations: ${destinations}). Wait for Jira to finish, then check again.`);
+      return blocked(`${label} has an update pending (release destinations: ${destinations}). Wait for Jira to finish, then check again.`);
     const statuses = objects(read.statuses ?? []);
     const found = releaseTransitions(workflow, statuses, releaseStatuses, true);
-    if (!found) return unavailable(`${label} has incomplete destination details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
+    if (!found) return blocked(`${label} has incomplete destination details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
     const { targets, missing } = found;
     if (missing.length) {
       const names = new Set<string>();
       for (const { statusReference } of objects(workflow.statuses)) {
         const details = statuses.filter((status) => status.statusReference === statusReference);
         if (!details.length || details.some(({ name }) => typeof name !== "string" || name !== details[0].name))
-          return unavailable(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
+          return blocked(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
         names.add(text(details[0].name).trim().toLowerCase());
       }
       const unresolved = missing.filter((status) => !names.has(status.toLowerCase()));
@@ -512,16 +516,22 @@ export class WorkflowSetup {
         message: configuredMessage(targets.length),
       };
     if (workflow.isEditable === false)
-      return blocked(`${label} (release destinations: ${destinations}): ${await this.readOnlyGuidance(workflowId, input.projectId)}`);
-    if (workflow.isEditable !== true)
-      return unavailable(`${label} did not report whether it is editable (release destinations: ${destinations}). Check it in the Jira workflow editor.`);
+      return blocked(`${label} (release destinations: ${destinations}): ${await this.readOnlyGuidance(workflowId, input.projectId, preflight)}`);
+    const editabilityMessage = workflow.isEditable !== true
+      ? `${label} did not report whether it is editable (release destinations: ${destinations}). Check it in the Jira workflow editor.`
+      : undefined;
+    if (!preflight && editabilityMessage) return installOnly(editabilityMessage);
+    if (workflow.isEditable != null && typeof workflow.isEditable !== "boolean")
+      return blocked(`${label} returned invalid editability details for ${destinations}. Retry the workflow check.`);
 
     const sharedMessage =
       `${label} is shared with another space or Jira could not confirm exclusive use (release destinations: ${destinations}). Ask a Jira administrator to associate a copy used only by this space.`;
     const exclusive = await this.exclusiveProject(workflowId, input.projectId);
     if (exclusive === false) return blocked(sharedMessage);
-    if (exclusive === undefined)
-      return unavailable(`${label}: Jira could not confirm exclusive use (release destinations: ${destinations}). Check its space associations in Jira.`);
+    const usageMessage = exclusive === undefined
+      ? `${label}: Jira could not confirm exclusive use (release destinations: ${destinations}). Check its space associations in Jira.`
+      : undefined;
+    if (!preflight && usageMessage) return installOnly(usageMessage);
 
     const version = object(workflow.version);
     text(version.id);
@@ -536,14 +546,16 @@ export class WorkflowSetup {
     const capabilities = object(
       await this.json(`/rest/api/3/workflows/capabilities?${query}`, "GET"),
     );
-    const rule = objects(capabilities.forgeRules ?? []).find(
+    const rule = objects(capabilities.forgeRules === undefined ? [] : capabilities.forgeRules).find(
       (candidate) =>
         candidate.id === extension &&
         candidate.ruleType === "Validator" &&
         candidate.ruleKey === "forge:expression-validator",
     );
+    const installOnlyMessage = editabilityMessage ?? usageMessage;
+    if (installOnlyMessage) return installOnly(installOnlyMessage);
     if (!rule)
-      return unavailable(
+      return installOnly(
         `${label} does not expose this installation's release validator for ${destinations} through Jira's workflow API. In the Jira workflow editor, select each release transition, add this app's release gate validator, and save the workflow.`,
       );
     return {

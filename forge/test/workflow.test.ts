@@ -877,23 +877,27 @@ for (const mode of ["shared", "read-only"] as const)
     ]);
   });
 
-for (const [condition, arrange, guidance] of [
+for (const [condition, arrange, compatible, guidance] of [
   ["validator unavailable", (app: ReturnType<typeof fixture>) => app.capabilities({}),
-    /select each release transition, add this app's release gate validator, and save the workflow/],
+    true, /select each release transition, add this app's release gate validator, and save the workflow/],
+  ["editability not reported", (app: ReturnType<typeof fixture>) => app.edit({ isEditable: undefined }),
+    true, /did not report whether it is editable/],
   ["update pending", (app: ReturnType<typeof fixture>) => app.edit({ taskId: "pending-task" }),
-    /update pending/],
+    false, /update pending/],
   ["workflow ambiguous", (app: ReturnType<typeof fixture>) => app.broad(),
-    /did not identify one workflow/],
+    false, /did not identify one workflow/],
+  ["destination details incomplete", (app: ReturnType<typeof fixture>) => app.statuses.shift(),
+    false, /incomplete destination details/],
   ["usage unknown", (app: ReturnType<typeof fixture>) => app.usages({
     "": { workflowId: "workflow-a", projects: { values: [] } },
-  }), /could not confirm exclusive use/],
+  }), true, /could not confirm exclusive use/],
 ] as const)
-  test(`${condition} allows sample setup but refuses gate installation without writes`, async () => {
+  test(`${condition} ${compatible ? "allows" : "refuses"} sample setup and refuses gate installation without writes`, async () => {
     const app = fixture();
     arrange(app);
     const preflight = await app.setup.preflight(input);
     const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
-    assert.equal(preflight.compatible, true);
+    assert.equal(preflight.compatible, compatible);
     assert.match(preflight.message, guidance);
     assert.equal(installed.installed, false);
     assert.equal(installed.message, preflight.message);
@@ -907,12 +911,12 @@ for (const [path, status, workflow] of [
   ["/rest/api/3/workflow/workflow-a/projectUsages", 429, /workflow "Fictional workflow"/i],
   ["/rest/api/3/workflows/capabilities", 503, /workflow "Fictional workflow"/i],
 ] as const)
-  test(`HTTP ${status} on ${path} allows sample setup and gives gate guidance without writes`, async () => {
+  test(`HTTP ${status} on ${path} refuses sample setup and gives gate guidance without writes`, async () => {
     const app = fixture();
     app.failRead(path, status);
     const preflight = await app.setup.preflight(input);
     const installed = await app.setup.install(input, () => assert.fail("No write lease expected"));
-    assert.equal(preflight.compatible, true);
+    assert.equal(preflight.compatible, false);
     assert.equal(installed.installed, false);
     assert.equal(installed.message, preflight.message);
     assert.match(preflight.message, workflow);
@@ -928,6 +932,44 @@ for (const [path, status, workflow] of [
     assert.equal(app.calls.filter((call) => call.path.split("?")[0] === path).length, 2);
     assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
   });
+
+test("workflow preflight refuses malformed responses from inventory, usage and capabilities", async () => {
+  for (const arrange of [
+    (app: ReturnType<typeof fixture>) => app.edit({ transitions: "invalid" }),
+    (app: ReturnType<typeof fixture>) => app.usages({ "": { workflowId: "workflow-a", projects: {} } }),
+    (app: ReturnType<typeof fixture>) => app.capabilities({ forgeRules: "invalid" }),
+  ]) {
+    const app = fixture();
+    arrange(app);
+    const result = await app.setup.preflight(input);
+    assert.equal(result.compatible, false);
+    assert.match(result.message, /no valid response.*retry/i);
+    assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+  }
+});
+
+test("install-only limitations do not mask a shared workflow or a later workflow read failure", async () => {
+  const unreported = fixture();
+  unreported.edit({ isEditable: undefined });
+  unreported.usages({ "": { workflowId: "workflow-a", projects: { values: [{ id: "999" }] } } });
+  const shared = await unreported.setup.preflight(input);
+  assert.equal(shared.compatible, false);
+  assert.match(shared.message, /shared.*copy/i);
+
+  const empty = fixture();
+  empty.usages({ "": { workflowId: "workflow-a", projects: { values: [] } } });
+  empty.failRead("/rest/api/3/workflows/capabilities", 429);
+  const busy = await empty.setup.preflight(input);
+  assert.equal(busy.compatible, false);
+  assert.match(busy.message, /Jira is busy.*try again in a minute/i);
+
+  const readOnly = fixture();
+  readOnly.edit({ isEditable: false });
+  readOnly.failRead("/rest/api/3/workflow/workflow-a/projectUsages", 403);
+  const denied = await readOnly.setup.preflight(input);
+  assert.equal(denied.compatible, false);
+  assert.match(denied.message, /update the app's installation consent/i);
+});
 
 test("inspection does not report coverage for an already gated status reached only from itself", async () => {
   const app = fixture();
