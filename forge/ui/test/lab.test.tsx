@@ -114,7 +114,21 @@ test("renders plain-English opener and resolution readability metadata note with
     view.container.querySelector(".opener")!.textContent!,
     /finds an instrument out of tolerance.*Lab recalculates each of those readings/s,
   );
-  assert(view.getByText("the uncertainty around a corrected reading, not a guaranteed bound"));
+  assert(
+    view.getByText(
+      "U′ (combined expanded uncertainty): the uncertainty around a corrected reading, not a guaranteed bound",
+    ),
+  );
+  assert(
+    view.getByText(
+      "TUR (test uncertainty ratio): tolerance width ÷ 2U′; below 4:1 is flagged",
+    ),
+  );
+  assert(
+    view.getByText(
+      "the instrument’s error as received for calibration, before any adjustment",
+    ),
+  );
   assert.match(
     view.getByRole("note", { name: "Uncertainty advisory" }).textContent!,
     /changes no verdict/,

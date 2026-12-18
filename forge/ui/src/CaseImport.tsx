@@ -72,8 +72,9 @@ export function UncertaintyNotes({
             <abbr title="test uncertainty ratio">TUR</abbr> is below 4:1.
           </p>
           <p>
-            Verdicts still compare the corrected value with the fixed guard
-            band agreed at release. This note changes no verdict.
+            Verdicts still compare the corrected value with the limits, less
+            any fixed guard band agreed at release. This note changes no
+            verdict.
           </p>
         </div>
       )}
@@ -94,13 +95,14 @@ export function Glossary() {
     <dl className="glossary" aria-label="Terms used on this page">
       <div>
         <dt>As-found</dt>
-        <dd>the instrument’s error when the failing calibration found it</dd>
+        <dd>the instrument’s error as received for calibration, before any adjustment</dd>
       </div>
       <div>
-        <dt>
-          <abbr title="combined expanded uncertainty">U′</abbr>
-        </dt>
-        <dd>the uncertainty around a corrected reading, not a guaranteed bound</dd>
+        <dt>U′</dt>
+        <dd>
+          U′ (combined expanded uncertainty): the uncertainty around a corrected
+          reading, not a guaranteed bound
+        </dd>
       </div>
       <div>
         <dt>
@@ -109,10 +111,8 @@ export function Glossary() {
         <dd>the fixed safety margin inside the limits, agreed at release</dd>
       </div>
       <div>
-        <dt>
-          <abbr title="test uncertainty ratio">TUR</abbr>
-        </dt>
-        <dd>tolerance width ÷ 2U′; below 4:1 is flagged</dd>
+        <dt>TUR</dt>
+        <dd>TUR (test uncertainty ratio): tolerance width ÷ 2U′; below 4:1 is flagged</dd>
       </div>
       <div>
         <dt>Indeterminate</dt>
@@ -771,16 +771,13 @@ export function CaseImport({
           Import case
         </button>
       </h2>
+      <p className="opener">
+        Import a version 1 laboratory case JSON file containing your own
+        records: instruments, calibrations, lots and measurements. As-Found
+        recalculates every affected reading and shows the result before
+        anything is saved.
+      </p>
       <div id={`${ids}-body`} hidden={!expanded}>
-        <p className="opener">
-          Bring your own laboratory records as one case file: instruments,
-          calibrations, lots and measurements. As-Found recalculates every
-          affected reading and shows the result before anything is saved.
-        </p>
-        <p>
-          Import a version 1 laboratory case JSON file. Preview the full case
-          before saving.
-        </p>
         <details>
           <summary>Case format version 1</summary>
           <p>
@@ -1040,12 +1037,13 @@ export function CaseImport({
               <section aria-labelledby={`${ids}-jira-review`}>
                 <h3 id={`${ids}-jira-review`}>Jira review</h3>
                 <p className="field-note">
-                  Rovo and MCP query key:{" "}
+                  Rovo: ask with this case's Jira review key. MCP and direct
+                  tools:{" "}
                   <code>
                     case:{saved.caseId}:{saved.calibrationId}
-                  </code>
-                  , or this case’s Jira review key. Those queries are read-only
-                  and carry no release authority.
+                  </code>{" "}
+                  (run_lookback, list_suspect_results, explain_verdict). Those
+                  queries are read-only and carry no release authority.
                 </p>
                 {saved.reviews?.length ? (
                   <ul>

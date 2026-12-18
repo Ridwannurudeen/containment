@@ -250,6 +250,27 @@ async function open(view: ReturnType<typeof render>) {
   await view.findByRole("button", { name: "Open Pressure review" });
 }
 
+test("import case opener is visible before the Import case form is expanded", () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  const toggle = view.getByRole("button", { name: "Import case" });
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  const opener = view.getByText(
+    /Import a version 1 laboratory case JSON file containing your own records/,
+  );
+  assert.equal(opener.className, "opener");
+  assert.equal(opener.closest("[hidden]") === null, true);
+  assert.equal(
+    view.getByRole("heading", { name: "Import case", level: 2 })
+      .compareDocumentPosition(opener) & 4,
+    4,
+  );
+  assert.equal(
+    view.getByLabelText("Case JSON").closest("[hidden]") !== null,
+    true,
+  );
+});
+
 test("case import is available in Lab before the sample is created", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
@@ -473,10 +494,18 @@ test("shows uncertaintyAdvisory when U′ exceeds fixed guardBand and displays R
     assert.equal(advisory !== null, uPrime > guardBand);
     if (advisory) {
       assert.match(advisory.textContent!, /U′ is larger than the guard band/);
+      assert.match(
+        advisory.textContent!,
+        /limits, less any fixed guard band agreed at release/,
+      );
       assert.match(advisory.textContent!, /changes no verdict/);
     }
     const key = view.getByText("case:pressure-review:P-FAIL");
     assert.equal(key.tagName, "CODE");
+    assert.match(
+      key.parentElement!.textContent!,
+      /Rovo: ask with this case's Jira review key\. MCP and direct tools: case:pressure-review:P-FAIL \(run_lookback, list_suspect_results, explain_verdict\)\./,
+    );
     assert.match(
       key.parentElement!.textContent!,
       /read-only and carry no release authority/,
@@ -490,6 +519,28 @@ test("shows uncertaintyAdvisory when U′ exceeds fixed guardBand and displays R
       app.calls.map(({ name }) => name),
       ["listCases", "openCase"],
     );
+    cleanup();
+  }
+});
+
+test("shows the uncertainty advisory for a simple-rule reading when TUR is below 4", async () => {
+  for (const upper of [101, 100.3]) {
+    const app = fixture({ upper });
+    const report = app.saved.report!;
+    const [row] = report.results;
+    assert.equal(row.decisionRule.kind, "simple");
+    const uPrime = row.models[report.policy].U[1];
+    const tur = (row.upper - row.lower) / (2 * uPrime);
+    assert.equal(tur < 4, upper < 101);
+    const view = render(<CaseImport client={app.client} />);
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    const advisory = view.queryByRole("note", { name: "Uncertainty advisory" });
+    assert.equal(advisory !== null, tur < 4);
+    if (advisory) {
+      assert.match(advisory.textContent!, /TUR is below 4:1/);
+    }
     cleanup();
   }
 });
