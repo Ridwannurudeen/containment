@@ -613,7 +613,7 @@ export class LabService {
     site: string,
     value: unknown,
     recordsMode: SiteSettings["recordsMode"],
-    expectedVersion?: string | null,
+    expectedVersion: string | null,
   ): Promise<void> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
@@ -625,7 +625,7 @@ export class LabService {
         throw new Error("Finish the sample reset before changing settings.");
       const previous = await this.db.getSettings(site);
       // Check under the same lease that serializes settings writes.
-      if (expectedVersion !== undefined && expectedVersion !== settingsVersion(previous))
+      if (expectedVersion !== settingsVersion(previous))
         throw new Error(SETTINGS_CHANGED);
       const settings = parseSettings(value);
       settings.recordsMode = recordsMode;

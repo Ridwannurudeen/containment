@@ -315,13 +315,16 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await authorizeLabRead(dependencies.db, dependencies.user, site, {
       projectId: current?.projectId ?? payload.projectId,
     });
-    const version = settingsVersion(current);
-    if (expectedVersion !== version) throw new Error(SETTINGS_CHANGED);
+    if (expectedVersion === undefined)
+      throw new Error("Configure was updated. Reload the page before saving.");
+    if (expectedVersion !== null && typeof expectedVersion !== "string")
+      throw new Error(SETTINGS_CHANGED);
+    if (expectedVersion !== settingsVersion(current)) throw new Error(SETTINGS_CHANGED);
     await dependencies.service.configure(
       site,
       { ...payload, recordsMode: dependencies.recordsMode },
       dependencies.recordsMode,
-      version,
+      expectedVersion,
     );
     return { message: "Settings saved." };
   });

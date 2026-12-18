@@ -70,6 +70,7 @@ import {
   LabService,
   sampleOf,
   sampleRecords as seedRecords,
+  settingsVersion,
   snapshotRevision,
   WRITE_LEASE_SECONDS,
   type LabView,
@@ -598,10 +599,10 @@ test("W1 a sample operation with no records keeps its original project until Res
   fake.rejectedCreate = true;
   await assert.rejects(service.createSample(SITE), /400/);
   assert.deepEqual(await db.listRecords(SITE), []);
-  await assert.rejects(service.configure(SITE, target, "jira"), /Reset the existing sample/);
+  await assert.rejects(service.configure(SITE, target, "jira", settingsVersion(SETTINGS)), /Reset the existing sample/);
   assert.equal((await db.getSettings(SITE))?.projectId, SETTINGS.projectId);
   await untilDone(() => service.resetSample(SITE));
-  await service.configure(SITE, target, "jira");
+  await service.configure(SITE, target, "jira", settingsVersion(SETTINGS));
   assert.equal((await db.getSettings(SITE))?.projectId, target.projectId);
 });
 
@@ -732,7 +733,7 @@ test("configuration cannot complete a sample with its final SQL step pending", a
     })),
   );
   await db.putChecks(SITE, DEFAULT_SAMPLE.lab().checks ?? []);
-  await service.configure(SITE, SETTINGS, "jira");
+  await service.configure(SITE, SETTINGS, "jira", settingsVersion(SETTINGS));
   assert.equal(await db.isSampleCreating(SITE), true);
   await service.createSample(SITE);
   assert.equal(await db.isSampleCreating(SITE), false);
@@ -1183,7 +1184,10 @@ test("R8 reuses an app-authored remote summary with an exact hash marker", async
 for (const mode of ["jira", "forge-storage"] as const) {
   test(`native ${mode} configure, create, edit, look-back, approval and reset issue no notebook or handoff requests`, async () => {
     const { db, fake, issueId, service } = await fixture(mode);
-    await service.configure(SITE, { ...SETTINGS, policy: "linear", recordsMode: mode }, mode);
+    await service.configure(
+      SITE, { ...SETTINGS, policy: "linear", recordsMode: mode }, mode,
+      settingsVersion({ ...SETTINGS, recordsMode: mode }),
+    );
     assert.equal((await db.getSettings(SITE))?.policy, "linear");
     assert.equal((await service.createSample(SITE)).done, true);
     let snapshot = await service.snapshot(SITE);
@@ -1770,12 +1774,12 @@ test("configuration rejects service management and changing a populated sample's
   const { service, fake, db } = await fixture();
   fake.projectType = "service_desk";
   await assert.rejects(
-    service.configure(SITE, SETTINGS, "jira"),
+    service.configure(SITE, SETTINGS, "jira", settingsVersion(SETTINGS)),
     /software space/,
   );
   fake.projectType = "software";
   await assert.rejects(
-    service.configure(SITE, SETTINGS, "forge-storage"),
+    service.configure(SITE, SETTINGS, "forge-storage", settingsVersion(SETTINGS)),
     /Reset the existing sample/,
   );
   assert.equal((await db.getSettings(SITE))?.recordsMode, "jira");
@@ -1802,15 +1806,17 @@ test("settings saves refuse stale tabs, including changes before acquiring the w
     return reply.value.settingsVersion;
   };
   const refused = { ok: false, error: "Settings changed in another tab. Reload before saving." };
+  const versionMissing = { ok: false, error: "Configure was updated. Reload the page before saving." };
   const write = db.saveSettings.bind(db);
   const writes = t.mock.method(db, "saveSettings");
-  assert.deepEqual(await invoke("saveSettings", SETTINGS), refused);
+  assert.deepEqual(await invoke("saveSettings", SETTINGS), versionMissing);
   assert.equal(writes.mock.callCount(), 0);
   const firstVersion = await version();
   assert.equal(firstVersion, null);
   assert.deepEqual(await invoke("saveSettings", { ...SETTINGS, settingsVersion: firstVersion }),
     { ok: true, value: { message: "Settings saved." } });
   assert.deepEqual(await db.getSettings(SITE), SETTINGS);
+  assert.deepEqual(await invoke("saveSettings", SETTINGS), versionMissing);
 
   const before = await version();
   assert.match(before ?? "", /^[a-f0-9]{64}$/);
@@ -1839,7 +1845,7 @@ test("settings saves refuse stale tabs, including changes before acquiring the w
 test("configuration and look-back share the setup/reset lease", async () => {
   const { service, db, issueId } = await fixture();
   await db.acquireLease(SITE, "sample", "setup", 300);
-  await assert.rejects(service.configure(SITE, SETTINGS, "jira"), /running/);
+  await assert.rejects(service.configure(SITE, SETTINGS, "jira", settingsVersion(SETTINGS)), /running/);
   await assert.rejects(service.run(SITE, issueId), /running/);
   assert.deepEqual(await db.getSettings(SITE), SETTINGS);
 });
@@ -2966,6 +2972,7 @@ test("a native measurement import can exceed the retired export size limit witho
     SITE,
     { ...SETTINGS, recordsMode: "forge-storage" },
     "forge-storage",
+    settingsVersion({ ...SETTINGS, recordsMode: "forge-storage" }),
   );
   const before = await service.snapshot(SITE);
   const requests = fake.requests.length;
@@ -4665,6 +4672,7 @@ for (const mode of ["jira", "forge-storage"] as const)
       SITE,
       { ...SETTINGS, recordsMode: mode, policy: "linear" },
       mode,
+      settingsVersion({ ...SETTINGS, recordsMode: mode }),
     );
     assert.deepEqual(
       counts((await reader.run(SITE, failure.issueId!))!),
@@ -5149,7 +5157,10 @@ for (const setup of ["skipped", "denied"] as const)
     assert.ok(await db.getRun(SITE, issueId, report.hash));
     await service.acceptCheckProposal(SITE, issueId, instrument.issueId!, snapshot.revision, hash, undefined, async () => {});
     assert.ok((await db.listChecks(SITE)).some((entry) => entry.id === `check-${hash}`));
-    await service.configure(SITE, { ...SETTINGS, policy: "linear", releaseStatus: "Shipped" }, "jira");
+    await service.configure(
+      SITE, { ...SETTINGS, policy: "linear", releaseStatus: "Shipped" }, "jira",
+      settingsVersion(snapshot.settings),
+    );
     assert.partialDeepStrictEqual(await db.getSettings(SITE), { policy: "linear", releaseStatus: "Shipped" });
   });
 
@@ -6764,17 +6775,17 @@ test("a policy or release-status change between the two Create hold steps is ref
     message = (await service.createSample(SITE)).message;
   assert.match(message, /Bound the sample hold/);
   await assert.rejects(
-    service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira"),
+    service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira", settingsVersion(SETTINGS)),
     /Finish creating the sample/,
   );
   await assert.rejects(
-    service.configure(SITE, { ...SETTINGS, releaseStatus: "Shipped" }, "jira"),
+    service.configure(SITE, { ...SETTINGS, releaseStatus: "Shipped" }, "jira", settingsVersion(SETTINGS)),
     /Finish creating the sample/,
   );
   await untilDone(() => service.createSample(SITE));
   const { state } = await fixtureHoldState(db);
   assert.equal(state?.hold?.ready, true);
-  await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira");
+  await service.configure(SITE, { ...SETTINGS, policy: "linear" }, "jira", settingsVersion(SETTINGS));
 });
 
 test("saved onset text stays in authorized Forge evidence, outside Jira write-back", async () => {
