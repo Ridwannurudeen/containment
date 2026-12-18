@@ -4,12 +4,12 @@ import type { OnsetCalibration } from "../../src/records.ts";
 import type { LabView } from "../../src/service.ts";
 import type { PanelData } from "./Panel.tsx";
 
-type State = "done" | "current" | "next" | "unknown" | "earlier" | "check" | "checking";
+type State = "done" | "current" | "next" | "unknown" | "earlier" | "elsewhere" | "check" | "checking";
 type Fact = boolean | undefined;
-type Step = { id: string; number: number; label: string; fact: Fact; action: string; earlier?: boolean };
+type Step = { id: string; number: number; label: string; fact: Fact; action: string; earlier?: boolean; elsewhere?: boolean };
 const labels: Record<State, string> = {
   done: "Done", current: "This step", next: "Next", unknown: "Unknown",
-  earlier: "Earlier", check: "Check in Jira", checking: "Checking",
+  earlier: "Earlier", elsewhere: "In failed calibration", check: "Check in Jira", checking: "Checking",
 };
 let dismissedInSession = false;
 
@@ -74,13 +74,15 @@ function walkthrough(data: LabView | PanelData, mode: "panel" | "lab") {
     {
       id: "drafted", number: 2, label: "Draft Customer B's notice",
       fact: notice?.noticeIssueId ? true : notice && corrected === false ? false : undefined,
-      earlier: mode === "lab" || corrected === true,
+      earlier: Boolean(notice) && corrected === true,
+      elsewhere: !notice,
       action: "In the failed Calibration's Look-back, choose Review containment, then Draft notice on GP-26Q2. Open the Jira draft and leave it unsent.",
     },
     {
       id: "approved", number: 3, label: "Approve the original hold",
       fact: corrected === true ? undefined : approved,
-      earlier: mode === "lab" || corrected === true || stale,
+      earlier: (mode !== "lab" && corrected === true) || stale,
+      elsewhere: mode === "lab" && approved === undefined,
       action: held === false && corrected === false
         ? "If GP-26Q4 is not yet held, return to the Configure page and choose Finish optional sample setup."
         : corrected === true || stale
@@ -97,13 +99,14 @@ function walkthrough(data: LabView | PanelData, mode: "panel" | "lab") {
       id: "refused", number: 5, label: "Verify the refusal and withdraw the draft", fact: undefined,
       action: `${refusalAction} ${mayWithdraw
         ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
-        : "Review B's draft and any withdrawal in the failed Calibration's Look-back."}`,
+        : "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release."}`,
     },
     {
       id: "reapproved", number: 6, label: "Re-hold, approve and release",
-      fact: corrected === undefined || approved === undefined ? undefined : renewed,
+      fact: mode === "lab" && approved === undefined ? false :
+        corrected === undefined || approved === undefined ? undefined : renewed,
       action: renewed
-        ? "Complete the actual Jira release transition, subject to Jira's other workflow rules."
+        ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
         : approvalAction,
     },
     {
@@ -120,13 +123,13 @@ function walkthrough(data: LabView | PanelData, mode: "panel" | "lab") {
     steps: steps.map((step) => ({
       ...step,
       state: (step.id === "refused" ? "check" : step.fact === true ? "done" :
-        step.earlier ? "earlier" : step.fact === undefined ? "unknown" :
+        step.earlier ? "earlier" : step.elsewhere ? "elsewhere" : step.fact === undefined ? "unknown" :
           step.id === active ? "current" : "next") as State,
     })),
     active,
     current,
     withdrawalState: (withdrawn ? "done" : mayWithdraw ? "current" :
-      withdrawn === undefined ? "unknown" : "next") as State,
+      withdrawn === undefined ? "elsewhere" : "next") as State,
   };
 }
 
@@ -181,7 +184,7 @@ export function Walkthrough({
         <h2>Hero walkthrough</h2>
         <button type="button" ref={toggle} onClick={toggleWalkthrough}>Dismiss walkthrough</button>
       </div>
-      <p className="walkthrough-action" aria-live="polite">Step {progress.current.number} of 7: {progress.current.label}. Next action: {busy ? "Checking the current evidence." : progress.current.action}</p>
+      <p className="walkthrough-action" aria-live="polite">Step {progress.current.number} of 7: {progress.current.label}. Next action: {progress.current.action}</p>
       <details>
         <summary>Show all steps</summary>
         <ol>

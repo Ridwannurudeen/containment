@@ -230,10 +230,13 @@ test("Lab marks earlier steps neutrally instead of carrying panel progress or co
   const app = harness(stored);
   const view = render(<App mode="lab" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "unknown", "unknown", "next"]);
+  assert.deepEqual(states(rail), ["done", "elsewhere", "elsewhere", "done", "check", "elsewhere", "next", "next"]);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.ok(rail.querySelector('[data-state="unknown"]') === null);
+  assert.match(rail.querySelector('[data-step="drafted"]')!.textContent!, /In failed calibration/);
   assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Return to the failed calibration/);
   fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
-  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "unknown", "unknown", "next"]);
+  assert.deepEqual(states(rail), ["done", "elsewhere", "elsewhere", "done", "check", "elsewhere", "next", "next"]);
   await waitFor(() => assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]));
 });
 
@@ -256,7 +259,7 @@ test("lot-only evidence keeps the saved exchange unknown and uses its source app
   const app = harness(stored);
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.deepEqual(states(rail), ["unknown", "unknown", "earlier", "unknown", "check", "unknown", "unknown", "next"]);
+  assert.deepEqual(states(rail), ["unknown", "elsewhere", "earlier", "unknown", "check", "elsewhere", "unknown", "next"]);
   assert.deepEqual(app.requests, ["panelSnapshot"]);
 });
 
@@ -295,13 +298,15 @@ test("refresh withdraws walkthrough completion until a fresh authorized read suc
     },
   };
   const view = render(<App mode="panel" client={client} />);
-  await view.findByRole("region", { name: "Hero walkthrough" });
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = within(rail).getByText(/^Step \d of 7:/).textContent;
   read = new Promise((_resolve, reject) => { rejectRead = reject; });
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   const checking = view.getByRole("region", { name: "Hero walkthrough" });
   assert.equal(checking.getAttribute("aria-busy"), "true");
   assert.deepEqual(states(checking), Array(8).fill("checking"));
   assert.equal(within(checking).getAllByText("Checking").length, 8);
+  assert.equal(within(checking).getByText(/^Step \d of 7:/).textContent, headline);
   await act(async () => rejectRead(new Error("Evidence unavailable.")));
   assert.ok(view.queryByRole("region", { name: "Hero walkthrough" }) === null);
 });
@@ -388,6 +393,12 @@ test("Lab before correction keeps CSV import as the active next action", async (
   assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "corrected");
   assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Load corrected export/);
   assert.equal(states(rail)[3], "current");
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.ok(rail.querySelector('[data-state="unknown"]') === null);
+  assert.equal(states(rail)[1], "elsewhere");
+  assert.equal(states(rail)[2], "elsewhere");
+  assert.equal(states(rail)[6], "next");
+  assert.equal(within(rail).queryAllByText("Earlier").length, 0);
   assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]);
 });
 
@@ -410,11 +421,60 @@ test("full-access lot uses the matching source hash and current approval, even w
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   assert.equal(states(rail)[0], "done");
   assert.equal(states(rail)[6], "done");
+  assert.match(within(rail).getByText(/^Step 6 of 7:/).textContent!, /Then Preview 14 July: choose the 14 July marker in Linked onset candidates/);
   assert.deepEqual(app.requests, ["panelSnapshot"]);
   const stale = structuredClone(stored);
   stale.lotContext!.sources[0].approval = "stale";
   await app.update(stale);
   assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[6], "next");
+});
+
+test("lot hero frames expose no Unknown and keep the repair route after withdrawal elsewhere", async () => {
+  for (const entry of [
+    { gate: "awaiting-approval", corrected: false, approval: "awaiting", step: 3 },
+    { gate: "stale", corrected: true, approval: "stale", step: 5 },
+    { gate: "repair", corrected: true, approval: "repair", step: 6 },
+    { gate: "approved", corrected: true, approval: "current", step: 6 },
+  ] as const) {
+    const stored = snapshot(entry.gate, entry.corrected);
+    stored.report = null;
+    delete stored.calibrationId;
+    delete stored.containment;
+    stored.lotContext = {
+      lotId: "GP-26Q4", status: "Held", held: true, approval: entry.approval,
+      holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: true,
+      sources: [{
+        issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+        hash: "c".repeat(64), readings: [], heldSource: true,
+        approvedSource: entry.approval === "current", approval: entry.approval,
+      }],
+    };
+    const app = harness(stored);
+    const view = render(<App mode="panel" client={app.client} />);
+    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    fireEvent.click(within(rail).getByText("Show all steps"));
+    assert.ok(rail.querySelector("details")!.open);
+    assert.ok(rail.querySelector('[data-state="unknown"]') === null, `lot step ${entry.step}, ${entry.approval}`);
+    const headline = within(rail).getByText(new RegExp(`^Step ${entry.step} of 7:`)).textContent!;
+    if (entry.approval === "stale")
+      assert.ok(headline.endsWith("Then, under its source calibration, choose Repair hold, then Approve release."));
+    assert.equal(states(rail)[4], "check", "Jira refusal never becomes Done");
+    assert.deepEqual(app.requests, ["panelSnapshot"]);
+    view.unmount();
+  }
+});
+
+test("stale calibration without a draft points onward to Repair hold without claiming a withdrawal", async () => {
+  const stored = snapshot("stale", true);
+  delete stored.containment!.holds[0].noticeIssueId;
+  delete stored.containment!.holds[0].noticeIssueKey;
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = within(rail).getByText(/^Step 5 of 7:/).textContent!;
+  assert.ok(headline.endsWith("Then, under its source calibration, choose Repair hold, then Approve release."));
+  assert.equal(states(rail)[5], "next");
+  assert.equal(states(rail)[6], "next");
 });
 
 test("notice guidance precedes approval and derives drafting and withdrawal from the snapshot", async () => {
