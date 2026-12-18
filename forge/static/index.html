@@ -84,15 +84,18 @@
               aria-describedby="approver-group-help"
             />
             <p id="approver-group-help" class="subtle">
-              The exact Jira group name, not its ID. When set, only members of
+              The Jira group name, not its ID. Case and surrounding spaces are
+              ignored. When set, only members of
               this group can approve releases and onsets, and a misspelled name
               refuses every approval. Leave blank for the one-person sample
               walkthrough. Membership is not re-checked after approval.
               A saved onset whose approval group differs from the current setting
               stops narrowing the suspect window. Lots are assessed against the
-              unnarrowed suspect window. With a QA group configured, narrowing
-              resumes only after the onset is proposed again and a different
-              member of the current QA group approves it.
+              unnarrowed suspect window. Clearing the QA group also makes an
+              onset approved under a group stop narrowing the suspect window.
+              Narrowing resumes only after the onset is proposed again and a
+              different person approves it (a member of the current QA group
+              when one is set).
             </p>
           </div>
           <div class="field">

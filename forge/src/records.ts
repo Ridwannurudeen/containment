@@ -64,7 +64,7 @@ export interface SavedOnset {
   approverGroup?: string;
 }
 
-export const ONSET_REAPPROVAL = "Onset needs re-approval under the current QA group.";
+export const ONSET_REAPPROVAL = "Onset needs re-approval under the current approval rules.";
 
 /** An onset waiting for a second person. It changes no evidence. */
 export interface OnsetProposal {
