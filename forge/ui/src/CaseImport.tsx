@@ -1,5 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import type { Measurement } from "../../../shared/engine.ts";
+import type {
+  Instrument,
+  LookBackReport,
+  Measurement,
+} from "../../../shared/engine.ts";
 import type {
   CasePage,
   CasePreview,
@@ -15,6 +19,108 @@ type AmendmentRow = Pick<
   Measurement,
   "id" | "instrumentId" | "at" | "value" | "lot"
 >;
+
+/** Mirrors the Rovo advisories: read-only notes that never change a verdict. */
+export function uncertaintyNotes(
+  report: LookBackReport,
+  instruments: Instrument[],
+) {
+  const resolutions = new Map(
+    instruments.map(({ id, resolution }) => [id, resolution]),
+  );
+  let advisory = false;
+  let recorded = false;
+  let lowReadability = false;
+  for (const row of report.results) {
+    const uPrime = row.models[report.policy].U[1];
+    const tur = uPrime > 0 ? (row.upper - row.lower) / (2 * uPrime) : Infinity;
+    if (
+      (row.decisionRule.kind === "guarded" &&
+        uPrime > row.decisionRule.guardBand) ||
+      tur < 4
+    )
+      advisory = true;
+    const resolution = resolutions.get(row.instrumentId);
+    if (resolution !== undefined) {
+      recorded = true;
+      if (row.U / row.k < resolution / (2 * Math.sqrt(3)))
+        lowReadability = true;
+    }
+  }
+  return { advisory, recorded, lowReadability };
+}
+
+export function UncertaintyNotes({
+  report,
+  instruments,
+}: {
+  report: LookBackReport;
+  instruments: Instrument[];
+}) {
+  const { advisory, recorded, lowReadability } = uncertaintyNotes(
+    report,
+    instruments,
+  );
+  return (
+    <>
+      {advisory && (
+        <div className="advisory" role="note" aria-label="Uncertainty advisory">
+          <p>
+            <strong>Uncertainty advisory.</strong> For one or more readings the
+            combined uncertainty <abbr title="combined expanded uncertainty">U′</abbr>{" "}
+            is larger than the guard band <i>w</i>, or the{" "}
+            <abbr title="test uncertainty ratio">TUR</abbr> is below 4:1.
+          </p>
+          <p>
+            Verdicts still compare the corrected value with the limits, less
+            any fixed guard band agreed at release. This note changes no
+            verdict.
+          </p>
+        </div>
+      )}
+      {recorded && (
+        <p className="field-note readability-note" role="note" aria-label="Resolution note">
+          Instrument resolution is recorded metadata. It is not added again to
+          U′, because each measurement’s U is expected to include readability.
+          {lowReadability &&
+            " For one or more readings the measurement’s standard uncertainty (U/k) is below resolution ÷ (2√3), so check that U covers readability."}
+        </p>
+      )}
+    </>
+  );
+}
+
+export function Glossary() {
+  return (
+    <dl className="glossary" aria-label="Terms used on this page">
+      <div>
+        <dt>As-found</dt>
+        <dd>the instrument’s error as received for calibration, before any adjustment</dd>
+      </div>
+      <div>
+        <dt>U′</dt>
+        <dd>
+          U′ (combined expanded uncertainty): the uncertainty around a corrected
+          reading, not a guaranteed bound
+        </dd>
+      </div>
+      <div>
+        <dt>
+          Guard band <i>w</i>
+        </dt>
+        <dd>the fixed safety margin inside the limits, agreed at release</dd>
+      </div>
+      <div>
+        <dt>TUR</dt>
+        <dd>TUR (test uncertainty ratio): tolerance width ÷ 2U′; below 4:1 is flagged</dd>
+      </div>
+      <div>
+        <dt>Indeterminate</dt>
+        <dd>too close to a limit to call pass or fail</dd>
+      </div>
+    </dl>
+  );
+}
 
 function CaseComparison({
   comparison,
@@ -665,11 +771,13 @@ export function CaseImport({
           Import case
         </button>
       </h2>
+      <p className="opener">
+        Import a version 1 laboratory case JSON file containing your own
+        records: instruments, calibrations, lots and measurements. As-Found
+        recalculates every affected reading and shows the result before
+        anything is saved.
+      </p>
       <div id={`${ids}-body`} hidden={!expanded}>
-        <p>
-          Import a version 1 laboratory case JSON file. Preview the full case
-          before saving.
-        </p>
         <details>
           <summary>Case format version 1</summary>
           <p>
@@ -905,6 +1013,12 @@ export function CaseImport({
                 </select>
               </label>
             )}
+            {saved.report && (
+              <UncertaintyNotes
+                report={saved.report}
+                instruments={saved.lab.instruments}
+              />
+            )}
             {saved.report ? (
               <LookBack
                 key={saved.report.hash}
@@ -922,6 +1036,15 @@ export function CaseImport({
             {saved.report && saved.calibrationId && (
               <section aria-labelledby={`${ids}-jira-review`}>
                 <h3 id={`${ids}-jira-review`}>Jira review</h3>
+                <p className="field-note">
+                  Rovo: ask with this case's Jira review key. MCP and direct
+                  tools:{" "}
+                  <code>
+                    case:{saved.caseId}:{saved.calibrationId}
+                  </code>{" "}
+                  (run_lookback, list_suspect_results, explain_verdict). Those
+                  queries are read-only and carry no release authority.
+                </p>
                 {saved.reviews?.length ? (
                   <ul>
                     {saved.reviews.map((review) => (

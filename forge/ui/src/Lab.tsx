@@ -10,7 +10,7 @@ import {
 import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
 import { Amendment, ExchangeChallenge } from "./Amendment.tsx";
-import { CaseImport } from "./CaseImport.tsx";
+import { CaseImport, Glossary, UncertaintyNotes } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
@@ -104,6 +104,14 @@ export function Lab({
     <>
       <header>
         <h1>Lab</h1>
+        <p className="opener">
+          When a calibration finds an instrument out of tolerance, every
+          reading that depends on it since its last passing calibration may
+          carry that error. This Lab recalculates each of those readings, shows
+          which lots and customers need review, and lets you correct the
+          records behind them.
+        </p>
+        <Glossary />
         {data && (
           <p className="muted">
             {data.lab.instruments.length} instruments ·{" "}
@@ -512,6 +520,12 @@ function SampleLab({
                 </select>
               </label>
             )}
+            {"report" in lookBack && (
+              <UncertaintyNotes
+                report={lookBack.report}
+                instruments={data.lab.instruments}
+              />
+            )}
             {"report" in lookBack ? (
               <LookBack
                 key={lookBack.failureId}
@@ -637,6 +651,11 @@ function SampleLab({
                     min={0}
                     optional
                   />
+                  <p className="field-note">
+                    Resolution is recorded metadata. It is not added again to
+                    U′, because each measurement’s U is expected to include
+                    readability.
+                  </p>
                 </>
               )}
               {record?.kind === "calibration" && (

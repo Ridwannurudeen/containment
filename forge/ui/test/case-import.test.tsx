@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
-import { lookBack, type Lab as Laboratory } from "../../../shared/engine.ts";
+import {
+  lookBack,
+  type DecisionRule,
+  type Lab as Laboratory,
+} from "../../../shared/engine.ts";
 import { draftNoticeText } from "../../src/containment.ts";
 import type { CasePage, CasePreview, CaseView } from "../../src/case-import.ts";
 import { App } from "../src/App.tsx";
@@ -35,7 +39,13 @@ const { act, cleanup, fireEvent, render, waitFor } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
-function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {}) {
+function fixture({
+  value = 100,
+  upper = 101,
+  asFound = 2,
+  asFoundU = 0.1,
+  decisionRule = { kind: "simple" } as DecisionRule,
+} = {}) {
   const lab: Laboratory = {
     instruments: [
       { id: "PRESS-REF", kind: "standard", unit: "kPa", nominal: 100 },
@@ -89,7 +99,7 @@ function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {})
         upper,
         U: 0.1,
         k: 2,
-        decisionRule: { kind: "simple" },
+        decisionRule,
         lot: "P-LOT",
         customer: "Customer P",
         shipped: true,
@@ -151,7 +161,7 @@ function fixture({ value = 100, upper = 101, asFound = 2, asFoundU = 0.1 } = {})
             upper,
             U: 0.1,
             k: 2,
-            decisionRule: { kind: "simple" },
+            decisionRule,
           },
         ],
       },
@@ -239,6 +249,27 @@ async function open(view: ReturnType<typeof render>) {
   fireEvent.click(view.getByRole("button", { name: "Import case" }));
   await view.findByRole("button", { name: "Open Pressure review" });
 }
+
+test("import case opener is visible before the Import case form is expanded", () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  const toggle = view.getByRole("button", { name: "Import case" });
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  const opener = view.getByText(
+    /Import a version 1 laboratory case JSON file containing your own records/,
+  );
+  assert.equal(opener.className, "opener");
+  assert.equal(opener.closest("[hidden]") === null, true);
+  assert.equal(
+    view.getByRole("heading", { name: "Import case", level: 2 })
+      .compareDocumentPosition(opener) & 4,
+    4,
+  );
+  assert.equal(
+    view.getByLabelText("Case JSON").closest("[hidden]") !== null,
+    true,
+  );
+});
 
 test("case import is available in Lab before the sample is created", async () => {
   const app = fixture();
@@ -444,6 +475,74 @@ test("the saved case header preserves the recorded as-found value and uncertaint
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByRole("heading", { name: "Look-back: PRESS-REF" });
   assert(view.getByText(/as-found 2\.000000000001 ± 0\.1000000000001 kPa/));
+});
+
+test("shows uncertaintyAdvisory when U′ exceeds fixed guardBand and displays Rovo query key with no release-authority claim", async () => {
+  for (const guardBand of [0.05, 0.5]) {
+    const app = fixture({ decisionRule: { kind: "guarded", guardBand } });
+    const report = app.saved.report!;
+    const before = structuredClone(report);
+    const [row] = report.results;
+    const uPrime = row.models[report.policy].U[1];
+    assert((row.upper - row.lower) / (2 * uPrime) >= 4);
+    assert.equal(uPrime > guardBand, guardBand === 0.05);
+    const view = render(<CaseImport client={app.client} />);
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    const advisory = view.queryByRole("note", { name: "Uncertainty advisory" });
+    assert.equal(advisory !== null, uPrime > guardBand);
+    if (advisory) {
+      assert.match(advisory.textContent!, /U′ is larger than the guard band/);
+      assert.match(
+        advisory.textContent!,
+        /limits, less any fixed guard band agreed at release/,
+      );
+      assert.match(advisory.textContent!, /changes no verdict/);
+    }
+    const key = view.getByText("case:pressure-review:P-FAIL");
+    assert.equal(key.tagName, "CODE");
+    assert.match(
+      key.parentElement!.textContent!,
+      /Rovo: ask with this case's Jira review key\. MCP and direct tools: case:pressure-review:P-FAIL \(run_lookback, list_suspect_results, explain_verdict\)\./,
+    );
+    assert.match(
+      key.parentElement!.textContent!,
+      /read-only and carry no release authority/,
+    );
+    assert.doesNotMatch(
+      view.container.textContent!,
+      /(grants?|has|holds) release authority|approved for release/i,
+    );
+    assert.deepEqual(report, before);
+    assert.deepEqual(
+      app.calls.map(({ name }) => name),
+      ["listCases", "openCase"],
+    );
+    cleanup();
+  }
+});
+
+test("shows the uncertainty advisory for a simple-rule reading when TUR is below 4", async () => {
+  for (const upper of [101, 100.3]) {
+    const app = fixture({ upper });
+    const report = app.saved.report!;
+    const [row] = report.results;
+    assert.equal(row.decisionRule.kind, "simple");
+    const uPrime = row.models[report.policy].U[1];
+    const tur = (row.upper - row.lower) / (2 * uPrime);
+    assert.equal(tur < 4, upper < 101);
+    const view = render(<CaseImport client={app.client} />);
+    await open(view);
+    fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+    await view.findByRole("heading", { name: "Imported case: Pressure review" });
+    const advisory = view.queryByRole("note", { name: "Uncertainty advisory" });
+    assert.equal(advisory !== null, tur < 4);
+    if (advisory) {
+      assert.match(advisory.textContent!, /TUR is below 4:1/);
+    }
+    cleanup();
+  }
 });
 
 test("sample and imported Look-backs label their own regions when both are mounted", async () => {
