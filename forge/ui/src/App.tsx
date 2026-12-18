@@ -19,7 +19,7 @@ import type {
 } from "../../src/service.ts";
 import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
-import { Panel, type ContainmentAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
+import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { theme } from "./theme.ts";
 
 export function App({
@@ -612,6 +612,73 @@ export function App({
     }
   }
 
+  /** Hold, approve or clear one source's hold from the lot panel, bound to the displayed evidence. */
+  async function actOnLot(action: LotAction, calibrationIssueId: string) {
+    if (busy || saving.current) return;
+    const lot = panel?.lotContext;
+    const source = lot?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+    if (!lot?.revision || !source) return;
+    saving.current = true;
+    requestId.current++;
+    setLoading(false);
+    setPendingAction(
+      action === "holdLot"
+        ? `Placing hold on ${lot.lotId}…`
+        : action === "signRelease"
+          ? `Recording approval for ${lot.lotId}…`
+          : `Clearing stale hold on ${lot.lotId}…`,
+    );
+    setError("");
+    setStatus(undefined);
+    try {
+      await client.request(action, {
+        lotId: lot.lotId,
+        calibrationIssueId,
+        ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
+        revision: lot.revision,
+      });
+      await publish();
+      pendingInvalidation.current = false;
+      const next = (await load({ preserveStatus: true })) as PanelData | undefined;
+      if (!next) {
+        if (pendingInvalidation.current) return;
+        setStatus({
+          message:
+            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
+        });
+        return;
+      }
+      const after = next.lotContext?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+      if (action === "holdLot" && after?.heldSource)
+        setStatus({ message: "Hold recorded for this source. Release needs second-person approval." });
+      if (action === "signRelease" && after?.approvedSource)
+        setStatus({
+          message:
+            "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.",
+        });
+      if (action === "clearStaleHold" && !after?.heldSource)
+        setStatus({
+          message: next.lotContext?.held
+            ? "Stale hold cleared. Another cause still holds this lot."
+            : "Stale hold cleared. No hold remains on this lot.",
+        });
+    } catch (problem: unknown) {
+      clearContainment();
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : "The lot action could not be confirmed. Refresh before trying again.",
+      );
+    } finally {
+      saving.current = false;
+      setPendingAction("");
+      if (pendingInvalidation.current) {
+        pendingInvalidation.current = false;
+        invalidate();
+      }
+    }
+  }
+
   /** Propose a linked ticket as the saved onset, or approve a proposal as a different person. */
   async function changeOnset(
     action: "proposeOnset" | "approveOnset",
@@ -933,6 +1000,7 @@ export function App({
             }
             onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
             onOnset={(action, input) => void changeOnset(action, input)}
+            onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
             containmentFeedback={containmentFeedback}
             impact={{
               blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),

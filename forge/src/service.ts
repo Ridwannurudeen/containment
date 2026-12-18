@@ -52,6 +52,7 @@ import {
   holdForSource,
   holdMarkerMatches,
   lotCauseReports,
+  flaggedLots,
 } from "./containment.ts";
 import {
   evidenceCommentHasLinks,
@@ -326,6 +327,8 @@ export interface LotContext {
   fictionalHolder: boolean;
   changes: string[];
   releaseBlocked?: boolean;
+  /** The Lab revision that lot actions bind to; present only when every source is visible. */
+  revision?: string;
   sources: {
     issueId: string;
     issueKey: string;
@@ -335,6 +338,13 @@ export interface LotContext {
     approvedSource: boolean;
     approval?: LotContext["approval"];
     readingsUnavailable?: boolean;
+    /** The source's saved-policy look-back hash that Hold and Approve bind to. */
+    hash?: string;
+    /** The source no longer flags the lot, so its hold can only be cleared. */
+    clearable?: true;
+    maySign?: boolean;
+    /** Why the viewer cannot approve this source's hold. */
+    signReason?: string;
   }[];
 }
 
@@ -1624,6 +1634,28 @@ export class LabService {
         return secondPerson ? "current" : "awaiting";
       };
       let releaseBlocked = !validLot || (hasMarker && !state?.hold) || (!!holds.length && !marker);
+      const actions = (
+        hold: (typeof holds)[number] | undefined,
+        approval: LotContext["approval"],
+        report?: LookBackReport,
+      ): Partial<LotContext["sources"][number]> => {
+        if (hidden.size) return {};
+        const signing = approval === "resume-approval"
+          ? { maySign: true }
+          : approval !== "awaiting" ? {}
+          : !visibility?.actor
+            ? { maySign: false, signReason: "Approval needs a signed-in person." }
+            : hold?.signer
+              ? { maySign: false, signReason: "This hold already has second-person approval from someone else." }
+              : hold?.by === visibility.actor
+                ? { maySign: false, signReason: "You placed this hold, so a different person must approve it." }
+                : { maySign: true };
+        return {
+          ...(report ? { hash: report.hash } : {}),
+          ...(hold && !(report && flaggedLots(report).has(lotId)) ? { clearable: true as const } : {}),
+          ...signing,
+        };
+      };
       for (const failure of snapshot.failures) {
         const calibration = snapshot.lab.calibrations.find(
           ({ id }) => id === failure.id,
@@ -1647,6 +1679,7 @@ export class LabService {
           heldSource: !!hold,
           approvedSource: approval === "current",
           approval,
+          ...actions(hold, approval, report),
         });
       }
       for (const hold of holds) {
@@ -1669,6 +1702,7 @@ export class LabService {
           heldSource: true,
           approvedSource: false,
           approval: "stale",
+          ...actions(hold, "stale"),
         });
       }
       const hold = state?.hold && sources.some(({ issueId }) => issueId === state.hold?.calibrationIssueId)
@@ -1728,6 +1762,7 @@ export class LabService {
           fictionalHolder: hold?.by === FIXTURE_HOLDER,
           changes,
           releaseBlocked,
+          ...(hidden.size ? {} : { revision: snapshot.revision }),
           sources,
         },
       };

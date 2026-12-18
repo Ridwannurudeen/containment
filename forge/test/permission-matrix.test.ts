@@ -29,7 +29,7 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
-import { LabService } from "../src/service.ts";
+import { LabService, type LotContext } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 
 const SITE = "site-matrix";
@@ -1203,5 +1203,140 @@ describe("full permission matrix through real resolvers", () => {
     assert.match(staleSign.error ?? "", new RegExp(afterAmend.report.hash));
 
     await assertOutsiderRefusedAtEveryStep(afterAmend, "after amendment");
+  });
+});
+
+describe("lot panel actions through real resolvers", () => {
+  test("Hold, Approve and Clear stale hold from the lot panel bind to the displayed evidence and refuse every unauthorized or stale request", async () => {
+    const f = await setupMassV3World();
+    const records = await f.db.listRecords(SITE);
+    const lotQ3 = records.find((r) => r.record.kind === "lot" && r.record.data.id === "GP-26Q3")!;
+    const lotExt = { project: { id: PROJECT_ID }, issue: { id: lotQ3.issueId! } };
+    const failureExt = { project: { id: PROJECT_ID }, issue: { id: f.failure.issueId! } };
+    type Reply = { ok: boolean; error?: string; value?: unknown };
+    const call = (name: string, payload: unknown, actor = "account-member", ext: Record<string, unknown> = lotExt) =>
+      f.invokeLab(name, payload, actor, ext) as Promise<Reply>;
+    const lotPanel = async (actor = "account-member") => {
+      const reply = (await call("panelSnapshot", {}, actor)) as Reply & { value: { lotContext?: LotContext } };
+      assert.equal(reply.ok, true, reply.error);
+      return reply.value.lotContext!;
+    };
+    const sourceOf = (lot: LotContext) => lot.sources.find(({ issueId }) => issueId === f.failure.issueId);
+    const refused = async (name: string, payload: unknown, expected: RegExp | string, actor = "account-member", ext: Record<string, unknown> = lotExt) => {
+      const writes = f.world.writes.length;
+      const reply = await call(name, payload, actor, ext);
+      assert.equal(reply.ok, false, `${name} by ${actor} must be refused`);
+      if (typeof expected === "string") assert.equal(reply.error, expected, `${name} by ${actor}`);
+      else assert.match(reply.error ?? "", expected, `${name} by ${actor}`);
+      assert.equal(f.world.writes.length, writes, `${name} refusal must write nothing to Jira`);
+    };
+    const wrongSource = /^Choose a source calibration from the current lot panel\.$/;
+
+    // The lot projection carries the calibration panel's own evidence binding.
+    const calibration = (await call("panelSnapshot", {}, "account-member", failureExt)) as Reply & {
+      value: { revision: string; report: { hash: string } };
+    };
+    assert.equal(calibration.ok, true, calibration.error);
+    const before = await lotPanel();
+    const unheld = sourceOf(before)!;
+    assert.equal(before.revision, calibration.value.revision);
+    assert.equal(unheld.hash, calibration.value.report.hash);
+    assert.equal(unheld.heldSource, false);
+    assert.equal(unheld.clearable, undefined);
+    assert.equal(unheld.maySign, undefined);
+    // A viewer who cannot read every source gets no binding to act on.
+    f.world.principals.get("account-limited")!.hiddenIssues.add(f.failure.issueId!);
+    const restricted = await lotPanel("account-limited");
+    assert.equal(restricted.revision, undefined);
+    assert(restricted.sources.every(({ hash, clearable, maySign }) => !hash && !clearable && maySign === undefined));
+    assert(!JSON.stringify(restricted).includes(calibration.value.revision), "restricted lot panel exposed the revision");
+
+    const bound = {
+      lotId: "GP-26Q3",
+      calibrationIssueId: f.failure.issueId!,
+      hash: unheld.hash!,
+      revision: before.revision!,
+    };
+    await refused("holdLot", bound, DENIED_MESSAGE, "account-outsider");
+    await refused("holdLot", bound, DENIED_MESSAGE, "account-limited");
+    f.world.principals.get("account-limited")!.hiddenIssues.delete(f.failure.issueId!);
+    await refused("holdLot", bound, /Edit work items permission/i, "account-no-edit");
+    await refused("holdLot", bound, /Transition work items permission/i, "account-no-transition");
+    await refused("holdLot", bound, wrongSource, "account-member", failureExt);
+    await refused("holdLot", { ...bound, calibrationIssueId: lotQ3.issueId }, wrongSource);
+    await refused("holdLot", { ...bound, calibrationIssueId: "99999999" }, wrongSource);
+    await refused("holdLot", { ...bound, lotId: "GP-26Q2" }, wrongSource);
+    await refused("holdLot", { ...bound, revision: undefined }, /revision is missing or invalid\. Refresh the lot panel/);
+    await refused("holdLot", { ...bound, hash: undefined }, /evidence changed\. Refresh the lot panel/);
+    await refused("holdLot", { ...bound, revision: "f".repeat(64) }, /^Refresh the Look-back panel\./);
+    await refused("holdLot", { ...bound, hash: "f".repeat(64) }, /^Refresh the Look-back panel\./);
+    // Drafts and notices stay on the calibration panel.
+    await refused("draftNotice", bound, DENIED_MESSAGE);
+    await refused("withdrawNotice", bound, DENIED_MESSAGE);
+
+    const held = await call("holdLot", bound);
+    assert.equal(held.ok, true, held.error);
+    const holderView = sourceOf(await lotPanel())!;
+    assert.equal(holderView.heldSource, true);
+    assert.equal(holderView.approval, "awaiting");
+    assert.equal(holderView.maySign, false);
+    assert.match(holderView.signReason ?? "", /You placed this hold, so a different person must approve it/);
+    const signerView = sourceOf(await lotPanel("account-signer"))!;
+    assert.equal(signerView.maySign, true);
+    assert.equal(signerView.signReason, undefined);
+
+    await refused("signRelease", bound, /A different person must give the second-person approval/);
+    await refused("signRelease", bound, /Edit work items permission/i, "account-no-edit");
+    await refused("signRelease", bound, wrongSource, "account-signer", failureExt);
+    await refused("signRelease", { ...bound, revision: "f".repeat(64) }, /older evidence|changed|Refresh/i, "account-signer");
+    await refused("signRelease", { ...bound, hash: "f".repeat(64) }, /older evidence|changed|Refresh|Reload/i, "account-signer");
+    await refused("signRelease", { ...bound, hash: undefined }, /evidence changed\. Refresh the lot panel/, "account-signer");
+    assert.equal(sourceOf(await lotPanel())!.approvedSource, false, "a refused approval records nothing");
+    const signed = await call("signRelease", bound, "account-signer");
+    assert.equal(signed.ok, true, signed.error);
+    const approved = await lotPanel();
+    assert.equal(sourceOf(approved)!.approvedSource, true);
+    assert.equal(approved.releaseBlocked, false);
+
+    // A hold whose source still flags the lot cannot be cleared.
+    const clear = { calibrationIssueId: f.failure.issueId!, revision: approved.revision! };
+    await refused("clearStaleHold", clear, /still flags this lot/);
+
+    // The calibration stops failing: its hold can never verify again, so it can only be cleared.
+    const failed = f.failure.record;
+    assert.equal(failed.kind, "calibration");
+    const passed = (await f.invokeLab(
+      "saveRecord",
+      { revision: approved.revision, record: { ...failed, data: { ...failed.data, result: "pass" } } },
+      "account-member",
+      { project: { id: PROJECT_ID } },
+    )) as Reply;
+    assert.equal(passed.ok, true, passed.error);
+    const stale = await lotPanel();
+    const staleSource = sourceOf(stale)!;
+    assert.equal(staleSource.clearable, true);
+    assert.equal(staleSource.hash, undefined);
+    assert.equal(stale.releaseBlocked, true);
+    const current = { calibrationIssueId: f.failure.issueId!, revision: stale.revision! };
+    await refused("clearStaleHold", current, DENIED_MESSAGE, "account-outsider");
+    await refused("clearStaleHold", current, /Edit work items permission/i, "account-no-edit");
+    await refused("clearStaleHold", current, /Add comments permission/i, "account-no-comment");
+    await refused("clearStaleHold", current, wrongSource, "account-member", failureExt);
+    await refused("clearStaleHold", { ...current, calibrationIssueId: lotQ3.issueId }, wrongSource);
+    await refused("clearStaleHold", { revision: stale.revision }, wrongSource);
+    await refused("clearStaleHold", { ...current, revision: undefined }, /revision is missing or invalid/);
+    await refused("clearStaleHold", { ...current, revision: approved.revision }, "The Lab revision changed. Refresh the lot panel.");
+    await refused("holdLot", { ...bound, revision: stale.revision }, /Open a failed calibration|Refresh|changed/i);
+    assert(f.world.issues.get(lotQ3.issueId!)!.fields.labels.includes("asfound-held"));
+
+    const cleared = await call("clearStaleHold", current);
+    assert.equal(cleared.ok, true, cleared.error);
+    assert.deepEqual(cleared.value, { lotId: "GP-26Q3", held: false });
+    assert(!f.world.issues.get(lotQ3.issueId!)!.fields.labels.includes("asfound-held"));
+    const after = await lotPanel();
+    assert.equal(sourceOf(after), undefined);
+    assert.equal(after.held, false);
+    assert.equal(after.releaseBlocked, false);
+    await refused("clearStaleHold", { ...current, revision: after.revision }, /no hold for this source/i);
   });
 });

@@ -8,6 +8,7 @@ import { sampleRecords } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import type { ImpactRecordData } from "../src/impact-record.ts";
+import { uncertaintyNotes } from "../src/CaseImport.tsx";
 import { Panel, type PanelData } from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -342,4 +343,154 @@ test("calibration and Impact render the dated refusal and the downloaded record 
   const second = await download(next, 2);
   assert.deepEqual(second.evidence, first.evidence);
   assert.notEqual(second.hash, first.hash);
+});
+
+function actionable(): PanelData {
+  const snapshot = data();
+  const lot = snapshot.lotContext!;
+  Object.assign(lot, { approval: "awaiting", changes: [], releaseBlocked: true, revision: "b".repeat(64) });
+  Object.assign(lot.sources[0], { approval: "awaiting", hash: "c".repeat(64), maySign: true });
+  lot.sources.push({
+    ...lot.sources[0],
+    issueId: "19999",
+    issueKey: "LAB-NEW",
+    calibrationId: "SECOND-FAILURE",
+    heldSource: false,
+    approval: "none",
+    hash: "d".repeat(64),
+    maySign: undefined,
+  });
+  return snapshot;
+}
+
+test("the lot panel opens in plain English and acts on each cause with that cause's own source", () => {
+  const snapshot = actionable();
+  const calls: [string, string][] = [];
+  const view = render(
+    <Panel data={snapshot} openIssue={() => {}} onLotAction={(action, id) => calls.push([action, id])} />,
+  );
+  const opener = view.container.querySelector("header .opener")!;
+  assert.match(opener.textContent!, /^A lot is held when an instrument used to measure it later fails calibration/);
+  assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
+  const held = within(view.getByRole("region", { name: `Source calibration ${snapshot.lotContext!.sources[0].calibrationId}` }));
+  const unheld = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
+  assert.equal(held.queryByRole("button", { name: /Hold for|Repair hold for/ }), null, "an awaiting hold needs no repair");
+  fireEvent.click(held.getByRole("button", { name: /^Approve release for / }));
+  fireEvent.click(unheld.getByRole("button", { name: /^Hold for SECOND-FAILURE/ }));
+  assert.equal(unheld.queryByRole("button", { name: /Approve release/ }), null, "an unheld cause has nothing to approve");
+  assert.deepEqual(calls, [
+    ["signRelease", snapshot.lotContext!.sources[0].issueId],
+    ["holdLot", "19999"],
+  ]);
+});
+
+test("the lot panel explains a refused approval, offers repair for older evidence and clears only a stale hold", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  Object.assign(lot.sources[0], { maySign: false, signReason: "You placed this hold, so a different person must approve it." });
+  Object.assign(lot.sources[1], { heldSource: true, approval: "stale", hash: undefined, clearable: true, readings: [] });
+  const calls: string[] = [];
+  const view = render(<Panel data={snapshot} openIssue={() => {}} onLotAction={(action) => calls.push(action)} />);
+  const approve = view.getByRole("button", { name: /^Approve release for / }) as HTMLButtonElement;
+  assert.equal(approve.disabled, true);
+  assert.equal(
+    document.getElementById(approve.getAttribute("aria-describedby")!)!.textContent,
+    "You placed this hold, so a different person must approve it.",
+  );
+  const stale = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
+  assert.match(stale.getByText(/no longer flags the lot/).textContent!, /Clear its stale hold/);
+  assert.equal(stale.queryByRole("button", { name: /Repair hold|Approve release/ }), null);
+  fireEvent.click(stale.getByRole("button", { name: "Clear stale hold from SECOND-FAILURE on lot GP-26Q4" }));
+  lot.sources[0].approval = "stale";
+  view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={(action) => calls.push(action)} />);
+  fireEvent.click(view.getByRole("button", { name: /^Repair hold for / }));
+  assert.deepEqual(calls, ["clearStaleHold", "holdLot"]);
+});
+
+test("a lot viewer without the evidence binding sees no lot actions", () => {
+  const snapshot = actionable();
+  delete snapshot.lotContext!.revision;
+  snapshot.lotContext!.approval = "resume-approval";
+  const view = render(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => assert.fail("no action")} />);
+  assert.equal(view.queryByRole("button", { name: /Hold for|Approve release|Clear stale hold/ }), null);
+  assert.match(view.container.textContent!, /Open the source calibration and use Approve release to finish/);
+});
+
+test("the lot and calibration panels show the uncertainty advisory beside readings without changing a verdict", () => {
+  const snapshot = data();
+  const rows = snapshot.lotContext!.sources[0].readings;
+  const verdicts = rows.map(({ overall }) => overall);
+  const lotView = render(<Panel data={snapshot} openIssue={() => {}} />);
+  const expected = uncertaintyNotes({ results: rows, policy: "step" }, []).advisory;
+  assert.equal(Boolean(lotView.queryByRole("note", { name: "Uncertainty advisory" })), expected);
+  lotView.unmount();
+  const wide = structuredClone(rows[0]);
+  wide.models.step.U = [wide.upper - wide.lower, wide.upper - wide.lower];
+  snapshot.lotContext!.sources[0].readings = [wide, ...rows.slice(1)];
+  const advised = render(<Panel data={snapshot} openIssue={() => {}} />);
+  assert.ok(advised.getByRole("note", { name: "Uncertainty advisory" }));
+  assert.deepEqual(
+    advised.getAllByRole("cell").filter((cell) => cell.getAttribute("data-label") === "Saved verdict").map((cell) => cell.textContent),
+    verdicts,
+  );
+  advised.unmount();
+
+  const calibration = calibrationData();
+  const panel = render(<Panel data={calibration} openIssue={() => {}} />);
+  const opener = panel.container.querySelector(".failure-heading .opener")!;
+  assert.match(opener.textContent!, /^This calibration found the instrument out of tolerance/);
+  assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
+  assert.equal(
+    Boolean(panel.queryByRole("note", { name: "Uncertainty advisory" })),
+    uncertaintyNotes(calibration.report!, calibration.lab.instruments).advisory,
+  );
+});
+
+test("App binds a lot approval to the displayed evidence, shows a stale refusal and recovers with a fresh read", async () => {
+  const displayed = actionable();
+  const fresh = actionable();
+  Object.assign(fresh.lotContext!, { revision: "e".repeat(64), approval: "current" });
+  Object.assign(fresh.lotContext!.sources[0], { approval: "current", approvedSource: true, maySign: undefined });
+  let read = displayed;
+  const requests: [string, Record<string, unknown> | undefined][] = [];
+  let reply: () => Promise<unknown> = async () => {
+    throw new Error("The Lab revision changed. Refresh the lot panel.");
+  };
+  const client: Client = {
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      if (name === "panelSnapshot") return read as T;
+      requests.push([name, payload]);
+      return (await reply()) as T;
+    },
+    async watch() { return async () => {}; },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  const view = render(<App mode="panel" client={client} />);
+  fireEvent.click(await view.findByRole("button", { name: /^Approve release for / }));
+  await view.findByText("The Lab revision changed. Refresh the lot panel.");
+  assert.deepEqual(requests, [[
+    "signRelease",
+    {
+      lotId: "GP-26Q4",
+      calibrationIssueId: displayed.lotContext!.sources[0].issueId,
+      hash: "c".repeat(64),
+      revision: "b".repeat(64),
+    },
+  ]]);
+  assert.equal(view.queryByRole("button", { name: /^Approve release for / }), null, "the refused display is withdrawn");
+  read = fresh;
+  reply = async () => ({});
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await view.findByText("Second-person approval is current for the held source calibration.");
+  assert.equal(view.queryByRole("alert"), null);
+  fireEvent.click(view.getByRole("button", { name: /^Hold for SECOND-FAILURE/ }));
+  await waitFor(() => assert.equal(requests.length, 2));
+  assert.deepEqual(requests[1], ["holdLot", {
+    lotId: "GP-26Q4",
+    calibrationIssueId: "19999",
+    hash: "d".repeat(64),
+    revision: "e".repeat(64),
+  }]);
 });

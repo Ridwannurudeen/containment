@@ -461,7 +461,7 @@ interface LabDependencies {
     ContainmentService,
     "snapshot" | "hold" | "draftNotice" | "recoverNotice" | "sign"
   > &
-    Partial<Pick<ContainmentService, "workflowProtection" | "proposeOnset" | "approveOnset" | "withdrawNotice">>;
+    Partial<Pick<ContainmentService, "workflowProtection" | "proposeOnset" | "approveOnset" | "withdrawNotice" | "clearStaleHold">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
 }
@@ -494,6 +494,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     "whatIf",
     "onsetCandidates",
     "acceptCheckProposal",
+    "clearStaleHold",
   ]) {
     handlers[name] = async ({ context, payload }) => {
       const started = Date.now();
@@ -517,7 +518,12 @@ export function createLabResolver(dependencies: LabDependencies) {
           "signRelease",
         ].includes(name);
         const isOnset = name === "proposeOnset" || name === "approveOnset";
+        // Hold, Approve and Clear stale hold from a lot's own panel name the source calibration.
+        const lotSource = name === "clearStaleHold" ||
+          ((name === "holdLot" || name === "signRelease") && payload != null &&
+            payloadObject(payload).calibrationIssueId !== undefined);
         const issueScoped =
+          lotSource ||
           name === "panelSnapshot" ||
           name === "storedEvidence" ||
           readOnly ||
@@ -563,7 +569,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           site,
           settings,
           panelIssueId,
-          investigation || isContainment || isOnset || name === "storedEvidence",
+          !lotSource && (investigation || isContainment || isOnset || name === "storedEvidence"),
           undefined,
           name === "panelSnapshot",
         );
@@ -603,6 +609,38 @@ export function createLabResolver(dependencies: LabDependencies) {
               issueId,
             );
         };
+        if (lotSource) {
+          const input = payloadObject(payload);
+          const lot = records.find(
+            (entry) => entry.issueId === panelIssueId && entry.record.kind === "lot",
+          );
+          const source = records.find(
+            (entry) => entry.issueId === input.calibrationIssueId && entry.record.kind === "calibration",
+          );
+          if (
+            lot?.record.kind !== "lot" || !source?.issueId ||
+            (name !== "clearStaleHold" && input.lotId !== lot.record.data.id)
+          )
+            throw new Error("Choose a source calibration from the current lot panel.");
+          const revision = input.revision;
+          if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+            throw new Error("The evidence revision is missing or invalid. Refresh the lot panel before continuing.");
+          if (name === "clearStaleHold") {
+            if (!dependencies.containment.clearStaleHold)
+              throw new Error("Clearing a stale hold is unavailable.");
+            const value = await dependencies.containment.clearStaleHold(
+              site, panelIssueId!, source.issueId, actor, authorizeTarget, access, revision,
+            );
+            return { ok: true, value };
+          }
+          await authorizeTarget(panelIssueId!, "edit");
+          if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
+            throw new Error("The evidence changed. Refresh the lot panel before continuing.");
+          const value = await dependencies.containment[name === "holdLot" ? "hold" : "sign"](
+            site, source.issueId, lot.record.data.id, input.hash, actor, authorizeTarget, revision, access,
+          );
+          return { ok: true, value };
+        }
         if (readOnly) {
           const previewInput = { ...investigationInput };
           delete previewInput.issueId;
