@@ -1279,6 +1279,7 @@ describe("lot panel actions through real resolvers", () => {
     const holderView = sourceOf(await lotPanel())!;
     assert.equal(holderView.heldSource, true);
     assert.equal(holderView.approval, "awaiting");
+    assert.equal(holderView.clearable, undefined, "a hold whose source still flags the lot is not clearable");
     assert.equal(holderView.maySign, false);
     assert.match(holderView.signReason ?? "", /You placed this hold, so a different person must approve it/);
     const signerView = sourceOf(await lotPanel("account-signer"))!;
