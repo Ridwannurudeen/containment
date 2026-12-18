@@ -191,6 +191,26 @@ test("settings without a release status guard the old Released status", async ()
   assert.equal(guards(f.calls).length, 1);
 });
 
+test("a lot moved straight to an additional release status is queued and reverted", async () => {
+  const f = fixture({
+    ...SETTINGS,
+    additionalReleaseStatuses: ["Shipped", " Closed "],
+  });
+  await f.run(statusEvent("shipped"));
+  await f.run(statusEvent("Closed"));
+  await f.run(statusEvent("In Review"));
+  const guard = { id: "777", from: "10001" };
+  assert.deepEqual(
+    f.calls.filter((call) => call[0] === "queue" || call[0] === "guard"),
+    [
+      ["queue", "site-a", "20001", guard],
+      ["guard", "site-a", "20001", guard, true],
+      ["queue", "site-a", "20001", guard],
+      ["guard", "site-a", "20001", guard, true],
+    ],
+  );
+});
+
 test("an item that is not a lab lot is never locked or guarded", async () => {
   const f = fixture(SETTINGS);
   f.notLab();

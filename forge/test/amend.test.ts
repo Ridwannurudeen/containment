@@ -1333,3 +1333,78 @@ test("the Lab resolver registers previewAmendment when it is supplied", async ()
   )) as { ok: boolean };
   assert.equal(reply.ok, true);
 });
+
+test("compareAmendment reports stale/active approval state for secondary additionalHolds", () => {
+  const base = v3Snapshot();
+  const first = base.records.find(({ issueId }) => issueId === base.failures[0].issueId)!;
+  const second = structuredClone(first);
+  assert(second.record.kind === "calibration");
+  second.issueId = "29999";
+  second.issueKey = "LAB-X";
+  second.record.data.id = "CAL-SECOND";
+  const unrevised = {
+    ...base,
+    records: [...base.records, second],
+    lab: { ...base.lab, calibrations: [...base.lab.calibrations, second.record.data] },
+    failures: [...base.failures, { id: "CAL-SECOND", issueId: second.issueId! }],
+  };
+  const snapshot: LabSnapshot = { ...unrevised, revision: snapshotRevision(unrevised) };
+  const firstReport = reportForCalibration(snapshot.lab, snapshot.lab.calibrations.find(({ id }) => id === V3.failureId)!, "step");
+  const secondReport = reportForCalibration(snapshot.lab, second.record.data, "step");
+  const lotId = lotIssue(snapshot, "GP-26Q4");
+  const hold = (calibrationIssueId: string, hash: string, generation: string) => ({
+    calibrationIssueId,
+    hash,
+    revision: snapshot.revision,
+    calculationSemanticsVersion: firstReport.calculationSemanticsVersion,
+    generation,
+    by: "person-a",
+    signer: "person-b",
+    ready: true,
+  });
+  const state: ContainmentRecord = {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: lotId,
+    hold: hold(first.issueId!, firstReport.hash, "g1"),
+    additionalHolds: [hold(second.issueId!, secondReport.hash, "g2")],
+  };
+  const holds = new Map([[lotId, state]]);
+  const lotRecord = snapshot.records.find(({ issueId }) => issueId === lotId)!.record;
+  const issues = new Map<string, JiraIssue>([[lotId, {
+    id: lotId,
+    key: "LAB-LOT",
+    fields: { project: { id: SETTINGS.projectId }, status: { name: "Held" }, labels: [SAMPLE_LABEL, HELD_LABEL], issuelinks: [] },
+    properties: { asfound: lotRecord, "asfound-containment": mirror(state, `/browse/${first.issueKey}`) },
+  }]]);
+  const rows = swapped(snapshot, "GP-BAL01-03", "GP-BAL01-20");
+  const secondFailure = () =>
+    failuresOf(compareAmendment(snapshot, rows, holds, issues)).find(({ failureId }) => failureId === "CAL-SECOND")!;
+  // The secondary cause is approved on the saved evidence and expires on the proposal.
+  assert.deepEqual(row(secondFailure(), "Existing GP-26Q4 approval"), {
+    kind: "approval",
+    label: "Existing GP-26Q4 approval",
+    saved: "Current",
+    proposed: "Requires renewed review",
+    changed: true,
+  });
+  assert.equal(secondFailure().renewal, true);
+  // A secondary hold bound to older evidence is not current.
+  state.additionalHolds![0].revision = "b".repeat(64);
+  assert.equal(row(secondFailure(), "Existing GP-26Q4 approval").saved, "Requires renewed review");
+  state.additionalHolds![0].revision = snapshot.revision;
+  // An unsigned secondary hold awaits approval.
+  delete state.additionalHolds![0].signer;
+  assert.equal(row(secondFailure(), "GP-26Q4 approval status").saved, "Held, awaiting approval");
+  state.additionalHolds![0].signer = "person-b";
+  // A secondary source that no longer fails is listed alongside a matched primary.
+  const passedUnrevised = { ...snapshot, failures: snapshot.failures.slice(0, 1) };
+  const passed: LabSnapshot = { ...passedUnrevised, revision: snapshotRevision(passedUnrevised) };
+  assert.deepEqual(compareAmendment(passed, rows, holds, issues).unmatchedApprovals, [{
+    kind: "approval",
+    label: `Existing GP-26Q4 approval (${second.issueKey})`,
+    saved: "Requires renewed review",
+    proposed: "Requires renewed review",
+    changed: false,
+  }]);
+});

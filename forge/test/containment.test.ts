@@ -39,7 +39,7 @@ import type {
   EvidenceConfirmer,
   EvidencePostClaim,
 } from "../src/database.ts";
-import { createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createIssueUpdated, createLabResolver, createReleaseValidator } from "../src/index.ts";
 import {
   LEGACY_RELEASE_STATUS,
   type OnsetCalibration,
@@ -269,6 +269,12 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     assert(issue, `Missing mock issue ${match[1]}`);
     if (match[2].startsWith("/properties/")) {
       const name = decodeURIComponent(match[2].slice(12));
+      if (options.method === "DELETE") {
+        const rest: Record<string, unknown> = { ...issue.properties };
+        delete rest[name];
+        issue.properties = rest;
+        return response(undefined, 204);
+      }
       issue.properties = { ...issue.properties, [name]: body };
       if (faults.property) {
         faults.property = false;
@@ -323,11 +329,12 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     }
     if (options.method === "PUT") {
       const { update, properties } = body as {
-        update: { labels: { add: string }[] };
+        update: { labels: { add?: string; remove?: string }[] };
         properties?: { key: string; value: unknown }[];
       };
       for (const change of update.labels)
-        issue.fields.labels.push(change.add);
+        if (change.add !== undefined) issue.fields.labels.push(change.add);
+        else issue.fields.labels = issue.fields.labels.filter((label) => label !== change.remove);
       if (properties)
         issue.properties = { ...issue.properties, ...Object.fromEntries(properties.map(({ key, value }) => [key, value])) };
       if (faults.label) {
@@ -2450,6 +2457,52 @@ test("revert guard is idle when the release has second-person approval", async (
   assert.equal(guardComments(f, issue.id).length, 0);
 });
 
+test("revert guard labels, and never moves, a lot whose previous status is another release status, in either direction", async () => {
+  // Moves between the primary and an additional release status, both ways.
+  for (const [primary, additional] of [["Done", "Shipped"], ["Shipped", "Done"]]) {
+    const f = fixture();
+    const issue = await releasedUnapproved(f);
+    f.panel.settings.releaseStatus = primary;
+    f.panel.settings.additionalReleaseStatuses = [additional];
+    f.back.push({ id: "52", name: "Return", to: { id: "43", name: "Shipped" } });
+    const before = f.calls.length;
+    await f.service.revertRelease(SITE, issue.id, { id: "9010", from: "43" }, labPath);
+    assert.equal(issue.fields.status.name, "Done", primary);
+    assert.equal(
+      f.calls.slice(before).filter((call) => call.method === "POST" && call.path.endsWith("/transitions")).length,
+      0,
+      primary,
+    );
+    assert(issue.fields.labels.includes(UNAPPROVED_LABEL), primary);
+    const posted = guardComments(f, issue.id);
+    assert.equal(posted.length, 1, primary);
+    assert.match(posted[0], /left in place: its previous status is also a release status/);
+    assert.match(posted[0], new RegExp(`Label ${UNAPPROVED_LABEL} added`));
+    assert.doesNotMatch(posted[0], /moved back/);
+  }
+});
+
+test("revert guard leaves an approved lot moved between release statuses alone, and labels it in place once its evidence changes", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.additionalReleaseStatuses = ["Shipped"];
+  issue.fields.status = { name: "Held" };
+  await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, SIGNER);
+  issue.fields.status = { name: "Done" };
+  f.back.push({ id: "52", name: "Return", to: { id: "43", name: "Shipped" } });
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9011", from: "43" }, labPath);
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(f.calls.slice(before).filter((call) => call.method !== "GET").length, 0);
+  assert.equal(guardComments(f, issue.id).length, 0);
+  // A later Lab save makes the approval stale: the lot is labelled where it is, not moved back.
+  f.panel.revision = "b".repeat(64);
+  await f.service.revertRelease(SITE, issue.id, { id: "9012", from: "43" }, labPath);
+  assert.equal(issue.fields.status.name, "Done");
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+  assert.match(guardComments(f, issue.id)[0], /previous status is also a release status/);
+});
+
 test("revert guard without a transition back comments once and labels the item, idempotently", async () => {
   const f = fixture();
   const issue = await releasedUnapproved(f);
@@ -4290,4 +4343,439 @@ test("onset: proposing and approving reuse the lab already read under the lease"
   const generation = (await f.propose()).proposal!.generation;
   await f.approve(generation);
   assert.equal(reads, 2, "one read under the lease per invocation, none for the ticket scan");
+});
+
+// Lane w3-multi-cause-closure: secondary causes, stale-hold clearance and draft redaction.
+
+/** Two failed calibrations over the same mass-v3 data, both flagging GP-26Q4. */
+function twoCauses() {
+  const f = v3Fixture();
+  const second = {
+    ...structuredClone(f.panel.records.find(({ issueId }) => issueId === f.failure.issueId)!),
+    issueId: "29999",
+    issueKey: "LAB-X",
+  };
+  if (second.record.kind !== "calibration") throw new Error("fixture");
+  second.record.data.id = "CAL-SECOND";
+  f.panel.records.push(second);
+  f.panel.lab.calibrations.push(second.record.data);
+  f.panel.failures.push({ id: second.record.data.id, issueId: second.issueId });
+  f.issues.set(second.issueId, {
+    ...structuredClone(f.issues.get(f.failure.issueId)!),
+    id: second.issueId,
+    key: second.issueKey,
+    properties: { asfound: second.record },
+  });
+  const secondReport = reportForCalibration(f.panel.lab, second.record.data, "step");
+  // The first source's report over the lab that now holds both calibrations.
+  const first = f.panel.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId)!;
+  f.panel.report = reportForCalibration(f.panel.lab, first, "step");
+  f.panel.reports = { step: f.panel.report, linear: f.panel.report, bounded: f.panel.report };
+  /** Calibrations that no longer fail. */
+  const passed = new Set<string>();
+  /** Failing calibrations whose panel report is unavailable. */
+  const unloaded = new Set<string>();
+  const lab = {
+    async panelUnderLease(_site: string, issueId: string) {
+      const copy = structuredClone(f.panel);
+      copy.failures = copy.failures.filter((failure) => !passed.has(failure.issueId));
+      const loaded = copy.failures.some((failure) => failure.issueId === issueId) && !unloaded.has(issueId);
+      copy.report = !loaded ? null : issueId === second.issueId ? structuredClone(secondReport) : copy.report;
+      copy.reports = copy.report ? { step: copy.report, linear: copy.report, bounded: copy.report } : null;
+      return copy;
+    },
+  };
+  const service = new ContainmentService(f.db, f.jira, lab as never);
+  const hashOf = (source: string) => source === second.issueId ? secondReport.hash : f.panel.report!.hash;
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => f.jira.issue(id),
+  };
+  return {
+    f,
+    service,
+    second,
+    secondReport,
+    passed,
+    unloaded,
+    access,
+    first: f.failure.issueId!,
+    lotIssueId: f.lot.issueId!,
+    hold: (source: string, actor: string, evidence?: typeof access) =>
+      service.hold(SITE, source, "GP-26Q4", hashOf(source), actor, undefined, f.panel.revision, evidence),
+    sign: (source: string, actor: string, evidence?: typeof access) =>
+      service.sign(SITE, source, "GP-26Q4", hashOf(source), actor, undefined, f.panel.revision, evidence),
+    clear: (
+      source: string,
+      authorize: (issueId: string, action: "edit" | "transition" | "link") => Promise<void> = async () => {},
+      evidence: typeof access = access,
+      expectedRevision?: string,
+    ) => service.clearStaleHold(SITE, f.lot.issueId!, source, JUDGE, authorize, evidence, expectedRevision),
+    release: () => service.validateRelease(SITE, f.lot.issueId!, "Done"),
+    writes: () => f.calls.filter(({ method }) => method !== "GET").length,
+  };
+}
+
+test("verifyDecisionSources checks additionalHolds and fails closed when a secondary source issue is unreadable", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.hold(t.second.issueId, HOLDER);
+  assert.equal(t.f.states.get(t.lotIssueId)?.additionalHolds?.[0]?.calibrationIssueId, t.second.issueId);
+  // The caller can read the first source and the lab, but not the secondary cause.
+  const restricted = {
+    async verifySnapshot() {},
+    async readIssue(id: string) {
+      if (id === t.second.issueId) throw new JiraError(403, "Restricted secondary calibration");
+      return t.f.jira.issue(id);
+    },
+  };
+  const readable = await t.service.snapshot(SITE, t.first, SIGNER, undefined, t.access);
+  assert.equal(readable.holds.find(({ lotId }) => lotId === "GP-26Q4")?.held, true);
+  await assert.rejects(t.service.snapshot(SITE, t.first, SIGNER, undefined, restricted), /Restricted secondary/);
+  const writes = t.writes();
+  await assert.rejects(t.sign(t.first, SIGNER, restricted), /Restricted secondary/);
+  await assert.rejects(t.hold(t.first, HOLDER, restricted), /Restricted secondary/);
+  await assert.rejects(t.clear(t.first, async () => {}, restricted), /Restricted secondary/);
+  assert.equal(t.writes(), writes, "no Jira write after an unreadable secondary source");
+  assert.equal(t.f.states.get(t.lotIssueId)?.hold?.signer, undefined);
+});
+
+test("secondary holds and approvals post an audit comment without clobbering the primary Jira mirror", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  const primaryMirror = structuredClone(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"]);
+  await t.hold(t.second.issueId, JUDGE);
+  await t.sign(t.second.issueId, HOLDER);
+  const writes = t.writes();
+  await t.sign(t.second.issueId, HOLDER);
+  assert.equal(t.writes(), writes, "a repeated approval writes nothing");
+  assert.deepEqual(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"], primaryMirror);
+  const secondary = t.f.states.get(t.lotIssueId)!.additionalHolds![0];
+  const posted = JSON.stringify(t.f.comments.get(t.lotIssueId));
+  assert.match(posted, new RegExp(`held for review for an additional cause\\.[^"]*Hold ${secondary.generation}`));
+  assert.match(posted, new RegExp(`Second-person approval recorded for lot GP-26Q4\\.[^"]*Hold ${secondary.generation}\\. This approval covers this source only`));
+  for (const identity of [t.second.issueId, t.second.issueKey, t.secondReport.hash, t.second.record.data.id])
+    assert(!posted.includes(identity), "a secondary audit comment names no evidence identity");
+});
+
+test("clearStaleHold releases a lot when NoCurrentFailure clears its sole cause, promotes remaining additionalHolds when another cause stays active, and refuses while any cause still flags the lot", async () => {
+  // A sole cause whose calibration stops failing.
+  const sole = twoCauses();
+  sole.passed.add(sole.second.issueId);
+  await sole.hold(sole.first, HOLDER);
+  await sole.sign(sole.first, JUDGE);
+  assert.equal(await sole.release(), true);
+  await assert.rejects(sole.clear(sole.first), /still flags this lot/);
+  // A failing source whose report is merely unavailable is not stale.
+  sole.unloaded.add(sole.first);
+  await assert.rejects(sole.clear(sole.first), /still flags this lot/);
+  sole.unloaded.clear();
+  sole.passed.add(sole.first);
+  // The trap: the gate can never again verify this hold.
+  await assert.rejects(sole.release(), /Open a failed calibration with current engine evidence/);
+  const held = structuredClone(sole.f.states.get(sole.lotIssueId));
+  const writes = sole.writes();
+  await assert.rejects(
+    sole.clear(sole.first, async (issueId, action) => {
+      assert.deepEqual([issueId, action], [sole.lotIssueId, "edit"]);
+      throw new JiraError(403, "No edit permission on the lot");
+    }),
+    /No edit permission/,
+  );
+  assert.equal(sole.writes(), writes);
+  assert.deepEqual(sole.f.states.get(sole.lotIssueId), held);
+  // An interrupted Jira cleanup leaves the lot held, and a retry finishes once.
+  sole.f.faults.label = true;
+  await assert.rejects(sole.clear(sole.first), /Label acknowledgement interrupted/);
+  assert.deepEqual(sole.f.states.get(sole.lotIssueId), held);
+  await assert.rejects(sole.release());
+  const authorized: string[] = [];
+  assert.deepEqual(
+    await sole.clear(sole.first, async (issueId, action) => {
+      authorized.push(`${issueId}:${action}`);
+    }),
+    { lotId: "GP-26Q4", held: false },
+  );
+  assert.deepEqual(authorized, [`${sole.lotIssueId}:edit`]);
+  const cleared = sole.f.states.get(sole.lotIssueId)!;
+  assert.equal(cleared.hold, undefined);
+  assert.equal(cleared.additionalHolds, undefined);
+  const lotIssue = sole.f.issues.get(sole.lotIssueId)!;
+  assert(!lotIssue.fields.labels.includes(HELD_LABEL));
+  assert(!Object.hasOwn(lotIssue.properties ?? {}, "asfound-containment"));
+  const audit = JSON.stringify(sole.f.comments.get(sole.lotIssueId));
+  assert.equal(audit.split(`Stale hold cleared for lot GP-26Q4`).length - 1, 1, "one audit comment");
+  assert.match(audit, new RegExp(`No hold remains\\.[^"]*Hold ${held!.hold!.generation}`));
+  for (const identity of [sole.first, sole.f.failure.issueKey, sole.f.panel.report!.hash, held!.hold!.revision])
+    assert(!audit.includes(identity), "the audit comment names no evidence identity");
+  assert.equal(await sole.release(), true);
+  await assert.rejects(sole.clear(sole.first), /no hold for this source/i);
+
+  // Two causes: the stale primary yields to the other cause only once it is approved.
+  const two = twoCauses();
+  await two.hold(two.first, HOLDER);
+  await two.sign(two.first, JUDGE);
+  await two.hold(two.second.issueId, JUDGE);
+  two.passed.add(two.first);
+  const before = structuredClone(two.f.states.get(two.lotIssueId));
+  const mirrorBefore = structuredClone(two.f.issues.get(two.lotIssueId)!.properties?.["asfound-containment"]);
+  const twoWrites = two.writes();
+  await assert.rejects(two.clear(two.first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)));
+  assert.equal(two.writes(), twoWrites);
+  assert.deepEqual(two.f.states.get(two.lotIssueId), before);
+  assert.deepEqual(two.f.issues.get(two.lotIssueId)!.properties?.["asfound-containment"], mirrorBefore);
+  await two.sign(two.second.issueId, HOLDER);
+  const secondary = two.f.states.get(two.lotIssueId)!.additionalHolds![0];
+  assert.deepEqual(await two.clear(two.first), { lotId: "GP-26Q4", held: true });
+  const promoted = two.f.states.get(two.lotIssueId)!;
+  assert.equal(promoted.hold?.calibrationIssueId, two.second.issueId);
+  assert.equal(promoted.hold?.generation, secondary.generation);
+  assert.equal(promoted.hold?.signer, HOLDER);
+  assert.equal(promoted.hold?.ready, true);
+  assert.equal(promoted.additionalHolds, undefined);
+  const lot = two.f.issues.get(two.lotIssueId)!;
+  assert(lot.fields.labels.includes(HELD_LABEL));
+  assert.deepEqual(lot.properties?.["asfound-containment"], { version: 2, held: true, generation: secondary.generation });
+  assert.match(JSON.stringify(two.f.comments.get(two.lotIssueId)), /Another cause still holds this lot/);
+  assert.equal(await two.release(), true);
+  assert.equal((await two.service.snapshot(SITE, two.second.issueId)).holds.find(({ lotId }) => lotId === "GP-26Q4")?.approved, true);
+  two.passed.add(two.second.issueId);
+  assert.deepEqual(await two.clear(two.second.issueId), { lotId: "GP-26Q4", held: false });
+  assert.equal(await two.release(), true);
+
+  // A cleared secondary leaves the primary hold and its Jira mirror untouched.
+  const secondaryOnly = twoCauses();
+  await secondaryOnly.hold(secondaryOnly.first, HOLDER);
+  await secondaryOnly.sign(secondaryOnly.first, JUDGE);
+  await secondaryOnly.hold(secondaryOnly.second.issueId, JUDGE);
+  assert.equal(await secondaryOnly.release(), false);
+  await assert.rejects(secondaryOnly.clear(secondaryOnly.second.issueId), /still flags this lot/);
+  secondaryOnly.passed.add(secondaryOnly.second.issueId);
+  const primary = structuredClone(secondaryOnly.f.states.get(secondaryOnly.lotIssueId)!.hold);
+  const primaryMirror = structuredClone(secondaryOnly.f.issues.get(secondaryOnly.lotIssueId)!.properties?.["asfound-containment"]);
+  assert.deepEqual(await secondaryOnly.clear(secondaryOnly.second.issueId), { lotId: "GP-26Q4", held: true });
+  assert.deepEqual(secondaryOnly.f.states.get(secondaryOnly.lotIssueId)!.hold, primary);
+  assert.equal(secondaryOnly.f.states.get(secondaryOnly.lotIssueId)!.additionalHolds, undefined);
+  assert.deepEqual(secondaryOnly.f.issues.get(secondaryOnly.lotIssueId)!.properties?.["asfound-containment"], primaryMirror);
+  assert.equal(await secondaryOnly.release(), true);
+});
+
+test("clearStaleHold refuses an unheld second flagging cause and an in-flight release check", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.sign(t.first, JUDGE);
+  t.passed.add(t.first);
+  // The second calibration still flags the lot and has no hold at all.
+  await assert.rejects(t.clear(t.first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)));
+  assert.equal(t.f.states.get(t.lotIssueId)?.hold?.calibrationIssueId, t.first);
+  t.passed.add(t.second.issueId);
+  const state = t.f.states.get(t.lotIssueId)!;
+  state.releaseCheck = { reference: "r", statusId: "42", holdGeneration: state.hold!.generation };
+  await assert.rejects(t.clear(t.first), /did not confirm the check outcome/);
+  assert.equal(t.f.states.get(t.lotIssueId)?.hold?.calibrationIssueId, t.first);
+});
+
+test("clearStaleHold refuses past another cause with changed evidence, an interrupted approval, a self-approval or a fictional secondary holder", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.sign(t.first, JUDGE);
+  await t.hold(t.second.issueId, JUDGE);
+  await t.sign(t.second.issueId, HOLDER);
+  t.passed.add(t.first);
+  const approved = structuredClone(t.f.states.get(t.lotIssueId)!);
+  const mirror = structuredClone(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"]);
+  const refused = async (why: string, change: (cause: NonNullable<ContainmentRecord["hold"]>) => void) => {
+    const state = structuredClone(approved);
+    change(state.additionalHolds![0]);
+    t.f.states.set(t.lotIssueId, structuredClone(state));
+    const writes = t.writes();
+    await assert.rejects(t.clear(t.first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)), why);
+    assert.equal(t.writes(), writes, why);
+    assert.deepEqual(t.f.states.get(t.lotIssueId), state, why);
+    assert.deepEqual(t.f.issues.get(t.lotIssueId)!.properties?.["asfound-containment"], mirror, why);
+  };
+  await refused("changed evidence", (cause) => { cause.revision = "an-earlier-lab-revision"; });
+  await refused("changed look-back", (cause) => { cause.hash = "an-earlier-look-back"; });
+  await refused("interrupted approval", (cause) => { cause.ready = false; });
+  await refused("self-approval", (cause) => { cause.signer = cause.by; });
+  await refused("fictional secondary holder", (cause) => { cause.by = FIXTURE_HOLDER; });
+  // The unchanged approved cause lets the stale primary go.
+  t.f.states.set(t.lotIssueId, structuredClone(approved));
+  assert.deepEqual(await t.clear(t.first), { lotId: "GP-26Q4", held: true });
+});
+
+test("clearStaleHold refuses a stale displayed revision and removes the Jira marker when its last hold was an additional one", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.hold(t.second.issueId, JUDGE);
+  t.passed.add(t.first);
+  t.passed.add(t.second.issueId);
+  // A state with additionalHolds and no primary hold, as releaseAllowed and actions.ts allow.
+  const state = t.f.states.get(t.lotIssueId)!;
+  delete state.hold;
+  const before = structuredClone(state);
+  const writes = t.writes();
+  await assert.rejects(t.clear(t.second.issueId, async () => {}, t.access, "an-earlier-lab-revision"), /Refresh the lot panel/);
+  assert.equal(t.writes(), writes);
+  assert.deepEqual(t.f.states.get(t.lotIssueId), before);
+  assert.deepEqual(
+    await t.clear(t.second.issueId, async () => {}, t.access, t.f.panel.revision),
+    { lotId: "GP-26Q4", held: false },
+  );
+  const cleared = t.f.states.get(t.lotIssueId)!;
+  assert.equal(cleared.hold, undefined);
+  assert.equal(cleared.additionalHolds, undefined);
+  const lot = t.f.issues.get(t.lotIssueId)!;
+  assert(!lot.fields.labels.includes(HELD_LABEL));
+  assert(!Object.hasOwn(lot.properties ?? {}, "asfound-containment"));
+  assert.match(JSON.stringify(t.f.comments.get(t.lotIssueId)), /No hold remains/);
+  assert.equal(await t.release(), true);
+});
+
+test("clearStaleHold promotes the remaining additional hold to primary when a row has no primary hold", async () => {
+  for (const approved of [true, false]) {
+    const t = twoCauses();
+    await t.hold(t.first, HOLDER);
+    await t.hold(t.second.issueId, JUDGE);
+    if (approved) await t.sign(t.second.issueId, HOLDER);
+    else t.passed.add(t.second.issueId);
+    t.passed.add(t.first);
+    // Both holds recorded as additional, with no primary hold.
+    const state = t.f.states.get(t.lotIssueId)!;
+    state.additionalHolds = [state.hold!, ...state.additionalHolds!];
+    delete state.hold;
+    const remaining = structuredClone(state.additionalHolds[1]);
+    assert.deepEqual(await t.clear(t.first), { lotId: "GP-26Q4", held: true });
+    const promoted = t.f.states.get(t.lotIssueId)!;
+    assert.equal(promoted.hold?.calibrationIssueId, t.second.issueId);
+    assert.equal(promoted.hold?.generation, remaining.generation);
+    assert.equal(promoted.hold?.signer, remaining.signer);
+    assert.equal(promoted.additionalHolds, undefined);
+    const lot = t.f.issues.get(t.lotIssueId)!;
+    assert(lot.fields.labels.includes(HELD_LABEL));
+    assert.deepEqual(lot.properties?.["asfound-containment"], { version: 2, held: true, generation: remaining.generation });
+    // Release follows only the promoted hold's own current approval.
+    assert.equal(await t.release().catch(() => false), approved);
+  }
+});
+
+test("promotion never moves the fictional technician's hold into additionalHolds", async () => {
+  const t = twoCauses();
+  // The sample places the fictional hold on the unmodified mass-v3 lab as the primary hold.
+  const sample = structuredClone(t.f.panel);
+  sample.records = sample.records.filter(({ issueId }) => issueId !== t.second.issueId);
+  sample.lab.calibrations = sample.lab.calibrations.filter(({ id }) => id !== t.second.record.data.id);
+  sample.failures = sample.failures.filter(({ issueId }) => issueId !== t.second.issueId);
+  assert.equal(
+    await placeFixtureHold({ db: t.f.db, jira: t.f.jira }, SITE, sample, t.first, SAMPLES["mass-v3"].failureId),
+    true,
+  );
+  assert.equal(t.f.states.get(t.lotIssueId)?.hold?.by, FIXTURE_HOLDER);
+  await t.hold(t.second.issueId, HOLDER);
+  await t.sign(t.second.issueId, JUDGE);
+  // The unapproved fictional cause still flags the lot, so the secondary cannot be cleared past it.
+  t.passed.add(t.second.issueId);
+  await assert.rejects(t.clear(t.second.issueId), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)));
+  t.passed.delete(t.second.issueId);
+  // The fixture source clears: the approved human hold is promoted, never the reverse.
+  t.passed.add(t.first);
+  assert.deepEqual(await t.clear(t.first), { lotId: "GP-26Q4", held: true });
+  const state = t.f.states.get(t.lotIssueId)!;
+  assert.equal(state.hold?.by, HOLDER);
+  assert.equal(state.hold?.calibrationIssueId, t.second.issueId);
+  assert(!(state.additionalHolds ?? []).some(({ by }) => by === FIXTURE_HOLDER));
+  assert.equal(await t.release(), true);
+});
+
+test("draftNoticeText redacts customer name in Jira description while SQL flaggedCustomer still detects obsolete customer notices", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const customer = before.report!.results.find((row) => row.lot === lotId)!.customer!;
+  assert(before.report!.customers.some((group) => group.customer === customer && group.lots.includes(lotId)));
+  const text = draftNoticeText(before.report!, lotId, `/browse/${f.failure.issueKey}`);
+  assert(!text.includes(customer));
+  assert.equal(text.split("\n")[2], `Customer: [held in protected Forge SQL — review in Look-back]. Lot: ${lotId}.`);
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  const draft = await f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access);
+  const issue = f.issues.get(draft.noticeIssueId!)!;
+  assert(!JSON.stringify(issue).includes(customer), "the Jira draft names no customer");
+  const state = f.states.get(lot.issueId!)!;
+  assert.equal(state.notice?.flaggedCustomer, customer);
+  assert(!state.notice!.text.includes(customer));
+  // The correction clears the shipment. With no saved run, SQL flaggedCustomer alone detects the obsolete draft.
+  await f.lab.saveMeasurements(SITE, before.revision, swap(before, "GP-BAL01-03", "GP-BAL01-20"));
+  const corrected = await f.panelNow();
+  assert(!corrected.report!.customers.some(({ lots }) => lots.includes(lotId)));
+  const obsolete = async () => (await f.containment.snapshot(SITE, issueId, HOLDER, corrected.revision, access))
+    .holds.find((hold) => hold.lotId === lotId)?.obsoleteNotice;
+  assert.equal(f.runs.get(before.report!.hash), undefined);
+  assert.deepEqual(await obsolete(), { issueId: issue.id, issueKey: issue.key, mayWithdraw: true });
+  // Without flaggedCustomer, a redacted or legacy line verifies only against the hash-matched saved report.
+  const saved = f.states.get(lot.issueId!)!;
+  delete saved.notice!.flaggedCustomer;
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  f.runs.set(before.report!.hash, { report: before.report! });
+  assert.equal((await obsolete())?.mayWithdraw, true);
+  const lines = saved.notice!.text.split("\n");
+  saved.notice!.text = [...lines.slice(0, 2), `Customer: ${customer}. Lot: ${lotId}.`, ...lines.slice(3)].join("\n");
+  assert.equal((await obsolete())?.mayWithdraw, true);
+  saved.notice!.text = [...lines.slice(0, 2), `Customer: Fictional Customer A. Lot: ${lotId}.`, ...lines.slice(3)].join("\n");
+  assert.equal((await obsolete())?.mayWithdraw, false);
+  assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
+});
+
+test("the gate guards every configured release status and keeps legacy protection receipts", async () => {
+  const f = v3Fixture();
+  const state: ContainmentRecord = {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: f.lot.issueId!,
+    workflowProtection: {
+      correlated: true,
+      scope: canonical(["10000", "10001", "done"]),
+      receipt: { coverageId: "c" } as WorkflowProtection,
+    },
+  };
+  f.states.set(f.lot.issueId!, state);
+  assert.deepEqual(await f.service.workflowProtection(SITE, f.panel.settings, f.panel.records), { coverageId: "c" });
+  assert.equal(await f.release("Shipped"), true, "an unconfigured status is not guarded");
+  f.panel.settings.additionalReleaseStatuses = [" Shipped "];
+  // The flagged, unheld lot is refused on the additional status like the primary one.
+  assert.equal(await f.release("shipped"), false);
+  assert.equal(await f.release("Done"), false);
+  assert.equal(await f.release("In Review"), true);
+  // A receipt observed before the extra status was configured no longer counts.
+  assert.equal(await f.service.workflowProtection(SITE, f.panel.settings, f.panel.records), undefined);
+  // The revert guard acts on an item moved into the additional status.
+  const issue = f.issues.get(f.lot.issueId!)!;
+  issue.fields.status = { name: "Shipped" };
+  await f.service.revertRelease(SITE, f.lot.issueId!, { id: "c1", from: "41" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+  assert.match(JSON.stringify(f.comments.get(f.lot.issueId!)), /moved back to Held by As-Found/);
+  // The issueUpdated trigger queues and runs that guard for a direct move into the additional status.
+  const issueUpdated = createIssueUpdated({
+    appContext: () => ({}),
+    releaseIntake: { getSettings: async () => f.panel.settings },
+    async prepareStorage() {},
+    service: { run: async () => undefined },
+    containment: f.service,
+    labPath,
+    async pause() {},
+  });
+  issue.fields.status = { name: "Shipped" };
+  await issueUpdated(
+    {
+      issue: { id: f.lot.issueId, fields: { project: { id: f.panel.settings.projectId } } },
+      changelog: {
+        id: "c2",
+        items: [{ field: "status", fieldId: "status", from: "41", fromString: "Held", to: "42", toString: "Shipped" }],
+      },
+    },
+    { cloudId: SITE },
+  );
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by As-Found").length - 1, 2);
 });
