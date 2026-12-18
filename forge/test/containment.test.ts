@@ -39,7 +39,7 @@ import type {
   EvidenceConfirmer,
   EvidencePostClaim,
 } from "../src/database.ts";
-import { createIssueUpdated, createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createIssueUpdated, createLabResolver, createReleaseValidator, workflowInput } from "../src/index.ts";
 import {
   LEGACY_RELEASE_STATUS,
   type OnsetCalibration,
@@ -4831,16 +4831,10 @@ for (const shipping of ["gated", "ungated", "unreached"] as const)
     validate = createReleaseValidator({ appContext: () => ({}), jira, containment: f.containment });
     const into = (statusId: string) =>
       validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: statusId } } });
-    // The same input the app builds from saved settings (index.ts workflowInput).
-    const input = {
-      projectId: settings.projectId,
-      issueTypeId: settings.issueTypeId,
-      releaseStatus: settings.releaseStatus!,
-      additionalReleaseStatuses: settings.additionalReleaseStatuses,
-      appId: "fictional-app",
-      environmentId: "fictional-environment",
-      moduleKey: "asfound-release-gate",
-    };
+    // The input the app builds from saved settings.
+    const input = workflowInput(settings, {
+      appAri: { appId: "fictional-app" }, environmentAri: { environmentId: "fictional-environment" },
+    } as unknown as Parameters<typeof workflowInput>[1]);
     const workflow = new WorkflowSetup(transport);
     const result = await f.containment.verifyWorkflowProtection(
       SITE,

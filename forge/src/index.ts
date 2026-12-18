@@ -1077,8 +1077,7 @@ const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
   api.asUser().requestJira(assumeTrustedRoute(path), options),
 );
-function workflowInput(settings: SiteSettings): WorkflowSetupInput {
-  const runtime = getAppContext();
+export function workflowInput(settings: SiteSettings, runtime = getAppContext()): WorkflowSetupInput {
   return {
     projectId: settings.projectId,
     issueTypeId: settings.issueTypeId,
