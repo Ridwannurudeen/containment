@@ -331,13 +331,11 @@ test("the hero swap keeps identical 49/8/8 totals but a different customer conse
     articles[2].querySelector(".three-outcome-customers-changed") !== null,
     true,
   );
-  assert.equal(
-    articles[0].querySelector(".three-outcome-customers-changed"),
-    null,
+  assert.ok(
+    articles[0].querySelector(".three-outcome-customers-changed") === null,
   );
-  assert.equal(
-    articles[1].querySelector(".three-outcome-customers-changed"),
-    null,
+  assert.ok(
+    articles[1].querySelector(".three-outcome-customers-changed") === null,
   );
   assert.equal(
     within(articles[2]).getByRole("heading", { level: 3 }).textContent,
@@ -350,7 +348,7 @@ test("previewing all three outcomes sends only read-only preview requests", asyn
   const app = fixture();
   const { challenge, articles } = await showOutcomes(app);
   assert.equal(articles.length, 3);
-  assert.equal(challenge.queryByRole("button", { name: /import|apply|save/i }), null);
+  assert.ok(challenge.queryByRole("button", { name: /import|apply|save/i }) === null);
   assert.equal(
     app.calls.some((call) => /import|save|hold|sign|draft|delete|create/i.test(call.name)),
     false,
