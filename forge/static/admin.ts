@@ -104,11 +104,14 @@ const selfTest = element<HTMLButtonElement>("self-test");
 const selfTestResults = element<HTMLOListElement>("self-test-results");
 const optionalChecks = element<HTMLDetailsElement>("optional-checks");
 const optionalResults = element<HTMLOListElement>("optional-results");
+const prepare = element<HTMLButtonElement>("prepare-walkthrough");
+const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
 let busy = false;
 let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
+let railRunning = false;
 
 function evidenceReady(sample: Bootstrap["sample"]): boolean {
   return !sample.resetting && !sample.resetRequired && sample.ready;
@@ -260,6 +263,7 @@ function sampleState(): void {
 }
 
 function clearSelfTest(): void {
+  if (!railRunning) clearRail();
   gateProtection.textContent =
     "Run Self-test to check workflow protection and any recorded Jira refusal.";
   selfTestResults.hidden = true;
@@ -267,6 +271,10 @@ function clearSelfTest(): void {
   optionalChecks.hidden = true;
   optionalResults.hidden = true;
   optionalResults.replaceChildren();
+}
+
+function clearRail(): void {
+  for (const step of railStates) step.textContent = "Not started";
 }
 
 async function load(preserve = false): Promise<void> {
@@ -436,22 +444,25 @@ project.addEventListener("change", () => {
     status.textContent = "";
   }, "Loading work-item types…");
 });
+async function save(): Promise<string> {
+  clearSelfTest();
+  const result = await request<{ message: string }>("saveSettings", {
+    projectId: project.value,
+    issueTypeId: issueType.value,
+    linkTypeId: linkType.value,
+    policy: policy.value,
+    writeBack: writeBack.value,
+    releaseStatus: releaseStatus.value,
+  });
+  dirty = false;
+  await load(true);
+  return result.message;
+}
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   if (!form.reportValidity()) return;
   void action(async () => {
-    clearSelfTest();
-    const result = await request<{ message: string }>("saveSettings", {
-      projectId: project.value,
-      issueTypeId: issueType.value,
-      linkTypeId: linkType.value,
-      policy: policy.value,
-      writeBack: writeBack.value,
-      releaseStatus: releaseStatus.value,
-    });
-    dirty = false;
-    await load(true);
-    status.textContent = result.message;
+    status.textContent = await save();
   }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation);
 });
 
@@ -605,6 +616,79 @@ verifyGate.addEventListener("click", () => {
     gateProtection.textContent = result.message;
     status.textContent = "";
   }, "Checking the held sample lot's release transition…");
+});
+prepare.addEventListener("click", () => {
+  if (!form.reportValidity() || !project.value) return;
+  let step = 0;
+  let verifyAttempted = false;
+  let verified = false;
+  const begin = (index: number) => {
+    step = index;
+    railStates[index].textContent = "In progress";
+  };
+  void action(async () => {
+    if (verifyAttempted) {
+      await load(true);
+      return;
+    }
+    clearRail();
+    railRunning = true;
+    try {
+      begin(0);
+      if (dirty || project.value !== state?.settings?.projectId) await save();
+      railStates[0].textContent = "Done";
+      begin(1);
+      if (!state) throw new Error("Lab settings have not loaded. Choose Retry to load them.");
+      const { count, creating, resetting, resetRequired, id, operation, generation, optionalSetup } = state.sample;
+      if (resetting || resetRequired || ((count || creating) && id !== "mass-v3"))
+        throw new Error(
+          "The hero walkthrough needs the mass-v3 sample. Use Reset sample lab to remove the current sample, then prepare the walkthrough again.",
+        );
+      if (!evidenceReady(state.sample) || optionalSetup)
+        await progress(
+          "createSample",
+          optionalSetup && generation
+            ? { operation: generation, optionalSetup }
+            : operation
+              ? { operation }
+              : { sample: "mass-v3", projectId: project.value },
+        )();
+      const { settings, sample } = state;
+      if (!settings || !evidenceReady(sample) || sample.optionalSetup || sample.id !== "mass-v3" || !sample.generation)
+        throw new Error(
+          "The mass-v3 sample is not complete. Review Sample lab, then prepare the walkthrough again.",
+        );
+      railStates[1].textContent = "Done";
+      begin(2);
+      const gate = await request<{ installed?: boolean; message: string }>("installReleaseGate");
+      if (gate.installed !== true) {
+        gateProtection.textContent = `Workflow protection is unverified. ${gate.message}`;
+        throw new Error(gate.message);
+      }
+      railStates[2].textContent = "Done";
+      begin(3);
+      verifyAttempted = true;
+      const result = await request<{ verified: boolean; message: string }>(
+        "verifyReleaseGate",
+        {
+          generation: sample.generation,
+          projectId: settings.projectId,
+          issueTypeId: settings.issueTypeId,
+          releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+        },
+      );
+      gateProtection.textContent = result.message;
+      if (result.verified !== true) throw new Error(result.message);
+      verified = true;
+      railStates[3].textContent = "Done";
+      status.textContent = "Hero walkthrough ready. Open the failed calibration to begin.";
+    } catch (error: unknown) {
+      railStates[step].textContent = "Stopped";
+      throw error;
+    } finally {
+      railRunning = false;
+    }
+  }, "Preparing hero walkthrough…", () => (verified ? openFailure : prepare));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
