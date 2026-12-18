@@ -4779,3 +4779,102 @@ test("the gate guards every configured release status and keeps legacy protectio
   assert.equal(issue.fields.status.name, "Held");
   assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by As-Found").length - 1, 2);
 });
+
+for (const shipping of ["gated", "ungated", "unreached"] as const)
+  test(`an additional release status is refused by the workflow validator until approved, and a protection receipt needs every configured status gated (${shipping})`, async () => {
+    const f = massV3();
+    f.panel.settings.additionalReleaseStatuses = ["Shipped"];
+    const start = await f.panelNow();
+    const { settings } = start;
+    assert.deepEqual(settings.additionalReleaseStatuses, ["Shipped"]);
+    assert.equal(await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, SAMPLES["mass-v3"].failureId), true);
+    const item = f.issues.get(f.lot.issueId!)!;
+    Object.assign(item.fields, { issuetype: { id: settings.issueTypeId } });
+    const extension = "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate";
+    const gate = { ruleKey: "forge:expression-validator", parameters: { key: extension } };
+    const posts: string[] = [];
+    const reply = (value: unknown, status = 200) => ({
+      ok: status < 400, status, text: async () => (value === undefined ? "" : JSON.stringify(value)),
+    });
+    let validate: ReturnType<typeof createReleaseValidator> | undefined;
+    const transport: JiraTransport = async (path, options) => {
+      if (path === "/rest/api/3/status/44") return reply({ name: "Shipped" });
+      if (path === "/rest/api/3/status/45") return reply({ name: "In Review" });
+      if (path === "/rest/api/3/workflows")
+        return reply({
+          statuses: [
+            { id: "42", statusReference: "release", name: "Done" },
+            { id: "44", statusReference: "ship", name: "Shipped" },
+          ],
+          workflows: [{
+            id: "fictional-workflow",
+            version: { id: "workflow-version", versionNumber: 1 },
+            statuses: [{ statusReference: "release" }, { statusReference: "ship" }],
+            transitions: [
+              { id: "32", toStatusReference: "release", validators: [gate] },
+              ...(shipping === "unreached" ? [] : [{ id: "34", toStatusReference: "ship", validators: shipping === "gated" ? [gate] : [] }]),
+            ],
+          }],
+        });
+      if (path === `/rest/api/3/issue/${item.id}/transitions`) {
+        if (options.method === "GET")
+          return reply({ transitions: item.fields.status.name === "Held" ? [{ id: "34", name: "Ship", to: { id: "44" } }] : [] });
+        posts.push(String((JSON.parse(options.body!) as { transition: { id: string } }).transition.id));
+        const verdict = await validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: "44" } } });
+        if (!verdict.result) return reply({ errorMessages: [verdict.errorMessage] }, 400);
+        item.fields.status = { id: "44", name: "Shipped" } as typeof item.fields.status;
+        return reply(undefined, 204);
+      }
+      return f.transport(path, options);
+    };
+    const jira = new Jira(transport);
+    validate = createReleaseValidator({ appContext: () => ({}), jira, containment: f.containment });
+    const into = (statusId: string) =>
+      validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: statusId } } });
+    // The same input the app builds from saved settings (index.ts workflowInput).
+    const input = {
+      projectId: settings.projectId,
+      issueTypeId: settings.issueTypeId,
+      releaseStatus: settings.releaseStatus!,
+      additionalReleaseStatuses: settings.additionalReleaseStatuses,
+      appId: "fictional-app",
+      environmentId: "fictional-environment",
+      moduleKey: "asfound-release-gate",
+    };
+    const workflow = new WorkflowSetup(transport);
+    const result = await f.containment.verifyWorkflowProtection(
+      SITE,
+      {
+        projectId: settings.projectId, issueTypeId: settings.issueTypeId, releaseStatus: "Done",
+        generation: legacyResetGeneration(await f.db.listRecords()),
+      },
+      { verifySnapshot: async () => {}, readIssue: (id) => f.jira.issue(id) },
+      () => workflow.inspect(input),
+      (_settings, issueId, coverage, beforePost) => workflow.observeReleaseRefusal(input, issueId, coverage, beforePost),
+    );
+    const proof = await f.containment.workflowProtection(SITE, settings, start.records);
+    assert.equal(item.fields.status.name, "Held");
+    if (shipping === "gated") {
+      assert.equal(result.verified, true, result.message);
+      assert.deepEqual(posts, ["34"]);
+      assert.match(result.message, /refused "Ship" \(Jira transition ID 34\).*coverage inspected separately on all 2 configured release transitions/);
+      assert.equal(proof?.transitionId, "34");
+      const primaryOnly = { ...settings };
+      delete primaryOnly.additionalReleaseStatuses;
+      assert.equal(await f.containment.workflowProtection(SITE, primaryOnly, start.records), undefined);
+    } else {
+      assert.equal(result.verified, false);
+      assert.deepEqual(posts, []);
+      assert.equal(proof, undefined);
+      assert.match(result.message, shipping === "unreached" ? /unverified.*"Shipped"/ : /unverified.*missing this installation's enabled release validator/);
+    }
+    // The ordinary gate: unapproved, the additional status is refused with the approval message.
+    assert.deepEqual(await into("44"), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+    assert.deepEqual(await into("45"), { result: true }, "an unconfigured status is not gated");
+    await assert.rejects(jira.transition(item.id, "34"), (error) => error instanceof JiraError && error.status === 400);
+    assert.equal(item.fields.status.name, "Held");
+    await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+    assert.deepEqual(await into("44"), { result: true });
+    await jira.transition(item.id, "34");
+    assert.equal(item.fields.status.name, "Shipped");
+  });
