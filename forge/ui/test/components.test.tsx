@@ -230,7 +230,9 @@ function fixture(sampleId: SampleId = "mass-v2") {
 
 test("the mass-v3 issue leads through the Lab amendment and back to containment and the impact record", async () => {
   const app = fixture("mass-v3");
-  let view = render(<App mode="panel" client={app.client} />);
+  let view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   const initial = app.snapshot();
   const initialReport = initial.report!;
@@ -245,7 +247,9 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   );
   view.unmount();
 
-  view = render(<App mode="lab" client={app.client} />);
+  view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
   const firstTab = await view.findByRole("tab", { name: "Look-back" });
   firstTab.focus();
   fireEvent.keyDown(firstTab, { key: "End" });
@@ -288,7 +292,9 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.notEqual(app.snapshot().report!.hash, initialReport.hash);
   view.unmount();
 
-  view = render(<App mode="panel" client={app.client} />);
+  view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   const containment = await view.findByRole("link", { name: "Review containment" });
   const destination = document.getElementById((containment as HTMLAnchorElement).hash.slice(1));
   assert.equal(destination?.textContent, "Lots and customers");
@@ -405,7 +411,9 @@ test("the corrected export is the published two-row CSV, built from the sample's
 
 test("Load corrected export fills the CSV import and previews without writing", async () => {
   const app = fixture("mass-v3");
-  const view = render(<App mode="lab" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   const load = view.getByRole("button", { name: "Load corrected export" });
   load.focus();
@@ -418,7 +426,9 @@ test("Load corrected export fills the CSV import and previews without writing", 
   assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
   cleanup();
   const other = fixture();
-  const plain = render(<App mode="lab" client={other.client} />);
+  const plain = await act(async () =>
+    render(<App mode="lab" client={other.client} />),
+  );
   fireEvent.click(await plain.findByRole("tab", { name: "CSV import" }));
   assert.ok(plain.queryByRole("button", { name: "Load corrected export" }) === null);
 });
@@ -592,7 +602,9 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
     printed.push(document.querySelector(".impact-document")!.textContent!);
   });
   const download = t.mock.method(URL, "createObjectURL", () => "blob:fictional");
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   const record = within(await view.findByRole("region", { name: "Impact assessment record" }));
   const summary = record.getByText("Show the record");
   const details = summary.closest("details")!;
@@ -664,7 +676,9 @@ test("containment cancels a Print queued behind stored evidence", async (t) => {
   };
   app.client.notify = async () => {};
   const print = t.mock.method(dom.window, "print", () => {});
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   const trigger = await view.findByRole("button", { name: "Print" });
   fireEvent.click(trigger);
   assert.equal(reads.length, 1);
@@ -1473,7 +1487,9 @@ test("the Lab recovers an acknowledged import with a read and retains honest sta
     }
     return value;
   };
-  const view = render(<App mode="lab" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
@@ -1512,7 +1528,9 @@ test("a lost reply after commit reconciles by reading the Lab and never repeats 
     }
     return result;
   };
-  const view = render(<App mode="lab" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
   fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
@@ -1543,7 +1561,9 @@ for (const acknowledged of [true, false]) {
       }
       return request<T>(name, payload);
     };
-    const view = render(<App mode="lab" client={app.client} />);
+    const view = await act(async () =>
+      render(<App mode="lab" client={app.client} />),
+    );
     fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
     fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
     fireEvent.click(view.getByRole("button", { name: "Preview import" }));
@@ -1747,7 +1767,9 @@ test("containment controls fail closed without an action handler", () => {
 
 test("Hold, second-person approval and draft navigation use the saved policy evidence", async () => {
   const app = fixture();
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   await view.findByRole("heading", { name: "Look-back: REF-100G" });
   fireEvent.click(view.getByRole("radio", { name: "Gradual" }));
   const lot = view.getByRole("rowheader", { name: "2292" }).closest("tr")!;

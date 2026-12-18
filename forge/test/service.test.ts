@@ -3063,7 +3063,6 @@ for (const mode of ["jira", "forge-storage"] as const) {
 }
 
 test("a native measurement import can exceed the retired export size limit without writing Jira properties", async (context) => {
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const { db, fake, service } = await fixture("forge-storage");
   const seed = await db.listMeasurements(SITE);
   db.measurements.set(SITE, [
@@ -3085,6 +3084,10 @@ test("a native measurement import can exceed the retired export size limit witho
     ...seed[0],
     id: `CSV-ADDED-${String(i).padStart(6, "0")}`,
   }));
+  // Saving revalidates every calibration's look-back over all 8900 rows, which
+  // is real CPU work. Freeze the confirmation clock so a loaded machine cannot
+  // turn that work into the 22-second timeout this test does not measure.
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const imported = await service.saveMeasurements(SITE, before.revision, rows);
   assert("revision" in imported);
   assert.equal(imported.lab.measurements.length, before.lab.measurements.length + rows.length);
@@ -3098,6 +3101,7 @@ test("a native measurement import can exceed the retired export size limit witho
   const after = await service.saveMeasurements(SITE, imported.revision, [
     updated,
   ]);
+  context.mock.timers.reset();
   assert("revision" in after);
   const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
   assert.equal(reloaded.revision, after.revision);
@@ -3105,6 +3109,8 @@ test("a native measurement import can exceed the retired export size limit witho
     reloaded.lab.measurements.find((row) => row.id === updated.id)?.value,
     updated.value,
   );
+  const saved = new Set(reloaded.lab.measurements.map((row) => row.id));
+  assert(rows.every((row) => saved.has(row.id)));
 });
 
 test("unit edits remain available for an instrument with no dependent evidence", async () => {

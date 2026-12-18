@@ -375,7 +375,9 @@ function fixture(corrected = false) {
 test("the corrected October readings explain the July result and compare exact review sets", async () => {
   const app = fixture(true);
   const saved = app.snapshot();
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }));
   const comparison = await view.findByRole("region", { name: "Calibration chains and arithmetic" });
   const first = within(comparison).getByRole("group", { name: /GP-BAL03-08/ });
@@ -406,7 +408,9 @@ test("equal review counts with different IDs remain distinct and a cleared compa
     }
     return value;
   };
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }));
   const compare = await view.findByRole("button", { name: "Compare hypotheses" });
   fireEvent.click(compare);
@@ -475,7 +479,9 @@ test("R10 candidate pin changes real v3 evidence while saved counts and decision
 
 test("R10 complete hypothetical check and explicit stability reach the engine without proposal source", async () => {
   const app = fixture();
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   fireEvent.click(await view.findByRole("button", { name: "What-if" }));
   const drawer = within(
     view.getByRole("region", { name: "What-if — not saved" }),
@@ -568,7 +574,9 @@ test("R10 complete hypothetical check and explicit stability reach the engine wi
 test("R10 proposal preview is conditional and acceptance saves only its current reading", async () => {
   const app = fixture();
   const saved = app.snapshot();
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   fireEvent.click(
     await view.findByRole("button", {
       name: `Preview check ${app.proposal.issueKey}`,
@@ -626,7 +634,9 @@ test("R10 failed acceptance reports permission denial without saving the reading
 test("R10 accepting explicit stability excludes the hypothetical onset from saved assessment", async () => {
   const app = fixture();
   const saved = app.snapshot();
-  const view = render(<App mode="panel" client={app.client} />);
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
   fireEvent.click(
     await view.findByRole("button", {
       name: `Pin onset to ${app.tag.issueKey}`,
@@ -948,7 +958,9 @@ for (const mode of ["panel", "lab"] as const)
     app.addCoincidentFailure();
     const saved = app.snapshot();
     assert.equal(saved.failures.length, 2);
-    const view = render(<App mode={mode} client={app.client} />);
+    const view = await act(async () =>
+      render(<App mode={mode} client={app.client} />),
+    );
     if (mode === "lab") {
       fireEvent.change(await view.findByLabelText("Failed calibration"), {
         target: { value: SAMPLES["mass-v3"].failureId },
@@ -1081,7 +1093,9 @@ test("R10-C dirty Lab preview sends its displayed revision and rejects changed r
       return app.client.request<T>(name, payload);
     },
   };
-  const view = render(<App mode="lab" client={client} />);
+  const view = await act(async () =>
+    render(<App mode="lab" client={client} />),
+  );
   await view.findByRole("button", { name: "What-if" });
   fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
   fireEvent.change(view.getByLabelText("Recorded value"), {
