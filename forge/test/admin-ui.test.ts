@@ -2106,7 +2106,7 @@ test("renders legacy lot customer conflicts from bootstrap and resolves via lega
   const values = [...section.querySelectorAll("dd")].map((value) => value.textContent);
   assert.deepEqual(terms, ["Jira value", "SQL value", "Earlier Jira value"]);
   assert.deepEqual(values, ['<img src=x onerror="window.injected=true">', "Fictional Customer B", "Fictional Customer A"]);
-  assert.equal(section.querySelector("img"), null);
+  assert.equal(section.querySelectorAll("img").length, 0);
   assert.equal((f.dom.window as unknown as { injected?: boolean }).injected, undefined);
   const [keepJira, keepSql] = [...section.querySelectorAll<HTMLButtonElement>(".actions button")];
   assert.equal(keepJira.textContent, "Keep Jira value");
@@ -2124,7 +2124,7 @@ test("renders legacy lot customer conflicts from bootstrap and resolves via lega
   await f.settled();
   assert.equal(requests.length, 2, "Retry reloads instead of resending a stale version");
   assert.deepEqual(f.calls.slice(calls), ["bootstrap"]);
-  assert.equal(section.querySelector("dl"), null, "a reload drops the reviewed customer names");
+  assert.equal(section.querySelectorAll("dl").length, 0, "a reload drops the reviewed customer names");
 
   reviewReply = { ok: true, value: { projectId: "1", lotId: "GP-26Q9", jiraCustomer: "Fictional Customer A", sqlCustomer: "Fictional Customer B", previous: null, version: "b".repeat(64) } };
   resolveReply = { ok: true, value: { resolved: true } };
