@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
+import { JSDOM } from "jsdom";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { createAmendmentPreview } from "../src/amend.ts";
@@ -31,6 +34,7 @@ import {
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import { LabService, type LotContext } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
+import { Panel, type PanelData } from "../ui/src/Panel.tsx";
 
 const SITE = "site-matrix";
 const PROJECT_ID = "10000";
@@ -136,6 +140,7 @@ function createJiraWorld() {
   const issues = new Map<string, JiraIssue & { _comments: Array<{ id: string; body: unknown; created: string; updated: string }>; _props: Map<string, unknown> }>();
   const writes: Array<{ method: string; path: string; actor: string }> = [];
   const groups = new Map<string, string[]>();
+  const failedGroupReads = new Set<string>();
   let groupReads = 0;
   let currentActor = "account-admin";
   let gateInstalled = false;
@@ -182,6 +187,7 @@ function createJiraWorld() {
     }
     if (path === "/rest/api/3/myself?expand=groups") {
       groupReads++;
+      if (failedGroupReads.has(actor)) return json(503, { errorMessages: ["Groups unavailable"] });
       const names = groups.get(actor) ?? [];
       return json(200, { accountId: actor, groups: { size: names.length, items: names.map((name) => ({ name })) } });
     }
@@ -425,6 +431,7 @@ function createJiraWorld() {
     writes,
     principals,
     groups,
+    failedGroupReads,
     get groupReads() {
       return groupReads;
     },
@@ -1391,10 +1398,11 @@ describe("lot panel actions through real resolvers", () => {
       return { revision: reply.value.lotContext.revision, source: reply.value.lotContext.sources.find(({ issueId }) => issueId === f.failure.issueId)! };
     };
     const before = await sourceOf();
+    const readsBeforeHold = f.world.groupReads;
     const bound = { lotId: "GP-26Q3", calibrationIssueId: f.failure.issueId!, hash: before.source.hash!, revision: before.revision! };
     const held = await call("holdLot", bound, "account-member");
     assert.equal(held.ok, true, held.error);
-    assert.equal(f.world.groupReads, 0, "placing a hold is not gated by the approver group");
+    assert.equal(f.world.groupReads, readsBeforeHold, "placing a hold is not gated by the approver group");
 
     const notMember = /^Only members of the Jira group "QA Approvers" can approve releases and onsets\.$/;
     for (const memberships of [[], ["QA Approvers Backup"]]) {
@@ -1405,16 +1413,113 @@ describe("lot panel actions through real resolvers", () => {
       assert.match(refused.error ?? "", notMember);
       assert.equal(f.world.writes.length, writes, "a non-member's approval must write nothing to Jira");
     }
-    assert.equal(f.world.groupReads, 2);
+    assert.equal(f.world.groupReads - readsBeforeHold, 2);
     assert.equal((await sourceOf()).source.approvedSource, false, "a refused approval records nothing");
 
     f.world.groups.set("account-signer", ["qa approvers"]);
+    const readsBeforeSign = f.world.groupReads;
     const signed = await call("signRelease", bound, "account-signer");
     assert.equal(signed.ok, true, signed.error);
     assert.deepEqual(signed.value, { lotId: "GP-26Q3", held: true, approved: true });
-    assert.equal(f.world.groupReads, 3);
+    assert.equal(f.world.groupReads - readsBeforeSign, 1);
     assert.equal((await sourceOf()).source.approvedSource, true);
   });
+
+  for (const approverGroup of [undefined, "QA Approvers"]) {
+    test(`approval controls on both panels ${approverGroup ? "reflect QA membership" : "need no group lookup without a QA group"}`, async () => {
+      const f = await setupMassV3World();
+      if (approverGroup)
+        await f.db.saveSettings(SITE, { ...(await f.db.getSettings(SITE))!, approverGroup });
+      const lot = (await f.db.listRecords(SITE)).find(
+        ({ record }) => record.kind === "lot" && record.data.id === "GP-26Q3",
+      )!;
+      const extension = (issueId: string) => ({ project: { id: PROJECT_ID }, issue: { id: issueId } });
+      const calibrationExt = extension(f.failure.issueId!);
+      const lotExt = extension(lot.issueId!);
+      const snapshot = async (context: typeof calibrationExt, actor: string) => {
+        const before = f.world.groupReads;
+        const reply = await f.invokeLab("panelSnapshot", {}, actor, context) as {
+          ok: boolean; error?: string; value: PanelData;
+        };
+        assert.equal(reply.ok, true, reply.error);
+        return { data: reply.value, reads: f.world.groupReads - before };
+      };
+      const { data: initial } = await snapshot(calibrationExt, "account-member");
+      const hold = await f.invokeLab("holdLot", {
+        lotId: "GP-26Q3", hash: initial.report!.hash, revision: initial.revision,
+      }, "account-member", calibrationExt) as { ok: boolean; error?: string };
+      assert.equal(hold.ok, true, hold.error);
+      const candidates = await f.invokeLab("onsetCandidates", {}, "account-member", calibrationExt) as {
+        ok: boolean; error?: string; value: {
+          onsetCandidates: Array<{ issueKey: string; source: string; dateSource: string; fingerprint?: string }>;
+        };
+      };
+      assert.equal(candidates.ok, true, candidates.error);
+      const candidate = candidates.value.onsetCandidates.find(
+        ({ source, dateSource, fingerprint }) => source === "jira-link" && dateSource === "asfound-event" && fingerprint,
+      );
+      assert.ok(candidate, "the seeded lab has a linked onset event");
+      const proposal = await f.invokeLab("proposeOnset", {
+        revision: initial.revision, issueKey: candidate.issueKey,
+        rationale: "Asset-tag audit", fingerprint: candidate.fingerprint,
+      }, "account-member", calibrationExt) as {
+        ok: boolean; error?: string; value: { proposal: { generation: string } };
+      };
+      assert.equal(proposal.ok, true, proposal.error);
+
+      const groupReason = 'Only members of the Jira group "QA Approvers" can approve releases and onsets.';
+      const assertControls = async (reason?: string) => {
+        for (const [context, labels] of [
+          [calibrationExt, ["Approve release for lot GP-26Q3", "Approve onset"]],
+          [lotExt, [`Approve release for ${initial.calibrationId} on lot GP-26Q3`]],
+        ] as const) {
+          const { data, reads } = await snapshot(context, "account-signer");
+          const dom = new JSDOM(renderToStaticMarkup(createElement(Panel, {
+            data, openIssue() {}, onContainment() {}, onLotAction() {}, onOnset() {},
+          })));
+          try {
+            const document = dom.window.document;
+            for (const label of labels) {
+              const button = [...document.querySelectorAll("button")].find(
+                (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
+              );
+              assert.ok(button, label);
+              assert.equal(button.disabled, !!reason, label);
+              const describedBy = button.getAttribute("aria-describedby");
+              assert.equal(describedBy ? document.getElementById(describedBy)?.textContent : undefined, reason, label);
+            }
+            assert.equal(reads, approverGroup ? 1 : 0, `group reads for ${labels.join(" and ")}`);
+          } finally {
+            dom.window.close();
+          }
+        }
+      };
+
+      await assertControls(approverGroup ? groupReason : undefined);
+      if (approverGroup) {
+        f.world.groups.set("account-signer", ["qa approvers"]);
+        await assertControls();
+        f.world.groups.delete("account-signer");
+        f.world.failedGroupReads.add("account-signer");
+        await assertControls();
+        const writes = f.world.writes.length;
+        const release = { lotId: "GP-26Q3", hash: initial.report!.hash, revision: initial.revision };
+        for (const [action, payload, context] of [
+          ["signRelease", release, calibrationExt],
+          ["signRelease", { ...release, calibrationIssueId: f.failure.issueId }, lotExt],
+          ["approveOnset", { revision: initial.revision, generation: proposal.value.proposal.generation }, calibrationExt],
+        ] as const) {
+          const before = f.world.groupReads;
+          const reply = await f.invokeLab(action, payload, "account-signer", context) as { ok: boolean };
+          assert.equal(reply.ok, false, `${action} refuses when Jira cannot verify the group`);
+          assert.equal(f.world.groupReads - before, 1, `${action} checks membership independently`);
+          assert.equal(f.world.writes.length, writes, `${action} writes nothing`);
+        }
+      } else {
+        assert.equal(f.world.groupReads, 0);
+      }
+    });
+  }
 
   test("a viewer who can read every mapped item but not the saved-onset ticket cannot hold or approve from the lot panel", async () => {
     const f = await setupMassV3World();

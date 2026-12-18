@@ -601,6 +601,15 @@ export function createLabResolver(dependencies: LabDependencies) {
           name === "panelSnapshot",
         );
         const { records, readIssue, verifySnapshot } = access;
+        const panelApproverReason = async () => {
+          const group = settings.approverGroup;
+          if (!group) return undefined;
+          // Use only a confirmed non-membership result for display. Approval checks Jira again.
+          const isMember = await dependencies.user.callerInGroup?.(group).catch(() => undefined);
+          if (isMember === false)
+            return `Only members of the Jira group "${group}" can approve releases and onsets.`;
+          return undefined;
+        };
         if (access.lotOnly) {
           if (payload != null && payloadObject(payload).evidenceCursor !== undefined)
             throw new EvidenceUnavailable();
@@ -612,7 +621,17 @@ export function createLabResolver(dependencies: LabDependencies) {
             });
           const visibleRecords = records.filter(({ issueId }) => issueId && access.issues.has(issueId));
           const protection = await dependencies.containment.workflowProtection?.(site, settings, visibleRecords);
-          return { ok: true, value: { ...value, ...(protection ? { protection } : {}) } };
+          const signReason = await panelApproverReason();
+          const lotContext = signReason && value.lotContext ? {
+            ...value.lotContext,
+            sources: value.lotContext.sources.map((source) =>
+              source.maySign ? { ...source, maySign: false, signReason } : source,
+            ),
+          } : undefined;
+          return {
+            ok: true,
+            value: { ...value, ...(lotContext ? { lotContext } : {}), ...(protection ? { protection } : {}) },
+          };
         }
         const evidence = { ...access, actor, jira: dependencies.user };
         const authorizeTarget = async (
@@ -984,17 +1003,28 @@ export function createLabResolver(dependencies: LabDependencies) {
                   entry.issueId === panelIssueId && entry.record.kind === "calibration",
               ))
           ) {
-            const containment = await dependencies.containment.snapshot(
+            const snapshot = await dependencies.containment.snapshot(
               site,
               panelIssueId!,
               actor,
               value.revision,
               access,
             );
-            for (const hold of containment.holds) {
+            for (const hold of snapshot.holds) {
               if (!hold.noticeIssueId) continue;
               await readIssue(hold.noticeIssueId);
             }
+            const reason = await panelApproverReason();
+            const { onset } = snapshot;
+            const containment = reason ? {
+              ...snapshot,
+              holds: snapshot.holds.map((hold) =>
+                hold.maySign ? { ...hold, maySign: false, reason } : hold,
+              ),
+              ...(onset?.proposal?.maySign
+                ? { onset: { ...onset, proposal: { ...onset.proposal, maySign: false, reason } } }
+                : {}),
+            } : snapshot;
             return {
               ok: true,
               value: { ...value, containment, ...(protection ? { protection } : {}) },
