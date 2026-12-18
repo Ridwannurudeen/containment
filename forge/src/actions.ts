@@ -163,6 +163,7 @@ function evaluateFitForUse(
   reportByCalibrationId: (calibrationId: string) => LookBackReport,
   jiraStatusOf?: (kind: "instrument" | "calibration", id: string) => string | undefined,
   settings?: SiteSettings,
+  onsetReapprovalIds?: readonly string[],
 ) {
   const configuredRefusal = new Set(
     (settings?.refusalStatuses ?? []).flatMap((s) => {
@@ -175,6 +176,7 @@ function evaluateFitForUse(
   const statusWarnings: string[] = [];
   const missingExpiry: string[] = [];
   const calibrations: string[] = [];
+  let onsetNeedsReapproval = false;
   const visited = new Set<string>();
   const classifyStatus = (status: string | undefined, reasonText: string, warnText: string) => {
     if (!status) return;
@@ -231,18 +233,19 @@ function evaluateFitForUse(
     const calibration = lab.calibrations.find((entry) => entry.id === failureId);
     if (!calibration || Date.parse(calibration.at) > Date.parse(at)) continue;
     const evidence = reportByCalibrationId(failureId);
-    if (
-      evidence.exposures.some(
-        (entry) =>
-          entry.instrumentId === instrumentId &&
-          entry.path.length > 1 &&
-          (!entry.from || Date.parse(entry.from) <= Date.parse(at)) &&
-          (!entry.to || Date.parse(entry.to) >= Date.parse(at)),
-      )
-    )
+    const exposed = evidence.exposures.some(
+      (entry) =>
+        entry.instrumentId === instrumentId &&
+        entry.path.length > 1 &&
+        (!entry.from || Date.parse(entry.from) <= Date.parse(at)) &&
+        (!entry.to || Date.parse(entry.to) >= Date.parse(at)),
+    );
+    if (exposed)
       reasons.push(
         `${instrumentId} remains in the traceability window of failed calibration ${calibration.id}.`,
       );
+    if ((exposed || calibrations.includes(failureId)) && onsetReapprovalIds?.includes(failureId))
+      onsetNeedsReapproval = true;
   }
   return {
     instrumentId,
@@ -251,6 +254,7 @@ function evaluateFitForUse(
     reasons: [...new Set(reasons)],
     missingExpiry: [...new Set(missingExpiry)],
     calibrations: [...new Set(calibrations)],
+    ...(onsetNeedsReapproval ? { onsetNote: ONSET_REAPPROVAL } : {}),
     ...(statusWarnings.length
       ? {
           statusWarning: [...new Set(statusWarnings)].join(" "),
@@ -660,6 +664,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             : undefined;
         },
         snapshot.settings,
+        snapshot.onsetReapprovalIds,
       );
       return {
         ...base,

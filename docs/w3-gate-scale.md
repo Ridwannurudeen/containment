@@ -25,9 +25,10 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
     records the QA group in force. If the recorded group differs from the
     current setting, the saved onset stops narrowing the suspect window and
     the gate assesses lots against the unpinned window. The Look-back and Rovo
-    say “Onset needs re-approval under the current QA group.” A fresh onset
-    approval under the current rules can restore the narrowing. An unstamped
-    approval remains valid while no group is configured.
+     say “Onset needs re-approval under the current QA group.” With a QA group
+     configured, narrowing resumes only after the onset is proposed again
+     and a different member of the current QA group approves it.
+     An unstamped approval remains valid while no group is configured.
     Group membership is not re-checked after signing. Checking another
     account's groups at release time needs a Jira route absent from
     `jira-openapi.json`. Configure explains both behaviors.

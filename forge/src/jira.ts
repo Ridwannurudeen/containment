@@ -31,6 +31,10 @@ export type JiraTransport = (
   options: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<JiraResponse>;
 
+export function normalizeJiraGroupName(name: string | undefined): string | undefined {
+  return name?.trim().toLowerCase();
+}
+
 export interface JiraIssue {
   id: string;
   key: string;
@@ -394,7 +398,7 @@ export class Jira {
     const value = await this.json<{ groups?: { items?: unknown } }>(
       "/rest/api/3/myself?expand=groups",
     );
-    const name = groupName.trim().toLowerCase();
+    const name = normalizeJiraGroupName(groupName);
     const items = value?.groups?.items;
     return (
       !!name &&
@@ -405,7 +409,7 @@ export class Jira {
           typeof group === "object" &&
           "name" in group &&
           typeof group.name === "string" &&
-          group.name.trim().toLowerCase() === name,
+          normalizeJiraGroupName(group.name) === name,
       )
     );
   }
