@@ -470,6 +470,7 @@ async function setupMassV3World() {
     recordsMode: "forge-storage",
     selectable: ["mass-v3", "mass-v2"],
     prepareStorage: async () => { await db.ensureSchema("cases"); },
+    preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
     installGate: async () => {
       world.setGateInstalled(true);
       return { message: "Installed" };
@@ -631,7 +632,7 @@ async function setupMassV3World() {
 }
 
 describe("full permission matrix through real resolvers", () => {
-  test("all 11 admin endpoints enforce ADMINISTER, BROWSE_PROJECTS, visible mappings, and trusted site", async () => {
+  test("all 12 admin endpoints enforce ADMINISTER, BROWSE_PROJECTS, visible mappings, and trusted site as applicable", async () => {
     const f = await setupMassV3World();
     const boot = (await f.invokeAdmin("bootstrap")) as { ok: boolean; value: { sample: { generation?: string } } };
     assert.equal(boot.ok, true);
@@ -642,6 +643,7 @@ describe("full permission matrix through real resolvers", () => {
       ["prepareStorage", {}],
       ["projectDetails", { projectId: PROJECT_ID }],
       ["saveSettings", { projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, linkTypeId: LINK_TYPE_ID, policy: "step", writeBack: "system", releaseStatus: "Done" }],
+      ["preflightWorkflow", { projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, linkTypeId: LINK_TYPE_ID, policy: "step", writeBack: "system", releaseStatus: "Done" }],
       ["createSample", { sample: "mass-v3", projectId: PROJECT_ID }],
       ["installReleaseGate", {}],
       ["verifyReleaseGate", { generation, projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, releaseStatus: "Done" }],
@@ -665,7 +667,7 @@ describe("full permission matrix through real resolvers", () => {
     const legacyOk = (await f.invokeAdmin("legacyLotCustomer", { issueId: f.lotQ4.issueId! }, "account-admin")) as { ok: boolean; error?: string };
     assert.equal(legacyOk.ok, true, legacyOk.error);
 
-    // Every Browse-guarded admin endpoint (10 of 11; prepareStorage is DDL only) refuses admin without BROWSE_PROJECTS
+    // Every Browse-guarded admin endpoint refuses admin without BROWSE_PROJECTS; prepareStorage is DDL only.
     f.world.principals.get("account-admin")!.browse = false;
     for (const [name, payload] of adminCalls.filter(([n]) => n !== "prepareStorage")) {
       const res = (await f.invokeAdmin(name, payload, "account-admin")) as { ok: boolean; error?: string };
@@ -1520,6 +1522,112 @@ describe("lot panel actions through real resolvers", () => {
       }
     });
   }
+
+  test("calibration approval checks QA membership when only an onset proposal is approvable", async () => {
+    const f = await setupMassV3World();
+    await f.db.saveSettings(SITE, { ...(await f.db.getSettings(SITE))!, approverGroup: "QA Approvers" });
+    const calibrationExt = { project: { id: PROJECT_ID }, issue: { id: f.failure.issueId! } };
+    type Reply = { ok: boolean; error?: string };
+    const start = await f.invokeLab("panelSnapshot", {}, "account-member", calibrationExt) as Reply & { value: PanelData };
+    assert.equal(start.ok, true, start.error);
+    const candidates = await f.invokeLab("onsetCandidates", {}, "account-member", calibrationExt) as Reply & {
+      value: { onsetCandidates: Array<{ issueKey: string; source: string; dateSource: string; fingerprint?: string }> };
+    };
+    assert.equal(candidates.ok, true, candidates.error);
+    const candidate = candidates.value.onsetCandidates.find(
+      ({ source, dateSource, fingerprint }) => source === "jira-link" && dateSource === "asfound-event" && fingerprint,
+    );
+    assert.ok(candidate, "the seeded lab has a linked onset event");
+    const proposal = await f.invokeLab("proposeOnset", {
+      revision: start.value.revision, issueKey: candidate.issueKey,
+      rationale: "Asset-tag audit", fingerprint: candidate.fingerprint,
+    }, "account-member", calibrationExt) as Reply;
+    assert.equal(proposal.ok, true, proposal.error);
+
+    const groupReason = 'Only members of the Jira group "QA Approvers" can approve releases and onsets.';
+    for (const isMember of [true, false]) {
+      f.world.groups.set("account-signer", isMember ? ["QA Approvers"] : []);
+      const before = f.world.groupReads;
+      const reply = await f.invokeLab("panelSnapshot", {}, "account-signer", calibrationExt) as Reply & { value: PanelData };
+      assert.equal(reply.ok, true, reply.error);
+      assert.ok(reply.value.containment);
+      assert.equal(reply.value.containment.holds.some((hold) => hold.maySign), false, "no hold is approvable");
+      assert.equal(reply.value.containment.onset?.proposal?.maySign, isMember);
+      assert.equal(reply.value.containment.onset?.proposal?.reason, isMember ? undefined : groupReason);
+      assert.equal(f.world.groupReads - before, 1, "an onset-only approval needs exactly one group read");
+      const dom = new JSDOM(renderToStaticMarkup(createElement(Panel, {
+        data: reply.value, openIssue() {}, onContainment() {}, onOnset() {},
+      })));
+      try {
+        const document = dom.window.document;
+        const button = [...document.querySelectorAll("button")].find(
+          (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === "Approve onset",
+        );
+        assert.ok(button, "Approve onset");
+        assert.equal(button.disabled, !isMember, "Approve onset");
+        const describedBy = button.getAttribute("aria-describedby");
+        assert.equal(describedBy ? document.getElementById(describedBy)?.textContent : undefined, isMember ? undefined : groupReason);
+      } finally {
+        dom.window.close();
+      }
+    }
+  });
+
+  test("calibration approval checks QA membership when only a hold is approvable", async () => {
+    const f = await setupMassV3World();
+    await f.db.saveSettings(SITE, { ...(await f.db.getSettings(SITE))!, approverGroup: "QA Approvers" });
+    const calibrationExt = { project: { id: PROJECT_ID }, issue: { id: f.failure.issueId! } };
+    type Reply = { ok: boolean; error?: string };
+    const seeded = await f.invokeLab("panelSnapshot", {}, "account-member", calibrationExt) as Reply & { value: PanelData };
+    assert.equal(seeded.ok, true, seeded.error);
+    assert.ok(seeded.value.containment?.onset?.proposal, "the seeded lab has a fictional onset proposal");
+    f.world.groups.set("account-signer", ["QA Approvers"]);
+    const applied = await f.invokeLab("approveOnset", {
+      revision: seeded.value.revision, generation: seeded.value.containment.onset.proposal.generation,
+    }, "account-signer", calibrationExt) as Reply;
+    assert.equal(applied.ok, true, applied.error);
+    const completed = await f.invokeLab("approveOnset", {
+      revision: seeded.value.revision, generation: seeded.value.containment.onset.proposal.generation,
+    }, "account-signer", calibrationExt) as Reply;
+    assert.equal(completed.ok, true, completed.error);
+    const start = await f.invokeLab("panelSnapshot", {}, "account-member", calibrationExt) as Reply & { value: PanelData };
+    assert.equal(start.ok, true, start.error);
+    const hold = await f.invokeLab("holdLot", {
+      lotId: "GP-26Q3", hash: start.value.report!.hash, revision: start.value.revision,
+    }, "account-member", calibrationExt) as Reply;
+    assert.equal(hold.ok, true, hold.error);
+
+    const groupReason = 'Only members of the Jira group "QA Approvers" can approve releases and onsets.';
+    for (const isMember of [true, false]) {
+      f.world.groups.set("account-signer", isMember ? ["QA Approvers"] : []);
+      const before = f.world.groupReads;
+      const reply = await f.invokeLab("panelSnapshot", {}, "account-signer", calibrationExt) as Reply & { value: PanelData };
+      assert.equal(reply.ok, true, reply.error);
+      assert.ok(reply.value.containment);
+      assert.equal(reply.value.containment.onset?.proposal?.maySign ?? false, false, "no onset proposal is approvable");
+      const heldLot = reply.value.containment.holds.find(({ lotId }) => lotId === "GP-26Q3");
+      assert.ok(heldLot, "the calibration lists the held lot");
+      assert.equal(heldLot.maySign, isMember);
+      assert.equal(heldLot.reason, isMember ? undefined : groupReason);
+      assert.equal(f.world.groupReads - before, 1, "a hold-only approval needs exactly one group read");
+      const dom = new JSDOM(renderToStaticMarkup(createElement(Panel, {
+        data: reply.value, openIssue() {}, onContainment() {}, onOnset() {},
+      })));
+      try {
+        const document = dom.window.document;
+        const label = "Approve release for lot GP-26Q3";
+        const button = [...document.querySelectorAll("button")].find(
+          (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
+        );
+        assert.ok(button, label);
+        assert.equal(button.disabled, !isMember, label);
+        const describedBy = button.getAttribute("aria-describedby");
+        assert.equal(describedBy ? document.getElementById(describedBy)?.textContent : undefined, isMember ? undefined : groupReason);
+      } finally {
+        dom.window.close();
+      }
+    }
+  });
 
   test("panel snapshots skip the QA group lookup when a group is set and nothing is approvable", async () => {
     const f = await setupMassV3World();

@@ -1706,6 +1706,7 @@ describe("leases and reset recovery", () => {
       recordsMode: settings.recordsMode,
       selectable: [],
       async prepareStorage() { assert.fail("Reset does not prepare storage"); },
+      async preflightWorkflow() { assert.fail("Reset does not check workflows"); },
       async installGate() { assert.fail("Reset does not install a workflow gate"); },
       async selfTest() { assert.fail("Reset does not run self-test"); },
       async resetItemRetired(id) {
@@ -4164,6 +4165,7 @@ test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22
     recordsMode: "jira",
     selectable: [],
     prepareStorage: () => blockedDb.ensureSchema(),
+    preflightWorkflow: async () => assert.fail("Storage preparation does not check workflows"),
     installGate: async () => ({ message: "" }),
     selfTest: async () => ({
       ok: true,
