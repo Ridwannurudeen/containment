@@ -496,7 +496,7 @@ test("shows uncertaintyAdvisory when U′ exceeds fixed guardBand and displays R
       assert.match(advisory.textContent!, /U′ is larger than the guard band/);
       assert.match(
         advisory.textContent!,
-        /limits, less any fixed guard band agreed at release/,
+        /limits and any fixed guard band agreed at release/,
       );
       assert.match(advisory.textContent!, /changes no verdict/);
     }
@@ -504,7 +504,7 @@ test("shows uncertaintyAdvisory when U′ exceeds fixed guardBand and displays R
     assert.equal(key.tagName, "CODE");
     assert.match(
       key.parentElement!.textContent!,
-      /Rovo: ask with this case's Jira review key\. MCP and direct tools: case:pressure-review:P-FAIL \(run_lookback, list_suspect_results, explain_verdict\)\./,
+      /Rovo: ask with this case’s Jira review key\. MCP and direct tools: case:pressure-review:P-FAIL \(run_lookback, list_suspect_results, explain_verdict\)\./,
     );
     assert.match(
       key.parentElement!.textContent!,
