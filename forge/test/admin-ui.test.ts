@@ -1977,7 +1977,7 @@ test("persists additionalReleaseStatuses, approverGroup, and refusalStatuses in 
     assert.ok(f.document.getElementById(element.getAttribute("aria-describedby")!)!.textContent!.trim());
   }
   const help = (id: string) => f.document.getElementById(id)!.textContent!.replace(/\s+/g, " ");
-  assert.match(help("approver-group-help"), /group name, not its ID.*misspelled name refuses every approval.*Leave blank.*Not re-checked later: someone removed from the group after approving the current evidence, and saved onset approvals.*onset approved before the group was set stays valid.*without a group member.s signature.*approve saved onsets again/);
+  assert.match(help("approver-group-help"), /group name, not its ID.*misspelled name refuses every approval.*Leave blank.*Membership is not re-checked after approval.*saved onset whose approval group differs.*unnarrowed suspect window.*until.*approves/i);
   assert.match(help("additional-release-help"), /install the release gate again/);
   assert.match(help("refusal-statuses-help"), /fit-for-use check.*release gate is unchanged/);
   assert.match(help("revision-note"), /outstanding release approval becomes stale/);

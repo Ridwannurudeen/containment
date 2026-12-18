@@ -126,6 +126,15 @@ test("lot panel leads with its hold, explains changed evidence and opens the sou
   assert.ok(result.queryByText("GP-BAL01-03") === null);
 });
 
+test("lot panel explains which source needs onset re-approval", () => {
+  const snapshot = data();
+  const source = snapshot.lotContext!.sources[0];
+  source.onsetNeedsReapproval = true;
+  const result = render(<Panel data={snapshot} openIssue={() => {}} />);
+  const region = result.getByRole("region", { name: `Source calibration ${source.calibrationId}` });
+  assert.equal(within(region).getByRole("status").textContent, "Onset needs re-approval under the current QA group.");
+});
+
 test("lot panel keeps a historical source discoverable with no affected readings", () => {
   const snapshot = data();
   snapshot.lotContext!.holdRenewalAvailable = false;

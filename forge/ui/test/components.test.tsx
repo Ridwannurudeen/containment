@@ -3279,6 +3279,12 @@ test("proposing an onset sends the displayed revision and reloads as the human p
   assert.equal(app.calls.some((call) => call.name === "approveOnset"), false);
 });
 
+test("the Look-back panel explains when the onset needs QA group re-approval", () => {
+  const data = { ...onsetData(), onsetNeedsReapproval: true as const };
+  const view = render(<Panel data={data} openIssue={() => {}} onOnset={() => {}} />);
+  assert.equal(view.getAllByText("Onset needs re-approval under the current QA group.").length, 1);
+});
+
 test("the saved and proposed onset times display their original offset across midnight UTC", () => {
   const data = onsetData();
   const at = "2026-07-14T00:15:00.000+02:00";

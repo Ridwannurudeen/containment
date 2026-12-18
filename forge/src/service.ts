@@ -147,6 +147,7 @@ export interface LabSnapshot {
   failures: { id: string; issueId: string; issueKey?: string }[];
   guardBandRepairs?: { lotId: string; instrumentId: string }[];
   unavailableOnsetIds?: string[];
+  onsetReapprovalIds?: string[];
 }
 
 export interface MeasurementSavePending {
@@ -259,6 +260,7 @@ export function labView(snapshot: LabSnapshot): LabView {
 export interface PanelSnapshot extends LabSnapshot {
   calibrationId?: string;
   onsetRecovery?: true;
+  onsetNeedsReapproval?: true;
   report: LookBackReport | null;
   reports: Record<Model, LookBackReport> | null;
   lots: { id: string; issueId?: string; issueKey?: string }[];
@@ -349,6 +351,7 @@ export interface LotContext {
     readings: LookBackReport["results"];
     heldSource: boolean;
     approvedSource: boolean;
+    onsetNeedsReapproval?: true;
     approval?: LotContext["approval"];
     readingsUnavailable?: boolean;
     /** The source's saved-policy look-back hash that Hold and Approve bind to. */
@@ -1396,7 +1399,7 @@ export class LabService {
         ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
         : [],
     );
-    await this.attachSavedOnsets(site, lab, failures);
+    const onsetReapprovalIds = await this.attachSavedOnsets(site, lab, failures, settings.approverGroup);
     return {
       lab,
       records: mappings.map((entry, index) => ({
@@ -1404,34 +1407,40 @@ export class LabService {
         record: items[index].record,
       })),
       failures,
+      ...(onsetReapprovalIds?.length ? { onsetReapprovalIds } : {}),
     };
   }
 
   /**
-   * Attach each failed calibration's approved onset to a copy of the
-   * calibration. The Lab revision binds the full saved onset. That calibration's
-   * report uses the effective date. The stored record is never touched.
+   * Attach only onsets approved under the current QA group. All calculations
+   * then use the unpinned window for approvals that need renewal.
    */
   private async attachSavedOnsets(
     site: string,
     lab: Lab,
     failures: { id: string }[],
-  ): Promise<void> {
+    approverGroup: string | undefined,
+  ): Promise<string[] | undefined> {
     const store = this.containmentStore();
     if (!store) return;
     const active = new Set(failures.map(({ id }) => id));
+    const needsReapproval: string[] = [];
     const concurrency = 5;
     for (let offset = 0; offset < lab.calibrations.length; offset += concurrency) {
       await Promise.all(lab.calibrations.slice(offset, offset + concurrency).map(async (calibration, index) => {
         const onset = (await store.getContainment(site, onsetKey(calibration.id)))?.onset;
         if (!onset?.applied && !onset?.revision) return;
+        const applied = active.has(calibration.id) ? onset.applied : undefined;
+        const groupMismatch = !!applied && applied.approverGroup !== approverGroup;
+        if (groupMismatch) needsReapproval.push(calibration.id);
         lab.calibrations[offset + index] = {
           ...calibration,
-          ...(active.has(calibration.id) && onset.applied ? { savedOnset: { ...onset.applied } } : {}),
+          ...(applied && !groupMismatch ? { savedOnset: { ...applied } } : {}),
           ...(onset.revision ? { onsetRevision: onset.revision } : {}),
         } as OnsetCalibration;
       }));
     }
+    return needsReapproval.sort();
   }
 
   async readSnapshot(
@@ -1689,6 +1698,8 @@ export class LabService {
           ...(hidden.size ? { readingsUnavailable: true } : {}),
           heldSource: !!hold,
           approvedSource: approval === "current",
+          ...(!hidden.size && snapshot.onsetReapprovalIds?.includes(calibration.id)
+            ? { onsetNeedsReapproval: true as const } : {}),
           approval,
           ...actions(hold, approval, report, readings),
         });
@@ -1752,8 +1763,9 @@ export class LabService {
           }
         }
       }
+      const { onsetReapprovalIds: _onsetReapprovalIds, ...lotView } = view;
       return {
-        ...view,
+        ...(lotAccess ? lotView : view),
         ...(lotAccess ? {
           revision: "",
           lab: { instruments: [], calibrations: [], measurements: [] },
@@ -2644,6 +2656,8 @@ export class LabService {
       ...snapshot,
       ...(calibration ? { calibrationId: calibration.id } : {}),
       ...(onsetRecovery ? { onsetRecovery: true as const } : {}),
+      ...(calibration && snapshot.onsetReapprovalIds?.includes(calibration.id)
+        ? { onsetNeedsReapproval: true as const } : {}),
       report: reports?.[snapshot.settings.policy] ?? null,
       reports,
       lots: snapshot.records.flatMap((entry) =>
@@ -3002,7 +3016,7 @@ export class LabService {
           (prior.savedOnset && mapped.issueId &&
             (await this.jira.issue(mapped.issueId)).fields.status.name.toLowerCase() === "failed")
         ) {
-          await this.attachSavedOnsets(site, snapshot.lab, [{ id: calibrationId }]);
+          await this.attachSavedOnsets(site, snapshot.lab, [{ id: calibrationId }], snapshot.settings.approverGroup);
           const candidate = snapshot.lab.calibrations[index] as OnsetCalibration;
           // A dormant onset was absent from the caller's original snapshot.
           if (!prior.savedOnset && candidate.savedOnset)

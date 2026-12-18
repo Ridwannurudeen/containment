@@ -39,6 +39,7 @@ import {
 } from "./read-auth.ts";
 import {
   LEGACY_RELEASE_STATUS,
+  ONSET_REAPPROVAL,
   parseRecordId,
   parseWhatIf,
   type SiteSettings,
@@ -692,7 +693,13 @@ export function createAgentActions(dependencies: ActionDependencies) {
         evidence.hash,
       ]))
       .digest("hex");
-    const assessment = { ...base, issueKey: calibrationItem.key };
+    const calibrationId = snapshot.failures.find(({ issueId }) => issueId === calibrationItem.id)?.id;
+    const assessment = {
+      ...base,
+      issueKey: calibrationItem.key,
+      ...(calibrationId && snapshot.onsetReapprovalIds?.includes(calibrationId)
+        ? { onsetNote: ONSET_REAPPROVAL } : {}),
+    };
     if (
       value.hash !== undefined &&
       value.hash !== continuationHash &&

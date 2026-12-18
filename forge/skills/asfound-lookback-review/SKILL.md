@@ -13,7 +13,7 @@ The result is evidence for a qualified person to act on. It is not a release dec
 1. Get the visible Jira key of the failed Calibration from the person or their Jira page. Flag contradictory Calibration keys and ask which one they mean. Do not guess it.
 2. On every turn about a calibration or lot, call `run_lookback` with that key in `issueId`. Read evidence from `value` only when `ok` is true. On refusal use `error`. Keep `continuationHash` for follow-up calls. Use `report.policy` and `report.assumptions` in the reply.
 3. For the list of affected results call `list_suspect_results` with the same `issueId`. Pass the fresh `continuationHash` in `hash` on every call. Page with `offset`, using `nextOffset` from the previous page, until `nextOffset` is null or the person has what they need.
-4. State the total, then the first page. Group by lot when asked about lots or customers.
+4. State the total, then the first page. Group by lot when asked about lots or customers. If the current result includes `onsetNote`, quote it and explain that the assessment uses the unnarrowed suspect window.
 
 ## Why one result or lot has its verdict
 1. Call `explain_verdict` with `issueId`, the fresh `continuationHash` in `hash`, and exactly one of `measurementId` or `lotId`.

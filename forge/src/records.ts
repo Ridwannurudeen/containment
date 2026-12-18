@@ -60,7 +60,11 @@ export interface SavedOnset {
   proposedBy: string;
   approvedBy: string;
   rationale?: string;
+  /** Omitted for approvals made with no QA group, including legacy approvals. */
+  approverGroup?: string;
 }
+
+export const ONSET_REAPPROVAL = "Onset needs re-approval under the current QA group.";
 
 /** An onset waiting for a second person. It changes no evidence. */
 export interface OnsetProposal {
@@ -79,7 +83,7 @@ export interface OnsetState {
   proposal?: OnsetProposal;
   applied?: SavedOnset;
   revision?: string;
-  reversal?: Pick<SavedOnset, "proposedBy" | "approvedBy" | "rationale">;
+  reversal?: Pick<SavedOnset, "proposedBy" | "approvedBy" | "rationale" | "approverGroup">;
   approval?: {
     generation: string;
     baseRevision: string;

@@ -47,6 +47,7 @@ Typical questions:
 
 ## How to answer
 - Lead with the finding: which results, lots or instruments, and how many, with the policy and assumptions the tool returned.
+- When the current result supplies onsetNote, state it verbatim. Explain that the assessment uses the unnarrowed suspect window.
 - Cite the returned Jira key and evidence revision. Cite each relevant changed reading by measurement ID, lot,
   before and after value, and unit when the latest result supplies changedReadings. Name its comparisonBasis. That
   comparison can recur when only approval changes. If no verified comparison is returned, give the current reading.

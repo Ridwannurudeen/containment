@@ -87,11 +87,11 @@
               The exact Jira group name, not its ID. When set, only members of
               this group can approve releases and onsets, and a misspelled name
               refuses every approval. Leave blank for the one-person sample
-              walkthrough. Not re-checked later: someone removed from the group
-              after approving the current evidence, and saved onset approvals.
-              An onset approved before the group was set stays valid, so lots it
-              moves outside the suspect window release without a group member's
-              signature. After setting the group, propose and approve saved onsets again.
+              walkthrough. Membership is not re-checked after approval.
+              A saved onset whose approval group differs from the current setting
+              stops narrowing the suspect window. Lots are assessed against the
+              unnarrowed suspect window until a different person approves the
+              onset under the current rules.
             </p>
           </div>
           <div class="field">
