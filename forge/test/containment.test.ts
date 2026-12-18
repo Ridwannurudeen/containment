@@ -50,6 +50,7 @@ import {
   LabService,
   legacyResetGeneration,
   sampleRecords,
+  settingsVersion,
   type LabSnapshot,
   type PanelSnapshot,
   type PanelView,
@@ -892,7 +893,10 @@ for (const outcome of [
           /another operation is running/i,
         );
         await assert.rejects(
-          f.lab.configure(SITE, { ...settings, releaseStatus: "Another status" }, settings.recordsMode),
+          f.lab.configure(
+            SITE, { ...settings, releaseStatus: "Another status" }, settings.recordsMode,
+            settingsVersion(settings),
+          ),
           /another operation is running/i,
         );
         await assert.rejects(f.lab.resetSample(SITE), /setup or reset is already running/i);

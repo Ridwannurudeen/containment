@@ -177,7 +177,7 @@ async function fixture(
                     recordsMode: "jira",
                     ...saved,
                   }
-                 : null,
+                : null,
               settingsVersion: configured || saved.projectId ? "a".repeat(64) : null,
               projects: [
                 { id: "1", key: "DEMO", name: "Fictional demo space" },
