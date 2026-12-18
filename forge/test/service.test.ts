@@ -2986,7 +2986,6 @@ test("a native measurement import can exceed the retired export size limit witho
   // turn that work into the 22-second timeout this test does not measure.
   context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const imported = await service.saveMeasurements(SITE, before.revision, rows);
-  context.mock.timers.reset();
   assert("revision" in imported);
   assert.equal(imported.lab.measurements.length, before.lab.measurements.length + rows.length);
   assert.equal((await db.listMeasurements(SITE)).length, imported.lab.measurements.length);
@@ -2995,8 +2994,18 @@ test("a native measurement import can exceed the retired export size limit witho
       .length,
     0,
   );
+  const updated = { ...seed[0], value: seed[0].value + 1 };
+  const after = await service.saveMeasurements(SITE, imported.revision, [
+    updated,
+  ]);
+  context.mock.timers.reset();
+  assert("revision" in after);
   const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
-  assert.equal(reloaded.revision, imported.revision);
+  assert.equal(reloaded.revision, after.revision);
+  assert.equal(
+    reloaded.lab.measurements.find((row) => row.id === updated.id)?.value,
+    updated.value,
+  );
   const saved = new Set(reloaded.lab.measurements.map((row) => row.id));
   assert(rows.every((row) => saved.has(row.id)));
 });
