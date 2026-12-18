@@ -601,9 +601,9 @@ export function createLabResolver(dependencies: LabDependencies) {
           name === "panelSnapshot",
         );
         const { records, readIssue, verifySnapshot } = access;
-        const panelApproverReason = async () => {
+        const panelApproverReason = async (approvable: boolean) => {
           const group = settings.approverGroup;
-          if (!group) return undefined;
+          if (!group || !approvable) return undefined;
           // Use only a confirmed non-membership result for display. Approval checks Jira again.
           const isMember = await dependencies.user.callerInGroup?.(group).catch(() => undefined);
           if (isMember === false)
@@ -621,7 +621,9 @@ export function createLabResolver(dependencies: LabDependencies) {
             });
           const visibleRecords = records.filter(({ issueId }) => issueId && access.issues.has(issueId));
           const protection = await dependencies.containment.workflowProtection?.(site, settings, visibleRecords);
-          const signReason = await panelApproverReason();
+          const signReason = await panelApproverReason(
+            !!value.lotContext?.sources.some((source) => source.maySign),
+          );
           const lotContext = signReason && value.lotContext ? {
             ...value.lotContext,
             sources: value.lotContext.sources.map((source) =>
@@ -1014,7 +1016,10 @@ export function createLabResolver(dependencies: LabDependencies) {
               if (!hold.noticeIssueId) continue;
               await readIssue(hold.noticeIssueId);
             }
-            const reason = await panelApproverReason();
+            const reason = await panelApproverReason(
+              snapshot.holds.some((hold) => hold.maySign) ||
+                !!snapshot.onset?.proposal?.maySign,
+            );
             const { onset } = snapshot;
             const containment = reason ? {
               ...snapshot,
