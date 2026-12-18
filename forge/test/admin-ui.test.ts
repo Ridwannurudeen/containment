@@ -2218,10 +2218,12 @@ test("Self-test runs browser Teamwork Graph probe and reports honest empty/error
 });
 
 test("the Teamwork Graph probe waits for a ready sample in Jira records mode", async () => {
-  const notReady = await fixture(true, undefined, {}, { count: 0, ready: false }, graphRowReply);
-  notReady.graph.reply = async () => assert.fail("No probe without a failed sample calibration.");
-  assert.match(await graphSelfTest(notReady)(), /^Teamwork Graph: not checked.*not checked here/);
-  assert.equal(notReady.graph.calls.length, 0);
+  for (const sample of [{ count: 0, ready: false }, { count: 16, ready: false, id: "mass-v3" }]) {
+    const notReady = await fixture(true, undefined, {}, sample, graphRowReply);
+    notReady.graph.reply = async () => assert.fail("No probe before the sample evidence is ready.");
+    assert.match(await graphSelfTest(notReady)(), /^Teamwork Graph: not checked.*not checked here/);
+    assert.equal(notReady.graph.calls.length, 0);
+  }
 
   const storage = await fixture(true, undefined, {}, undefined, (name) =>
     name === "bootstrap" ? undefined : graphRowReply(name), undefined, { recordsMode: "forge-storage" });
