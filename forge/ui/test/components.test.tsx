@@ -1488,12 +1488,13 @@ test("the Lab recovers an acknowledged import with a read and retains honest sta
   await waitFor(() => assert(document.activeElement === resume));
   app.flags.failRead = false;
   staleRead = true;
-  fireEvent.click(resume);
+  await act(async () => fireEvent.click(resume));
   assert(await view.findByText(/refreshed lab has not caught up/));
+  await waitFor(() => assert(document.activeElement === resume));
   assert(!view.queryByRole("button", { name: "Return to failed calibration" }));
   assert((submit as HTMLButtonElement).disabled);
   staleRead = false;
-  fireEvent.click(resume);
+  await act(async () => fireEvent.click(resume));
   const continuation = await view.findByRole("button", { name: "Return to failed calibration" });
   await waitFor(() => assert(document.activeElement === continuation));
   assert.equal(app.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
