@@ -1653,3 +1653,271 @@ test("admin wait loop caps 11 consecutive cooldowns and alternating cooldown/no-
   assert.equal(advCalls, 21);
   assert.equal(alternatingAdvance.document.getElementById("problem")!.hidden, false);
 });
+
+const RAIL_RESOLVERS = ["saveSettings", "createSample", "installReleaseGate", "verifyReleaseGate"];
+function rail(f: Awaited<ReturnType<typeof fixture>>) {
+  return {
+    prepare: f.document.getElementById("prepare-walkthrough") as HTMLButtonElement,
+    states: () =>
+      [...f.document.querySelectorAll("#setup-rail > li")].map(
+        (step) => step.querySelector(".rail-state")!.textContent,
+      ),
+    resolvers: () => f.calls.filter((name) => RAIL_RESOLVERS.includes(name)),
+    protection: () => f.document.getElementById("gate-protection")!.textContent!,
+    error: () => f.document.getElementById("error")!.textContent!,
+    openFailure: f.document.getElementById("open-failure") as HTMLButtonElement,
+  };
+}
+async function chooseSpace(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+  const project = f.document.getElementById("project") as HTMLSelectElement;
+  project.value = id;
+  project.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+  await f.settled();
+}
+const verifiedReply = {
+  ok: true,
+  value: {
+    verified: true,
+    message: "Workflow protection verified. Recorded Jira refusal on transition 31. Status stayed Held.",
+  },
+};
+
+test("setup rail refuses to start when no software space is explicitly selected", async () => {
+  const saved: Record<string, string> = {};
+  const f = await fixture(false, undefined, saved, { count: 0, ready: false }, (name) => {
+    if (name === "saveSettings") {
+      saved.projectId = "5";
+      return { ok: true, value: { message: "Settings saved." } };
+    }
+    if (name === "createSample") return { ok: false, error: "Stop after save." };
+  });
+  const r = rail(f);
+  const project = f.document.getElementById("project") as HTMLSelectElement;
+  assert.equal(project.value, "");
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+  assert.equal(r.prepare.disabled, false);
+  r.prepare.click();
+  await f.settled();
+  assert.equal(project.value, "");
+  assert.deepEqual(r.resolvers(), []);
+  assert.deepEqual(f.calls, ["bootstrap"]);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+  project.removeAttribute("required");
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), [], "an unselected space is refused even without the required attribute");
+  project.setAttribute("required", "");
+  await chooseSpace(f, "5");
+  const issueType = f.document.getElementById("issue-type") as HTMLSelectElement;
+  issueType.value = "";
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), [], "an invalid settings form is refused");
+  issueType.value = "2";
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), ["saveSettings", "createSample"]);
+});
+
+test("setup rail chains saveSettings, full mass-v3 createSample without pauseAfterEvidence, installReleaseGate, and verifyReleaseGate and focuses Open failed calibration", async () => {
+  const saved: Record<string, string> = {};
+  const sample = { count: 0, ready: false, optionalSetup: false, id: "mass-v3", generation: "" };
+  let phases = 0;
+  const f = await fixture(false, undefined, saved, sample, (name, payload) => {
+    if (name === "saveSettings") {
+      assert.equal((payload as { projectId: string }).projectId, "5");
+      assert.equal((payload as { issueTypeId: string }).issueTypeId, "2");
+      saved.projectId = "5";
+      saved.releaseStatus = (payload as { releaseStatus: string }).releaseStatus;
+      return { ok: true, value: { message: "Settings saved." } };
+    }
+    if (name === "createSample") {
+      phases++;
+      if (phases === 1) {
+        assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "5" });
+        return { ok: true, value: { done: false, operation: "op-1", message: "Created 9 records." } };
+      }
+      assert.deepEqual({ ...(payload as object) }, { operation: "op-1" });
+      Object.assign(sample, { count: 18, ready: true, optionalSetup: false, generation: "gen-1" });
+      return { ok: true, value: { done: true, message: "Sample ready." } };
+    }
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+    if (name === "verifyReleaseGate") {
+      assert.deepEqual({ ...(payload as object) }, {
+        generation: "gen-1", projectId: "5", issueTypeId: "2", releaseStatus: "Done",
+      });
+      return verifiedReply;
+    }
+  });
+  const r = rail(f);
+  await chooseSpace(f, "5");
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), [
+    "saveSettings", "createSample", "createSample", "installReleaseGate", "verifyReleaseGate",
+  ]);
+  assert.equal(f.document.getElementById("problem")!.hidden, true, r.error());
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.match(r.protection(), /^Workflow protection verified\. Recorded Jira refusal/);
+  assert.equal(r.openFailure.hidden, false);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  assert.ok(f.document.activeElement === r.openFailure);
+  f.document.getElementById("project")!.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+for (const [label, install, verify] of [
+  ["shared workflow", {
+    installed: false,
+    transitionCount: 0,
+    message: "The workflow is shared with another space or its exclusive use could not be verified. Nothing was changed.",
+  }, undefined],
+  ["read-only workflow", {
+    installed: false,
+    transitionCount: 0,
+    message: "This workflow is read-only. Ask a Jira administrator to copy it to an editable workflow.",
+  }, undefined],
+  ["install reply without an installed flag", { message: "Release gate checked." }, undefined],
+  ["unverified refusal", { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." }, {
+    verified: false,
+    message: "Workflow protection is unverified. Jira allowed the transition request.",
+  }],
+] as const)
+  test(`setup rail halts fail-closed on shared/read-only workflow guidance without running verifyReleaseGate or claiming verified protection (${label})`, async () => {
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+      if (name === "installReleaseGate") return { ok: true, value: install };
+      if (name === "verifyReleaseGate") return { ok: true, value: verify };
+    });
+    const r = rail(f);
+    r.prepare.click();
+    await f.settled();
+    assert.deepEqual(r.resolvers(), verify ? ["installReleaseGate", "verifyReleaseGate"] : ["installReleaseGate"]);
+    assert.equal(f.document.getElementById("problem")!.hidden, false);
+    assert.match(r.error(), new RegExp(`^${(verify ?? install).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.doesNotMatch(r.protection(), /Workflow protection verified/);
+    assert.match(r.protection(), /unverified/);
+    assert.deepEqual(r.states(), verify
+      ? ["Done", "Done", "Done", "Stopped"]
+      : ["Done", "Done", "Stopped", "Not started"]);
+    assert.ok(f.document.activeElement !== r.openFailure);
+  });
+
+test("setup rail resumes cleanly when sample evidence exists with optionalSetup pending", async () => {
+  const sample = { count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: "core-ready" };
+  let phases = 0;
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name === "createSample") {
+      phases++;
+      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready", optionalSetup: true });
+      if (phases === 1)
+        return { ok: true, value: { done: false, operation: "core-ready", message: "Bound the hold." } };
+      sample.optionalSetup = false;
+      return { ok: true, value: { done: true, message: "Optional sample setup complete." } };
+    }
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+    if (name === "verifyReleaseGate") {
+      assert.equal((payload as { generation: string }).generation, "core-ready");
+      return verifiedReply;
+    }
+  });
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), ["createSample", "createSample", "installReleaseGate", "verifyReleaseGate"]);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.ok(f.document.activeElement === r.openFailure);
+});
+
+for (const failing of RAIL_RESOLVERS)
+  test(`setup rail aborts immediately on non-admin error replies from any resolver step (${failing})`, async () => {
+    const saved: Record<string, string> = {};
+    const sample = { count: 0, ready: false, optionalSetup: false, id: "mass-v3", generation: "" };
+    const f = await fixture(false, undefined, saved, sample, (name) => {
+      if (name === failing)
+        return { ok: false, error: "Jira administrator permission is required." };
+      if (name === "saveSettings") {
+        saved.projectId = "5";
+        return { ok: true, value: { message: "Settings saved." } };
+      }
+      if (name === "createSample") {
+        Object.assign(sample, { count: 18, ready: true, generation: "gen-1" });
+        return { ok: true, value: { done: true, message: "Sample ready." } };
+      }
+      if (name === "installReleaseGate")
+        return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+      if (name === "verifyReleaseGate") return verifiedReply;
+    });
+    const r = rail(f);
+    await chooseSpace(f, "5");
+    r.prepare.click();
+    await f.settled();
+    const index = RAIL_RESOLVERS.indexOf(failing);
+    assert.deepEqual(r.resolvers(), RAIL_RESOLVERS.slice(0, index + 1));
+    assert.equal(r.error(), "Jira administrator permission is required.");
+    assert.equal(r.states()[index], "Stopped");
+    assert.deepEqual(r.states().slice(index + 1), RAIL_RESOLVERS.slice(index + 1).map(() => "Not started"));
+    assert.doesNotMatch(r.protection(), /Workflow protection verified/);
+    assert.ok(f.document.activeElement !== r.openFailure);
+  });
+
+test("setup rail Retry after an attempted verification only reloads setup", async () => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+    if (name === "verifyReleaseGate")
+      return { ok: false, error: "Transition outcome unavailable. Inspect the fictional lot." };
+  });
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.equal(r.error(), "Transition outcome unavailable. Inspect the fictional lot.");
+  const bootstraps = f.calls.filter((name) => name === "bootstrap").length;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(r.resolvers(), ["installReleaseGate", "verifyReleaseGate"]);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, bootstraps + 1);
+  assert.doesNotMatch(r.protection(), /Workflow protection verified/);
+  assert.ok(f.document.activeElement !== r.openFailure);
+});
+
+test("dark-mode Reset hover and press keep danger text at 7:1 or better", async () => {
+  const css = await readFile("static/admin.css", "utf8");
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: string, b: string) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  const blocks = [
+    css.match(/html\[data-color-mode="dark"\] \{([^}]*)\}/)![1],
+    css.match(/html:not\(\[data-color-mode\]\) \{([^}]*)\}/)![1],
+  ];
+  for (const block of blocks) {
+    const text = block.match(/--danger-hover: (#[0-9a-f]{6});/)![1];
+    const surface = block.match(/--danger-hover-surface: (#[0-9a-f]{6});/)![1];
+    assert.ok(ratio(text, surface) >= 7, `${text} on ${surface}`);
+  }
+  assert.match(css, /button\.danger:hover,\s*button\.danger:active \{\s*background: var\(\s*--danger-hover-surface,[\s\S]*?color: var\(--danger-hover,/);
+});
+
+test("setup rail Done steps clear when another action withdraws the protection receipt", async () => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
+    if (name === "verifyReleaseGate") return verifiedReply;
+  });
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  (f.document.getElementById("install-gate") as HTMLButtonElement).click();
+  await f.settled();
+  assert.doesNotMatch(r.protection(), /Workflow protection verified/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
