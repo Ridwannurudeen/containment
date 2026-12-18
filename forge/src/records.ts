@@ -118,6 +118,7 @@ export interface SiteSettings {
  * settings name one; the admin form starts at "Done".
  */
 export const LEGACY_RELEASE_STATUS = "Released";
+export const SETTINGS_CHANGED = "Settings changed in another tab. Reload before saving.";
 
 /**
  * Returns the deduplicated list of release destination statuses for a site,

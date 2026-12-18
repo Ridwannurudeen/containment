@@ -539,6 +539,7 @@ async function setupMassV3World() {
     if (prep.ok) break;
   }
   const saved = (await invokeAdmin("saveSettings", {
+    settingsVersion: null,
     projectId: PROJECT_ID,
     issueTypeId: ISSUE_TYPE_ID,
     linkTypeId: LINK_TYPE_ID,

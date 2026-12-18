@@ -32,6 +32,13 @@ const resetGeneration = async (app: ReturnType<typeof fixture>) => {
   return value.sample.generation;
 };
 
+const settingsVersion = async (app: ReturnType<typeof fixture>) => {
+  const { value } = (await app.invoke("bootstrap")) as {
+    value: { settingsVersion: string };
+  };
+  return value.settingsVersion;
+};
+
 function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
   let allowed = true;
   let configured = true;
@@ -289,7 +296,7 @@ describe("admin invocation boundary", () => {
     const app = fixture();
     for (const [name, payload] of [
       ["bootstrap", {}],
-      ["saveSettings", settings],
+      ["saveSettings", { ...settings, settingsVersion: await settingsVersion(app) }],
       ["createSample", { sample: "mass-v2", projectId: "100" }],
       ["runLookBack", {}],
       ["resetSample", { confirmation: "RESET", generation: await resetGeneration(app) }],
@@ -791,7 +798,8 @@ describe("admin invocation boundary", () => {
   });
   test("server chooses deployment record mode and rejects injected settings fields", async () => {
     const app = fixture();
-    assert.deepEqual(await app.invoke("saveSettings", settings), {
+    const payload = { ...settings, settingsVersion: await settingsVersion(app) };
+    assert.deepEqual(await app.invoke("saveSettings", payload), {
       ok: true,
       value: { message: "Settings saved." },
     });
@@ -801,7 +809,7 @@ describe("admin invocation boundary", () => {
       input: { ...settings, recordsMode: "forge-storage" },
     });
     assert.deepEqual(
-      await app.invoke("saveSettings", { ...settings, site: "site-b" }),
+      await app.invoke("saveSettings", { ...payload, site: "site-b" }),
       { ok: false, error: "Unknown field site" },
     );
   });
