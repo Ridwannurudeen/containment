@@ -370,7 +370,8 @@ test("the lot panel opens in plain English and acts on each cause with that caus
     <Panel data={snapshot} openIssue={() => {}} onLotAction={(action, id) => calls.push([action, id])} />,
   );
   const opener = view.container.querySelector("header .opener")!;
-  assert.match(opener.textContent!, /^A lot is held when an instrument used to measure it later fails calibration/);
+  assert.match(opener.textContent!, /^A lot should be held when an instrument used to measure it later fails calibration/);
+  assert.match(opener.textContent!, /A person places each hold/);
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
   const held = within(view.getByRole("region", { name: `Source calibration ${snapshot.lotContext!.sources[0].calibrationId}` }));
   const unheld = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
@@ -405,6 +406,37 @@ test("the lot panel explains a refused approval, offers repair for older evidenc
   view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={(action) => calls.push(action)} />);
   fireEvent.click(view.getByRole("button", { name: /^Repair hold for / }));
   assert.deepEqual(calls, ["clearStaleHold", "holdLot"]);
+});
+
+test("lot headers point only at actions the lot panel shows", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  lot.approval = "approval-interrupted";
+  const view = render(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} />);
+  assert.match(view.container.textContent!, /Approval was interrupted\. The reviewer who started it must finish it\./);
+  assert.doesNotMatch(view.container.textContent!, /from the source calibration/);
+  Object.assign(lot, { approval: "stale", holdRenewalAvailable: true });
+  Object.assign(lot.sources[0], { approval: "stale", hash: undefined, clearable: true, maySign: undefined, readings: [] });
+  view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} />);
+  assert.match(view.container.textContent!, /The held source no longer flags this lot\. Use Clear stale hold below/);
+  assert.doesNotMatch(view.container.textContent!, /use Repair hold/);
+  lot.sources[0].clearable = undefined;
+  lot.sources[0].hash = "c".repeat(64);
+  view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} />);
+  assert.match(view.container.textContent!, /use Repair hold before renewed approval/);
+});
+
+test("the lot panel shows the resolution note for the instruments behind each cause's readings", () => {
+  const snapshot = data();
+  const source = snapshot.lotContext!.sources[0];
+  const none = render(<Panel data={snapshot} openIssue={() => {}} />);
+  assert.ok(none.queryByRole("note", { name: "Resolution note" }) === null);
+  none.unmount();
+  source.instruments = snapshot.lab.instruments.filter(({ id }) => source.readings.some((row) => row.instrumentId === id));
+  const expected = uncertaintyNotes({ results: source.readings, policy: "step" }, source.instruments).recorded;
+  assert.equal(expected, true, "the sample instruments record a resolution");
+  const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+  assert.ok(view.getByRole("note", { name: "Resolution note" }));
 });
 
 test("a lot viewer without the evidence binding sees no lot actions", () => {

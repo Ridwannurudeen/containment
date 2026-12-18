@@ -649,6 +649,7 @@ export function App({
         return;
       }
       const after = next.lotContext?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+      setStatus({ message: "Saved. The refreshed lot shows the current state of this source." });
       if (action === "holdLot" && after?.heldSource)
         setStatus({ message: "Hold recorded for this source. Release needs second-person approval." });
       if (action === "signRelease" && after?.approvedSource)

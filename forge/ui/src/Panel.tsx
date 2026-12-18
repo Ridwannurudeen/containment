@@ -1468,9 +1468,11 @@ export function Panel({
       current:
         "Second-person approval is current for the held source calibration.",
       stale: lot.holdRenewalAvailable
-        ? actionable
+        ? actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
           ? "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
-          : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
+          : actionable && lot.sources.some(({ clearable }) => clearable)
+            ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause has current approval."
+            : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
         : `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`,
       repair: actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
         ? "The Jira hold needs repair. Use Repair hold below."
@@ -1478,18 +1480,20 @@ export function Panel({
       "resume-approval": actionable
         ? "Your approval was interrupted. Finish it: use Approve release below."
         : "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
-      "approval-interrupted":
-        "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
+      "approval-interrupted": actionable
+        ? "Approval was interrupted. The reviewer who started it must finish it."
+        : "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
     }[lot.approval];
     return (
       <>
         <header className="failure-heading">
           <h1>Lot {lot.lotId}</h1>
           <p className="opener">
-            A lot is held when an instrument used to measure it later fails
-            calibration, because its readings may carry that error. Release
-            needs a different person to approve the current evidence for every
-            cause listed below.
+            A lot should be held when an instrument used to measure it later
+            fails calibration, because its readings may carry that error. A
+            person places each hold, and release needs a different person to
+            approve the current evidence for every cause below that still flags
+            the lot.
           </p>
           <p className="consequence">
             Jira status {lot.status}.{" "}
@@ -1617,7 +1621,7 @@ export function Panel({
             {entry.readings.length > 0 && (
               <UncertaintyNotes
                 report={{ results: entry.readings, policy: data.settings.policy }}
-                instruments={data.lab.instruments}
+                instruments={entry.instruments ?? []}
               />
             )}
             {entry.readings.length > 0 && (

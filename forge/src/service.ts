@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { guardBandFits } from "../../shared/decimal.ts";
 import type {
+  Instrument,
   Lab,
   LookBackReport,
   Measurement,
@@ -350,6 +351,8 @@ export interface LotContext {
     maySign?: boolean;
     /** Why the viewer cannot approve this source's hold. */
     signReason?: string;
+    /** The instruments behind the readings, for the resolution note. */
+    instruments?: Instrument[];
   }[];
 }
 
@@ -1631,6 +1634,7 @@ export class LabService {
         hold: (typeof holds)[number] | undefined,
         approval: LotContext["approval"],
         report?: LookBackReport,
+        readings: LookBackReport["results"] = [],
       ): Partial<LotContext["sources"][number]> => {
         if (hidden.size) return {};
         const signing = approval === "resume-approval"
@@ -1647,6 +1651,9 @@ export class LabService {
           ...(report ? { hash: report.hash } : {}),
           ...(hold && !(report && flaggedLots(report).has(lotId)) ? { clearable: true as const } : {}),
           ...signing,
+          ...(readings.length
+            ? { instruments: snapshot.lab.instruments.filter(({ id }) => readings.some((row) => row.instrumentId === id)) }
+            : {}),
         };
       };
       for (const failure of snapshot.failures) {
@@ -1672,7 +1679,7 @@ export class LabService {
           heldSource: !!hold,
           approvedSource: approval === "current",
           approval,
-          ...actions(hold, approval, report),
+          ...actions(hold, approval, report, readings),
         });
       }
       for (const hold of holds) {

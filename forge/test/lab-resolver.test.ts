@@ -641,6 +641,12 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         calls.push({ name: "recover", site, value: { source, lotId, revision } });
         return { lotId };
       },
+      async clearStaleHold(site, lotIssueId, source, actor, authorize, access, revision) {
+        if (access) accessSeen.push("clearStaleHold");
+        await authorize(lotIssueId, "edit");
+        calls.push({ name: "clear-stale-hold", site, issueId: lotIssueId, value: { source, actor, revision } });
+        return { lotId: "2292", held: false };
+      },
       async proposeOnset(site, source, issueKey, actor, revision, access, rationale, restore, fingerprint) {
         assert(access);
         accessSeen.push("proposeOnset");
@@ -786,6 +792,21 @@ test("every containment resolver forwards the caller access check", async () => 
     [...new Set(app.accessSeen)].sort(),
     ["draftNotice", "hold", "recoverNotice", "sign", "snapshot"],
   );
+
+  // The lot panel's own route forwards the same caller access check.
+  app.accessSeen.length = 0;
+  const lot = app.records.find((entry) => entry.record.kind === "lot" && entry.record.data.id === "2292")!;
+  const lotPanel = { project: { id: SETTINGS.projectId }, issue: { id: lot.issueId } };
+  const calibrationIssueId = app.failure.issueId;
+  for (const [name, payload] of [
+    ["holdLot", { lotId: "2292", calibrationIssueId, hash, revision }],
+    ["signRelease", { lotId: "2292", calibrationIssueId, hash, revision }],
+    ["clearStaleHold", { calibrationIssueId, revision }],
+  ] as const) {
+    const reply = (await app.invoke(name, payload, lotPanel)) as { ok: boolean; error?: string };
+    assert.equal(reply.ok, true, `${name}: ${reply.error}`);
+  }
+  assert.deepEqual(app.accessSeen, ["hold", "sign", "clearStaleHold"]);
 });
 
 test("lab resolver uses runtime site/project/issue context and reads every mapped item as the user", async () => {

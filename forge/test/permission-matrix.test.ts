@@ -1244,6 +1244,10 @@ describe("lot panel actions through real resolvers", () => {
     assert.equal(unheld.heldSource, false);
     assert.equal(unheld.clearable, undefined);
     assert.equal(unheld.maySign, undefined);
+    assert.deepEqual(
+      unheld.instruments?.map(({ id }) => id).sort(),
+      [...new Set(unheld.readings.map(({ instrumentId }) => instrumentId))].sort(),
+    );
     // A viewer who cannot read every source gets no binding to act on.
     f.world.principals.get("account-limited")!.hiddenIssues.add(f.failure.issueId!);
     const restricted = await lotPanel("account-limited");
@@ -1257,7 +1261,10 @@ describe("lot panel actions through real resolvers", () => {
     const visibleSource = sourceOf(partial)!;
     assert.equal(visibleSource.readingsUnavailable, true);
     assert.equal(partial.revision, undefined);
-    assert.deepEqual([visibleSource.hash, visibleSource.clearable, visibleSource.maySign], [undefined, undefined, undefined]);
+    assert.deepEqual(
+      [visibleSource.hash, visibleSource.clearable, visibleSource.maySign, visibleSource.instruments],
+      [undefined, undefined, undefined, undefined],
+    );
     await refused("holdLot", {
       lotId: "GP-26Q3", calibrationIssueId: f.failure.issueId!, hash: unheld.hash!, revision: before.revision!,
     }, DENIED_MESSAGE, "account-limited");
@@ -1355,5 +1362,56 @@ describe("lot panel actions through real resolvers", () => {
     assert.equal(after.held, false);
     assert.equal(after.releaseBlocked, false);
     await refused("clearStaleHold", { ...current, revision: after.revision }, /no hold for this source/i);
+  });
+
+  test("a viewer who can read every mapped item but not the saved-onset ticket cannot hold or approve from the lot panel", async () => {
+    const f = await setupMassV3World();
+    const records = await f.db.listRecords(SITE);
+    const lotQ3 = records.find((r) => r.record.kind === "lot" && r.record.data.id === "GP-26Q3")!;
+    const lotExt = { project: { id: PROJECT_ID }, issue: { id: lotQ3.issueId! } };
+    const failureExt = { project: { id: PROJECT_ID }, issue: { id: f.failure.issueId! } };
+    type Reply = { ok: boolean; error?: string; value?: unknown };
+    const candidates = (await f.invokeLab("onsetCandidates", {}, "account-member", failureExt)) as Reply & {
+      value: { onsetCandidates: Array<{ issueKey: string; dateSource: string; source: string; fingerprint?: string }> };
+    };
+    assert.equal(candidates.ok, true, candidates.error);
+    const candidate = candidates.value.onsetCandidates.find(
+      (c) => c.source === "jira-link" && c.dateSource === "asfound-event" && typeof c.fingerprint === "string",
+    )!;
+    const onsetIssueId = [...f.world.issues.values()].find(({ key }) => key === candidate.issueKey)!.id;
+    const start = (await f.invokeLab("panelSnapshot", {}, "account-member", failureExt)) as Reply & { value: { revision: string } };
+    const proposed = (await f.invokeLab("proposeOnset", {
+      revision: start.value.revision, issueKey: candidate.issueKey, rationale: "Asset-tag audit", fingerprint: candidate.fingerprint!,
+    }, "account-member", failureExt)) as Reply & { value: { proposal: { generation: string } } };
+    assert.equal(proposed.ok, true, proposed.error);
+    const saved = (await f.invokeLab("approveOnset", {
+      revision: start.value.revision, generation: proposed.value.proposal.generation,
+    }, "account-signer", failureExt)) as Reply;
+    assert.equal(saved.ok, true, saved.error);
+
+    const lotPanel = async (actor: string) => {
+      const reply = (await f.invokeLab("panelSnapshot", {}, actor, lotExt)) as Reply & { value: { lotContext: LotContext } };
+      assert.equal(reply.ok, true, reply.error);
+      return reply.value.lotContext;
+    };
+    const full = await lotPanel("account-member");
+    const source = full.sources.find(({ issueId }) => issueId === f.failure.issueId)!;
+    assert.ok(full.revision && source.hash, "a full viewer is bound to the saved-onset evidence");
+    const bound = { lotId: "GP-26Q3", calibrationIssueId: f.failure.issueId!, hash: source.hash, revision: full.revision };
+
+    f.world.principals.get("account-limited")!.hiddenIssues.add(onsetIssueId);
+    const limited = await lotPanel("account-limited");
+    assert.equal(limited.revision, undefined, "no binding without the saved-onset ticket");
+    const refusedFor = async (name: string, actor: string) => {
+      const writes = f.world.writes.length;
+      const reply = (await f.invokeLab(name, bound, actor, lotExt)) as Reply;
+      assert.equal(reply.ok, false, `${name} by ${actor} must be refused`);
+      assert.equal(reply.error, DENIED_MESSAGE);
+      assert.equal(f.world.writes.length, writes, `${name} refusal must write nothing`);
+    };
+    await refusedFor("holdLot", "account-limited");
+    const held = (await f.invokeLab("holdLot", bound, "account-member", lotExt)) as Reply;
+    assert.equal(held.ok, true, held.error);
+    await refusedFor("signRelease", "account-limited");
   });
 });
