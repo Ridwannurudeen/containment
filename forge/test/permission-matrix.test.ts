@@ -135,6 +135,8 @@ function createJiraWorld() {
   let nextCommentId = 90000;
   const issues = new Map<string, JiraIssue & { _comments: Array<{ id: string; body: unknown; created: string; updated: string }>; _props: Map<string, unknown> }>();
   const writes: Array<{ method: string; path: string; actor: string }> = [];
+  const groups = new Map<string, string[]>();
+  let groupReads = 0;
   let currentActor = "account-admin";
   let gateInstalled = false;
   let failNextLink = false;
@@ -177,6 +179,11 @@ function createJiraWorld() {
         accountId: asApp ? "app-asfound" : actor,
         accountType: asApp ? "app" : "atlassian",
       });
+    }
+    if (path === "/rest/api/3/myself?expand=groups") {
+      groupReads++;
+      const names = groups.get(actor) ?? [];
+      return json(200, { accountId: actor, groups: { size: names.length, items: names.map((name) => ({ name })) } });
     }
     if (path.startsWith("/rest/api/3/mypermissions?")) {
       const url = new URL(`https://example.test${path}`);
@@ -417,6 +424,10 @@ function createJiraWorld() {
     issues,
     writes,
     principals,
+    groups,
+    get groupReads() {
+      return groupReads;
+    },
     setActor(actor: string) {
       currentActor = actor;
     },
@@ -1318,6 +1329,7 @@ describe("lot panel actions through real resolvers", () => {
     assert.equal(sourceOf(await lotPanel())!.approvedSource, false, "a refused approval records nothing");
     const signed = await call("signRelease", bound, "account-signer");
     assert.equal(signed.ok, true, signed.error);
+    assert.equal(f.world.groupReads, 0, "without a QA group no lot action reads group membership");
     assert.deepEqual(signed.value, { lotId: "GP-26Q3", held: true, approved: true });
     const approved = await lotPanel();
     assert.equal(sourceOf(approved)!.approvedSource, true);
@@ -1363,6 +1375,45 @@ describe("lot panel actions through real resolvers", () => {
     assert.equal(after.held, false);
     assert.equal(after.releaseBlocked, false);
     await refused("clearStaleHold", { ...current, revision: after.revision }, /no hold for this source/i);
+  });
+
+  test("with a QA approver group set, only a group member can approve release from the lot panel", async () => {
+    const f = await setupMassV3World();
+    await f.db.saveSettings(SITE, { ...(await f.db.getSettings(SITE))!, approverGroup: "QA Approvers" });
+    const records = await f.db.listRecords(SITE);
+    const lotQ3 = records.find((r) => r.record.kind === "lot" && r.record.data.id === "GP-26Q3")!;
+    const lotExt = { project: { id: PROJECT_ID }, issue: { id: lotQ3.issueId! } };
+    type Reply = { ok: boolean; error?: string; value?: unknown };
+    const call = (name: string, payload: unknown, actor: string) => f.invokeLab(name, payload, actor, lotExt) as Promise<Reply>;
+    const sourceOf = async () => {
+      const reply = (await call("panelSnapshot", {}, "account-member")) as Reply & { value: { lotContext: LotContext } };
+      assert.equal(reply.ok, true, reply.error);
+      return { revision: reply.value.lotContext.revision, source: reply.value.lotContext.sources.find(({ issueId }) => issueId === f.failure.issueId)! };
+    };
+    const before = await sourceOf();
+    const bound = { lotId: "GP-26Q3", calibrationIssueId: f.failure.issueId!, hash: before.source.hash!, revision: before.revision! };
+    const held = await call("holdLot", bound, "account-member");
+    assert.equal(held.ok, true, held.error);
+    assert.equal(f.world.groupReads, 0, "placing a hold is not gated by the approver group");
+
+    const notMember = /^Only members of the Jira group "QA Approvers" can approve releases and onsets\.$/;
+    for (const memberships of [[], ["QA Approvers Backup"]]) {
+      f.world.groups.set("account-signer", memberships);
+      const writes = f.world.writes.length;
+      const refused = await call("signRelease", bound, "account-signer");
+      assert.equal(refused.ok, false, "a non-member must be refused");
+      assert.match(refused.error ?? "", notMember);
+      assert.equal(f.world.writes.length, writes, "a non-member's approval must write nothing to Jira");
+    }
+    assert.equal(f.world.groupReads, 2);
+    assert.equal((await sourceOf()).source.approvedSource, false, "a refused approval records nothing");
+
+    f.world.groups.set("account-signer", ["qa approvers"]);
+    const signed = await call("signRelease", bound, "account-signer");
+    assert.equal(signed.ok, true, signed.error);
+    assert.deepEqual(signed.value, { lotId: "GP-26Q3", held: true, approved: true });
+    assert.equal(f.world.groupReads, 3);
+    assert.equal((await sourceOf()).source.approvedSource, true);
   });
 
   test("a viewer who can read every mapped item but not the saved-onset ticket cannot hold or approve from the lot panel", async () => {
