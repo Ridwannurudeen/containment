@@ -41,6 +41,7 @@ import {
   labView,
   LabService,
   legacyResetGeneration,
+  orderForCalculation,
   sampleOf,
   sampleRecords,
   settingsVersion,
@@ -64,6 +65,8 @@ const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export interface InvestigationPreview {
   sample: "mass-v3";
   measurements: number;
+  /** Unit of the sample's failed instrument, shown beside the as-found reading. */
+  unit: string;
   report: LookBackReport;
 }
 interface AdminDependencies {
@@ -352,10 +355,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     if (failure?.kind !== "calibration")
       throw new Error("The mass-v3 sample has no failed calibration.");
+    orderForCalculation(lab);
+    // "step" is the sample's default policy; the preview reads no saved settings.
+    const report = reportForCalibration(lab, failure.data, "step");
+    const instrument = lab.instruments.find(
+      (entry) => entry.id === report.failure.instrumentId,
+    );
+    if (!instrument) throw new Error("The mass-v3 sample instrument is missing.");
     return {
       sample: "mass-v3",
       measurements: lab.measurements.length,
-      report: reportForCalibration(lab, failure.data, "step"),
+      unit: instrument.unit,
+      report,
     } satisfies InvestigationPreview;
   });
   define("createSample", async (site, input) => {

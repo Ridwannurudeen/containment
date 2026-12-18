@@ -4,7 +4,7 @@ import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../s
 import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
 import { linkedIssueIds } from "../ui/src/graph.ts";
-import { consequence, needsReview, ONSETS } from "../ui/src/lookback.ts";
+import { consequence, date, needsReview, number, ONSETS } from "../ui/src/lookback.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -173,7 +173,7 @@ function controls(): void {
     !!state?.sample.resetting ||
     !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
-  previewButton.disabled = busy || !state;
+  previewButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
@@ -995,15 +995,6 @@ selfTest.addEventListener("click", () => {
   }, "Checking lab setup…");
 });
 
-function previewDate(value: string): string {
-  return new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-}
-
 function renderPreview(preview: InvestigationPreview): void {
   const { report } = preview;
   const review = report.results.filter(needsReview);
@@ -1018,7 +1009,7 @@ function renderPreview(preview: InvestigationPreview): void {
   heading.textContent = `Look-back: ${report.failure.instrumentId}`;
   const failure = document.createElement("p");
   failure.id = "preview-failure";
-  failure.textContent = `Failed ${previewDate(report.failure.at)} · as-found ${report.failure.asFound} ± ${report.failure.asFoundU} mg · k = ${report.failure.k ?? 2}`;
+  failure.textContent = `Failed ${date(report.failure.at)} · as-found ${number(report.failure.asFound)} ± ${number(report.failure.asFoundU)} ${preview.unit} · k = ${number(report.failure.k ?? 2)}`;
   const figures = document.createElement("p");
   figures.id = "preview-figures";
   figures.className = "verdict-counts";
@@ -1026,7 +1017,7 @@ function renderPreview(preview: InvestigationPreview): void {
   summary.textContent = `${preview.measurements} measurements, ${report.results.length} in scope, ${review.length} requiring review. `;
   const policy = document.createElement("span");
   policy.className = "saved-policy";
-  policy.textContent = `Saved policy, ${ONSETS[report.policy]}: `;
+  policy.textContent = `${ONSETS[report.policy]} policy (sample default): `;
   const counts = document.createElement("span");
   const verdicts = [
     "still conforms",
@@ -1097,7 +1088,7 @@ function renderPreview(preview: InvestigationPreview): void {
   lead.textContent = "Next step: run real setup. ";
   nextStep.append(
     lead,
-    "Choose a software space, save settings, then choose Prepare hero walkthrough on this page. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
+    "Choose a software space, then choose Prepare hero walkthrough on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
   );
   const evidence = document.createElement("details");
   evidence.id = "preview-evidence";

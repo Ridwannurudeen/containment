@@ -10,19 +10,22 @@ import {
   SELECTABLE_SAMPLES,
 } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
-import { sampleRecords } from "../src/service.ts";
+import { orderForCalculation, sampleRecords } from "../src/service.ts";
 
 function enginePreview() {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
+  orderForCalculation(lab);
   const failure = sampleRecords(sample).find(
     (record) => record.kind === "calibration" && record.data.id === sample.failureId,
   );
   assert.ok(failure?.kind === "calibration");
+  const report = reportForCalibration(lab, failure.data, "step");
   return {
     sample: "mass-v3",
     measurements: lab.measurements.length,
-    report: reportForCalibration(lab, failure.data, "step"),
+    unit: lab.instruments.find((entry) => entry.id === report.failure.instrumentId)!.unit,
+    report,
   };
 }
 const previewValue = enginePreview();
@@ -2350,15 +2353,21 @@ test("Preview the investigation shows the engine's sample look-back before setup
   assert.equal(f.document.getElementById("problem")!.hidden, true);
   const text = report.textContent!.replace(/\s+/g, " ");
   assert.match(text, /71 measurements, 65 in scope, 16 requiring review\./);
-  assert.match(text, /Saved policy, Step change: 49 still conforms, 8 now fails, 8 indeterminate\./);
+  assert.match(text, /Step change policy \(sample default\): 49 still conforms, 8 now fails, 8 indeterminate\./);
+  assert.doesNotMatch(text, /Saved policy/);
+  assert.equal(
+    f.document.getElementById("preview-failure")!.textContent,
+    "Failed 18 Nov 2026 · as-found 80 ± 0.1 mg · k = 2",
+  );
   assert.match(
     text,
     /Preview only: fictional sample data computed in memory\. It is not held in Jira and does not enforce release\./,
   );
   assert.match(
     text,
-    /Next step: run real setup\..*Prepare hero walkthrough.*holds the flagged lot and installs the release gate/,
+    /Next step: run real setup\..*Prepare hero walkthrough.*saves settings itself.*Check release workflow.*holds the flagged lot and installs the release gate/,
   );
+  assert.doesNotMatch(text, /save settings, then choose Prepare hero walkthrough/);
   assert.equal(
     f.document.getElementById("preview-consequence")!.textContent,
     "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
@@ -2405,8 +2414,32 @@ test("Preview the investigation remains available when the release workflow pref
   assert.equal(f.calls.includes("previewInvestigation"), true);
 });
 
+test("Preview the investigation stays available when the settings bootstrap fails", async () => {
+  const f = await fixture(true, "SQL");
+  const button = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
+  assert.equal(button.disabled, false, "the preview does not need loaded settings");
+  button.click();
+  await f.settled();
+  const report = f.document.getElementById("preview-report") as HTMLDivElement;
+  assert.equal(report.hidden, false);
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
+  assert.match(
+    report.textContent!.replace(/\s+/g, " "),
+    /71 measurements, 65 in scope, 16 requiring review\./,
+  );
+  assert.match(f.status.textContent!, /Preview ready/);
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.match(f.document.getElementById("error")!.textContent!, /Lab settings have not loaded/);
+  f.flags.loadError = undefined;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+});
+
 test("Preview the investigation renders resolver text without executing markup", async () => {
   const payload = structuredClone(previewValue);
+  payload.unit = "kg";
   const injected = '<img src=x onerror="window.previewInjected=true">';
   payload.report.results[payload.report.results.findIndex((row) => row.lot === "GP-26Q1")] = {
     ...payload.report.results.find((row) => row.lot === "GP-26Q1")!,
@@ -2422,6 +2455,7 @@ test("Preview the investigation renders resolver text without executing markup",
   assert.equal(report.hidden, false);
   assert.equal(report.querySelectorAll("img").length, 0);
   assert.equal((f.dom.window as unknown as { previewInjected?: boolean }).previewInjected, undefined);
+  assert.match(f.document.getElementById("preview-failure")!.textContent!, /± 0\.1 kg · k = 2$/);
   assert.match(report.querySelector("#preview-lots tbody")!.textContent!, /<img src=x onerror=/);
   assert.match(report.querySelector("#preview-evidence")!.textContent!, /<img src=x onerror=/);
 });

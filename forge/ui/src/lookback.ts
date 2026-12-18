@@ -6,6 +6,19 @@ export const ONSETS: Record<Model, string> = {
   bounded: "Unknown timing",
 };
 
+/** Numbers as the Lab Panel shows them; shared with the Configure preview. */
+export const number = (value: number) =>
+  value.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
+
+/** Reading dates as the Lab Panel shows them; shared with the Configure preview. */
+export const date = (value: string) =>
+  new Date(value).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
 /** "A", "A and B", "A, B and C". */
 function list(items: string[]) {
   return items.length < 2

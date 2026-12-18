@@ -27,14 +27,14 @@ import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
-import { consequence, needsReview, ONSETS } from "./lookback.ts";
+import { consequence, date, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
   useInvestigation,
   type InvestigationProps,
 } from "./WhatIf.tsx";
 
-export { consequence, needsReview, ONSETS } from "./lookback.ts";
+export { consequence, needsReview, number, ONSETS } from "./lookback.ts";
 
 export type ContainmentAction =
   | "holdLot"
@@ -101,18 +101,9 @@ const classes: Record<Overall, string> = {
   "not made worse": "unchanged",
   "not accepted at release": "rejected",
 };
-export const number = (value: number) =>
-  value.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
 /** Display only: U′ to 2 significant figures; computed values are unchanged. */
 const significant = (value: number) =>
   value.toLocaleString("en-GB", { maximumSignificantDigits: 2 });
-const date = (value: string) =>
-  new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  });
 const range = (values: [number, number], format = number) =>
   format(values[0]) === format(values[1])
     ? format(values[0])

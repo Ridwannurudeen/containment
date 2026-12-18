@@ -33,7 +33,7 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createAdminResolver, createLabResolver, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
@@ -6155,6 +6155,44 @@ test("Create places the GP-26Q4 hold as the fictional technician, and a solo jud
   await untilDone(() => service.createSample(SITE));
   assert.equal((await fixtureHoldState(db)).state?.hold?.generation, generation);
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+});
+
+test("the Configure preview matches a real mass-v3 createSample and look-back report", async () => {
+  const db = new MemoryNotebook();
+  const jira = new Jira(new FakeJira().transport);
+  const service = new LabService(db, jira);
+  await untilDone(() => service.createSample(SITE, SAMPLES["mass-v3"]));
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const saved = await service.panel(SITE, failure.issueId!);
+  const admin = createAdminResolver({
+    db, jira, user: jira, service, appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+    prepareStorage: async () => assert.fail("The preview must not prepare storage."),
+    installGate: async () => assert.fail("The preview must not install the release gate."),
+    preflightWorkflow: async () => assert.fail("The preview must not check the workflow."),
+    selfTest: async () => assert.fail("The preview must not run Self-test."),
+  });
+  const reply = await admin({
+    call: { functionKey: "previewInvestigation", payload: {} },
+    context: { cloudId: SITE },
+  }) as { ok: boolean; value?: InvestigationPreview; error?: string };
+  assert.equal(reply.ok, true, reply.error);
+  const preview = reply.value!;
+  assert.equal(preview.sample, "mass-v3");
+  assert.equal(preview.unit, "mg");
+  assert.equal(preview.measurements, saved.lab.measurements.length);
+  assert.equal(preview.measurements, 71);
+  assert.deepEqual(preview.report.counts, saved.report!.counts);
+  assert.deepEqual(preview.report.lots, saved.report!.lots);
+  assert.deepEqual(preview.report.customers, saved.report!.customers);
+  assert.deepEqual(preview.report.held, saved.report!.held);
+  assert.equal(preview.report.hash, saved.report!.hash);
+  assert.equal(preview.report.hash, "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(preview.report)),
+    JSON.parse(JSON.stringify(saved.report)),
+  );
 });
 
 test("a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets", async () => {

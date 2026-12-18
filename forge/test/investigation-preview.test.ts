@@ -5,7 +5,7 @@ import { flagged } from "../../shared/engine.ts";
 import { SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { createAdminResolver, type InvestigationPreview } from "../src/index.ts";
-import { sampleRecords } from "../src/service.ts";
+import { orderForCalculation, sampleRecords } from "../src/service.ts";
 
 type Admin = Parameters<typeof createAdminResolver>[0];
 
@@ -14,7 +14,6 @@ const doc = readFileSync(
   "utf8",
 );
 const sample = SAMPLES["mass-v3"];
-const lab = sample.lab();
 const failure = sampleRecords(sample).find(
   (record) => record.kind === "calibration" && record.data.id === sample.failureId,
 );
@@ -143,17 +142,20 @@ describe("Configure instant preview", () => {
     assert.deepEqual(app.jiraCalls, []);
     assert.deepEqual(app.reads, [...readsBefore, "requireAdmin"]);
 
-    // The report is the engine's baseline report from the sample lab in memory.
+    // The report is the engine's baseline report from the sample lab ordered the way LabService orders records for calculation.
     // The resolver serializes its reply, so compare the JSON form of both reports.
-    const expected = reportForCalibration(lab, failure.data, "step");
+    const ordered = sample.lab();
+    orderForCalculation(ordered);
+    const expected = reportForCalibration(ordered, failure.data, "step");
     assert.deepEqual(
       JSON.parse(JSON.stringify(preview.report)),
       JSON.parse(JSON.stringify(expected)),
     );
     assert.equal(preview.report.hash, expected.hash);
     assert.equal(preview.sample, "mass-v3");
+    assert.equal(preview.unit, "mg");
     assert.equal(preview.measurements, 71);
-    assert.equal(lab.measurements.length, 71);
+    assert.equal(ordered.measurements.length, 71);
 
     // Hero numbers.
     assert.equal(preview.report.policy, "step");
@@ -225,11 +227,13 @@ describe("Configure instant preview", () => {
         `row ${index}`,
       );
     }
-    const hashes = numbersTable("Raw fixture evidence hashes");
+    // The hash matches the saved Lab's baseline, whose records are ordered for calculation.
+    const hashes = numbersTable("Evidence hashes after the calculation upgrade");
     assert.equal(
-      hashes.get("Baseline")![1].replaceAll("`", ""),
+      hashes.get("Baseline")![0].replaceAll("`", ""),
       preview.report.hash,
     );
+    assert.ok(preview.report.hash.startsWith("054dcd29"));
   });
 
   test("previewInvestigation still enforces the admin gate and trusted site without touching SQL or Jira", async () => {
