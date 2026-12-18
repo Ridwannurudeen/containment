@@ -81,6 +81,11 @@ import {
 
 /** The failure item id of the sample this build seeds. */
 export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
+/**
+ * Lifetime of the site-wide "sample" write lease. A Forge invocation ends
+ * within 25 s, so a crashed holder frees the lab within a minute.
+ */
+export const WRITE_LEASE_SECONDS = 60;
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 /** Every record identity any known sample seeds: what Reset may remove. */
 const sampleIdentities = () =>
@@ -590,7 +595,7 @@ export class LabService {
     recordsMode: SiteSettings["recordsMode"],
   ): Promise<void> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -662,7 +667,7 @@ export class LabService {
   > {
     const owner = randomUUID();
     const cooldownLease = "sample-create-rate-limit";
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error(
         "Sample setup is already running. Retry after it finishes.",
       );
@@ -1069,7 +1074,7 @@ export class LabService {
     | { done: true; message: string }
   > {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error("Sample setup or reset is already running.");
     try {
       const settings = await this.settings(site);
@@ -1486,20 +1491,8 @@ export class LabService {
     allowEmpty = false,
     display = false,
   ): Promise<LabSnapshot> {
-    const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300))) {
-      const seconds = await this.db.leaseSecondsRemaining(site, "sample");
-      throw new Error(
-        seconds > 0
-          ? `Another lab operation is running. Retry in ${seconds} second${seconds === 1 ? "" : "s"} or when it finishes.`
-          : "The previous lab operation ended. Retry now.",
-      );
-    }
-    try {
-      return await this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
-    } finally {
-      await this.db.releaseLease(site, "sample", owner);
-    }
+    // Read-only: writes recheck the revision under their own lease.
+    return this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
   }
 
   async panel(
@@ -2089,7 +2082,7 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<{ report: LookBackReport; revision: string }> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       if (await this.db.isSampleCreating(site))
@@ -2825,7 +2818,7 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -2984,7 +2977,7 @@ export class LabService {
     resolution?: { use: "jira" | "sql"; version: string },
   ) {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       const settings = await this.settings(site);
@@ -3036,7 +3029,7 @@ export class LabService {
     started = Date.now(),
   ): Promise<LabSnapshot | MeasurementSavePending> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -3149,7 +3142,7 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, 300)))
+    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error(
         "Lab setup or another look-back is running; retry shortly.",
       );

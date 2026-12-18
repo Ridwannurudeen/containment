@@ -386,6 +386,30 @@ export class Jira {
       throw new Error("Jira administrator permission is required.");
   }
 
+  /**
+   * Whether the calling user belongs to the named Jira group. Fails closed:
+   * a response without a groups list, or without that group, is false.
+   */
+  async callerInGroup(groupName: string): Promise<boolean> {
+    const value = await this.json<{ groups?: { items?: unknown } }>(
+      "/rest/api/3/myself?expand=groups",
+    );
+    const name = groupName.trim().toLowerCase();
+    const items = value?.groups?.items;
+    return (
+      !!name &&
+      Array.isArray(items) &&
+      items.some(
+        (group: unknown) =>
+          !!group &&
+          typeof group === "object" &&
+          "name" in group &&
+          typeof group.name === "string" &&
+          group.name.trim().toLowerCase() === name,
+      )
+    );
+  }
+
   async requirePermission(
     projectId: string,
     permission:

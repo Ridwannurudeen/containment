@@ -96,6 +96,7 @@ function fixture() {
   ]);
   let shareAfterValidation = false;
   let omitStatusAfterUpdate = false;
+  let afterUpdate = () => {};
   let reads = 0;
   const calls: { path: string; method: string; body: unknown }[] = [];
   const request: JiraTransport = async (path, options) => {
@@ -145,6 +146,7 @@ function fixture() {
           taskId: pending ? "pending-task" : null,
         };
         if (omitStatusAfterUpdate) statuses.shift();
+        afterUpdate();
       }
       value = {
         workflows: [workflow],
@@ -193,6 +195,9 @@ function fixture() {
     },
     omitStatusAfterUpdate: () => {
       omitStatusAfterUpdate = true;
+    },
+    afterUpdate: (hook: () => void) => {
+      afterUpdate = hook;
     },
     edit: (changes: Record<string, unknown>) => {
       workflow = { ...workflow, ...changes };
@@ -644,3 +649,147 @@ for (const mode of ["shared", "usage unavailable"] as const)
       assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
       assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
     });
+
+function addShippedStatus(app: ReturnType<typeof fixture>) {
+  app.statuses.push({
+    id: "3",
+    statusReference: "3",
+    name: "Shipped",
+    statusCategory: "DONE",
+    scope: { type: "GLOBAL" },
+  });
+  const current = app.workflow();
+  const transitions = current.transitions as Record<string, unknown>[];
+  app.edit({
+    statuses: [
+      ...(current.statuses as unknown[]),
+      { statusReference: "3", properties: {}, layout: { x: 3, y: 1 }, deprecated: false },
+    ],
+    transitions: [
+      ...transitions,
+      { ...structuredClone(transitions[2]), id: "13", name: "Ship", toStatusReference: "3" },
+    ],
+  });
+}
+
+test("install and inspect enforce release validator across all configured releaseStatuses and refuse partial coverage", async () => {
+  const multi = { ...input, additionalReleaseStatuses: ["Shipped"] };
+  const app = fixture();
+  addShippedStatus(app);
+  assert.equal((await app.setup.install(input)).transitionCount, 2);
+  assert.equal((await app.setup.inspect(input)).installed, true);
+  const primaryOnly = await app.setup.inspect(multi);
+  assert.equal(primaryOnly.installed, false);
+  assert.equal(primaryOnly.transitionCount, 3);
+  assert.equal(primaryOnly.coverage, undefined);
+  const installed = await app.setup.install(multi);
+  assert.deepEqual([installed.installed, installed.transitionCount], [true, 3]);
+  const ship = (app.workflow().transitions as { id: string; validators: { parameters?: { key?: string } }[] }[])
+    .find(({ id }) => id === "13")!;
+  assert(ship.validators.some(({ parameters }) => parameters?.key === extension));
+  const inspected = await app.setup.inspect(multi);
+  assert.equal(inspected.installed, true);
+  assert.deepEqual(inspected.coverage?.transitions, [
+    { id: "11", statusId: "2" }, { id: "12", statusId: "2" }, { id: "13", statusId: "3" },
+  ]);
+  assert.notEqual(inspected.coverage?.id, (await app.setup.inspect(input)).coverage?.id);
+
+  for (const action of ["inspect", "install"] as const) {
+    const partial = fixture();
+    addShippedStatus(partial);
+    const result = await partial.setup[action]({ ...input, additionalReleaseStatuses: ["Shipped", "Archived"] });
+    assert.equal(result.installed, false);
+    assert.match(result.message, /"Archived"/);
+    assert.doesNotMatch(result.message, /"Shipped"/);
+    assert.equal(partial.calls.some(({ path }) => path.includes("/update")), false);
+  }
+});
+
+test("a single release status keeps its exact coverage hash and messages", async () => {
+  const app = fixture();
+  await app.setup.install(input);
+  const single = await app.setup.inspect(input);
+  const transitions = [{ id: "11", statusId: "2" }, { id: "12", statusId: "2" }];
+  const { createHash } = await import("node:crypto");
+  assert.equal(single.coverage?.id, createHash("sha256").update(JSON.stringify([
+    input.projectId, input.issueTypeId, "released", extension, "workflow-a", "version-a", 7, transitions,
+  ])).digest("hex"));
+  for (const additionalReleaseStatuses of [[], ["  released "]])
+    assert.deepEqual(await app.setup.inspect({ ...input, additionalReleaseStatuses }), single);
+  const missing = await fixture().setup.install({ ...input, releaseStatus: "Shipped" });
+  assert.equal(missing.message, 'No transition reaches a status named "Shipped" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.');
+  assert.equal((await fixture().setup.inspect({ ...input, releaseStatus: "Shipped" })).message,
+    "No transition reaches the configured release status. Choose the actual release status and check again.");
+});
+
+test("refusal observation treats every configured release status as already released", async () => {
+  const requests: string[] = [];
+  const setup = new WorkflowSetup(async (path, options) => {
+    requests.push(`${options.method} ${path}`);
+    return {
+      status: 200, ok: true,
+      async text() {
+        return JSON.stringify({
+          id: "500",
+          fields: { project: { id: "100" }, issuetype: { id: "101" }, status: { id: "3", name: "shipped" } },
+        });
+      },
+    };
+  });
+  const message = await setup.observeReleaseRefusal(
+    { ...input, additionalReleaseStatuses: ["Shipped"] }, "500",
+    { id: "coverage", transitions: [{ id: "13", statusId: "3" }] },
+    async () => assert.fail("No transition may be attempted."),
+  );
+  assert.match(String(message), /already in the release status/);
+  assert.deepEqual(requests, ["GET /rest/api/3/issue/500?fields=project,issuetype,status"]);
+});
+
+test("inspect refuses an unreached additional status even when every reachable release transition carries the validator", async () => {
+  const app = fixture();
+  assert.equal((await app.setup.install(input)).installed, true);
+  assert.equal((await app.setup.inspect(input)).installed, true);
+  const result = await app.setup.inspect({ ...input, additionalReleaseStatuses: ["Shipped"] });
+  assert.equal(result.installed, false);
+  assert.equal(result.transitionCount, 2);
+  assert.equal(result.coverage, undefined);
+  assert.equal(result.message, 'No transition reaches the configured release status "Shipped". Every configured release status needs a guarded transition; choose existing statuses and check again.');
+});
+
+test("install is not verified when the read-back no longer reaches an additional status, even with the same gated transition count", async () => {
+  const app = fixture();
+  addShippedStatus(app);
+  app.afterUpdate(() => {
+    const transitions = app.workflow().transitions as { id: string; toStatusReference: string }[];
+    app.edit({ transitions: transitions.map((transition) =>
+      transition.id === "13" ? { ...transition, toStatusReference: "2" } : transition) });
+  });
+  const result = await app.setup.install({ ...input, additionalReleaseStatuses: ["Shipped"] });
+  assert.equal(result.installed, false);
+  assert.match(result.message, /accepted, but the release gate was not verified/);
+  assert.equal(app.calls.filter(({ path }) => path === "/rest/api/3/workflows/update").length, 1);
+});
+
+test("inspect and install reject an additional release status that is blank, too long or contains a control character", async () => {
+  for (const status of ["Ship\u0007ped", "   ", "x".repeat(256)])
+    for (const action of ["inspect", "install"] as const) {
+      const app = fixture();
+      await assert.rejects(
+        app.setup[action]({ ...input, additionalReleaseStatuses: [status] }),
+        /Invalid release-gate workflow configuration/,
+      );
+      assert.equal(app.calls.length, 0);
+    }
+});
+
+test("with several statuses configured and none reachable, inspect and install name every configured status", async () => {
+  const configured = { ...input, releaseStatus: "Shipped", additionalReleaseStatuses: ["Archived"] };
+  const inspected = await fixture().setup.inspect(configured);
+  assert.equal(inspected.installed, false);
+  assert.match(inspected.message, /release statuses "Shipped", "Archived"\./);
+  const app = fixture();
+  const installed = await app.setup.install(configured);
+  assert.equal(installed.installed, false);
+  assert.match(installed.message, /release statuses "Shipped", "Archived"\..*Nothing was changed\./);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+});

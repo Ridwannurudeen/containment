@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { JiraError, type JiraTransport } from "./jira.ts";
+import { releaseStatusesOf } from "./records.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -8,6 +9,7 @@ export interface WorkflowSetupInput {
   projectId: string;
   issueTypeId: string;
   releaseStatus: string;
+  additionalReleaseStatuses?: string[];
   appId: string;
   environmentId: string;
   moduleKey: string;
@@ -93,9 +95,10 @@ function mutableWorkflow(workflow: JsonObject): JsonObject {
 function releaseTransitions(
   workflow: JsonObject,
   statuses: JsonObject[],
-  releaseStatus: string,
-): JsonObject[] | undefined {
-  const releaseName = releaseStatus.trim().toLowerCase();
+  releaseStatuses: string[],
+): { targets: JsonObject[]; missing: string[] } | undefined {
+  const releaseNames = releaseStatuses.map((status) => status.trim().toLowerCase());
+  const reached = new Set<string>();
   const references = new Set(
     objects(workflow.statuses ?? []).map((status) => text(status.statusReference)),
   );
@@ -113,11 +116,20 @@ function releaseTransitions(
       duplicates.some((entry) => entry.id !== status.id || entry.name !== status.name)
     )
       return;
-    if (status.name.trim().toLowerCase() === releaseName)
+    const name = status.name.trim().toLowerCase();
+    if (releaseNames.includes(name)) {
       targets.push(transition);
+      reached.add(name);
+    }
   }
-  return targets;
+  return {
+    targets,
+    missing: releaseStatuses.filter((status) => !reached.has(status.trim().toLowerCase())),
+  };
 }
+
+const partialCoverage = (missing: string[]) =>
+  `No transition reaches the configured release status${missing.length === 1 ? "" : "es"} ${missing.map((status) => `"${status.trim()}"`).join(", ")}. Every configured release status needs a guarded transition; choose existing statuses and check again.`;
 
 const unresolvedDestinations =
   "Jira returned missing or conflicting destination status details. Open the workflow editor to verify every release transition, then retry.";
@@ -146,7 +158,9 @@ export class WorkflowSetup {
       !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
       input.releaseStatus.trim().length === 0 ||
       input.releaseStatus.length > 255 ||
-      /[\u0000-\u001f]/.test(input.releaseStatus)
+      /[\u0000-\u001f]/.test(input.releaseStatus) ||
+      (input.additionalReleaseStatuses ?? []).some((status) =>
+        !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
     )
       throw new Error("Invalid release-gate workflow configuration.");
     const read = object(
@@ -174,26 +188,30 @@ export class WorkflowSetup {
         message:
           "A workflow update is pending. Wait for Jira to finish, then check the release gate again.",
       };
-    const targets = releaseTransitions(
+    const releaseStatuses = releaseStatusesOf(input);
+    const found = releaseTransitions(
       workflow,
       objects(read.statuses ?? []),
-      input.releaseStatus,
+      releaseStatuses,
     );
-    if (!targets)
+    if (!found)
       return {
         installed: false,
         transitionCount: 0,
         workflowId,
         message: unresolvedDestinations,
       };
+    const { targets, missing } = found;
     const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
     const installed =
       targets.length > 0 &&
+      missing.length === 0 &&
       targets.every((transition) => gatePresent(transition, extension));
     const result = { installed, transitionCount: targets.length, workflowId };
     if (!installed) {
-      if (!targets.length)
+      if (!targets.length && releaseStatuses.length === 1)
         return { ...result, message: "No transition reaches the configured release status. Choose the actual release status and check again." };
+      if (missing.length) return { ...result, message: partialCoverage(missing) };
       const coverageMessage = `Checked all ${targets.length} release transitions. At least one is missing this installation's enabled release validator.`;
       if (workflow.isEditable !== true)
         return { ...result, message: `${coverageMessage} ${await this.readOnlyGuidance(workflowId, input.projectId)}` };
@@ -227,7 +245,10 @@ export class WorkflowSetup {
       message: configuredMessage(targets.length),
       coverage: {
         id: createHash("sha256").update(JSON.stringify([
-          input.projectId, input.issueTypeId, input.releaseStatus.trim().toLowerCase(),
+          input.projectId, input.issueTypeId,
+          releaseStatuses.length === 1
+            ? releaseStatuses[0].toLowerCase()
+            : releaseStatuses.map((status) => status.toLowerCase()),
           extension, workflowId, version.id, version.versionNumber, transitions,
         ])).digest("hex"),
         transitions,
@@ -257,7 +278,7 @@ export class WorkflowSetup {
       return { id: text(status.id), name: text(status.name) };
     };
     const before = await readStatus();
-    if (before.name.trim().toLowerCase() === input.releaseStatus.trim().toLowerCase())
+    if (releaseStatusesOf(input).some((status) => status.toLowerCase() === before.name.trim().toLowerCase()))
       return "The fictional lot is already in the release status. Put it back on hold before checking protection.";
     const available = object(await this.json(`/rest/api/3/issue/${issueSegment}/transitions`, "GET"));
     const transition = objects(available.transitions).find(({ id, to }) =>
@@ -374,7 +395,9 @@ export class WorkflowSetup {
       !/^[A-Za-z0-9_-]+$/.test(input.moduleKey) ||
       input.releaseStatus.trim().length === 0 ||
       input.releaseStatus.length > 255 ||
-      /[\u0000-\u001f]/.test(input.releaseStatus)
+      /[\u0000-\u001f]/.test(input.releaseStatus) ||
+      (input.additionalReleaseStatuses ?? []).some((status) =>
+        !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
     )
       throw new Error("Invalid release-gate workflow configuration.");
 
@@ -418,12 +441,15 @@ export class WorkflowSetup {
         "Jira returned an invalid workflow response: missing workflow version.",
       );
     const statuses = objects(read.statuses ?? []);
-    const targets = releaseTransitions(workflow, statuses, input.releaseStatus);
-    if (!targets) return manual(unresolvedDestinations);
-    if (targets.length === 0)
+    const releaseStatuses = releaseStatusesOf(input);
+    const found = releaseTransitions(workflow, statuses, releaseStatuses);
+    if (!found) return manual(unresolvedDestinations);
+    const { targets, missing } = found;
+    if (targets.length === 0 && releaseStatuses.length === 1)
       return manual(
         `No transition reaches a status named "${input.releaseStatus.trim()}" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.`,
       );
+    if (missing.length) return manual(`${partialCoverage(missing)} Nothing was changed.`);
 
     const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
     const query = new URLSearchParams({ workflowId });
@@ -548,11 +574,12 @@ export class WorkflowSetup {
     const after = objects(verified.workflows);
     const verifiedTargets =
       after.length === 1 && after[0].id === workflowId && !after[0].taskId
-        ? releaseTransitions(after[0], objects(verified.statuses ?? []), input.releaseStatus)
+        ? releaseTransitions(after[0], objects(verified.statuses ?? []), releaseStatuses)
         : undefined;
     if (
-      !verifiedTargets || verifiedTargets.length !== targets.length ||
-      !verifiedTargets.every((transition) => gatePresent(transition, extension))
+      !verifiedTargets || verifiedTargets.missing.length ||
+      verifiedTargets.targets.length !== targets.length ||
+      !verifiedTargets.targets.every((transition) => gatePresent(transition, extension))
     )
       return manual(
         "The workflow update was accepted, but the release gate was not verified. Check it again after Jira finishes, or open the workflow editor; do not assume release is protected.",

@@ -117,6 +117,23 @@ export function trustedSite(
   return site;
 }
 
+const ISSUE_READ_CONCURRENCY = 6;
+
+/** Runs each read with at most six in flight; the first failure stops new reads. */
+async function pooled(ids: string[], read: (id: string) => Promise<unknown>) {
+  let next = 0;
+  let failed = false;
+  await Promise.all(
+    Array.from({ length: Math.min(ISSUE_READ_CONCURRENCY, ids.length) }, async () => {
+      while (!failed && next < ids.length)
+        await read(ids[next++]).catch((error: unknown) => {
+          failed = true;
+          throw error;
+        });
+    }),
+  );
+}
+
 export async function authorizeLabRead(
   database: Pick<Database, "listRecords">,
   user: Pick<Jira, "issue" | "requirePermission">,
@@ -147,35 +164,35 @@ export async function authorizeLabRead(
     throw new EvidenceUnavailable();
   const lotOnly = allowLotProjection && !calibration && !!issueId &&
     mappedRecords.some((entry) => entry.issueId === issueId && entry.record.kind === "lot");
-  await Promise.all(
+  await pooled(
     lotOnly ? [] : [
       ...new Set(
         mappedRecords.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
       ),
     ]
-      .filter((id) => id !== issueId)
-      .map(async (id) => {
-        try {
-          await read(id);
-        } catch (error: unknown) {
-          if (
-            !(error instanceof EvidenceUnavailable) ||
-            !(error.cause instanceof JiraError) ||
-            error.cause.status !== 404 ||
-            !(await resetItemRetired?.(id))
-          )
-            throw error;
-        }
-      }),
+      .filter((id) => id !== issueId),
+    async (id) => {
+      try {
+        await read(id);
+      } catch (error: unknown) {
+        if (
+          !(error instanceof EvidenceUnavailable) ||
+          !(error.cause instanceof JiraError) ||
+          error.cause.status !== 404 ||
+          !(await resetItemRetired?.(id))
+        )
+          throw error;
+      }
+    },
   );
   const records = resetItemRetired
     ? mappedRecords.filter((entry) => !entry.issueId || issues.has(entry.issueId))
     : mappedRecords;
   const verifyRecords = async (value: typeof records) => {
-    await Promise.all(
+    await pooled(
       [...new Set(value.flatMap((entry) => entry.issueId ? [entry.issueId] : []))]
-        .filter((id) => !issues.has(id))
-        .map(read),
+        .filter((id) => !issues.has(id)),
+      read,
     );
   };
   const verifyMappedSnapshot = async (value: LabSnapshot) => {

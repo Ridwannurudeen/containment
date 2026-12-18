@@ -35,6 +35,7 @@ const configured: SiteSettings = {
 function fixture(
   mode: SiteSettings["recordsMode"] = "jira",
   sample: Sample = SAMPLES["mass-v2"],
+  probeAgent?: ConstructorParameters<typeof SetupSelfTest>[5],
 ) {
   const records: MappedRecord[] = sampleRecords(sample).map(
     (record, index) => ({
@@ -208,6 +209,7 @@ function fixture(
     },
     () => agreement(),
     async () => receipt,
+    probeAgent,
   );
   return {
     agree(next: () => ReferenceAgreement) {
@@ -349,6 +351,40 @@ describe("admin setup diagnostics", () => {
     assert.match(result.optional[0].message, /workflow editor/);
     assert.match(result.optional[1].message, /not checked here.*linked Jira/i);
     assert.match(result.optional[2].message, /not checked here.*Panel and Lab/i);
+  });
+  test("Self-test reports local Rovo/MCP handler probe result without claiming external Rovo chat or Connected Apps enablement", async () => {
+    const probed: string[] = [];
+    let failure: Error | undefined;
+    const app = fixture("jira", SAMPLES["mass-v3"], async (site, issueId) => {
+      assert.equal(site, "site-a");
+      probed.push(issueId);
+      if (failure) throw failure;
+      return { issueKey: "DEMO-7", results: 65, hash: "a".repeat(64) };
+    });
+    const row = (result: Awaited<ReturnType<SetupSelfTest["run"]>>) =>
+      result.optional.find(({ name }) => name === "Rovo/MCP handlers");
+    const external = (result: Awaited<ReturnType<SetupSelfTest["run"]>>) =>
+      result.optional.filter(({ name }) => name === "MCP" || name === "Rovo agent");
+    const passed = await app.run();
+    assert.deepEqual(probed, [app.failure.issueId]);
+    assert.deepEqual(
+      passed.optional.map(({ name }) => name),
+      ["Workflow protection", "Teamwork Graph", "MCP", "Rovo agent", "Rovo/MCP handlers", "Summary comments", "Workflow transitions"],
+    );
+    assert.partialDeepStrictEqual(row(passed), { ok: true, checked: true });
+    assert.match(row(passed)!.message, /run_lookback.*DEMO-7.*65 results/);
+    assert.match(row(passed)!.message, /Rovo chat and MCP Connected apps are tenant-gated and are not checked here/);
+    for (const result of [passed]) {
+      assert.equal(external(result).length, 2);
+      assert(external(result).every(({ ok, checked }) => !ok && checked === false));
+    }
+    failure = new Error("The requested evidence is unavailable.");
+    const failed = await app.run();
+    assert.partialDeepStrictEqual(row(failed), { ok: false, checked: true });
+    assert.match(row(failed)!.message, /did not answer: The requested evidence is unavailable\./);
+    assert.match(row(failed)!.message, /tenant-gated and are not checked here/);
+    assert(external(failed).every(({ ok, checked }) => !ok && checked === false));
+    assert.equal(failed.ok, true);
   });
   test("inspecting the installed validator alone cannot establish workflow protection", async () => {
     const app = fixture();
