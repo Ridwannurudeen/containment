@@ -1781,6 +1781,61 @@ test("configuration rejects service management and changing a populated sample's
   assert.equal((await db.getSettings(SITE))?.recordsMode, "jira");
 });
 
+test("settings saves refuse stale tabs, including changes before acquiring the write lease", async (t) => {
+  const db = new MemoryNotebook();
+  db.settings.delete(SITE);
+  const jira = new Jira(new FakeJira().transport);
+  const admin = createAdminResolver({
+    db, user: jira, service: new LabService(db, jira), appContext: () => ({}),
+    recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+    jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
+    prepareStorage: async () => {},
+    installGate: async () => assert.fail("Unused."),
+    selfTest: async () => assert.fail("Unused."),
+  });
+  const invoke = (functionKey: string, payload: unknown = {}) =>
+    admin({ call: { functionKey, payload }, context: { cloudId: SITE } },
+      { principal: { accountId: "fictional-admin" } });
+  const version = async () => {
+    const reply = await invoke("bootstrap") as { ok: boolean; value: { settingsVersion: string | null } };
+    assert.equal(reply.ok, true);
+    return reply.value.settingsVersion;
+  };
+  const refused = { ok: false, error: "Settings changed in another tab. Reload before saving." };
+  const write = db.saveSettings.bind(db);
+  const writes = t.mock.method(db, "saveSettings");
+  assert.deepEqual(await invoke("saveSettings", SETTINGS), refused);
+  assert.equal(writes.mock.callCount(), 0);
+  const firstVersion = await version();
+  assert.equal(firstVersion, null);
+  assert.deepEqual(await invoke("saveSettings", { ...SETTINGS, settingsVersion: firstVersion }),
+    { ok: true, value: { message: "Settings saved." } });
+  assert.deepEqual(await db.getSettings(SITE), SETTINGS);
+
+  const before = await version();
+  assert.match(before ?? "", /^[a-f0-9]{64}$/);
+  assert.equal(await version(), before);
+  const guarded = { ...SETTINGS, additionalReleaseStatuses: ["Shipped"], approverGroup: "QA" };
+  const draft = { ...SETTINGS, writeBack: "none", settingsVersion: before };
+  const acquire = db.acquireLease.bind(db);
+  const concurrent = t.mock.method(db, "acquireLease", async (...args: Parameters<typeof acquire>) => {
+    // The other admin commits before this request acquires the lease.
+    await write(SITE, guarded);
+    return acquire(...args);
+  });
+  assert.deepEqual(await invoke("saveSettings", draft), refused);
+  concurrent.mock.restore();
+  assert.deepEqual(await invoke("saveSettings", draft), refused);
+  assert.deepEqual(await invoke("saveSettings", { ...draft, settingsVersion: firstVersion }), refused);
+  assert.equal(writes.mock.callCount(), 1, "only the original first save called the writer");
+  assert.deepEqual(await db.getSettings(SITE), guarded);
+  const latest = await version();
+  assert.notEqual(latest, before);
+  assert.deepEqual(await invoke("saveSettings", { ...guarded, writeBack: "none", settingsVersion: latest }),
+    { ok: true, value: { message: "Settings saved." } });
+  assert.deepEqual(await db.getSettings(SITE), { ...guarded, writeBack: "none" });
+});
+
 test("configuration and look-back share the setup/reset lease", async () => {
   const { service, db, issueId } = await fixture();
   await db.acquireLease(SITE, "sample", "setup", 300);

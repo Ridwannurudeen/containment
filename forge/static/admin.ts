@@ -1,10 +1,11 @@
 import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
-import { LEGACY_RELEASE_STATUS, type SiteSettings } from "../src/records.ts";
+import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
 import { linkedIssueIds } from "../ui/src/graph.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
+  settingsVersion: string | null;
   projects: { id: string; key: string; name: string }[];
   linkTypes: { id: string; name: string }[];
   recordsMode: SiteSettings["recordsMode"];
@@ -87,6 +88,7 @@ const releaseStatus = element<HTMLInputElement>("release-status");
 const additionalStatuses = element<HTMLTextAreaElement>("additional-release-statuses");
 const approverGroup = element<HTMLInputElement>("approver-group");
 const refusalStatuses = element<HTMLTextAreaElement>("refusal-statuses");
+const saveButton = element<HTMLButtonElement>("save");
 const conflicts = element("customer-conflicts");
 const conflictList = element<HTMLUListElement>("conflict-list");
 const installGate = element<HTMLButtonElement>("install-gate");
@@ -334,6 +336,10 @@ function renderConflicts(list: NonNullable<Bootstrap["lotCustomerConflicts"]>): 
   conflicts.hidden = !list.length;
 }
 
+function nextConflictFocus(): HTMLButtonElement {
+  return conflictList.querySelector("button") ?? saveButton;
+}
+
 function reviewConflict(
   conflict: NonNullable<Bootstrap["lotCustomerConflicts"]>[number],
   item: HTMLLIElement,
@@ -375,7 +381,8 @@ function reviewConflict(
     review.remove();
     item.append(details, choices);
     status.textContent = `Choose which customer lot ${conflict.lotId} keeps.`;
-  }, `Reading lot ${conflict.lotId}'s customers…`, () => first ?? review);
+  }, `Reading lot ${conflict.lotId}'s customers…`, () =>
+    first ?? (review.isConnected ? review : nextConflictFocus()));
 }
 
 function resolveConflict(
@@ -393,7 +400,7 @@ function resolveConflict(
     await request("legacyLotCustomer", { issueId: conflict.issueId, use, version });
     await load(true);
     status.textContent = `Lot ${conflict.lotId} now keeps the ${use === "jira" ? "Jira" : "SQL"} customer.`;
-  }, "Saving the customer choice…");
+  }, "Saving the customer choice…", nextConflictFocus);
 }
 
 const GRAPH_PREVIEW =
@@ -436,7 +443,7 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
           name: check.name,
           ok: false,
           inconclusive: true,
-          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to its instrument and standard in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed. ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to the reference standard it calibrates in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed. ${GRAPH_PREVIEW}`,
         };
   } catch (error: unknown) {
     return {
@@ -613,7 +620,11 @@ async function action(
         : "The action failed. Retry the action.";
     status.textContent = "";
     problem.hidden = false;
-    retryAction = () => action(work, pending, focus);
+    const staleSettings = error instanceof Error && error.message === SETTINGS_CHANGED;
+    retry.textContent = staleSettings ? "Reload" : "Retry";
+    retryAction = staleSettings
+      ? () => action(() => load(true), "Reloading lab settings…", () => saveButton)
+      : () => action(work, pending, focus);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -643,6 +654,7 @@ project.addEventListener("change", () => {
 async function save(): Promise<string> {
   clearSelfTest();
   const result = await request<{ message: string }>("saveSettings", {
+    settingsVersion: state?.settingsVersion,
     projectId: project.value,
     issueTypeId: issueType.value,
     linkTypeId: linkType.value,

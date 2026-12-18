@@ -27,6 +27,7 @@ import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
   LEGACY_RELEASE_STATUS,
+  SETTINGS_CHANGED,
   parseMeasurement,
   parseRecord,
   releaseStatusesOf,
@@ -38,6 +39,7 @@ import {
   LabService,
   legacyResetGeneration,
   sampleOf,
+  settingsVersion,
   WRITE_LEASE_SECONDS,
   type FullEvidence,
 } from "./service.ts";
@@ -178,6 +180,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       ]);
       return {
         settings: null,
+        settingsVersion: null,
         projects,
         linkTypes,
         recordsMode: dependencies.recordsMode,
@@ -252,6 +255,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     }
     return {
       settings,
+      settingsVersion: settingsVersion(settings),
       projects,
       linkTypes,
       recordsMode: dependencies.recordsMode,
@@ -302,7 +306,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     };
   });
   define("saveSettings", async (site, input) => {
-    const payload = payloadObject(input);
+    const { settingsVersion: expectedVersion, ...payload } = payloadObject(input);
     if (typeof payload.projectId !== "string" || !/^\d+$/.test(payload.projectId))
       throw new Error("Choose a software space.");
     const current = await dependencies.db.getSettings(site);
@@ -311,10 +315,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await authorizeLabRead(dependencies.db, dependencies.user, site, {
       projectId: current?.projectId ?? payload.projectId,
     });
+    const version = settingsVersion(current);
+    if (expectedVersion !== version) throw new Error(SETTINGS_CHANGED);
     await dependencies.service.configure(
       site,
       { ...payload, recordsMode: dependencies.recordsMode },
       dependencies.recordsMode,
+      version,
     );
     return { message: "Settings saved." };
   });

@@ -69,6 +69,7 @@ import { handoffReceipt } from "./evidence-handoff.ts";
 import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
+  SETTINGS_CHANGED,
   parseRecord,
   parseMeasurement,
   parseSettings,
@@ -88,6 +89,12 @@ export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
  * within 25 s, so a crashed holder frees the lab within a minute.
  */
 export const WRITE_LEASE_SECONDS = 60;
+
+/** Version of the settings shown in Configure; null identifies a new installation. */
+export function settingsVersion(settings: SiteSettings | undefined): string | null {
+  return settings ? createHash("sha256").update(canonical(settings)).digest("hex") : null;
+}
+
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 /** Every record identity any known sample seeds: what Reset may remove. */
 const sampleIdentities = () =>
@@ -606,6 +613,7 @@ export class LabService {
     site: string,
     value: unknown,
     recordsMode: SiteSettings["recordsMode"],
+    expectedVersion?: string | null,
   ): Promise<void> {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
@@ -615,6 +623,10 @@ export class LabService {
     try {
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before changing settings.");
+      const previous = await this.db.getSettings(site);
+      // Check under the same lease that serializes settings writes.
+      if (expectedVersion !== undefined && expectedVersion !== settingsVersion(previous))
+        throw new Error(SETTINGS_CHANGED);
       const settings = parseSettings(value);
       settings.recordsMode = recordsMode;
       const project = await this.jira.project(settings.projectId);
@@ -636,7 +648,6 @@ export class LabService {
         )
       )
         throw new Error("Choose an existing work-item link type.");
-      const previous = await this.db.getSettings(site);
       const records = await this.db.listRecords(site);
       if (
         (records.length || (await this.db.isSampleCreating(site))) &&

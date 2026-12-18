@@ -446,7 +446,10 @@ async function prepareAndConfigure(
     const prep = await w.invokeAdmin("prepareStorage");
     if (prep.ok) break;
   }
+  const bootstrap = await w.invokeAdmin("bootstrap");
+  assert.equal(bootstrap.ok, true, bootstrap.error);
   const saved = await w.invokeAdmin("saveSettings", {
+    settingsVersion: bootstrap.value!.settingsVersion,
     projectId: PROJECT_ID,
     issueTypeId: ISSUE_TYPE_ID,
     linkTypeId: LINK_TYPE_ID,

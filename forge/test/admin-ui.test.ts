@@ -177,7 +177,8 @@ async function fixture(
                     recordsMode: "jira",
                     ...saved,
                   }
-                : null,
+                 : null,
+              settingsVersion: configured || saved.projectId ? "a".repeat(64) : null,
               projects: [
                 { id: "1", key: "DEMO", name: "Fictional demo space" },
                 { id: "5", key: "OPS", name: "Fictional operations space" },
@@ -1739,6 +1740,7 @@ test("setup rail chains saveSettings, full mass-v3 createSample without pauseAft
     if (name === "saveSettings") {
       assert.equal((payload as { projectId: string }).projectId, "5");
       assert.equal((payload as { issueTypeId: string }).issueTypeId, "2");
+      assert.equal((payload as { settingsVersion: unknown }).settingsVersion, null);
       saved.projectId = "5";
       saved.releaseStatus = (payload as { releaseStatus: string }).releaseStatus;
       return { ok: true, value: { message: "Settings saved." } };
@@ -1959,7 +1961,7 @@ test("persists additionalReleaseStatuses, approverGroup, and refusalStatuses in 
   const f = await fixture(true, undefined, saved, undefined, (name, payload) => {
     if (name !== "saveSettings") return;
     payloads.push(structuredClone(payload));
-    const { projectId: _p, issueTypeId: _i, linkTypeId: _l, ...rest } = payload as Record<string, unknown>;
+    const { projectId: _p, issueTypeId: _i, linkTypeId: _l, settingsVersion: _v, ...rest } = payload as Record<string, unknown>;
     for (const key of ["additionalReleaseStatuses", "approverGroup", "refusalStatuses"]) delete saved[key];
     Object.assign(saved, rest);
     return { ok: true, value: { message: "Settings saved." } };
@@ -1983,7 +1985,8 @@ test("persists additionalReleaseStatuses, approverGroup, and refusalStatuses in 
   s.edit(s.group, "   ");
   assert.deepEqual(await s.save(), {
     projectId: "1", issueTypeId: "2", linkTypeId: "3", policy: "step", writeBack: "system", releaseStatus: "Released",
-  }, "blank optional settings send exactly the original six keys");
+    settingsVersion: "a".repeat(64),
+  }, "blank optional settings send only the required fields and version");
 
   s.edit(s.additional, "Shipped\r\n\n  Quarantine release  \n");
   s.edit(s.group, " QA Leads ");
@@ -2009,6 +2012,47 @@ test("persists additionalReleaseStatuses, approverGroup, and refusalStatuses in 
   assert.equal("approverGroup" in cleared!, false, "a cleared group is omitted, never sent blank");
   assert.equal("additionalReleaseStatuses" in cleared!, false);
   assert.deepEqual(cleared!.refusalStatuses, ["Bench hold", "Scrapped"]);
+});
+
+test("stale settings show Reload from both save entry points and do not resubmit the draft", async () => {
+  for (const buttonId of ["save", "prepare-walkthrough"]) {
+    const stale = "a".repeat(64);
+    const current = "b".repeat(64);
+    const message = "Settings changed in another tab. Reload before saving.";
+    const saved: Record<string, unknown> = {};
+    const extra = { settingsVersion: stale };
+    const payloads: unknown[] = [];
+    const f = await fixture(true, undefined, saved, undefined, (name, payload) => {
+      if (name !== "saveSettings") return;
+      payloads.push(structuredClone(payload));
+      return (payload as { settingsVersion: string }).settingsVersion === current
+        ? { ok: true, value: { message: "Settings saved." } }
+        : { ok: false, error: message };
+    }, undefined, extra);
+    const s = settingsPayloads(f, payloads);
+    Object.assign(saved, { additionalReleaseStatuses: ["Shipped"], approverGroup: "QA" });
+    extra.settingsVersion = current;
+    s.edit(s.group, "Local draft");
+    (f.document.getElementById(buttonId) as HTMLButtonElement).click();
+    await f.settled();
+    assert.equal(f.document.getElementById("error")!.textContent, message);
+    assert.equal((payloads[0] as { settingsVersion: string }).settingsVersion, stale);
+    assert.equal(s.group.value, "Local draft");
+    assert.deepEqual(rail(f).resolvers(), ["saveSettings"]);
+
+    const reload = f.document.getElementById("retry") as HTMLButtonElement;
+    assert.equal(reload.textContent, "Reload");
+    reload.click();
+    await f.settled();
+    assert.equal(payloads.length, 1, "Reload does not save or resume the walkthrough");
+    assert.equal(s.group.value, "QA");
+    assert.equal(s.additional.value, "Shipped");
+    assert.ok(f.document.activeElement?.id === "save");
+    const fresh = await s.save();
+    assert.equal(fresh!.settingsVersion, current);
+    assert.equal(fresh!.approverGroup, "QA");
+    assert.deepEqual(fresh!.additionalReleaseStatuses, ["Shipped"]);
+  }
 });
 
 test("saved optional settings are restored into Configure on a fresh load", async () => {
@@ -2136,22 +2180,34 @@ test("renders legacy lot customer conflicts from bootstrap and resolves via lega
   assert.deepEqual(requests.slice(2), [{ issueId: "31" }, { issueId: "31", use: "jira", version: "b".repeat(64) }]);
   assert.equal(section.hidden, true);
   assert.match(f.status.textContent!, /GP-26Q9 now keeps the Jira customer/);
+  assert.ok(f.document.activeElement?.id === "save");
 });
 
 test("a conflict that disappears before review reloads without offering a choice", async () => {
   const extra: Record<string, unknown> = {
-    lotCustomerConflicts: [{ issueId: "31", issueKey: "DEMO-31", lotId: "GP-26Q9" }],
+    lotCustomerConflicts: [
+      { issueId: "31", issueKey: "DEMO-31", lotId: "GP-26Q9" },
+      { issueId: "32", issueKey: "DEMO-32", lotId: "GP-26Q10" },
+    ],
   };
   const f = await fixture(true, undefined, {}, undefined, (name) => {
     if (name !== "legacyLotCustomer") return;
-    extra.lotCustomerConflicts = [];
+    extra.lotCustomerConflicts = (extra.lotCustomerConflicts as unknown[]).slice(1);
     return { ok: true, value: null };
   }, undefined, extra);
-  f.document.querySelector<HTMLButtonElement>("#conflict-list button")!.click();
+  const review = f.document.querySelector<HTMLButtonElement>("#conflict-list button")!;
+  review.focus();
+  review.click();
+  await f.settled();
+  assert.equal(f.document.getElementById("customer-conflicts")!.hidden, false);
+  assert.equal(f.document.activeElement?.getAttribute("aria-label"), "Review customer for lot GP-26Q10");
+  assert.equal(review.isConnected, false);
+  (f.document.activeElement as HTMLButtonElement).click();
   await f.settled();
   assert.equal(f.document.getElementById("customer-conflicts")!.hidden, true);
   assert.equal(f.document.querySelectorAll("#conflict-list .actions button").length, 0);
   assert.match(f.status.textContent!, /no longer has a customer conflict/);
+  assert.ok(f.document.activeElement?.id === "save");
 });
 
 function graphSelfTest(f: Awaited<ReturnType<typeof fixture>>) {
@@ -2195,7 +2251,7 @@ test("Self-test runs browser Teamwork Graph probe and reports honest empty/error
   f.graph.reply = async () => edges([]);
   row = await run();
   assert.match(row, /^Teamwork Graph: not confirmed/);
-  assert.match(row, /no work items linked to DEMO-4.*empty answer.*not confirmed/);
+  assert.match(row, /no work items linked to DEMO-4.*the reference standard it calibrates in Jira.*empty answer.*not confirmed/);
   assert.match(f.status.textContent!, /Investigation ready/);
 
   f.graph.reply = async () => ({ errors: [{ message: "Forbidden" }] });
