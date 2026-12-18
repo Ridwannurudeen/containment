@@ -636,10 +636,10 @@ export function createLabResolver(dependencies: LabDependencies) {
           await authorizeTarget(panelIssueId!, "edit");
           if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
             throw new Error("The evidence changed. Refresh the lot panel before continuing.");
-          const value = await dependencies.containment[name === "holdLot" ? "hold" : "sign"](
+          const { lotId, held, approved } = await dependencies.containment[name === "holdLot" ? "hold" : "sign"](
             site, source.issueId, lot.record.data.id, input.hash, actor, authorizeTarget, revision, access,
           );
-          return { ok: true, value };
+          return { ok: true, value: { lotId, held, approved } };
         }
         if (readOnly) {
           const previewInput = { ...investigationInput };

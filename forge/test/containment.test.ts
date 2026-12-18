@@ -4858,11 +4858,31 @@ test("the lot panel acts on each cause with its own evidence binding and release
     revision: partly.revision,
   }, HOLDER);
   assert.equal(crossed.ok, false);
-  assert.match(crossed.error ?? "", /Refresh|changed|older evidence/i);
+  assert.match(crossed.error ?? "", /^Reload the source Look-back and confirm a current hold before second-person approval\./);
   assert.equal(f.states.get(f.lot.issueId!)?.additionalHolds?.[0]?.signer, undefined);
   await act("signRelease", second.issueId, HOLDER);
   const approved = await lot();
   assert.deepEqual(approved.sources.map(({ approval }) => approval), ["current", "current"]);
   assert.equal(approved.releaseBlocked, false);
   assert.equal((await f.release()).result, true);
+
+  const withoutClear = createLabResolver({
+    db: f.db,
+    readDb: f.db,
+    appContext: () => ({}),
+    service: f.lab,
+    readService: f.lab,
+    containment: Object.assign(Object.create(f.containment), { clearStaleHold: undefined }),
+    user: {
+      issue: (id) => f.jira.issue(id),
+      async requirePermission() {},
+      async evidenceHandoff() { return undefined; },
+      async evidenceReceipts() { return []; },
+      async evidenceComment() { return undefined; },
+    },
+  });
+  assert.deepEqual(await withoutClear({
+    call: { functionKey: "clearStaleHold", payload: { calibrationIssueId: second.issueId, revision: approved.revision } },
+    context: { cloudId: SITE, extension: { issue: { id: f.lot.issueId } } },
+  }, { principal: { accountId: HOLDER } }), { ok: false, error: "Clearing a stale hold is unavailable." });
 });

@@ -454,7 +454,7 @@ test("App binds a lot approval to the displayed evidence, shows a stale refusal 
   let read = displayed;
   const requests: [string, Record<string, unknown> | undefined][] = [];
   let reply: () => Promise<unknown> = async () => {
-    throw new Error("The Lab revision changed. Refresh the lot panel.");
+    throw new Error("Reload the source Look-back and confirm a current hold before second-person approval.");
   };
   const client: Client = {
     async request<T>(name: string, payload?: Record<string, unknown>) {
@@ -469,7 +469,9 @@ test("App binds a lot approval to the displayed evidence, shows a stale refusal 
   };
   const view = render(<App mode="panel" client={client} />);
   fireEvent.click(await view.findByRole("button", { name: /^Approve release for / }));
-  await view.findByText("The Lab revision changed. Refresh the lot panel.");
+  await view.findByText(
+    "Reload the source Look-back and confirm a current hold before second-person approval. Refresh this lot before trying again.",
+  );
   assert.deepEqual(requests, [[
     "signRelease",
     {

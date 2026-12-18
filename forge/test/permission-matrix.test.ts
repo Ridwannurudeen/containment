@@ -1289,6 +1289,7 @@ describe("lot panel actions through real resolvers", () => {
 
     const held = await call("holdLot", bound);
     assert.equal(held.ok, true, held.error);
+    assert.deepEqual(held.value, { lotId: "GP-26Q3", held: true, approved: false }, "the lot route returns no notice identity");
     const holderView = sourceOf(await lotPanel())!;
     assert.equal(holderView.heldSource, true);
     assert.equal(holderView.approval, "awaiting");
@@ -1302,12 +1303,14 @@ describe("lot panel actions through real resolvers", () => {
     await refused("signRelease", bound, /A different person must give the second-person approval/);
     await refused("signRelease", bound, /Edit work items permission/i, "account-no-edit");
     await refused("signRelease", bound, wrongSource, "account-signer", failureExt);
-    await refused("signRelease", { ...bound, revision: "f".repeat(64) }, /older evidence|changed|Refresh/i, "account-signer");
-    await refused("signRelease", { ...bound, hash: "f".repeat(64) }, /older evidence|changed|Refresh|Reload/i, "account-signer");
+    const staleApproval = /^Reload the source Look-back and confirm a current hold before second-person approval\. The gate binds approval to evidence identity and does not judge materiality\. The evidence changed\. /;
+    await refused("signRelease", { ...bound, revision: "f".repeat(64) }, staleApproval, "account-signer");
+    await refused("signRelease", { ...bound, hash: "f".repeat(64) }, staleApproval, "account-signer");
     await refused("signRelease", { ...bound, hash: undefined }, /evidence changed\. Refresh the lot panel/, "account-signer");
     assert.equal(sourceOf(await lotPanel())!.approvedSource, false, "a refused approval records nothing");
     const signed = await call("signRelease", bound, "account-signer");
     assert.equal(signed.ok, true, signed.error);
+    assert.deepEqual(signed.value, { lotId: "GP-26Q3", held: true, approved: true });
     const approved = await lotPanel();
     assert.equal(sourceOf(approved)!.approvedSource, true);
     assert.equal(approved.releaseBlocked, false);

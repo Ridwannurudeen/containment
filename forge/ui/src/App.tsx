@@ -665,9 +665,7 @@ export function App({
     } catch (problem: unknown) {
       clearContainment();
       setError(
-        problem instanceof Error
-          ? problem.message
-          : "The lot action could not be confirmed. Refresh before trying again.",
+        `${problem instanceof Error ? problem.message : "The lot action could not be confirmed."} Refresh this lot before trying again.`,
       );
     } finally {
       saving.current = false;
