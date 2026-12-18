@@ -1751,6 +1751,11 @@ test("bootstrap lists raw Jira and saved lot customer conflicts by identity only
     issueId, issueKey, lotId: record.data.id,
   })));
   assert.doesNotMatch(JSON.stringify(value), /Restored Jira customer|Saved (Jira|SQL) customer/);
+  // In Forge storage mode the Jira property is not the record, so only saved conflicts count.
+  db.settings.set(SITE, { ...SETTINGS, recordsMode: "forge-storage" });
+  assert.deepEqual((await bootstrap()).lotCustomerConflicts, [{
+    issueId: saved.issueId, issueKey: saved.issueKey, lotId: saved.record.data.id,
+  }]);
 });
 
 test("write-back none preserves SQL and the evidence hash without a comment", async () => {
