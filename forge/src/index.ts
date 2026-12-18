@@ -23,13 +23,14 @@ import {
   type ReleaseCheckTarget,
 } from "./containment.ts";
 import { onsetKey } from "./onset-key.ts";
-import { WorkflowSetup, type WorkflowSetupInput } from "./workflow.ts";
+import { WorkflowSetup, type WorkflowPreflight, type WorkflowSetupInput } from "./workflow.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
   LEGACY_RELEASE_STATUS,
   SETTINGS_CHANGED,
   parseMeasurement,
   parseRecord,
+  parseSettings,
   releaseStatusesOf,
   type SiteSettings,
 } from "./records.ts";
@@ -81,7 +82,8 @@ interface AdminDependencies {
   /** The samples Create offers. */
   selectable: readonly SampleId[];
   prepareStorage(): Promise<void>;
-  installGate(site: string): Promise<{ message: string }>;
+  preflightWorkflow(settings: SiteSettings): Promise<WorkflowPreflight>;
+  installGate(site: string, settings: SiteSettings): Promise<{ message: string }>;
   verifyGate?(site: string, access: Awaited<ReturnType<typeof authorizeLabRead>> & {
     settings: SiteSettings;
   }, target: ReleaseCheckTarget): Promise<{ verified: boolean; message: string }>;
@@ -328,6 +330,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     return { message: "Settings saved." };
   });
+  define("preflightWorkflow", async (_site, input) => {
+    const settings = parseSettings({ ...payloadObject(input), recordsMode: dependencies.recordsMode });
+    await requireEvidenceBrowse(dependencies.user, settings.projectId);
+    return dependencies.preflightWorkflow(settings);
+  });
   define("createSample", async (site, input) => {
     const { sample, operation, projectId, repair, pauseAfterEvidence, optionalSetup } = payloadObject(input);
     if (
@@ -354,12 +361,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error(
           "Invalid sample continuation. Reload to check the current sample.",
         );
-      const { verifyRecords, verifySnapshot } = await configuredAccess(site);
+      const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
+      const check = await dependencies.preflightWorkflow(settings);
+      if (!check.compatible) throw new Error(check.message);
       const value = await dependencies.service.createSample(site, undefined, {
         operation,
         ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
         ...(optionalSetup ? { optionalSetup } : {}),
-      }, verifySnapshot);
+      }, verifySnapshot, settingsVersion(settings));
       return verifyProgress(value, verifyRecords);
     }
     if (
@@ -371,16 +380,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw new Error("Reload to confirm the saved software space.");
     const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
     if (projectId !== settings.projectId) throw new EvidenceUnavailable();
+    const check = await dependencies.preflightWorkflow(settings);
+    if (!check.compatible) throw new Error(check.message);
     const value = await dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
       projectId,
       repair: repair === true,
       ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
-    }, verifySnapshot);
+    }, verifySnapshot, settingsVersion(settings));
     return verifyProgress(value, verifyRecords);
   });
   define("installReleaseGate", async (site) => {
-    await configuredAccess(site);
-    return dependencies.installGate(site);
+    const { settings } = await configuredAccess(site);
+    return dependencies.installGate(site, settings);
   });
   define("verifyReleaseGate", async (site, input) => {
     const access = await configuredAccess(site);
@@ -1192,6 +1203,7 @@ export const handler = createAdminResolver({
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
   selectable: SELECTABLE_SAMPLES,
   prepareStorage: () => storagePreparation.ensureSchema(),
+  preflightWorkflow: (settings) => workflows.preflight(workflowInput(settings)),
   selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
   legacyLotCustomer: (site, issueId, authorize, resolution) => service.legacyLotCustomer(site, issueId, authorize, resolution),
   async verifyGate(site, access, target) {
@@ -1212,17 +1224,18 @@ export const handler = createAdminResolver({
       return error instanceof JiraError && error.status === 404;
     }
   },
-  async installGate(site) {
+  installGate: (site, settings) => workflows.install(workflowInput(settings), async (update) => {
     const owner = randomUUID();
     if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
-      const settings = await service.settings(site);
-      return await workflows.install(workflowInput(settings));
+      if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
+        throw new Error(SETTINGS_CHANGED);
+      return await update();
     } finally {
       await db.releaseLease(site, "sample", owner);
     }
-  },
+  }),
 });
 
 export const labHandler = createLabResolver({

@@ -689,6 +689,7 @@ export class LabService {
       | { projectId: string; repair?: boolean }
     ) & { pauseAfterEvidence?: boolean },
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    expectedSettingsVersion?: string | null,
   ): Promise<
     | { done: false; message: string; operation: string }
     | { done: true; message: string; failureIssueKey?: string }
@@ -701,6 +702,8 @@ export class LabService {
       );
     try {
       const settings = await this.settings(site);
+      if (expectedSettingsVersion !== undefined && expectedSettingsVersion !== settingsVersion(settings))
+        throw new Error(SETTINGS_CHANGED);
       if (await this.db.isResetting(site))
         throw new Error("Finish the sample reset before creating it again.");
       const activeOperation = await this.db.getSampleOperation(site);

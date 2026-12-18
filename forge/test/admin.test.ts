@@ -191,6 +191,9 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
       if (storageSteps > 0 && --storageSteps > 0)
         throw new StoragePendingError("Preparing storage.");
     },
+    async preflightWorkflow() {
+      return { compatible: true, message: "Workflow is ready." };
+    },
     async installGate(site) {
       calls.push({ name: "install-gate", site });
       return { message: "Release gate installed." };
@@ -297,6 +300,7 @@ describe("admin invocation boundary", () => {
     for (const [name, payload] of [
       ["bootstrap", {}],
       ["saveSettings", { ...settings, settingsVersion: await settingsVersion(app) }],
+      ["preflightWorkflow", settings],
       ["createSample", { sample: "mass-v2", projectId: "100" }],
       ["runLookBack", {}],
       ["resetSample", { confirmation: "RESET", generation: await resetGeneration(app) }],
@@ -315,6 +319,7 @@ describe("admin invocation boundary", () => {
       "prepareStorage",
       "projectDetails",
       "saveSettings",
+      "preflightWorkflow",
       "createSample",
       "resetSample",
       "runLookBack",
@@ -335,7 +340,7 @@ describe("admin invocation boundary", () => {
       });
       assert.equal(app.calls.length, 0);
     }
-    assert.equal(app.checks(), 10);
+    assert.equal(app.checks(), 11);
   });
   test("self-test checks only the trusted installation and reports native readiness", async () => {
     const app = fixture();

@@ -369,6 +369,7 @@ function createWorld(
     recordsMode: installed.recordsMode ?? "forge-storage",
     selectable: ["mass-v3", "mass-v2"],
     prepareStorage: async () => { await db.ensureSchema("cases"); },
+    preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
     installGate: async () => ({ message: "Installed" }),
     verifyGate: async (_site, access, target) => {
       const lot = access.records.find((r) => r.record.kind === "lot" && r.record.data.id === FIXTURE_HOLD_LOT);

@@ -643,10 +643,14 @@ for (const mode of ["shared", "usage unavailable"] as const)
       const result = await app.setup[action](input);
       assert.equal(result.installed, false);
       assert.match(result.message, /read-only/i);
-      assert.match(result.message, /shared|exclusive use could not be established/i);
-      assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
-      assert.match(result.message, /every release transition/i);
-      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, 1);
+      if (action === "inspect") {
+        assert.match(result.message, /shared|exclusive use could not be established/i);
+        assert.match(result.message, /copy.*editable.*associate.*work-item type/i);
+        assert.match(result.message, /every release transition/i);
+      } else {
+        assert.match(result.message, /associate an editable copy.*work-item type/i);
+      }
+      assert.equal(app.calls.filter(({ path }) => path.includes("/projectUsages?")).length, action === "inspect" ? 1 : 0);
       assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
     });
 
@@ -717,7 +721,7 @@ test("a single release status keeps its exact coverage hash and messages", async
   for (const additionalReleaseStatuses of [[], ["  released "]])
     assert.deepEqual(await app.setup.inspect({ ...input, additionalReleaseStatuses }), single);
   const missing = await fixture().setup.install({ ...input, releaseStatus: "Shipped" });
-  assert.equal(missing.message, 'No transition reaches a status named "Shipped" in this workflow. Choose an existing release status in the lab settings, then retry; the app does not create statuses.');
+  assert.match(missing.message, /Fictional workflow.*no status named "Shipped".*Configure/i);
   assert.equal((await fixture().setup.inspect({ ...input, releaseStatus: "Shipped" })).message,
     "No transition reaches the configured release status. Choose the actual release status and check again.");
 });
@@ -790,6 +794,76 @@ test("with several statuses configured and none reachable, inspect and install n
   const app = fixture();
   const installed = await app.setup.install(configured);
   assert.equal(installed.installed, false);
-  assert.match(installed.message, /release statuses "Shipped", "Archived"\..*Nothing was changed\./);
+  assert.match(installed.message, /no statuses named "Shipped", "Archived"\./i);
   assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+});
+
+for (const [problem, arrange, settings, guidance] of [
+  ["shared", (app: ReturnType<typeof fixture>) => app.usages({
+    "": { workflowId: "workflow-a", projects: { values: [{ id: "100" }], nextPageToken: "next" } },
+    next: { workflowId: "workflow-a", projects: { values: [{ id: "999" }] } },
+  }), input, /shared.*copy/i],
+  ["read-only", (app: ReturnType<typeof fixture>) => app.edit({ isEditable: false }),
+    input, /read-only.*editable copy/i],
+  ["unresolved", (app: ReturnType<typeof fixture>) => {
+    // A status from the top-level list is not a member of this workflow.
+    app.statuses.push({ ...app.statuses[1], id: "3", statusReference: "3", name: "Archived" });
+  }, { ...input, additionalReleaseStatuses: Array.of("Archived") }, /no status named "Archived".*Configure/i],
+  ["unreachable", (app: ReturnType<typeof fixture>) => {
+    const transitions = app.workflow().transitions as { toStatusReference: string }[];
+    app.edit({ transitions: transitions.filter(({ toStatusReference }) => toStatusReference !== "2") });
+  }, input, /no transition reaches "Released".*add a transition/i],
+  ["reachable only from itself", (app: ReturnType<typeof fixture>) => {
+    const transitions = app.workflow().transitions as {
+      toStatusReference: string;
+      links: { fromStatusReference: string }[];
+    }[];
+    for (const transition of transitions.filter(({ toStatusReference }) => toStatusReference === "2"))
+      transition.links[0].fromStatusReference = "2";
+    app.edit({ transitions });
+  }, input, /no transition reaches "Released".*add a transition/i],
+] as const) {
+  test(`workflow preflight and installation refuse ${problem} with zero Jira writes`, async () => {
+    const app = fixture();
+    arrange(app);
+    const result = await app.setup.preflight(settings);
+    assert.equal(result.compatible, false);
+    assert.match(result.message, /Fictional workflow/);
+    assert.match(result.message, guidance);
+    let leaseWrites = 0;
+    const installation = await app.setup.install(settings, async (update) => {
+      leaseWrites++;
+      return update();
+    });
+    assert.equal(installation.installed, false);
+    assert.equal(installation.message, result.message);
+    const writes = app.calls.filter(({ path, method }) => method !== "GET" &&
+      !(method === "POST" && path === "/rest/api/3/workflows"));
+    assert.equal(writes.length, 0);
+    assert.equal(leaseWrites, 0);
+  });
+}
+
+test("workflow preflight leaves a compatible workflow untouched and installation still updates once", async () => {
+  const app = fixture();
+  const before = app.workflow();
+  const result = await app.setup.preflight(input);
+  assert.equal(result.compatible, true);
+  assert.match(result.message, /Fictional workflow.*"Released"/);
+  assert.deepEqual(app.workflow(), before);
+  assert.equal(app.calls.filter(({ path }) => path.includes("/update")).length, 0);
+  assert.equal((await app.setup.install(input)).installed, true);
+  assert.equal(app.calls.filter(({ path }) => path === "/rest/api/3/workflows/update").length, 1);
+});
+
+test("workflow preflight reports denied Jira workflow access without routing to a write", async () => {
+  const calls: string[] = [];
+  const setup = new WorkflowSetup(async (path, { method }) => {
+    calls.push(`${method} ${path}`);
+    return { status: 403, ok: false, text: async () => "private Jira error" };
+  });
+  const result = await setup.preflight(input);
+  assert.equal(result.compatible, false);
+  assert.match(result.message, /403.*"Released".*workflow access/);
+  assert.deepEqual(calls, ["POST /rest/api/3/workflows"]);
 });

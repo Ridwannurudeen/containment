@@ -943,7 +943,7 @@ describe("Forge SQL diagnostic round trip", () => {
     return { sqlite, calls, failure, db: new Database(adapter) };
   }
   test("admin creation pauses with populated evidence before placing the fictional hold", async (t) => {
-    const { sqlite, db } = sqlFixture();
+    const { sqlite, db, calls } = sqlFixture();
     t.after(() => sqlite.close());
     const site = "site-a";
     const app = fixture("jira", SAMPLES["mass-v3"]);
@@ -956,8 +956,10 @@ describe("Forge SQL diagnostic round trip", () => {
       insert.run(site, record.kind, record.data.id, JSON.stringify(record), issueId!, issueKey!);
 
     let optionalWriteAttempted = false;
+    let jiraWrites = 0;
     const jira = new Jira(async (path, { method }) => {
       const { pathname, searchParams } = new URL(path, "http://localhost");
+      if (method !== "GET") jiraWrites++;
       if (method === "PUT" && pathname.endsWith("/properties/asfound-containment")) {
         optionalWriteAttempted = true;
         return { status: 403, ok: false, text: async () => "Forbidden" };
@@ -978,19 +980,31 @@ describe("Forge SQL diagnostic round trip", () => {
     t.mock.method(jira, "projects", async () => [app.project]);
     t.mock.method(jira, "linkTypes", async () => [{ id: "102", name: "Relates" }]);
     const service = new LabService(db, jira);
+    let compatible = false;
+    const message = 'Workflow "Workshop" is read-only for this installation. Associate an editable copy with this space.';
     const resolver = createAdminResolver({
       db, jira, user: jira, service,
       appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
       prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      preflightWorkflow: async (settings: SiteSettings) => {
+        assert.equal(settings.projectId, "100");
+        return { compatible, message };
+      },
       installGate: async () => assert.fail("Unexpected gate installation"),
       selfTest: async () => assert.fail("Unexpected setup test"),
     });
     function invoke(functionKey: string, payload: object = {}) {
       return resolver({ call: { functionKey, payload }, context: { cloudId: site } });
     }
-    const progress = await invoke("createSample", {
+    const start = {
       sample: "mass-v3", projectId: configured.projectId, pauseAfterEvidence: true,
-    });
+    };
+    const before = calls.length;
+    assert.deepEqual(await invoke("createSample", start), { ok: false, error: message });
+    assert.equal(calls.slice(before).filter(({ statement }) => !statement.startsWith("SELECT")).length, 0);
+    assert.equal(jiraWrites, 0);
+    compatible = true;
+    const progress = await invoke("createSample", start);
     assert.partialDeepStrictEqual(progress, { ok: true, value: { done: true } });
     assert.equal(await db.isSampleCreating(site), false);
     const generation = await db.getSampleOperation(site, true);
@@ -1013,6 +1027,12 @@ describe("Forge SQL diagnostic round trip", () => {
       held: false, gate: "no-hold", maySign: false,
     });
     const optional = { operation: generation, optionalSetup: true };
+    compatible = false;
+    const beforeResume = calls.length;
+    assert.deepEqual(await invoke("createSample", optional), { ok: false, error: message });
+    assert.equal(calls.slice(beforeResume).filter(({ statement }) => !statement.startsWith("SELECT")).length, 0);
+    assert.equal(jiraWrites, 0);
+    compatible = true;
     assert.partialDeepStrictEqual(await invoke("createSample", optional), {
       ok: true, value: { done: false, operation: generation },
     });
@@ -1140,6 +1160,7 @@ describe("Forge SQL diagnostic round trip", () => {
       db, jira, user, service: new LabService(db, jira),
       appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
       prepareStorage: async () => assert.fail("Unexpected storage preparation"),
+      preflightWorkflow: async () => assert.fail("Self-test uses the protection inspection"),
       installGate: async () => assert.fail("Unexpected gate installation"),
       selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
     });

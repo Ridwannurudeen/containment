@@ -1,6 +1,7 @@
 import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
+import type { WorkflowPreflight } from "../src/workflow.ts";
 import { linkedIssueIds } from "../ui/src/graph.ts";
 
 interface Bootstrap {
@@ -123,6 +124,13 @@ const selfTestResults = element<HTMLOListElement>("self-test-results");
 const optionalChecks = element<HTMLDetailsElement>("optional-checks");
 const optionalResults = element<HTMLOListElement>("optional-results");
 const prepare = element<HTMLButtonElement>("prepare-walkthrough");
+const checkWorkflow = document.createElement("button");
+checkWorkflow.type = "button";
+checkWorkflow.id = "check-workflow";
+checkWorkflow.textContent = "Check release workflow";
+checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
+prepare.before(checkWorkflow);
+element("setup-rail-help").append(" You can check the workflow before saving. Preparing the walkthrough checks it before making changes.");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
 let busy = false;
@@ -161,6 +169,7 @@ function controls(): void {
     !!state?.sample.resetting ||
     !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
+  checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
   create.disabled =
@@ -641,6 +650,7 @@ async function action(
 form.addEventListener("input", () => {
   optionalSettings();
   dirty = true;
+  status.textContent = "";
   clearSelfTest();
   controls();
 });
@@ -651,10 +661,8 @@ project.addEventListener("change", () => {
     status.textContent = "";
   }, "Loading work-item types…");
 });
-async function save(): Promise<string> {
-  clearSelfTest();
-  const result = await request<{ message: string }>("saveSettings", {
-    settingsVersion: state?.settingsVersion,
+function settingsDraft() {
+  return {
     projectId: project.value,
     issueTypeId: issueType.value,
     linkTypeId: linkType.value,
@@ -662,6 +670,25 @@ async function save(): Promise<string> {
     writeBack: writeBack.value,
     releaseStatus: releaseStatus.value,
     ...optionalSettings(),
+  };
+}
+async function preflightWorkflow(): Promise<string> {
+  status.textContent = "Checking the release workflow…";
+  const result = await request<WorkflowPreflight>("preflightWorkflow", settingsDraft());
+  if (result.compatible !== true) throw new Error(result.message);
+  return result.message;
+}
+checkWorkflow.addEventListener("click", () => {
+  if (!form.reportValidity() || !project.value) return;
+  void action(async () => {
+    status.textContent = await preflightWorkflow();
+  }, "Checking the release workflow…", () => checkWorkflow);
+});
+async function save(): Promise<string> {
+  clearSelfTest();
+  const result = await request<{ message: string }>("saveSettings", {
+    settingsVersion: state?.settingsVersion,
+    ...settingsDraft(),
   });
   dirty = false;
   await load(true);
@@ -741,7 +768,7 @@ create.addEventListener("click", () => {
     payload.pauseAfterEvidence = true;
   void action(
     progress("createSample", payload),
-    "Creating sample lab…",
+    "Checking the release workflow and creating the sample lab…",
     () => openInvestigation.hidden ? openFailure : openInvestigation,
   );
 });
@@ -799,7 +826,7 @@ installGate.addEventListener("click", () => {
     clearSelfTest();
     const result = await request<{ message: string }>("installReleaseGate");
     status.textContent = result.message;
-  }, "Installing release gate…");
+  }, "Checking the release workflow and installing the release gate…");
 });
 verifyGate.addEventListener("click", () => {
   const settings = state?.settings;
@@ -844,6 +871,7 @@ prepare.addEventListener("click", () => {
     railRunning = true;
     try {
       begin(0);
+      await preflightWorkflow();
       if (dirty || project.value !== state?.settings?.projectId) await save();
       railStates[0].textContent = "Done";
       begin(1);

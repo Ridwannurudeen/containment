@@ -1734,6 +1734,7 @@ test("bootstrap lists raw Jira and saved lot customer conflicts by identity only
     jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
     prepareStorage: async () => {},
     installGate: async () => assert.fail("Unused."),
+    preflightWorkflow: async () => assert.fail("Unused."),
     selfTest: async () => assert.fail("Unused."),
   });
   const bootstrap = async () => {
@@ -1796,6 +1797,7 @@ test("settings saves refuse stale tabs, including changes before acquiring the w
     jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
     prepareStorage: async () => {},
     installGate: async () => assert.fail("Unused."),
+    preflightWorkflow: async () => assert.fail("Unused."),
     selfTest: async () => assert.fail("Unused."),
   });
   const invoke = (functionKey: string, payload: unknown = {}) =>
@@ -6184,6 +6186,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
     db, jira, user: jira, service, appContext, recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
     prepareStorage: async () => {},
     installGate: async () => assert.fail("This fixture uses the production validator directly."),
+    preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
     selfTest: async () => assert.fail("Self-test is outside this fixture."),
   });
   const lab = createLabResolver({
