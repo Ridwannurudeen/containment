@@ -7067,10 +7067,11 @@ for (const interrupted of [false, true]) {
     const panel = (id = issueId) => value<PanelView & { containment?: ContainmentView }>("panelSnapshot", {}, undefined, id);
     const release = () => validator({ context: { cloudId: SITE }, issue: { id: lotIssueId }, transition: { to: { id: "50" } } });
     const flagsLot = (report: LookBackReport) => report.results.some((row) => row.lot === lotId && flagged(row));
-    const configure = (group?: string) => service.configure(
+    const configure = async (group?: string) => service.configure(
       SITE,
       { ...SETTINGS, ...(group ? { approverGroup: group } : {}) },
       "jira",
+      settingsVersion(await db.getSettings(SITE)),
     );
 
     const baseline = await panel();
