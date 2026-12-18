@@ -7023,7 +7023,7 @@ for (const interrupted of [false, true]) {
     const lotId = "GP-26Q2";
     const lotIssueId = (await db.listRecords(SITE)).find(({ record }) => record.data.id === lotId)!.issueId!;
     const onsetState = () => db.getContainment(SITE, onsetKey(sample.failureId));
-    const message = "Onset needs re-approval under the current QA group.";
+    const message = "Onset needs re-approval under the current approval rules.";
     let memberOf: string | undefined;
     let changeGroupDuringAuthorization: (() => Promise<void>) | undefined;
     const jira = new Jira(async (path, options) => {
@@ -7101,7 +7101,7 @@ for (const interrupted of [false, true]) {
       assert.equal(source?.readings.length, 1);
       assert.equal(source?.onsetNeedsReapproval, true);
       const rovo = await actions("run_lookback", { issueId }, SITE);
-      assert.match(JSON.stringify(rovo), /Onset needs re-approval under the current QA group\./);
+      assert.match(JSON.stringify(rovo), /Onset needs re-approval under the current approval rules\./);
       await context.test(`fit-for-use notes stale onsets for affected instruments (${group ?? "no group"})`, async () => {
         const fit = await actions("check_fit_for_use", { instrumentId: "REF-100G" }, SITE);
         assert("onsetNote" in fit);

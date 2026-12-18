@@ -132,7 +132,7 @@ test("lot panel explains which source needs onset re-approval", () => {
   source.onsetNeedsReapproval = true;
   const result = render(<Panel data={snapshot} openIssue={() => {}} />);
   const region = result.getByRole("region", { name: `Source calibration ${source.calibrationId}` });
-  assert.equal(within(region).getByRole("status").textContent, "Onset needs re-approval under the current QA group.");
+  assert.equal(within(region).getByRole("status").textContent, "Onset needs re-approval under the current approval rules.");
 });
 
 test("lot panel keeps a historical source discoverable with no affected readings", () => {
