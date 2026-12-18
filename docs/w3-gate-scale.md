@@ -25,9 +25,11 @@ Six parts, no new scopes, no new Jira routes, no manifest edits.
    removed from the group after approving a hold on the current revision, and
    saved onset approvals, which are not re-checked. Checking another account's
    groups at release time needs a Jira route absent from `jira-openapi.json`.
-   No Configure field exists for the group yet (nothing in `forge/static` or
-   `forge/ui/src`); it is accepted only in the saved settings parsed by
-   `records.ts`. When a field is added it should carry this wording.
+   A saved onset approval made before the group was set stays valid, so lots
+   it moves outside the suspect window release without a group member's
+   signature; re-propose and re-approve saved onsets after setting the group.
+   Configure has a "QA approver group (optional)" field (lane admin-closure)
+   whose help text carries this disclosure.
 3. `bootstrap` returns `lotCustomerConflicts: [{ issueId, issueKey, lotId }]`
    (saved SQL conflicts plus Jira-mode lots whose Jira property carries a raw
    customer that differs from SQL). No customer names leave the

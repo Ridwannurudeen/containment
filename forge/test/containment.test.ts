@@ -4831,10 +4831,10 @@ for (const shipping of ["gated", "ungated", "unreached"] as const)
     validate = createReleaseValidator({ appContext: () => ({}), jira, containment: f.containment });
     const into = (statusId: string) =>
       validate!({ context: { cloudId: SITE }, issue: { id: item.id }, transition: { to: { id: statusId } } });
-    // The input the app builds from saved settings.
-    const input = workflowInput(settings, {
+    // The app's own wiring: both closures build their input from the settings they are passed.
+    const runtime = {
       appAri: { appId: "fictional-app" }, environmentAri: { environmentId: "fictional-environment" },
-    } as unknown as Parameters<typeof workflowInput>[1]);
+    } as unknown as Parameters<typeof workflowInput>[1];
     const workflow = new WorkflowSetup(transport);
     const result = await f.containment.verifyWorkflowProtection(
       SITE,
@@ -4843,8 +4843,9 @@ for (const shipping of ["gated", "ungated", "unreached"] as const)
         generation: legacyResetGeneration(await f.db.listRecords()),
       },
       { verifySnapshot: async () => {}, readIssue: (id) => f.jira.issue(id) },
-      () => workflow.inspect(input),
-      (_settings, issueId, coverage, beforePost) => workflow.observeReleaseRefusal(input, issueId, coverage, beforePost),
+      (saved) => workflow.inspect(workflowInput(saved, runtime)),
+      (saved, issueId, coverage, beforePost) =>
+        workflow.observeReleaseRefusal(workflowInput(saved, runtime), issueId, coverage, beforePost),
     );
     const proof = await f.containment.workflowProtection(SITE, settings, start.records);
     assert.equal(item.fields.status.name, "Held");

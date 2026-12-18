@@ -56,6 +56,68 @@
             />
           </div>
           <div class="field">
+            <label for="additional-release-statuses">
+              Additional release statuses (optional)
+            </label>
+            <textarea
+              id="additional-release-statuses"
+              name="additionalReleaseStatuses"
+              rows="2"
+              spellcheck="false"
+              aria-describedby="additional-release-help"
+            ></textarea>
+            <p id="additional-release-help" class="subtle">
+              One status per line, up to 50. Moving a held lot into any of these
+              statuses also needs a different person's approval. After a change,
+              install the release gate again: it refuses to install while any
+              listed status has no transition into it.
+            </p>
+          </div>
+          <div class="field">
+            <label for="approver-group">QA approver group (optional)</label>
+            <input
+              id="approver-group"
+              name="approverGroup"
+              maxlength="255"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="approver-group-help"
+            />
+            <p id="approver-group-help" class="subtle">
+              The exact Jira group name, not its ID. When set, only members of
+              this group can approve releases and onsets, and a misspelled name
+              refuses every approval. Leave blank for the one-person sample
+              walkthrough. Not re-checked later: someone removed from the group
+              after approving the current evidence, and saved onset approvals.
+              An onset approved before the group was set stays valid, so lots it
+              moves outside the suspect window release without a group member's
+              signature. After setting the group, propose and approve saved onsets again.
+            </p>
+          </div>
+          <div class="field">
+            <label for="refusal-statuses">
+              Extra fit-for-use refusal statuses (optional)
+            </label>
+            <textarea
+              id="refusal-statuses"
+              name="refusalStatuses"
+              rows="2"
+              spellcheck="false"
+              aria-describedby="refusal-statuses-help"
+            ></textarea>
+            <p id="refusal-statuses-help" class="subtle">
+              One status per line, up to 50. The Rovo and MCP fit-for-use check
+              refuses instruments and calibrations in these Jira statuses, as
+              well as its built-in out-of-service statuses. The release gate is
+              unchanged.
+            </p>
+          </div>
+          <p id="revision-note" class="subtle">
+            Saving any change to these settings changes the evidence revision.
+            Every outstanding release approval becomes stale until a fresh hold
+            is approved.
+          </p>
+          <div class="field">
             <label for="write-back">Summary comment</label>
             <select id="write-back" name="writeBack">
               <option value="system">Post as the app</option>
@@ -237,7 +299,7 @@
         <h2 id="gate-title">Optional release gate</h2>
         <p>
           Install the second-person check on every transition to the saved
-          release status in this space's selected workflow. Existing workflow
+          release statuses in this space's selected workflow. Existing workflow
           rules are preserved. Finish optional sample setup before using
           Verify on held sample lot to record Jira refusal and unchanged
           status. Workflow protection remains unverified until that check passes.
@@ -250,7 +312,7 @@
           <ol class="steps">
             <li>
               Open the space workflow editor and select each transition to the
-              saved release status.
+              saved release statuses.
             </li>
             <li>
               Add As-Found release gate under validators, then publish or save
@@ -258,6 +320,21 @@
             </li>
           </ol>
         </details>
+      </section>
+      <section
+        id="customer-conflicts"
+        aria-labelledby="conflicts-title"
+        hidden
+      >
+        <h2 id="conflicts-title">Lot customer conflicts</h2>
+        <p>
+          These lots carry a customer in their Jira property that differs from
+          the lab's saved customer. Review each lot and choose which customer
+          the lab keeps. Nothing is resolved automatically. Reviewing needs Edit
+          work items permission. After you choose, the Jira property keeps no
+          customer name.
+        </p>
+        <ul id="conflict-list" class="steps"></ul>
       </section>
       <p class="evidence">
         Computed evidence; disposition by a qualified person.
