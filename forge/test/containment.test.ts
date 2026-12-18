@@ -4878,3 +4878,31 @@ for (const shipping of ["gated", "ungated", "unreached"] as const)
     await jira.transition(item.id, "34");
     assert.equal(item.fields.status.name, "Shipped");
   });
+
+test("setting or changing the QA approver group invalidates outstanding approvals until a fresh hold is approved", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  assert.equal(await placeFixtureHold({ db: f.db, jira: f.jira }, SITE, start, f.failure.issueId, SAMPLES["mass-v3"].failureId), true);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+  assert.deepEqual(await f.release(), { result: true });
+  // Settings are part of the Lab revision, so the group invalidates the earlier approval.
+  f.panel.settings.approverGroup = "QA Approvers";
+  const grouped = await f.panelNow();
+  assert.notEqual(grouped.revision, start.revision);
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED },
+    "an approval given before the group was set no longer releases");
+  const view = (await f.containment.snapshot(SITE, f.failure.issueId, "fictional-qa-member")).holds.find(({ lotId }) => lotId === f.lot.id)!;
+  assert.deepEqual([view.approved, view.gate], [false, "stale"]);
+  await assert.rejects(
+    f.containment.sign(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, "fictional-qa-member"),
+    /evidence changed|Repair hold|place a new hold/i,
+  );
+  // The way out: a fresh hold on the current revision, approved by another person, releases again.
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, SIGNER);
+  assert.deepEqual(await f.release(), { result: true });
+  f.panel.settings.approverGroup = "Other QA";
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  delete f.panel.settings.approverGroup;
+  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+});
