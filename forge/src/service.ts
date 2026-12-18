@@ -3262,8 +3262,12 @@ export class LabService {
           ...snapshot,
           lab: { ...snapshot.lab, measurements: snapshot.lab.measurements.toSorted(byTime) },
         });
-      } catch {
+      } catch (error: unknown) {
         // Report the original first refusal if several readings fail.
+        console.error(
+          "Measurement validation preflight failed; retrying in proposal order:",
+          error instanceof Error ? `${error.name}: ${error.message}` : typeof error,
+        );
         validateLabEdit(snapshot);
       }
       const confirmed = await Promise.race([
