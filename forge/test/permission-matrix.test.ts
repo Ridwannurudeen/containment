@@ -1521,6 +1521,82 @@ describe("lot panel actions through real resolvers", () => {
     });
   }
 
+  test("panel snapshots skip the QA group lookup when a group is set and nothing is approvable", async () => {
+    const f = await setupMassV3World();
+    await f.db.saveSettings(SITE, { ...(await f.db.getSettings(SITE))!, approverGroup: "QA Approvers" });
+    const lot = (await f.db.listRecords(SITE)).find(
+      ({ record }) => record.kind === "lot" && record.data.id === "GP-26Q3",
+    )!;
+    const extension = (issueId: string) => ({ project: { id: PROJECT_ID }, issue: { id: issueId } });
+    const calibrationExt = extension(f.failure.issueId!);
+    const lotExt = extension(lot.issueId!);
+    type Reply = { ok: boolean; error?: string };
+    const groupReason = 'Only members of the Jira group "QA Approvers" can approve releases and onsets.';
+    const snapshot = async (context: typeof calibrationExt, actor = "account-signer") => {
+      const before = f.world.groupReads;
+      const reply = await f.invokeLab("panelSnapshot", {}, actor, context) as Reply & { value: PanelData };
+      assert.equal(reply.ok, true, reply.error);
+      return { data: reply.value, reads: f.world.groupReads - before };
+    };
+    const approvable = (data: PanelData) =>
+      !!data.containment?.holds.some((hold) => hold.maySign) ||
+      !!data.containment?.onset?.proposal?.maySign ||
+      !!data.lotContext?.sources.some((source) => source.maySign);
+
+    // A member places a hold on GP-26Q3 and proposes an onset so the signer can approve both.
+    const start = (await snapshot(calibrationExt, "account-member")).data;
+    const hold = await f.invokeLab("holdLot", {
+      lotId: "GP-26Q3", hash: start.report!.hash, revision: start.revision,
+    }, "account-member", calibrationExt) as Reply;
+    assert.equal(hold.ok, true, hold.error);
+    const candidates = await f.invokeLab("onsetCandidates", {}, "account-member", calibrationExt) as Reply & {
+      value: { onsetCandidates: Array<{ issueKey: string; source: string; dateSource: string; fingerprint?: string }> };
+    };
+    assert.equal(candidates.ok, true, candidates.error);
+    const candidate = candidates.value.onsetCandidates.find(
+      ({ source, dateSource, fingerprint }) => source === "jira-link" && dateSource === "asfound-event" && fingerprint,
+    );
+    assert.ok(candidate, "the seeded lab has a linked onset event");
+    const proposal = await f.invokeLab("proposeOnset", {
+      revision: start.revision, issueKey: candidate.issueKey,
+      rationale: "Asset-tag audit", fingerprint: candidate.fingerprint,
+    }, "account-member", calibrationExt) as Reply & { value: { proposal: { generation: string } } };
+    assert.equal(proposal.ok, true, proposal.error);
+
+    // While controls are approvable, the member signer's snapshots read membership once per panel.
+    f.world.groups.set("account-signer", ["QA Approvers"]);
+    const beforeCalibration = await snapshot(calibrationExt);
+    const beforeLot = await snapshot(lotExt);
+    assert.equal(approvable(beforeCalibration.data), true, "the calibration hold and onset are approvable");
+    assert.equal(approvable(beforeLot.data), true, "the lot source is approvable");
+    assert.equal(beforeCalibration.reads, 1);
+    assert.equal(beforeLot.reads, 1);
+
+    const release = await f.invokeLab("signRelease", {
+      lotId: "GP-26Q3", hash: start.report!.hash, revision: start.revision,
+    }, "account-signer", calibrationExt) as Reply;
+    assert.equal(release.ok, true, release.error);
+    const applied = await f.invokeLab("approveOnset", {
+      revision: start.revision, generation: proposal.value.proposal.generation,
+    }, "account-signer", calibrationExt) as Reply;
+    assert.equal(applied.ok, true, applied.error);
+
+    // The hold is signed and the onset applied; a confirmed non-member still causes zero reads.
+    f.world.groups.set("account-signer", []);
+    const calibration = await snapshot(calibrationExt);
+    assert.equal(calibration.data.containment?.holds.some((hold) => hold.maySign), false, "no calibration hold is approvable");
+    assert.equal(calibration.data.containment?.holds.some((hold) => hold.reason === groupReason), false);
+    assert.equal(calibration.data.containment?.onset?.proposal?.maySign ?? false, false, "no onset proposal is approvable");
+    assert.equal(calibration.reads, 0, "an already-signed hold needs no group read");
+
+    const lotPanel = await snapshot(lotExt);
+    const sources = lotPanel.data.lotContext?.sources ?? [];
+    assert.ok(sources.length > 0, "the lot panel lists its sources");
+    assert.equal(sources.some((source) => source.maySign), false, "no lot source is approvable");
+    assert.equal(sources.some((source) => source.signReason === groupReason), false);
+    assert.equal(lotPanel.reads, 0, "a lot panel with nothing to approve needs no group read");
+  });
+
   test("a viewer who can read every mapped item but not the saved-onset ticket cannot hold or approve from the lot panel", async () => {
     const f = await setupMassV3World();
     const records = await f.db.listRecords(SITE);
