@@ -8,7 +8,7 @@ import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import type { PanelData } from "../src/Panel.tsx";
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>");
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://walkthrough.test" });
 class TestResizeObserver implements ResizeObserver {
   observe() {}
   unobserve() {}
@@ -23,7 +23,10 @@ Object.defineProperties(globalThis, {
 });
 const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.clear();
+});
 
 function snapshot(
   gate: LotContainmentView["gate"] = "no-hold",
@@ -70,6 +73,9 @@ function snapshot(
     evidence: [],
     containment: {
       holds: [{
+        lotId: "GP-26Q2", held: false, approved: false, maySign: false,
+        noticeIssueId: "10099", noticeIssueKey: "LAB-99",
+      }, {
         lotId: "GP-26Q4",
         held: gate !== "no-hold",
         approved: gate === "approved",
@@ -114,7 +120,7 @@ function harness(initial: PanelData & LabView) {
 }
 
 const ids = [
-  "lookback", "held", "proposed", "approved", "corrected", "stale", "refused", "reapproved",
+  "lookback", "drafted", "approved", "corrected", "refused", "withdrawn", "reapproved", "preview",
 ];
 
 function states(rail: HTMLElement) {
@@ -132,42 +138,42 @@ test("walkthrough maps saved evidence to done, current, next and unknown without
   }[] = [
     {
       gate: "no-hold", corrected: false,
-      expected: ["done", "current", "unknown", "next", "next", "next", "unknown", "next"],
+      expected: ["done", "done", "current", "next", "check", "next", "next", "next"],
       action: /Finish optional sample setup/,
     },
     {
       gate: "awaiting-approval", corrected: false,
-      expected: ["done", "done", "unknown", "current", "next", "next", "unknown", "next"],
+      expected: ["done", "done", "current", "next", "check", "next", "next", "next"],
       action: /Approve release/,
     },
     {
       gate: "approved", corrected: false,
-      expected: ["done", "done", "unknown", "done", "current", "next", "unknown", "next"],
+      expected: ["done", "done", "done", "current", "check", "next", "next", "next"],
       action: /Load corrected export.*Preview import/,
     },
     {
       gate: "stale", corrected: true,
-      expected: ["done", "done", "unknown", "next", "done", "done", "unknown", "next"],
-      action: /Try the same release transition on GP-26Q4/,
+      expected: ["done", "done", "earlier", "done", "check", "next", "next", "next"],
+      action: /Try the release transition on GP-26Q4 in Jira: it should be refused/,
     },
     {
       gate: "awaiting-approval", corrected: true,
-      expected: ["done", "done", "unknown", "next", "done", "unknown", "unknown", "current"],
+      expected: ["done", "done", "earlier", "done", "check", "next", "current", "next"],
       action: /Approve release/,
     },
     {
       gate: "repair", corrected: true,
-      expected: ["done", "done", "unknown", "next", "done", "unknown", "unknown", "current"],
+      expected: ["done", "done", "earlier", "done", "check", "next", "current", "next"],
       action: /Repair hold/,
     },
     {
       gate: "no-hold", corrected: true,
-      expected: ["done", "next", "unknown", "next", "done", "unknown", "unknown", "current"],
-      action: /choose Hold/,
+      expected: ["done", "done", "earlier", "done", "check", "next", "current", "next"],
+      action: /choose Hold\. A second person then chooses Approve release/,
     },
     {
       gate: "approved", corrected: true,
-      expected: ["done", "done", "unknown", "done", "done", "unknown", "unknown", "done"],
+      expected: ["done", "done", "earlier", "done", "check", "next", "done", "next"],
       action: /complete the actual Jira release transition/i,
     },
   ];
@@ -176,9 +182,12 @@ test("walkthrough maps saved evidence to done, current, next and unknown without
     const view = render(<App mode="panel" client={app.client} />);
     const rail = await view.findByRole("region", { name: "Hero walkthrough" });
     assert.deepEqual(states(rail), entry.expected, `${entry.gate}, corrected=${entry.corrected}`);
-    assert.match(within(rail).getByText(/^Next action:/).textContent!, entry.action);
-    assert.match(rail.querySelector('[data-step="proposed"]')!.textContent!, /Unknown/);
-    assert.match(rail.querySelector('[data-step="refused"]')!.textContent!, /Unknown/);
+    assert.match(within(rail).getByText(/^Step \d of 7:/).textContent!, entry.action);
+    assert.ok(rail.querySelector('[data-step="proposed"]') === null);
+    assert.match(rail.querySelector('[data-step="refused"]')!.textContent!, /Check in Jira/);
+    assert.match(rail.querySelector('[data-step="lookback"]')!.textContent!, /Look-back: Done/);
+    if (entry.corrected && entry.gate === "approved")
+      assert.match(rail.querySelector('[data-step="reapproved"]')!.textContent!, /Approval: Done/);
     view.unmount();
   }
 });
@@ -187,15 +196,15 @@ test("walkthrough resumes from the reopened snapshot and never keeps a stale app
   const app = harness(snapshot("approved"));
   let view = render(<App mode="panel" client={app.client} />);
   let rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.equal(states(rail)[3], "done");
+  assert.equal(states(rail)[2], "done");
   await app.update(snapshot("stale", true));
   rail = view.getByRole("region", { name: "Hero walkthrough" });
-  assert.equal(states(rail)[3], "next");
-  assert.equal(states(rail)[7], "next");
+  assert.equal(states(rail)[2], "earlier");
+  assert.equal(states(rail)[6], "next");
   view.unmount();
   view = render(<App mode="panel" client={app.client} />);
   rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.deepEqual(states(rail), ["done", "done", "unknown", "next", "done", "done", "unknown", "next"]);
+  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "next", "next"]);
   assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "refused");
 });
 
@@ -215,15 +224,16 @@ test("walkthrough dismiss and show preserve controls and do not make client requ
   assert.deepEqual(app.requests, ["panelSnapshot", "onsetCandidates"]);
 });
 
-test("Lab reports hold and approval as unknown instead of carrying panel progress or counting preview clicks", async () => {
+test("Lab marks earlier steps neutrally instead of carrying panel progress or counting preview clicks", async () => {
   const stored = snapshot("approved", true);
   delete stored.containment;
   const app = harness(stored);
   const view = render(<App mode="lab" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.deepEqual(states(rail), ["done", "unknown", "unknown", "unknown", "done", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "unknown", "unknown", "next"]);
+  assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Return to the failed calibration/);
   fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
-  assert.deepEqual(states(rail), ["done", "unknown", "unknown", "unknown", "done", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "unknown", "unknown", "next"]);
   await waitFor(() => assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]));
 });
 
@@ -246,7 +256,7 @@ test("lot-only evidence keeps the saved exchange unknown and uses its source app
   const app = harness(stored);
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.deepEqual(states(rail), ["unknown", "done", "unknown", "next", "unknown", "done", "unknown", "unknown"]);
+  assert.deepEqual(states(rail), ["unknown", "unknown", "earlier", "unknown", "check", "unknown", "unknown", "next"]);
   assert.deepEqual(app.requests, ["panelSnapshot"]);
 });
 
@@ -264,12 +274,12 @@ test("walkthrough never treats other edits, an onset proposal or a saved onset a
   const app = harness(stored);
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.equal(states(rail)[2], "unknown", "onset proposal is not a release-approval proposal");
-  assert.equal(states(rail)[4], "unknown", "an arbitrary edit is not the documented exchange");
+  assert.equal(states(rail)[2], "current", "onset proposal is not release approval");
+  assert.equal(states(rail)[3], "unknown", "an arbitrary edit is not the documented exchange");
   const pinned = snapshot("approved", true);
   pinned.report!.pinnedOnset = "2026-07-14T09:00:00.000Z";
   await app.update(pinned);
-  assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[4], "unknown");
+  assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[3], "unknown");
 });
 
 test("refresh withdraws walkthrough completion until a fresh authorized read succeeds", async () => {
@@ -288,7 +298,10 @@ test("refresh withdraws walkthrough completion until a fresh authorized read suc
   await view.findByRole("region", { name: "Hero walkthrough" });
   read = new Promise((_resolve, reject) => { rejectRead = reject; });
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
-  assert.ok(view.queryByRole("region", { name: "Hero walkthrough" }) === null);
+  const checking = view.getByRole("region", { name: "Hero walkthrough" });
+  assert.equal(checking.getAttribute("aria-busy"), "true");
+  assert.deepEqual(states(checking), Array(8).fill("checking"));
+  assert.equal(within(checking).getAllByText("Checking").length, 8);
   await act(async () => rejectRead(new Error("Evidence unavailable.")));
   assert.ok(view.queryByRole("region", { name: "Hero walkthrough" }) === null);
 });
@@ -308,11 +321,15 @@ test("dismiss stays in effect through a snapshot refresh without blocking the in
   fireEvent.click(within(rail).getByRole("button", { name: "Dismiss walkthrough" }));
   let finish!: (data: PanelData & LabView) => void;
   read = new Promise((resolve) => { finish = resolve; });
+  const show = view.getByRole("button", { name: "Show walkthrough" });
+  show.focus();
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  assert.ok(view.getByRole("button", { name: "Show walkthrough" }) === show);
+  assert.ok(document.activeElement === show);
   await act(async () => finish(snapshot("stale", true)));
   assert.ok(view.queryByRole("region", { name: "Hero walkthrough" }) === null, "refresh must not undo dismissal");
   fireEvent.click(view.getByRole("button", { name: "Show walkthrough" }));
-  assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[3], "next");
+  assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[2], "earlier");
 });
 
 test("an unavailable look-back is current, not done, and keeps repair controls available", async () => {
@@ -323,15 +340,16 @@ test("an unavailable look-back is current, not done, and keeps repair controls a
   const view = render(<App mode="lab" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   assert.equal(states(rail)[0], "current");
-  assert.match(within(rail).getByText(/^Next action:/).textContent!, /Open failed calibration/);
+  assert.match(within(rail).getByText(/^Step 1 of 7:/).textContent!, /Open failed calibration/);
   fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
   assert.ok(view.getByRole("heading", { name: "Edit a record" }));
 });
 
 test("the hero rail does not appear on unrelated calibrations, lots or an empty lab", async () => {
-  for (const change of ["calibration", "lot", "empty"] as const) {
+  for (const change of ["calibration", "lot", "empty", "instrument", "passing"] as const) {
     const stored = snapshot();
     if (change === "calibration") stored.calibrationId = "ANOTHER-FAILURE";
+    if (change === "instrument" || change === "passing") delete stored.calibrationId;
     if (change === "lot") stored.lotContext = {
       lotId: "GP-26Q2", status: "Done", held: false, approval: "none",
       holdRenewalAvailable: false, fictionalHolder: false, changes: [], sources: [],
@@ -347,16 +365,132 @@ test("the hero rail does not appear on unrelated calibrations, lots or an empty 
 
 test("approval without a gate state is unknown, and a stale gate overrides an approval flag", async () => {
   const stored = snapshot("approved", true);
-  delete stored.containment!.holds[0].gate;
+  delete stored.containment!.holds[1].gate;
   const app = harness(stored);
   const view = render(<App mode="panel" client={app.client} />);
   let rail = await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.equal(states(rail)[3], "unknown");
-  assert.equal(states(rail)[7], "unknown");
+  assert.equal(states(rail)[2], "earlier");
+  assert.equal(states(rail)[6], "unknown");
   const stale = snapshot("stale", true);
-  stale.containment!.holds[0].approved = true;
+  stale.containment!.holds[1].approved = true;
   await app.update(stale);
   rail = view.getByRole("region", { name: "Hero walkthrough" });
-  assert.equal(states(rail)[3], "next");
-  assert.equal(states(rail)[7], "next");
+  assert.equal(states(rail)[2], "earlier");
+  assert.equal(states(rail)[6], "next");
+});
+
+test("Lab before correction keeps CSV import as the active next action", async () => {
+  const stored = snapshot();
+  delete stored.containment;
+  const app = harness(stored);
+  const view = render(<App mode="lab" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "corrected");
+  assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Load corrected export/);
+  assert.equal(states(rail)[3], "current");
+  assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]);
+});
+
+test("full-access lot uses the matching source hash and current approval, even when maySign is false", async () => {
+  const stored = snapshot("approved", true);
+  stored.report = null;
+  delete stored.calibrationId;
+  delete stored.containment;
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "Held", held: true, approval: "current",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: false,
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
+      approval: "current", maySign: false,
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(states(rail)[0], "done");
+  assert.equal(states(rail)[6], "done");
+  assert.deepEqual(app.requests, ["panelSnapshot"]);
+  const stale = structuredClone(stored);
+  stale.lotContext!.sources[0].approval = "stale";
+  await app.update(stale);
+  assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[6], "next");
+});
+
+test("notice guidance precedes approval and derives drafting and withdrawal from the snapshot", async () => {
+  const initial = snapshot("awaiting-approval");
+  delete initial.containment!.holds[0].noticeIssueId;
+  delete initial.containment!.holds[0].noticeIssueKey;
+  initial.containment!.holds[1].maySign = false;
+  const app = harness(initial);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "drafted");
+  assert.match(within(rail).getByText(/^Step 2 of 7:/).textContent!, /Draft notice on GP-26Q2/);
+  assert.ok(!rail.textContent!.includes("Approval current"));
+  const drafted = snapshot("awaiting-approval");
+  drafted.containment!.holds[1].maySign = false;
+  await app.update(drafted);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  assert.equal(states(rail)[1], "done");
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "approved");
+  const obsolete = snapshot("stale", true);
+  obsolete.containment!.holds[0].obsoleteNotice = { issueId: "10099", issueKey: "LAB-99", mayWithdraw: true };
+  await app.update(obsolete);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  assert.equal(states(rail)[4], "check");
+  assert.equal(states(rail)[5], "current");
+  assert.match(within(rail).getByText(/^Step 5 of 7:/).textContent!, /Try the release transition.*Withdraw draft/);
+  const withdrawn = snapshot("stale", true);
+  const identity = { calibrationIssueId: "10000", hash: "a".repeat(64), revision: "a".repeat(64) };
+  withdrawn.containment!.holds[0].withdrawals = [{
+    issueId: "10099", issueKey: "LAB-99", customer: "B", original: identity,
+    superseding: { ...identity, revision: "b".repeat(64) },
+  }];
+  await app.update(withdrawn);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  assert.equal(states(rail)[5], "done");
+  assert.equal(states(rail)[2], "earlier");
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "reapproved");
+  assert.match(within(rail).getByText(/^Step 6 of 7:/).textContent!, /Repair hold/);
+  assert.match(rail.textContent!, /This view shows current evidence\. Impact record keeps both Lab revisions/);
+});
+
+test("walkthrough defaults to a compact disclosure and dismissal survives reopening in the session", async () => {
+  const app = harness(snapshot("awaiting-approval"));
+  let view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const disclosure = rail.querySelector("details")!;
+  assert.ok(disclosure !== null);
+  assert.equal(disclosure.open, false);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.equal(disclosure.open, true);
+  fireEvent.click(within(rail).getByRole("button", { name: "Dismiss walkthrough" }));
+  view.unmount();
+  view = render(<App mode="panel" client={app.client} />);
+  const show = await view.findByRole("button", { name: "Show walkthrough" });
+  assert.ok(view.queryByRole("region", { name: "Hero walkthrough" }) === null);
+  fireEvent.click(show);
+  assert.ok(view.getByRole("region", { name: "Hero walkthrough" }));
+  assert.deepEqual(app.requests, ["panelSnapshot", "onsetCandidates", "panelSnapshot", "onsetCandidates"]);
+});
+
+test("blocked session storage keeps walkthrough controls usable and dismissal across reopen", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, "sessionStorage")!;
+  Object.defineProperty(window, "sessionStorage", {
+    configurable: true,
+    get() { throw new dom.window.DOMException("Storage blocked.", "SecurityError"); },
+  });
+  try {
+    const app = harness(snapshot("approved"));
+    let view = render(<App mode="panel" client={app.client} />);
+    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    fireEvent.click(within(rail).getByRole("button", { name: "Dismiss walkthrough" }));
+    view.unmount();
+    view = render(<App mode="panel" client={app.client} />);
+    fireEvent.click(await view.findByRole("button", { name: "Show walkthrough" }));
+    assert.ok(view.getByRole("region", { name: "Hero walkthrough" }));
+  } finally {
+    Object.defineProperty(window, "sessionStorage", descriptor);
+  }
 });

@@ -888,7 +888,7 @@ export function App({
           </p>
         )}
       </header>
-      <Walkthrough data={data} available={!busy && !error && !containment.unresolved &&
+      <Walkthrough data={data} busy={busy} mode={mode} available={!busy && !error && !containment.unresolved &&
         !unconfirmedOnset && !reconcilingMeasurements} />
       <div
         className="notebook-feedback"
