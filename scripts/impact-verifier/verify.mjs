@@ -43,7 +43,7 @@ export function extractPayload(html) {
     return { problem: "The file does not start with <!doctype html>, so it is not an impact record download." };
   if (/<script\b/i.test(html))
     return { problem: "The file contains a script element. Impact record downloads never do." };
-  const blocks = html.match(/<pre\b[^>]*\bcanonical\b[^>]*>/gi) ?? [];
+  const blocks = canonicalTags(html);
   const exact = html.split(OPEN).length - 1;
   if (blocks.length === 0)
     return { problem: "No canonical JSON block (<pre class=\"canonical\">) was found." };
@@ -63,11 +63,35 @@ export function extractPayload(html) {
   return { text: raw.replace(/&(?:amp|lt|gt);/g, (entity) => ENTITY[entity]), offset: start - OPEN.length };
 }
 
+/**
+ * Every `<pre ...>` tag that mentions `canonical`, in one linear pass: a tag
+ * runs from `<pre` (not followed by a word character) to the next `>`.
+ */
+function canonicalTags(html) {
+  const opener = /<pre(?!\w)/gi;
+  const tags = [];
+  let end = -1;
+  for (let match = opener.exec(html); match; match = opener.exec(html)) {
+    if (end < match.index) end = html.indexOf(">", match.index);
+    if (end < 0) break;
+    const tag = html.slice(match.index, end + 1);
+    if (/\bcanonical\b/i.test(tag)) tags.push(tag);
+    opener.lastIndex = end + 1;
+  }
+  return tags;
+}
+
 const isString = (value) => typeof value === "string";
 const isBool = (value) => typeof value === "boolean";
 const isObject = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const isStringList = (value) => Array.isArray(value) && value.every(isString);
+
+const FIELDS = ["format", "report", "unit", "holds", "evidence", "protection", "withdrawals"];
+
+/** Top-level fields this verifier does not know. */
+export const unknownFields = (record) =>
+  Object.keys(record).filter((key) => !FIELDS.includes(key));
 
 /** Problems with the record's shape for the supported format; empty when none. */
 export function shapeProblems(record) {
@@ -75,9 +99,6 @@ export function shapeProblems(record) {
   const need = (ok, field) => {
     if (!ok) problems.push(field);
   };
-  const allowed = ["format", "report", "unit", "holds", "evidence", "protection", "withdrawals"];
-  for (const key of Object.keys(record))
-    need(allowed.includes(key), `unexpected field "${key}"`);
   need(isString(record.unit), "unit");
   const report = record.report;
   need(isObject(report), "report");
@@ -151,6 +172,10 @@ export function verifyRecord(html, fileName) {
   const info = (text) => lines.push(`INFO  ${text}`);
   const done = (record) => ({ passed, lines, record });
 
+  if (html.startsWith("\uFEFF")) {
+    html = html.slice(1);
+    info("The file starts with a byte order mark, which was ignored. The hash covers only the canonical JSON, which it does not touch.");
+  }
   const payload = extractPayload(html);
   if (payload.problem) {
     fail(payload.problem);
@@ -169,7 +194,14 @@ export function verifyRecord(html, fileName) {
     return done();
   }
   pass("The canonical JSON parses.");
-  if (canonical(record) === payload.text)
+  let rewritten;
+  try {
+    rewritten = canonical(record);
+  } catch (problem) {
+    fail(`The canonical JSON could not be checked (${problem.message}). App records are never nested this deeply.`);
+    return done();
+  }
+  if (rewritten === payload.text)
     pass("The JSON is in the app's canonical form (sorted keys, no added whitespace, no repeated keys).");
   else
     fail("The JSON is not in the app's canonical form: re-writing it with sorted keys and no added whitespace gives different text.");
@@ -195,6 +227,9 @@ export function verifyRecord(html, fileName) {
     fail(`Record format ${JSON.stringify(record.format)} is not supported; this verifier reads ${SUPPORTED_FORMAT}.`);
     return done(record);
   }
+  const unknown = unknownFields(record);
+  if (unknown.length)
+    fail(`The record has fields this verifier does not know (${unknown.join(", ")}). The record format may be newer than this verifier: use an updated verifier to check it.`);
   const problems = shapeProblems(record);
   if (problems.length) fail(`Required fields are missing or malformed: ${problems.join(", ")}.`);
   else pass("All required fields are present and well formed.");
@@ -214,9 +249,11 @@ function lotStatus(report, lot) {
   const customers = report.customers
     .filter((group) => group.lots.includes(lot))
     .map((group) => group.customer);
-  if (customers.length) return `${review} needing review, customer review (${customers.join(", ")})`;
-  if (report.held.includes(lot)) return `${review} needing review, not shipped`;
-  return "no result needing review";
+  const status = [
+    ...(customers.length ? [`customer review (${customers.join(", ")})`] : []),
+    ...(report.held.includes(lot) ? ["not shipped"] : []),
+  ];
+  return status.length ? `${review} needing review, ${status.join(", ")}` : "no result needing review";
 }
 
 const names = (list) => (list.length ? list.join(", ") : "none");
@@ -226,11 +263,27 @@ export function compareRecords(a, b) {
   const lines = [];
   const ra = a.report;
   const rb = b.report;
+  const sameFailure =
+    ra.failure.instrumentId === rb.failure.instrumentId && ra.failure.at === rb.failure.at;
   lines.push(
-    ra.failure.instrumentId === rb.failure.instrumentId && ra.failure.at === rb.failure.at
+    sameFailure
       ? `Both records are about the failure of ${ra.failure.instrumentId} found ${ra.failure.at}.`
-      : `The records are about different failures: ${ra.failure.instrumentId} found ${ra.failure.at}, and ${rb.failure.instrumentId} found ${rb.failure.at}.`,
+      : `WARNING  The records are about different failures: ${ra.failure.instrumentId} found ${ra.failure.at} in A, and ${rb.failure.instrumentId} found ${rb.failure.at} in B.`,
+    "A record carries no lab or site identity, so two labs with the same instrument id and failure time cannot be told apart.",
   );
+  const settings = [
+    ["onset model (policy)", ra.policy, rb.policy],
+    ["calculation semantics version", ra.calculationSemanticsVersion, rb.calculationSemanticsVersion],
+    ["pinned onset", ra.pinnedOnset ?? "none", rb.pinnedOnset ?? "none"],
+    ["unit", a.unit, b.unit],
+  ];
+  for (const [name, x, y] of settings)
+    if (canonical(x) !== canonical(y))
+      lines.push(`WARNING  The ${name} differs: ${x} in A, ${y} in B. Changes below may come from this setting, not from corrected data.`);
+  const identities = (record) =>
+    record.withdrawals?.length ? record.withdrawals.some((entry) => entry.issueKey !== undefined) : undefined;
+  if (identities(a) !== undefined && identities(b) !== undefined && identities(a) !== identities(b))
+    lines.push("WARNING  One record names its withdrawn notices and the other gives only their evidence identities: this looks like a full download compared with a copy shared as a Jira attachment.");
   lines.push(
     ra.hash === rb.hash
       ? `Look-back evidence hash is the same in both: ${ra.hash}`
@@ -253,6 +306,10 @@ export function compareRecords(a, b) {
       ? "  Totals are unchanged. Any change is in which results, lots and customers are affected."
       : "  Totals changed.",
   );
+  if (!sameFailure) {
+    lines.push("", "The per-result, lot, customer, hold and notice comparison is not shown, because the records are about different failures.");
+    return lines;
+  }
 
   const byId = (report) => new Map(report.results.map((r) => [r.measurementId, r]));
   const resultsA = byId(ra);
@@ -294,21 +351,27 @@ export function compareRecords(a, b) {
   lines.push(`  stayed in review: ${names(customersA.filter((c) => customersB.includes(c)))}`);
 
   const holdsA = new Map(a.holds.map((hold) => [hold.lotId, hold]));
+  const holdsB = new Map(b.holds.map((hold) => [hold.lotId, hold]));
   const stale = [];
   const otherHolds = [];
-  for (const hold of b.holds) {
-    const before = holdsA.get(hold.lotId);
-    if (before?.approved && !hold.approved && hold.gate === "stale")
-      stale.push(`  ${hold.lotId}: approved in A. In B the approval covers older evidence, so the release gate does not accept it.`);
-    else if (before && (before.held !== hold.held || before.approved !== hold.approved || before.gate !== hold.gate))
-      otherHolds.push(`  ${hold.lotId}: ${holdText(before)} in A; ${holdText(hold)} in B`);
+  for (const lotId of [...new Set([...holdsA.keys(), ...holdsB.keys()])].sort()) {
+    const before = holdsA.get(lotId);
+    const hold = holdsB.get(lotId);
+    if (!hold) otherHolds.push(`  ${lotId}: only in A (${holdText(before)})`);
+    else if (!before) otherHolds.push(`  ${lotId}: only in B (${holdText(hold)})`);
+    else if (before.approved && !hold.approved && hold.gate === "stale")
+      stale.push(`  ${lotId}: approved in A. In B the approval covers older evidence, so the release gate does not accept it.`);
+    else if (before.held !== hold.held || before.approved !== hold.approved || before.gate !== hold.gate)
+      otherHolds.push(`  ${lotId}: ${holdText(before)} in A; ${holdText(hold)} in B`);
   }
   lines.push("", "Approvals that went stale");
   lines.push(...(stale.length ? stale : ["  none"]));
   if (otherHolds.length) lines.push("", "Other hold changes", ...otherHolds);
 
-  const known = new Set((a.withdrawals ?? []).map(canonical));
-  const withdrawn = (b.withdrawals ?? []).filter((entry) => !known.has(canonical(entry)));
+  // The shared copy keeps only the evidence identities, so match on those.
+  const identity = ({ original, superseding }) => canonical({ original, superseding });
+  const known = new Set((a.withdrawals ?? []).map(identity));
+  const withdrawn = (b.withdrawals ?? []).filter((entry) => !known.has(identity(entry)));
   lines.push("", "Notices withdrawn (in B, not in A)");
   if (!withdrawn.length) lines.push("  none");
   for (const entry of withdrawn) {
@@ -335,11 +398,11 @@ function holdText(hold) {
 
 export const MEANS = [
   "What PASS means: the canonical JSON in this file is internally consistent. Its SHA-256 equals the record evidence hash written in the file, and it has the shape of an As-Found impact record. Every finding above is read from that JSON.",
-  "What PASS does not mean: it does not prove who produced the file or when. Anyone who edits the JSON can also recompute and replace the written hash, and the file would still pass. To rely on a record, obtain its record evidence hash through a channel you trust (for example, read it in the app yourself) and check that it matches. The tables shown above the JSON are not checked here.",
+  "What PASS does not mean: it does not prove who produced the file or when. Anyone who edits the JSON can also recompute and replace the written hash, and the file would still pass. To rely on a record, obtain its record evidence hash through a channel you trust (for example, read it in the app yourself) and compare it with the hash this verifier prints on the SHA-256 line, not with the hash shown on the page or in the file name. The page markup, including its tables, is not checked here; do not open a downloaded file in a browser until you trust its source.",
 ];
 
 /** Runs the command line; returns the text to print and the exit code. */
-export function run(args, read = (path) => readFileSync(path, "utf8")) {
+export function run(args, read = (path) => readFileSync(path)) {
   if (args.length < 1 || args.length > 2)
     return {
       code: 2,
@@ -349,11 +412,18 @@ export function run(args, read = (path) => readFileSync(path, "utf8")) {
   const results = args.map((path, index) => {
     const label = args.length === 2 ? (index === 0 ? "A" : "B") : "";
     out.push(`Record ${label ? `${label}: ` : ""}${basename(path)}`);
-    let html;
+    let bytes;
     try {
-      html = read(path);
+      bytes = read(path);
     } catch (problem) {
       out.push(`FAIL  The file could not be read: ${problem.message}`, "");
+      return { passed: false };
+    }
+    let html;
+    try {
+      html = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      out.push("FAIL  The file is not valid UTF-8 text, so its bytes are not what the app writes.", "Result: FAIL", "");
       return { passed: false };
     }
     const result = verifyRecord(html, basename(path));

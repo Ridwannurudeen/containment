@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { canonical, run, sha256, SUPPORTED_FORMAT } from "./verify.mjs";
+import { canonical, run, sha256, SUPPORTED_FORMAT, verifyRecord } from "./verify.mjs";
 
 const VERIFY = fileURLToPath(new URL("./verify.mjs", import.meta.url));
 const forge = new URL("../../forge/", import.meta.url);
@@ -202,6 +202,14 @@ function withPayload(html, change, { rehash = false } = {}) {
   return { html: out, hash: sha256(next) };
 }
 
+/** A copy of a real export whose record is edited and rehashed, so it still passes on its own. */
+const edited = (html, change) =>
+  withPayload(html, (text) => {
+    const record = JSON.parse(text);
+    change(record);
+    return canonical(record);
+  }, { rehash: true }).html;
+
 function save(name, html) {
   const path = join(dir, name);
   writeFileSync(path, html, "utf8");
@@ -338,7 +346,7 @@ test("JSON that is not in canonical form fails even when its hash matches", () =
     "older format": [(text) => text.replace(`"format":"${SUPPORTED_FORMAT}"`, '"format":"asfound-impact-record/1"'), /is not supported/],
     "missing unit": [(text) => text.replace(/,"unit":"mg"\}$/, "}"), /Required fields are missing or malformed: unit/],
     "bad hold": [(text) => text.replace('"approved":true', '"approved":"yes"'), /Required fields are missing or malformed: holds/],
-    "extra field": [(text) => text.replace(/^\{/, '{"comment":"x",'), /unexpected field "comment"/],
+    "extra field": [(text) => text.replace(/^\{/, '{"comment":"x",'), /fields this verifier does not know \(comment\)\. The record format may be newer than this verifier/],
   };
   for (const [name, [change, expected]] of Object.entries(cases)) {
     const changed = withPayload(original.html, change, { rehash: true });
@@ -395,4 +403,85 @@ test("usage errors and unreadable files are reported plainly", () => {
   const missing = cli(join(dir, "no-such-file.html"));
   assert.equal(missing.code, 1);
   assert.match(missing.out, /FAIL  The file could not be read/);
+});
+
+test("hostile input with many <pre openers and no > is scanned in linear time", () => {
+  for (const unit of ["<pre ", "<pre canonical "]) {
+    const html = `<!doctype html>${unit.repeat(Math.ceil(2_000_000 / unit.length))}`;
+    const started = performance.now();
+    const result = verifyRecord(html, "hostile.html");
+    const took = performance.now() - started;
+    assert.equal(result.passed, false);
+    assert.ok(took < 2000, `${unit.trim()}: ${took} ms`);
+  }
+});
+
+test("a full download against the shared copy of the same state reports no withdrawal", () => {
+  for (const [a, b] of [[corrected, shared], [shared, corrected]]) {
+    const { code, out } = cli(a.path, b.path);
+    assert.equal(code, 0, out);
+    assert.match(out, /Notices withdrawn \(in B, not in A\)\n  none/);
+    assert.match(out, /looks like a full download compared with a copy shared as a Jira attachment/);
+    assert.match(out, /Totals are unchanged/);
+  }
+});
+
+test("a changed onset model is named, and different failures stop the per-item comparison", () => {
+  const linear = edited(corrected.html, (record) => {
+    record.report.policy = "linear";
+  });
+  const policy = cli(original.path, save("policy-linear.html", linear));
+  assert.equal(policy.code, 0, policy.out);
+  assert.match(policy.out, /WARNING  The onset model \(policy\) differs: step in A, linear in B\. Changes below may come from this setting/);
+  assert.match(policy.out, /carries no lab or site identity/);
+
+  const other = edited(corrected.html, (record) => {
+    record.report.failure.instrumentId = "REF-OTHER";
+  });
+  const failure = cli(original.path, save("other-failure.html", other));
+  assert.equal(failure.code, 0, failure.out);
+  assert.match(failure.out, /WARNING  The records are about different failures: REF-100G found .* in A, and REF-OTHER found .* in B\./);
+  assert.match(failure.out, /comparison is not shown, because the records are about different failures/);
+  assert.doesNotMatch(failure.out, /Results that changed|left review|Approvals that went stale/);
+});
+
+test("a lot both in customer review and not shipped keeps both statuses, and one-sided holds are reported", () => {
+  const changed = edited(original.html, (record) => {
+    record.report.held.push("GP-26Q3");
+    record.holds = record.holds.filter(({ lotId }) => lotId !== "GP-26Q4");
+  });
+  const { code, out } = cli(original.path, save("held-q3.html", changed));
+  assert.equal(code, 0, out);
+  assert.match(out, /GP-26Q3: now fails, \d+ needing review, customer review \(Fictional Customer C\) in A; now fails, \d+ needing review, customer review \(Fictional Customer C\), not shipped in B/);
+  assert.match(out, /Other hold changes\n  GP-26Q4: only in A \(held, approved\)/);
+});
+
+test("PASS wording says which hash to compare and that the markup is not checked", () => {
+  const { out } = cli(original.path);
+  assert.match(out, /compare it with the hash this verifier prints on the SHA-256 line, not with the hash shown on the page or in the file name/);
+  assert.match(out, /do not open a downloaded file in a browser until you trust its source/);
+});
+
+test("deeply nested JSON gives a FAIL line, not a crash", () => {
+  const depth = 100_000;
+  const deep = withPayload(original.html, () => `{"a":${"[".repeat(depth)}${"]".repeat(depth)}}`, { rehash: true });
+  const { code, out } = cli(save("deep.html", deep.html));
+  assert.equal(code, 1, out);
+  assert.match(out, /FAIL  The canonical JSON could not be checked \(Maximum call stack size exceeded\)/);
+  assert.match(out, /What PASS means/);
+  assert.doesNotMatch(out, /at .*verify\.mjs/, "no stack trace");
+});
+
+test("a byte order mark is noted and ignored; invalid UTF-8 fails", () => {
+  const bom = cli(save("bom.html", `\uFEFF${original.html}`));
+  assert.equal(bom.code, 0, bom.out);
+  assert.match(bom.out, /INFO  The file starts with a byte order mark, which was ignored/);
+  const bytes = Buffer.from(original.html, "utf8");
+  const at = bytes.indexOf("Fictional Customer B");
+  const broken = Buffer.concat([bytes.subarray(0, at), Buffer.from([0xff]), bytes.subarray(at)]);
+  const path = join(dir, "invalid-utf8.html");
+  writeFileSync(path, broken);
+  const invalid = cli(path);
+  assert.equal(invalid.code, 1, invalid.out);
+  assert.match(invalid.out, /FAIL  The file is not valid UTF-8 text/);
 });

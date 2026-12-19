@@ -1,8 +1,9 @@
 # Impact record verifier
 
 Check an As-Found impact assessment record yourself, offline. You only need
-Node.js 18 or later. The verifier uses no packages and makes no network
-requests. It reads the downloaded HTML file as text and never opens, renders
+Node.js (tested on Node 24.22.3; it uses nothing newer than Node 18 offers,
+but Node 18 itself was not tested). The verifier uses no packages and makes no
+network requests. It reads the downloaded HTML file as text and never opens, renders
 or runs it.
 
 ## What a record contains
@@ -16,13 +17,15 @@ hash is the SHA-256 of the UTF-8 bytes of that JSON text.
 The verifier reads that JSON, computes its SHA-256 with Node's own crypto,
 and checks that:
 
-1. the file has exactly one canonical JSON block, as the last element, in the
-   exact form the app writes, and contains no script;
+1. the file is valid UTF-8, has exactly one canonical JSON block, as the last
+   element, in the exact form the app writes, and contains no script element
+   (a leading byte order mark is noted and ignored);
 2. the JSON parses and is in the app's canonical form;
 3. its SHA-256 equals the record evidence hash written in the file (and the
    hash in the file name, when the file still has its original name);
 4. the record format is `asfound-impact-record/2` and every required field is
-   present and well formed.
+   present and well formed. A field this verifier does not know fails with a
+   message saying the record format may be newer than the verifier.
 
 ## Commands (PowerShell)
 
@@ -69,12 +72,23 @@ total unchanged (49, 8, 8; 16 needing review) while Fictional Customer B leaves
 review, the GP-26Q4 approval goes stale and the draft notice for Customer B on
 GP-26Q2 is withdrawn.
 
+The comparison warns when the onset model (policy), calculation semantics
+version, pinned onset or unit differs, since a change there can move results
+without any data correction. It warns when a full download is compared with
+the copy shared as a Jira attachment (only the shared copy hides notice keys;
+withdrawals are matched on their evidence identities, so the same withdrawal
+is not reported twice). When the records are about different failures, it
+shows the totals only.
+
+A record carries no lab or site identity. The comparison cannot tell two labs
+apart when the instrument id and failure time match.
+
 If either record fails, the comparison is skipped.
 
 ### A second check without Node
 
-The same hash can be computed with PowerShell alone (Windows PowerShell 5.1 or
-PowerShell 7):
+The same hash can be computed with PowerShell alone (tested in Windows
+PowerShell 5.1; PowerShell 7 was not tested):
 
 ```powershell
 $html = Get-Content -Raw -Encoding UTF8 "$HOME\Downloads\impact-record-REF-100G-<hash>.html"
@@ -99,9 +113,13 @@ from that JSON.
   signature. Anyone who edits the JSON can also recompute and replace the
   written hash, and the file would still pass.
 - To rely on a record, obtain its record evidence hash through a channel you
-  trust (for example, read it in the app yourself) and check that it matches.
-- The tables shown above the JSON are not checked. Read findings from the
-  verifier's output, not from the rendered page, when the two could differ.
+  trust (for example, read it in the app yourself). Compare it with the hash
+  the verifier prints on its SHA-256 line, not with the hash shown on the page
+  or in the file name: an edited file can show a different hash there.
+- The page markup, including its tables, is not checked. Read findings from
+  the verifier's output, not from the rendered page. PASS says nothing about
+  the markup being safe to open: do not open a downloaded file in a browser
+  until you trust its source.
 - The look-back evidence hash inside the record is reported, not recomputed;
   recomputing it needs the lab data, which the record does not carry.
 - The copy attached to a Jira work item omits stored evidence and some saved
@@ -117,7 +135,7 @@ original and corrected exports compare as described above. They need the
 forge build output, so build first:
 
 ```powershell
-cd forge; npm test; cd ..
+cd forge; npm run build; npm test; cd ..
 node --test .\scripts\impact-verifier\verify.test.mjs
 ```
 
