@@ -6393,6 +6393,52 @@ test("the Configure preview matches a real mass-v3 createSample and look-back re
     JSON.parse(JSON.stringify(preview.report)),
     JSON.parse(JSON.stringify(saved.report)),
   );
+
+  // The preview's after-side matches what a real LabService swap on the saved sample produces.
+  assert.deepEqual(preview.correction.exchange, ["GP-BAL01-03", "GP-BAL01-20"]);
+  const rows = parseMeasurementCsv(
+    correctedExport(saved.lab)!,
+    (await db.listRecords(SITE)).map(({ record }) => record),
+  );
+  assert.deepEqual(rows.map(({ id, value }) => [id, value]), [
+    ["GP-BAL01-03", 100015],
+    ["GP-BAL01-20", 100034],
+  ]);
+  const savedAfter = await service.saveMeasurements(SITE, saved.revision, rows);
+  assert.ok("revision" in savedAfter, "the swap saved through LabService");
+  const corrected = await service.panel(SITE, failure.issueId!);
+  const after = preview.correction.report;
+  assert.notEqual(corrected.report!.hash, saved.report!.hash);
+  assert.equal(after.hash, corrected.report!.hash);
+  assert.equal(after.hash, "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72");
+  assert.deepEqual(after.counts, corrected.report!.counts);
+  assert.deepEqual(after.customers, corrected.report!.customers);
+  assert.deepEqual(after.lots, corrected.report!.lots);
+  assert.deepEqual(after.held, corrected.report!.held);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(after)),
+    JSON.parse(JSON.stringify(corrected.report)),
+  );
+  // Hero consequences from the real saved Lab.
+  assert.deepEqual(corrected.report!.counts, saved.report!.counts);
+  assert.deepEqual(corrected.report!.customers, [
+    { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+  ]);
+  const lotReview = (report: LookBackReport, lot: string) =>
+    report.results.filter((row) => row.lot === lot && flagged(row)).length;
+  assert.deepEqual(
+    ["GP-26Q2", "GP-26Q4"].map((lot) => [
+      lotReview(saved.report!, lot),
+      lotReview(corrected.report!, lot),
+    ]),
+    [[1, 0], [7, 8]],
+  );
+  assert.deepEqual(after.lots, [
+    { lot: "GP-26Q1", verdict: "still conforms", measurements: 3 },
+    { lot: "GP-26Q2", verdict: "still conforms", measurements: 9 },
+    { lot: "GP-26Q3", verdict: "now fails", measurements: 29 },
+    { lot: "GP-26Q4", verdict: "now fails", measurements: 24 },
+  ]);
 });
 
 test("a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets", async () => {

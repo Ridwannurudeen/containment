@@ -3,6 +3,7 @@ import {
   CALCULATION_SEMANTICS_VERSION,
   canonical,
   flagged,
+  type Lab,
   type LookBackReport,
   type Measurement,
   type MeasurementResult,
@@ -31,7 +32,7 @@ import {
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
-import { parseMeasurement, type Lot } from "./records.ts";
+import { parseMeasurement, type Lot, type SiteSettings } from "./records.ts";
 import {
   assertFiniteEvidence,
   GUARD_BAND_REPAIR,
@@ -171,7 +172,14 @@ function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
   return rows;
 }
 
-function exchangeRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
+/** The lab, failures and policy a reading exchange preview reads. */
+export interface ExchangeSource {
+  lab: Lab;
+  failures: readonly { id: string }[];
+  settings: Pick<SiteSettings, "policy">;
+}
+
+function exchangeRows(snapshot: ExchangeSource, input: unknown): Measurement[] {
   const unavailable = () =>
     new Error(
       "Choose two in-scope BAL-01 readings from different lots for the exchange.",
@@ -215,6 +223,26 @@ function exchangeRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
     { ...left, value: right.value },
     { ...right, value: left.value },
   ];
+}
+
+/** Applies proposed rows to a lab, ordered as readSnapshot orders it for the engine hash. */
+function labWithProposedRows(lab: Lab, rows: Measurement[]): Lab {
+  const merged = new Map(lab.measurements.map((row) => [row.id, row]));
+  for (const row of rows) merged.set(row.id, row);
+  // Match readSnapshot's order because the engine hashes the measurement array.
+  const measurements = [...merged.values()].sort((a, b) =>
+    a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  return { ...lab, measurements };
+}
+
+/**
+ * The lab an exchange preview proposes. It shares the exchange rows and the
+ * merge/sort with the amendment exchange preview, but skips proposedRows and
+ * validateLabEdit. Pure: reads nothing.
+ */
+export function exchangedLab(snapshot: ExchangeSource, input: unknown): Lab {
+  return labWithProposedRows(snapshot.lab, exchangeRows(snapshot, input));
 }
 
 function approval(
@@ -289,13 +317,7 @@ export function compareAmendment(
     return !previous || previous.value !== row.value || previous.at !== row.at;
   });
   const editedIds = new Set(edited.map((row) => row.id));
-  const merged = new Map(saved);
-  for (const row of rows) merged.set(row.id, row);
-  // Match readSnapshot's order because the engine hashes the measurement array.
-  const measurements = [...merged.values()].sort((a, b) =>
-    a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  );
-  const proposedLab = { ...snapshot.lab, measurements };
+  const proposedLab = labWithProposedRows(snapshot.lab, rows);
   const proposedReports = validateLabEdit({
     lab: proposedLab,
     settings: snapshot.settings,
