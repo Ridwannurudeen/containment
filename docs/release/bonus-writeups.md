@@ -30,7 +30,7 @@ If the form accepts several bonuses, select Best Agents and Best Teamwork Graph 
 
 ### Draft write-up
 
-As-Found ships a native Rovo agent, **As-Found look-back**, with one Rovo skill and four Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
+Containment ships a native Rovo agent, **Containment look-back**, with one Rovo skill and four Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
 
 - `run_lookback`: compute the current look-back for a failed Calibration, by Jira key, under the saved onset policy. It returns the evidence revision and a hash for follow-up questions.
 - `list_suspect_results`: page through the failed and indeterminate results.
@@ -53,7 +53,7 @@ The agent reads under the asking person's own Jira access. User-scoped Jira chec
 
 1. The judged production build is deployed and installed from the final link. [OWNER]
 2. `node scripts/check-manifest-schema.mjs` passes with a Forge CLI that accepts `app.rovo`, and the result is kept with the manifest SHA-256 [11]. Atlassian requires `app.rovo` for deployments with `rovo:skill` or `rovo:mcp` from 5 January 2027, the opening day of judging, and the CLI installed when this was written rejects the field [12].
-3. On that build, a person opens Rovo, finds **As-Found look-back**, asks about the sample failure and gets an answer that matches `docs/numbers.md` and cites the current evidence hash [13]. Self-test's **Rovo/MCP handlers** row is not enough: it calls the app's own handler, not Rovo chat [14]. [VERIFY LIVE]
+3. On that build, a person opens Rovo, finds **Containment look-back**, asks about the sample failure and gets an answer that matches `docs/numbers.md` and cites the current evidence hash [13]. Self-test's **Rovo/MCP handlers** row is not enough: it calls the app's own handler, not Rovo chat [14]. [VERIFY LIVE]
 4. A restricted user gets a refusal, not data, for evidence they cannot see [15]. [VERIFY LIVE]
 5. The agent makes no write during the check: no comment, property or status change [9]. [VERIFY LIVE]
 6. The video shows the agent answering on the judged build. [OWNER]
@@ -70,15 +70,15 @@ The agent reads under the asking person's own Jira access. User-scoped Jira chec
 
 ### Draft write-up
 
-As-Found exposes the same four read-only tools through Atlassian MCP with the `rovo:mcp` module [3]. An administrator turns the tools on under Connected apps, and an authorized MCP client can ask As-Found for a look-back, the suspect results, a verdict explanation or an instrument's refusal conditions before it acts on a measurement [17].
+Containment exposes the same four read-only tools through Atlassian MCP with the `rovo:mcp` module [3]. An administrator turns the tools on under Connected apps, and an authorized MCP client can ask Containment for a look-back, the suspect results, a verdict explanation or an instrument's refusal conditions before it acts on a measurement [17].
 
-The strongest version of this entry is not the tool list. It is the refusal: an external agent using Atlassian's separate Jira MCP server tries to release held lot GP-26Q4, and Jira refuses because the As-Found validator finds no current second-person approval [6]. The MCP tools tell the agent why. [VERIFY LIVE]
+The strongest version of this entry is not the tool list. It is the refusal: an external agent using Atlassian's separate Jira MCP server tries to release held lot GP-26Q4, and Jira refuses because the Containment validator finds no current second-person approval [6]. The MCP tools tell the agent why. [VERIFY LIVE]
 
 [OWNER: link a public skill.md for third-party agents, if you publish one. The repository's `docs/SKILL.md` describes an older internal integration contract and needs rewriting against the four shipped tool schemas before it is public.]
 
 ### Inclusion gate
 
-1. The release checklist's G4 row passes on the judged build: tools enabled in Connected apps, an authorized external client connected through OAuth, a live verdict and explanation from As-Found, and an attempted `transitionJiraIssue` on held GP-26Q4 that As-Found refuses with the Jira status history unchanged [6]. The checklist itself says to gate the bonus on that observed result, and that a tool or permission error leaves enforcement unproven [6].
+1. The release checklist's G4 row passes on the judged build: tools enabled in Connected apps, an authorized external client connected through OAuth, a live verdict and explanation from Containment, and an attempted `transitionJiraIssue` on held GP-26Q4 that Containment refuses with the Jira status history unchanged [6]. The checklist itself says to gate the bonus on that observed result, and that a tool or permission error leaves enforcement unproven [6].
 2. Denied evidence access is tested and refused [6].
 3. The `app.rovo` schema check in the Best Agents gate passes [11][12].
 4. Any public skill.md matches the shipped tool names and inputs exactly [2].
@@ -91,7 +91,7 @@ Until all four pass, leave this bonus out of the form and out of the video.
 
 ### Draft write-up
 
-As-Found consumes data from the Teamwork Graph to help answer one hard question in a calibration investigation: when did the fault begin? The failed standard's own Jira links show only what someone remembered to link. Starting from the failed standard, As-Found asks the Teamwork Graph, as the person looking, for nearby work: items linked to it, its parent and that parent's other children, and items one further link away [8]. Each candidate is labelled with where it came from (`Direct Jira link`, `Teamwork Graph: linked`, `Teamwork Graph: same parent`, `Teamwork Graph: two links away`), and Forge re-reads every one under that person's own Jira access before it is shown [23]. Candidate lists are not stored [7].
+Containment consumes data from the Teamwork Graph to help answer one hard question in a calibration investigation: when did the fault begin? The failed standard's own Jira links show only what someone remembered to link. Starting from the failed standard, Containment asks the Teamwork Graph, as the person looking, for nearby work: items linked to it, its parent and that parent's other children, and items one further link away [8]. Each candidate is labelled with where it came from (`Direct Jira link`, `Teamwork Graph: linked`, `Teamwork Graph: same parent`, `Teamwork Graph: two links away`), and Forge re-reads every one under that person's own Jira access before it is shown [23]. Candidate lists are not stored [7].
 
 In the fictional sample, the graph finds one item that direct links miss: a maintenance follow-up dated 14 July, noting that labels were logged on reference weights during an asset audit. It is linked to the asset-tag ticket, not to the failed standard, so it sits two links away. The panel says so: "Teamwork Graph found 1 candidate that direct links did not." Selecting it previews the look-back under a 14 July onset, and review falls from 16 to 11 [24]. Graph finds are clues for a person to weigh. Only a directly linked event can be proposed as the saved onset, and saving still needs a second person [23][18].
 
@@ -131,7 +131,7 @@ Conditional sentences:
 
 ### Draft write-up
 
-[OWNER: write only once a listing or review ticket exists.] As-Found is [listed on / submitted for listing on] the Atlassian Marketplace: [OWNER: listing link or Marketplace review ticket link].
+[OWNER: write only once a listing or review ticket exists.] Containment is [listed on / submitted for listing on] the Atlassian Marketplace: [OWNER: listing link or Marketplace review ticket link].
 
 ### Inclusion gate
 
@@ -150,7 +150,7 @@ Nothing for this bonus exists at `52f74eb`.
 
 App repository, at commit `52f74eb`:
 
-1. `forge/manifest.yml:22-37`: `rovo:agent` "As-Found look-back" with four actions and the skill.
+1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with four actions and the skill.
 2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
 3. `forge/manifest.yml:14-21`: `rovo:mcp` exposing the four tools.
 4. `forge/manifest.yml:249`: `read:graph:issue:jira` scope.

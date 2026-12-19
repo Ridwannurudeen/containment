@@ -1,4 +1,4 @@
-# As-Found shot list (draft for owner review)
+# Containment shot list (draft for owner review)
 
 Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `6a9f1cc` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
@@ -59,7 +59,7 @@ The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (
 | R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, open the Jira draft. One-shot. |
 | R5 | Pre-approval refusal | O2 only | GP-26Q4 held, not approved | Release transition in Jira, refusal. Slate this take "BEFORE APPROVAL". Never used in B1 or B8. |
 | R6 | Approval | B5 | GP-26Q4 held | Lot **Look-back**, **Approve release**. One-shot. |
-| R7 | Rovo state 1 | B11 | Approved, original evidence | New Rovo conversation with **As-Found look-back**; ask the prompt. Keep this conversation open. |
+| R7 | Rovo state 1 | B11 | Approved, original evidence | New Rovo conversation with **Containment look-back**; ask the prompt. Keep this conversation open. |
 | R8 | Three outcomes | B10, F4, O5 | Approved, original evidence | **Edit lab**, **CSV import**, **Compare all three outcomes side by side**; then the three single preset buttons for F4; then the 151 explorer if merged. |
 | R9 | Correction | B6 | Approved, original evidence | **Load corrected export**, **Preview import**, **Import 2 measurements**, **Return to failed calibration**. One-shot. |
 | R10 | After the correction | B7, B8 (S23) | Corrected | Counts, consequence sentence, **What the correction changed**: Decision summary and its renew line, Totals, Affected lots, Approvals made stale. |
@@ -170,7 +170,7 @@ O5 replaces S33 and the last 2 s of S32 (8 s) if the explorer is merged and the 
 
 | Shot | In | Sec | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---|---|---|---|---|
-| S34 | 3:40 (f6600) | 7.0 | R7 | Rovo chat, reply cropped to its key sentence, 1.33x | Hold | Lower third: "Rovo agent: As-Found look-back. State 1: original evidence" | Bed |
+| S34 | 3:40 (f6600) | 7.0 | R7 | Rovo chat, reply cropped to its key sentence, 1.33x | Hold | Lower third: "Rovo agent: Containment look-back. State 1: original evidence" | Bed |
 | S35 | 3:47 (f6810) | 8.0 | R11 | Same framing | Hold | "State 2: corrected evidence" | Bed |
 | S36 | 3:55 (f7050) | 7.0 | R15 | Same framing | Hold | "State 3: renewed approval" | Bed |
 
@@ -192,7 +192,7 @@ If F5 applies, S37a is framed below the Graph status line, holds on the **Direct
 |---|---|---:|---|---|---|---|---|
 | S39 | 4:16 (f7680) | 8.0 | Card | One line across both columns, then two columns, each 720 px wide, 160 px apart | Static | Across: "49 still conform, 8 now fail, 8 indeterminate". Left: "Before: Customers B and C in review. Approval current." Right: "After: Customer C in review. Approval renewed." (24 words, 7.7 s) | Bed |
 | S40 | 4:24 (f7920) | 3.5 | Card | Columns move together over 18 frames and fold into one centred line | One move, then hold | "Same totals. Different customer." | Music begins to resolve |
-| S41 | 4:27.5 (f8025) | 2.5 | Card | "As-Found" alone | Static to the last frame (f8099) | "As-Found" | Final chord rings out under the last frame |
+| S41 | 4:27.5 (f8025) | 2.5 | Card | "Containment" alone | Static to the last frame (f8099) | "Containment" | Final chord rings out under the last frame |
 
 Shot totals by beat: 14, 10, 12, 30, 18, 24, 30, 19, 35, 28, 22, 14, 14 = 270 s.
 
@@ -206,7 +206,7 @@ Settings and data
 - [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:9-10`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
-- [ ] P7. Native Rovo: the **As-Found look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
+- [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
 - [ ] P9. Check whether the pending lane `w3-swap-atlas` (O5) is in the installed build. Strike O5 if its lane is not merged and deployed. `w3-impact-baseline` is merged at `6a9f1cc`: its review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through.
 - [ ] P10. Choose **Dismiss walkthrough** and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:172`).

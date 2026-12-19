@@ -114,7 +114,7 @@ C's component fixtures; `lots` is read by `ContainmentService.snapshot`.
 Two `jira:issueContext` modules, `asfound-instrument-context` and
 `asfound-lot-context`, shown by `entityPropertyEqualTo` on `asfound.kind`
 (`instrument`, `lot`), the same condition pattern as the issue panel. Each has
-the label "As-Found", a static lozenge ("Instrument" or "Lot") and reuses
+the label "Containment", a static lozenge ("Instrument" or "Lot") and reuses
 the `lab-lookback` resource and `lab-ui-resolver`. Manifest only: no new
 function, no `dynamicProperties` (absent from the installed 13.7.0 schema),
 no UI change. The body shows the panel's "No failed calibration on this item"

@@ -161,8 +161,8 @@ const APPROVAL_COMMENT =
 const ROVO_AND_MODULE_LINES = [
   "Release is refused for lot GP-26Q4: it is flagged by LAB-1 and no hold is recorded. A hold must be placed under source calibration LAB-1, then a different person must approve the current evidence before release.",
   "Release is refused for lot GP-26Q4 on the current evidence. The hold is for older evidence. A different person must approve the current evidence under source calibration LAB-1 before release. Who may approve: anyone but the holder.",
-  "The recorded second-person approval matches the current evidence (report hash abc, Lab revision 7). No As-Found approval step is outstanding; the As-Found release gate and Jira's other workflow rules still decide the release transition to Done.",
-  "As-Found release gate",
+  "The recorded second-person approval matches the current evidence (report hash abc, Lab revision 7). No Containment approval step is outstanding; the Containment release gate and Jira's other workflow rules still decide the release transition to Done.",
+  "Containment release gate",
 ];
 
 test("classifyRefusal accepts only the validator's exact errorMessage as a validator refusal, and the setup probe form as its own class", () => {
@@ -605,7 +605,7 @@ test("renderSummaryMarkdown shows PASS/FAIL per step and expectation, and no em 
   });
   summary.refusals.push({ step: 3, classification: "validator", message: "Release requirements are outstanding.", outcome: "refused", statusAfter: "To Do" });
   const markdown = renderSummaryMarkdown(summary);
-  assert.match(markdown, /^# As-Found judge rehearsal summary/);
+  assert.match(markdown, /^# Containment judge rehearsal summary/);
   assert.match(markdown, /Outcome: \*\*PASS\*\*/);
   assert.match(markdown, /Candidate commit: `deadbeef`/);
   assert.match(markdown, /\| 1 \| Configure \| \*\*PASS\*\* \|/);

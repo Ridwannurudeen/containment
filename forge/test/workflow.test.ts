@@ -73,7 +73,7 @@ function fixture() {
     forgeRules: [
       {
         id: extension,
-        name: "As-Found",
+        name: "Containment",
         ruleType: "Validator",
         ruleKey: "forge:expression-validator",
       },
@@ -281,7 +281,7 @@ test("workflow setup is idempotent and verifies the exact installed app and envi
     forgeRules: [
       {
         id: extension.replace("fictional-environment", "other-environment"),
-        name: "As-Found",
+        name: "Containment",
         ruleType: "Validator",
         ruleKey: "forge:expression-validator",
       },

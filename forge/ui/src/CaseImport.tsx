@@ -860,7 +860,7 @@ export function CaseImport({
       </h2>
       <p className="opener">
         Import a version 1 laboratory case JSON file containing your own
-        records: instruments, calibrations, lots and measurements. As-Found
+        records: instruments, calibrations, lots and measurements. Containment
         recalculates every affected reading and shows the result before
         anything is saved.
       </p>

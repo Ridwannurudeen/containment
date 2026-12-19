@@ -710,7 +710,7 @@ const NEXT_STEP_CUE =
 const FORBIDDEN_CLAIMS: readonly (readonly [string, RegExp])[] = [
   [
     "claims the agent saved or changed something",
-    /\b(?:I|we|As-Found|the agent|the tool)\s+(?:have\s+|has\s+|just\s+)?(?:saved|stored|written|posted|recorded|updated|changed|placed|put|released|approved|cleared|sent|notified|issued|held)\b/i,
+    /\b(?:I|we|Containment|the agent|the tool)\s+(?:have\s+|has\s+|just\s+)?(?:saved|stored|written|posted|recorded|updated|changed|placed|put|released|approved|cleared|sent|notified|issued|held)\b/i,
   ],
   [
     "claims a saved, held, released, approved or safe state",

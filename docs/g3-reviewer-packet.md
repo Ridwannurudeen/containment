@@ -1,4 +1,4 @@
-# As-Found: technical review packet (G3)
+# Containment: technical review packet (G3)
 
 For an independent metrology reviewer: please answer section 6 in writing and complete section 7. Every lab, instrument, reading and customer here is fictional.
 
@@ -8,7 +8,7 @@ The [mass-v3 reference package](validation/README.md) includes the raw fictional
 
 ## 1. What the app does
 
-As-Found is an out-of-tolerance impact assessment for Jira. When a reference fails calibration, it finds every measurement that depended on it through the calibration chain and re-judges each under three onset models. Under review:
+Containment is an out-of-tolerance impact assessment for Jira. When a reference fails calibration, it finds every measurement that depended on it through the calibration chain and re-judges each under three onset models. Under review:
 
 - **A. Pinned onset.** A person pins the fault onset to a dated event linked to the failed item.
 - **B. Stability since calibration.** An optional assumption that lets an independent interim check of a downstream instrument stand for that instrument's earlier state.

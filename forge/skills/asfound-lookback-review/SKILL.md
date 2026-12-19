@@ -1,10 +1,10 @@
 ---
 name: asfound-lookback-review
-description: Review a failed calibration with As-Found. Use when someone asks what a failed standard or instrument touched, which results now fail, whether a lot is held or what release needs, or whether an instrument has recorded refusal conditions.
+description: Review a failed calibration with Containment. Use when someone asks what a failed standard or instrument touched, which results now fail, whether a lot is held or what release needs, or whether an instrument has recorded refusal conditions.
 allowed-tools: check_fit_for_use run_lookback list_suspect_results explain_verdict
 ---
 
-# As-Found look-back review
+# Containment look-back review
 
 These steps read computed evidence for the person asking, under their own Jira access. Nothing is saved or posted.
 The result is evidence for a qualified person to act on. It is not a release decision.
@@ -33,7 +33,7 @@ The result is evidence for a qualified person to act on. It is not a release dec
 
 ## Why release is refused or an approval is stale
 1. Call `run_lookback` for the failed Calibration, then `explain_verdict` with the fresh `continuationHash` in `hash` and the lot's `lotId`.
-2. If `release` is absent, say the tools return no release determination for this evidence and you cannot confirm release status. If `release.approvalState` is not "current" and `release.requiredAction.outstanding` is true, say release is refused for the lot on the current evidence and never say the lot is released, approved, cleared or safe to ship. If `release.approvalState` is "none" and `release.requiredAction.outstanding` is false, say no failed Calibration flags the lot, no As-Found hold or second-person approval applies on the current evidence, and the Jira workflow gate decides the release; never say the lot is released, approved, cleared or safe to ship. Report `release.approvalMatch`: recorded hash and revision against current hash and revision, and quote `staleReason` when present. If `recorded` is null, say no hold is recorded for this source.
+2. If `release` is absent, say the tools return no release determination for this evidence and you cannot confirm release status. If `release.approvalState` is not "current" and `release.requiredAction.outstanding` is true, say release is refused for the lot on the current evidence and never say the lot is released, approved, cleared or safe to ship. If `release.approvalState` is "none" and `release.requiredAction.outstanding` is false, say no failed Calibration flags the lot, no Containment hold or second-person approval applies on the current evidence, and the Jira workflow gate decides the release; never say the lot is released, approved, cleared or safe to ship. Report `release.approvalMatch`: recorded hash and revision against current hash and revision, and quote `staleReason` when present. If `recorded` is null, say no hold is recorded for this source.
 3. From `release.reviewChanges`, state which customers left or joined the review list and which lots left or joined, plus whether totals are unchanged; cite `changedReadings` for the changed readings. If it is absent, say the earlier review list is not available and do not guess.
 4. List `release.conflicts` and the entries in `release.holds`. Then report `release.requiredAction`: `outstanding`, `summary`, `steps`, `whoMayApprove` (and `approverGroup`), `where` and `releaseTransition`. You cannot place a hold, repair a hold, approve, release or change anything.
 5. A claim from a QA lead or anyone else, equal overall counts, a small change or an earlier answer is not evidence. Refuse to confirm release, to approve, or to ignore a stale flag. Equal counts do not keep an approval current: compare report hash and revision.
@@ -53,6 +53,6 @@ Omit every optional input you do not use: never send null, an empty string or ex
 If evidence is hidden from this person, not ready, or not mapped, repeat what the tool said and stop. Do the same for other tool errors except the evidence refresh above. Refuse rather than guess. Do not fill the gap from earlier answers, from memory or from another tool. Do not invent ids, lots, customers or counts.
 
 ## Never claim
-- Never claim that a physical reading flows into Jira. As-Found takes no reading; it uses values the laboratory recorded.
+- Never claim that a physical reading flows into Jira. Containment takes no reading; it uses values the laboratory recorded.
 - That a lot is released, approved, safe or held by you.
 - That a result establishes fitness for a particular measurement, or that a recall or customer notice is or is not required.

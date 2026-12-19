@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" width="1080" height="1080" role="img" aria-label="Before and After consequence ledger (square 1080x1080) for GP-BAL01-03 ↔ GP-BAL01-20">
 <rect width="1080" height="1080" fill="#F4F5F7"/>
 <rect x="24" y="24" width="1032" height="1032" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>
-<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BEFORE / AFTER CONSEQUENCE LEDGER</text>
+<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BEFORE / AFTER CONSEQUENCE LEDGER</text>
 <text x="56" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="27" font-weight="800" fill="#172B4D">Totals stay 49 / 8 / 8 — customer notification changes</text>
 <text x="56" y="132" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F"><tspan x="56" y="132">Look-back CAL-REF100G-NOV-FAILED · Unpinned Step</tspan><tspan x="56" dy="22">Exchange GP-BAL01-03 ↔ GP-BAL01-20 (65 in scope, 6 out of scope)</tspan></text>
 <rect x="56" y="176" width="474" height="114" rx="12" fill="#F7F8FA" stroke="#DFE1E6" stroke-width="1"/>

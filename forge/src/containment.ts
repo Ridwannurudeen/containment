@@ -1610,7 +1610,7 @@ export class ContainmentService {
         calibrationIssueId,
         snapshot,
       );
-      if (matching && hold?.signer && !hold.ready)
+      if (matching && hold?.signer && hold.signer !== hold.by && !hold.ready)
         throw new Error("The reviewer must finish the interrupted approval before repairing the hold.");
       // The fixture is not a Jira account: only an interrupted write on the same
       // evidence is resumed. A finished hold gets a new generation and no approval.
@@ -1993,7 +1993,7 @@ export class ContainmentService {
       }
       const starting = !withdrawal;
       if (!withdrawal) {
-        if (marked) throw new Error("This draft is marked withdrawn without an As-Found withdrawal record.");
+        if (marked) throw new Error("This draft is marked withdrawn without a Containment withdrawal record.");
         withdrawal = {
           issueId: draft.id,
           issueKey: draft.key,
@@ -2441,7 +2441,7 @@ export class ContainmentService {
 
   /**
    * Records a pending revert guard for a lab lot item, without the lab lease:
-   * an item with no mapping, no containment state, no As-Found lot property
+   * an item with no mapping, no containment state, no Containment lot property
    * and no held marker is not guarded. The row stays until `revertRelease`
    * settles the item, so `reconcileReleases` finishes a guard the lease kept
    * waiting.
@@ -2581,7 +2581,7 @@ export class ContainmentService {
     };
     if (verified === undefined)
       return flag(
-        "is in the release status, but As-Found could not verify current second-person approval of its evidence, so it was left in place.",
+        "is in the release status, but Containment could not verify current second-person approval of its evidence, so it was left in place.",
       );
     let cause =
       "is in the release status without approval of its current evidence and could not be moved back: no transition leads to its previous status.";
@@ -2606,7 +2606,7 @@ export class ContainmentService {
         "is in the release status without approval of its current evidence and was left in place: its previous status is also a release status.",
       );
     if (!moved || !back) return flag(cause);
-    await postGuardComment(`Lot ${issue.key} moved back to ${back.to.name} by As-Found.`);
+    await postGuardComment(`Lot ${issue.key} moved back to ${back.to.name} by Containment.`);
   }
 
   private async releaseAllowed(

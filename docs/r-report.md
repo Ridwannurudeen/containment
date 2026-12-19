@@ -1355,7 +1355,7 @@ Design note: [r9-a.md](r9-a.md), committed before code. Commit subject:
 Commit subject: `R9 lane A: issue context lozenges (unproven; revert this commit to remove)`.
 Two `jira:issueContext` modules, `asfound-instrument-context` and
 `asfound-lot-context`, shown on items whose `asfound` property has kind
-`instrument` or `lot`, each with the label "As-Found" and a static lozenge
+`instrument` or `lot`, each with the label "Containment" and a static lozenge
 ("Instrument" or "Lot"). They reuse the `lab-lookback` resource and
 `lab-ui-resolver`; the expanded body shows the panel's "No failed
 calibration on this item" empty state. Manifest only: no function, no

@@ -520,7 +520,7 @@ test("R8 remote recovery does not accept missing comment author identity or a ma
     {},
     { accountType: "app" },
     { accountId: "", accountType: "app" },
-    { accountId: "foreign-app", accountType: "app", displayName: "As-Found" },
+    { accountId: "foreign-app", accountType: "app", displayName: "Containment" },
   ])
     fixture.comments.push({ body, author });
   const findEvidenceComment = createEvidenceCommentFinder(

@@ -4,7 +4,7 @@ Lane A. An agent that runs entirely inside Forge, so the Agents bonus does not d
 service. Unproven until a staging deploy (owner step). Nothing here was deployed.
 
 ## Design
-- `rovo:agent` `asfound-agent` ("As-Found look-back"). Prompt is the resource file `forge/agent/prompt.md`
+- `rovo:agent` `asfound-agent` ("Containment look-back"). Prompt is the resource file `forge/agent/prompt.md`
   (resource `asfound-agent-files`, referenced as `resource:asfound-agent-files;prompt.md`; Forge CLI 10.6.0+).
 - `actions` lists the four existing `action` modules (`check_fit_for_use`, `run_lookback`,
   `list_suspect_results`, `explain_verdict`). They run `createAgentHandler` -> `createAgentActions` ->

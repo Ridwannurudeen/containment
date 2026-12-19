@@ -1,4 +1,4 @@
-# As-Found case JSON, version 1
+# Containment case JSON, version 1
 
 In the configured Jira space, open **Lab → Import case**. Choose a UTF-8 JSON file, select **Preview case**, and review the calibration paths, recorded lots and look-back results. Select **Import** with the case title to save. You can reopen an imported case from the list on the same page. Case access works before sample creation and when sample records are unavailable to you.
 

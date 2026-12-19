@@ -845,7 +845,7 @@ const REGRESSION_LINES = [
   "[DEPENDS: impact-baseline merged] In the fictional sample, a blanket review would cover 65 measurements across 4 lots and 3 shipped customers. The evidence-directed review covers 16 results in 3 lots and 2 shipped customers. After the two-reading correction the 16 stays 16, but the lots fall to 2 and the shipped customers to 1. The app says plainly that this counts review work only and does not show that anything outside the review is unaffected. [OWNER: cite the merged impact view and review-scope source at the final head; do not turn this into time or money.]",
   "",
   "7. **Not a validation or accreditation claim.** The results do not show software validation, regulatory acceptance, ISO/IEC 17025 accreditation or fitness for any real laboratory.",
-  "> In a pre-registered practitioner challenge on fictional data, [N] practitioners each worked two two-reading corrections, one with As-Found and one without. Swap 1 (Customer B leaves the review list): with As-Found, [a] correct, [b] wrong, [c] undecidable, times [list]; without, [d] correct, [e] wrong, [f] undecidable, times [list]. Swap 2 (one flagged reading moves into the held lot): with As-Found, [g] correct, [h] wrong, [i] undecidable, times [list]; without, [j] correct, [k] wrong, [l] undecidable, times [list]. Small convenience sample on synthetic data; not a statistical study, validation or accreditation claim. Full protocol and every session: [link to the results file].",
+  "> In a pre-registered practitioner challenge on fictional data, [N] practitioners each worked two two-reading corrections, one with Containment and one without. Swap 1 (Customer B leaves the review list): with Containment, [a] correct, [b] wrong, [c] undecidable, times [list]; without, [d] correct, [e] wrong, [f] undecidable, times [list]. Swap 2 (one flagged reading moves into the held lot): with Containment, [g] correct, [h] wrong, [i] undecidable, times [list]; without, [j] correct, [k] wrong, [l] undecidable, times [list]. Small convenience sample on synthetic data; not a statistical study, validation or accreditation claim. Full protocol and every session: [link to the results file].",
   "Not allowed: \"X% more accurate\", \"X times faster\", any average or median time, any claim beyond the sessions run, and any wording implying accreditation, regulatory acceptance or general industry results.",
   "",
   "| Exchange | First reading (mg) | Second reading (mg) | Conform / fail / indeterminate | Flagged by lot | Flagged IDs | Shipped customers needing review | Consequence |",
@@ -1160,7 +1160,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         [
           "| Claim (rules) | Note |",
           "| --- | --- |",
-          "| Jira enforcement was verified live on a production Jira site; As-Found is GDPR compliant. | ok |",
+          "| Jira enforcement was verified live on a production Jira site; Containment is GDPR compliant. | ok |",
         ].join("\n") + "\n",
       );
       const { status, report } = checkJson([
@@ -1611,7 +1611,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "wrong-customer-change",
       ],
       [
-        "As-Found turns context into a release decision that Jira itself enforces.",
+        "Containment turns context into a release decision that Jira itself enforces.",
         "enforcement-claim",
       ],
       [
@@ -1619,7 +1619,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "enforcement-claim",
       ],
       [
-        "As-Found turns context into a release decision that Jira itself enforces. [VERIFY LIVE]",
+        "Containment turns context into a release decision that Jira itself enforces. [VERIFY LIVE]",
         null,
         ["enforcement-claim"],
       ],
@@ -1651,7 +1651,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ["stale-figure"],
       ],
       [
-        "As-Found sends measurement data to an external analytics service for scoring.",
+        "Containment sends measurement data to an external analytics service for scoring.",
         "privacy-claim",
       ],
       [
@@ -1662,13 +1662,13 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "Data leaves Atlassian: the app calls a third-party API to parse failures.",
         "privacy-claim",
       ],
-      ["As-Found is Runs on Atlassian.", "privacy-claim"],
+      ["Containment is Runs on Atlassian.", "privacy-claim"],
       ["The app qualifies for the Runs on Atlassian badge.", "privacy-claim"],
       ["The parser uses GPT-5 to read free text.", "privacy-claim"],
       ["Built with Claude and OpenAI Codex.", "privacy-claim"],
       ["An LLM drafts each customer notice.", "privacy-claim"],
       ["Powered by Gemini, with DeepSeek for summaries.", "privacy-claim"],
-      ["As-Found meets GDPR requirements.", "privacy-claim"],
+      ["Containment meets GDPR requirements.", "privacy-claim"],
       ["The app runs with no LLM.", null, ["privacy-claim"]],
       ["An earlier version used an external service.", null, ["privacy-claim"]],
       [

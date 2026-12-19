@@ -42,7 +42,7 @@ describe("failure request parsing", () => {
 
   test("a lab instrument wins over other hyphenated words before the failure", () => {
     const result = parseFailure(
-      "As-Found check of BAL-01 failed, as-found 0.10 mg ± 0.05 mg",
+      "Containment look-back check of BAL-01 failed, as-found 0.10 mg ± 0.05 mg",
       instruments,
     );
     assert.equal(result.kind, "failure");

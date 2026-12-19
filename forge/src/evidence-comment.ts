@@ -51,7 +51,7 @@ export const FULL_COMMENT_LIMIT = 30000;
 export const PANEL_POINTER =
   "Open the Look-back panel on this work item to view evidence available under your Jira access.";
 export const TASK_REPLY_POINTER =
-  "Shortened to fit Jira's comment limit. The complete evidence is in the As-Found agent's task reply.";
+  "Shortened to fit Jira's comment limit. The complete evidence is in the Containment agent's task reply.";
 
 const LINE_LIMIT = 300;
 const SUMMARY_LINES = 12;

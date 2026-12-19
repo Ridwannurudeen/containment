@@ -4,7 +4,7 @@ This brief engages one paid, independent metrologist to give a signed written ru
 
 ## 1. Independence and fee
 
-- The reviewer has not written As-Found code, fixtures or reference files, and holds no share of any prize.
+- The reviewer has not written Containment code, fixtures or reference files, and holds no share of any prize.
 - The fee is fixed before the review and is the same whatever the ruling: approval, approval with conditions, or rejection.
 - Disagreement is a useful result. A ruling that does not agree is published as described in section 6.
 
