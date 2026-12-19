@@ -24,7 +24,6 @@ import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
 import { correctionKey, correctionOutboxKey, onsetKey } from "./onset-key.ts";
 import {
   addCorrectionRecords,
-  correctionSide,
   type CorrectionActorKind,
   type CorrectionJob,
   type CorrectionRecord,
@@ -1179,14 +1178,12 @@ async function writeCorrectionRecords(
 /**
  * Confirms staged corrections whose save landed: either the snapshot is the
  * revision the save expected, or the measurements the save wrote are stored.
- * A landed record staged for another revision is rebuilt from the current
- * snapshot, so a policy change or a failed rebuild never stores stale facts.
  * Unlanded staged records are dropped. Callers hold the sample lease.
  */
 export async function reconcilePendingCorrections(
   site: string,
   db: CorrectionStore,
-  snapshot: Pick<LabSnapshot, "revision" | "lab" | "settings">,
+  snapshot: Pick<LabSnapshot, "revision" | "lab">,
 ): Promise<void> {
   const key = correctionOutboxKey();
   const outbox = await db.getContainment(site, key);
@@ -1214,24 +1211,7 @@ export async function reconcilePendingCorrections(
           const row = readings.get(expected.id);
           return row?.value === expected.value && row.at === expected.at;
         });
-      if (!reached) continue;
-      // The save landed but its staged record was built for another revision,
-      // for example before a policy change or a failed rebuild. Recompute the
-      // after side from the current snapshot rather than storing stale facts.
-      const calibration = snapshot.lab.calibrations.find(
-        (entry) => entry.id === job.record.calibrationId,
-      );
-      if (!calibration) continue;
-      const report = reportForCalibration(
-        snapshot.lab,
-        calibration,
-        snapshot.settings.policy,
-      );
-      landed.push({
-        ...job.record,
-        policy: snapshot.settings.policy,
-        after: correctionSide(report, snapshot.revision),
-      });
+      if (reached) landed.push(job.record);
     }
   }
   await writeCorrectionRecords(site, db, landed);

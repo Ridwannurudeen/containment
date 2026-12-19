@@ -1060,7 +1060,7 @@ export function createCaseHandlers({
             if (existing) {
               if (!sameSource)
                 throw new Error(
-                  `Case ${document.caseId} already exists with different content. Use a new caseId for a separate case.`,
+                  `Case ${document.caseId} already exists with different content. Use a new case ID for a separate case.`,
                 );
               const saved = evaluate(parseCase(existing.json), existing.policy);
               if (
@@ -1110,7 +1110,7 @@ export function createCaseHandlers({
             }
             if (saved.sourceDigest !== sourceDigest)
               throw new Error(
-                `Case ${document.caseId} already exists with different content. Use a new caseId for a separate case.`,
+                `Case ${document.caseId} already exists with different content. Use a new case ID for a separate case.`,
               );
             return {
               ok: true as const,

@@ -2615,6 +2615,43 @@ test("Try the correction toggles between the before view and a side-by-side fict
   assert.deepEqual(rail(f).resolvers(), []);
 });
 
+test("Try the correction keeps a customer name containing a comma in one sentence", async () => {
+  const payload = structuredClone(previewValue);
+  const renamed = "Fictional Customer B, Inc.";
+  for (const report of [payload.report, payload.correction.report]) {
+    for (const row of report.results)
+      if (row.customer === "Fictional Customer B") row.customer = renamed;
+    for (const group of report.customers)
+      if (group.customer === "Fictional Customer B") group.customer = renamed;
+  }
+  const f = await fixture(true, undefined, {}, undefined, (name) =>
+    name === "previewInvestigation" ? { ok: true, value: payload } : undefined,
+  );
+  (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
+  await f.settled();
+  (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).click();
+  const rows = [
+    ...f.document.querySelectorAll("#preview-correction-table tbody tr"),
+  ].map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent));
+  assert.deepEqual(
+    rows.find((cells) => cells[0]?.startsWith("Shipped customers needing review")),
+    [
+      "Shipped customers needing review (changed)",
+      "Fictional Customer B, Inc., Fictional Customer C",
+      "Fictional Customer C",
+    ],
+  );
+  const summary = [
+    ...f.document.querySelectorAll("#preview-correction-summary li"),
+  ].map((item) => item.textContent);
+  assert.equal(
+    summary.includes(
+      "Fictional Customer B, Inc. leaves review. Fictional Customer C stays in review.",
+    ),
+    true,
+  );
+});
+
 test("Try the correction works when the release workflow preflight refuses setup", async () => {
   const message = 'Workflow "Fictional workflow" is shared with another space. Associate an editable copy with this space.';
   const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name) => {
