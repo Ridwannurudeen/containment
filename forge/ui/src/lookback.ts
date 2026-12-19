@@ -7,18 +7,24 @@ export const ONSETS: Record<Model, string> = {
   bounded: "Unknown timing",
 };
 
+const numberFormat = new Intl.NumberFormat("en-GB", {
+  maximumSignificantDigits: 12,
+});
+const dateFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 /** Numbers as the Lab Panel shows them; shared with the Configure preview. */
-export const number = (value: number) =>
-  value.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
+export const number = (value: number) => numberFormat.format(value);
 
 /** Reading dates as the Lab Panel shows them; shared with the Configure preview. */
-export const date = (value: string) =>
-  new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+export const date = (value: string) => {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "Invalid Date" : dateFormat.format(parsed);
+};
 
 /** "A", "A and B", "A, B and C". */
 function list(items: string[]) {
