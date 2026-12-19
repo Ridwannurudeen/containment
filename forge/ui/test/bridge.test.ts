@@ -109,22 +109,25 @@ test("a measurement reply that never arrives times out without a second write", 
 test("a storage pending bridge reply keeps its cooldown for the retry loop", async () => {
   const message =
     "Preparing lab storage for first use: 0 of 22 steps are ready. Retry continues setup.";
-  const client = fixture(async () => ({
-    ok: false,
-    pending: "storage",
-    retryAfterSeconds: 12,
-    error: message,
-  }));
-  await assert.rejects(client.request("labSnapshot"), (error: unknown) => {
-    const pending = error as {
-      name?: unknown;
-      message?: unknown;
-      retryAfterSeconds?: unknown;
+  for (const wrapped of [false, true]) {
+    const reply = {
+      ok: false,
+      pending: "storage",
+      retryAfterSeconds: 12,
+      error: message,
     };
-    return (
-      pending.name === "StoragePendingError" &&
-      pending.message === message &&
-      pending.retryAfterSeconds === 12
-    );
-  });
+    const client = fixture(async () => (wrapped ? { body: reply } : reply));
+    await assert.rejects(client.request("labSnapshot"), (error: unknown) => {
+      const pending = error as {
+        name?: unknown;
+        message?: unknown;
+        retryAfterSeconds?: unknown;
+      };
+      return (
+        pending.name === "StoragePendingError" &&
+        pending.message === message &&
+        pending.retryAfterSeconds === 12
+      );
+    });
+  }
 });

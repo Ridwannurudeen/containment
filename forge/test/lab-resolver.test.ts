@@ -769,6 +769,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         project: { id: SETTINGS.projectId },
         issue: { id: failure.issueId },
       },
+      runtime: Record<string, unknown> = {},
     ) =>
       resolver(
         {
@@ -779,7 +780,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
             accountId: "forged-context",
           },
         },
-        { principal: actor ? { accountId: actor } : undefined },
+        { principal: actor ? { accountId: actor } : undefined, ...runtime },
       ),
   };
 }
@@ -935,6 +936,18 @@ test("the Lab prepareStorage handler advances storage and forwards the cooldown 
     app.setActor(actor);
     assert.deepEqual(await app.invoke("prepareStorage"), ACCESS_DENIED, actor);
   }
+  assert.equal(app.prepareStorageCalls(), 2);
+  app.setActor("person-a");
+  assert.deepEqual(
+    await app.invoke("prepareStorage", {}, {}, {
+      installContext: "ari:cloud:jira::site/site-b",
+    }),
+    {
+      ok: false,
+      error:
+        "The Jira installation context could not be verified. Reload the page and retry.",
+    },
+  );
   assert.equal(app.prepareStorageCalls(), 2);
 });
 

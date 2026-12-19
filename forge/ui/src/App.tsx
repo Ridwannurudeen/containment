@@ -45,6 +45,12 @@ const PANEL_BUSY_RETRY_MESSAGE =
 /** Delays before each automatic panel retry, for four attempts in total. */
 const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;
 
+interface StorageRecoveryState {
+  lastProgress: string;
+  unchanged: number;
+  cooldownWaits: number;
+}
+
 interface LoadOptions {
   preserveStatus?: boolean;
   onLoaded?: (next: LabView | PanelView) => void;
@@ -52,6 +58,7 @@ interface LoadOptions {
   useCurrentReadings?: boolean;
   keepContainment?: boolean;
   automatic?: boolean;
+  recovery?: StorageRecoveryState;
 }
 
 function loadFailure(problem: unknown, mode: "panel" | "lab"): string {
@@ -405,6 +412,7 @@ export function App({
     useCurrentReadings = false,
     keepContainment = false,
     automatic = false,
+    recovery,
   }: LoadOptions = {}) {
     if (!automatic) {
       clearRetryTimer();
@@ -521,7 +529,7 @@ export function App({
             explicitRefresh,
             useCurrentReadings,
             keepContainment,
-          });
+          }, recovery);
           return;
         }
         const message = loadFailure(problem, mode);
@@ -575,7 +583,8 @@ export function App({
   /** Cold storage recovery: the same countdown and caps as the Configure page, re-issuing this read after prepareStorage. */
   async function recoverStorage(
     initial: StoragePendingError,
-    options: Omit<LoadOptions, "automatic">,
+    options: Omit<LoadOptions, "automatic" | "recovery">,
+    carried?: StorageRecoveryState,
   ) {
     const sequence = requestId.current;
     const stale = () => !active.current || sequence !== requestId.current;
@@ -585,10 +594,35 @@ export function App({
     const progressKey = (message: string) =>
       message.replace(/\s+Forge SQL DDL cooldown active \(\d+ s\)\.$/, "");
     let pending = initial;
-    let lastProgress = progressKey(initial.message);
-    let unchanged = 0;
-    let cooldownWaits =
-      initial.retryAfterSeconds && initial.retryAfterSeconds > 0 ? 1 : 0;
+    const state: StorageRecoveryState = carried ?? {
+      lastProgress: progressKey(initial.message),
+      unchanged: 0,
+      cooldownWaits:
+        initial.retryAfterSeconds && initial.retryAfterSeconds > 0 ? 1 : 0,
+    };
+    const countReply = (reply: StoragePendingError) => {
+      const progress = progressKey(reply.message);
+      const advanced = progress !== state.lastProgress;
+      if (advanced) {
+        state.unchanged = 0;
+        state.lastProgress = progress;
+      }
+      if (reply.retryAfterSeconds && reply.retryAfterSeconds > 0) {
+        if (++state.cooldownWaits > 10) {
+          stopStorageRetry(reply.message);
+          return false;
+        }
+        return true;
+      }
+      setStorageWait(reply.message);
+      if (!advanced) state.unchanged++;
+      if (state.unchanged === 3) {
+        stopStorageRetry(reply.message);
+        return false;
+      }
+      return true;
+    };
+    if (carried && !countReply(initial)) return;
     for (;;) {
       if (stale()) return;
       const seconds =
@@ -609,8 +643,9 @@ export function App({
       try {
         await client.request("prepareStorage");
         if (stale()) return;
-        setStorageWait("");
-        await load({ ...options, automatic: true });
+        retryAttempt.current = 0;
+        setStorageWait(mode === "lab" ? progressKey(pending.message) : "");
+        await load({ ...options, automatic: true, recovery: state });
         return;
       } catch (nextError: unknown) {
         if (stale()) return;
@@ -619,25 +654,7 @@ export function App({
           return;
         }
         pending = nextError;
-        const next = progressKey(pending.message);
-        const advanced = next !== lastProgress;
-        if (advanced) {
-          unchanged = 0;
-          lastProgress = next;
-        }
-        if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
-          if (++cooldownWaits > 10) {
-            stopStorageRetry(pending.message);
-            return;
-          }
-          continue;
-        }
-        setStorageWait(pending.message);
-        if (!advanced) unchanged++;
-        if (unchanged === 3) {
-          stopStorageRetry(pending.message);
-          return;
-        }
+        if (!countReply(pending)) return;
       }
     }
   }
