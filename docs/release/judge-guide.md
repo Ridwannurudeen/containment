@@ -1,6 +1,55 @@
-# Judge guide (draft for owner review)
+# Containment judge guide (draft for owner review)
 
-Run the fictional sample walkthrough in an isolated Jira space. The expected figures come from the engine-checked [sample numbers](../numbers.md).
+Run the fictional sample walkthrough in an isolated Jira space, about 15 minutes in all. The expected figures come from the engine-checked [sample numbers](../numbers.md). A staging receipt is not proof on the judged build, so re-check each live item there. [VERIFY LIVE] (checklist row 26)
+
+## Quickstart
+
+1. Install Containment from the private link as the site's organization administrator.
+2. Open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8). If the list shows a different app name, open the path below: `/jira/settings/apps/configure/<appId>/<envId>`. The **Configure** entry may still show the registered app name until the owner renames the app in the developer console. Choose the isolated space, existing work-item and link types, **Step change**, **Post as the app** and release status **Done**, then click **Run guided setup** and follow the seven steps below.
+
+| Step | Do this | Expected result |
+| --- | --- | --- |
+| 1. Configure and look-back | **Run guided setup**, then **Open failed calibration** and open **Look-back** | Four setup steps Done; 71 measurements, 65 in scope, 49 conforming, 8 failing, 8 indeterminate, 16 needing review |
+| 2. Draft Customer B's notice | **Review containment**, then **Draft notice** on GP-26Q2 | Draft created for GP-26Q2; leave it unsent |
+| 3. Approve the original hold | Open lot **GP-26Q4** > **Look-back**; before approval the release transition is refused. Choose **Approve release** as the second person and leave the lot unreleased | Before approval: refused; after approval "Current approval covers this source." |
+| 4. Correct two values | **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements** | Totals stay 49 / 8 / 8 with 16 needing review; GP-26Q2 1 to 0 and GP-26Q4 7 to 8; Customer B leaves review, Customer C stays |
+| 5. Verify the refusal and withdraw the draft | Try the release transition on GP-26Q4; choose **Withdraw draft** on GP-26Q2 | Refused: "Release requirements are outstanding."; label `asfound-notice-withdrawn`; Impact record keeps both revisions |
+| 6. Re-hold, approve and release | Lot **Look-back** > **Repair hold** > **Approve release**, then the Jira release transition | "Current approval covers this source."; the lot moves to the release status |
+| 7. Preview 14 July | **Measurement timeline** > **Linked onset candidates** > the 14 July **Direct Jira link** marker > **Clear preview** | 54 conforming, 4 failing, 7 indeterminate, 11 needing review; **Clear preview** returns 49 / 8 / 8 and 16 |
+
+## Staging evidence (19 Dec 2026)
+
+The walkthrough was verified on staging candidate 3, 19 Dec 2026: guided setup reached all four steps Done, the hero walkthrough passed steps 2 to 6 including the stale-approval refusal and the release after renewal, and Teamwork Graph found 1 candidate that direct links did not. The panel auto-retry loaded through "Updating evidence…" and was verified on staging candidate 5, 19 Dec 2026. The saved-onset header was verified on staging candidate 6, 19 Dec 2026. The trigger lease fix was verified on staging candidate 7, 19 Dec 2026. A staging receipt is not proof on the judged build. [VERIFY LIVE] (checklist row 6)
+
+## If you see X, do Y
+
+| If you see | What it means | Do this |
+| --- | --- | --- |
+| `Preparing lab storage for first use:` followed by `steps are ready. Retry continues setup.`, or `Finishing lab storage setup. Retry continues setup.` | Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed. The Lab page and the Look-back panel continue setup by themselves and show `Retrying in` with a countdown while Forge SQL cools down. A manual **Retry** appears only if setup stalls (three tries without progress or more than ten cooldown waits) or another error occurs. Do not reinstall. Before this self-healing was added, first open took about two minutes and several clicks of Retry (staging candidate 1, 19 Dec 2026). [VERIFY LIVE] (checklist row 10) |
+| `Updating evidence…` | The Look-back panel is waiting for a held setup or look-back lease and retries by itself, up to four attempts at 2, 4 and 8 seconds. | Wait for the panel to load; no click is needed. If all four attempts fail, click **Retry**. Verified on staging candidate 5, 19 Dec 2026. [VERIFY LIVE] (checklist row 26) |
+| `This workflow is read-only.` or `is shared with another space or Jira could not confirm exclusive use` | Guided setup stops at the first step, **Save settings**, shows `Stopped:` followed by the message there, and saves nothing; a read-only or definitely shared workflow is refused before any save. | A Jira administrator copies the workflow for this space only and associates the copy with the configured work-item type, then runs guided setup again. (checklist row 17) |
+| `: Jira could not confirm exclusive use` (after the workflow name, without `is shared with another space`) or `did not report whether it is editable` | Guided setup saves settings and creates the sample, then stops at **Install release gate**. | Check the workflow in Jira, or use **Manual workflow setup** to add **Containment release gate** under validators on every transition into each configured release status, then click **Verify on held sample lot**. (checklist row 17) |
+| No Rovo entry point on the site | Rovo is optional and not enabled on this site. **Self-test**'s **Rovo/MCP handlers** row tests only the app's own read-only handler, not Rovo chat. | Skip the optional Rovo check: Look-back, Lab, Impact record and the release gate work without it. The optional Rovo agent row says `Rovo access is not checked here. The investigation opens in Lab with Jira access.` Observed on staging candidate 4, 19 Dec 2026: no Rovo entry point. [VERIFY LIVE] (checklist row 27) |
+| `Teamwork Graph returned nothing, possibly because consent is missing.` or an empty **Teamwork Graph** Self-test row | Teamwork Graph consent or access is missing; an empty answer is not proof of access. | Ask the organization administrator to grant Teamwork Graph consent, or continue with direct Jira links: the **Direct Jira link** marker still gives the same preview. [VERIFY LIVE] (checklist row 27) |
+| The Forge CLI `Check it out` link returns 404 | The CLI link lacks `/configure/`. | Open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8), or if the list shows a different app name, open the path below: `/jira/settings/apps/configure/<appId>/<envId>`. Observed on staging candidate 1, 19 Dec 2026. |
+| `Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.` [VERIFY LIVE] (checklist row 8) | The app has no saved settings yet. | A Jira administrator opens **Configure** (path `/jira/settings/apps/configure/<appId>/<envId>`) and clicks **Run guided setup**. (checklist row 9) |
+
+## Live-check map for the appendix
+
+Each live-verification marker in the appendix below maps to a numbered row in [the release checklist](checklist.md):
+
+| Appendix paragraph | Checklist row |
+| --- | --- |
+| Step 1: Configure, guided setup and previews | 9, 13, 26 |
+| Step 3: Approve the original hold | 17, 19 |
+| Step 5: Verify the refusal and withdraw the draft | 19 |
+| Step 6: Re-hold, approve and release | 20 |
+| Optional: Rovo, MCP, Teamwork Graph and Impact | 27 |
+| Optional: direct links and the 14 July preview | 27 |
+| Optional: Containment look-back and fitness check | 27 |
+
+## Appendix: detailed walkthrough (unchanged)
+
 
 ## Before you start
 

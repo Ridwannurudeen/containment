@@ -24,6 +24,7 @@ import {
 import { reportForCalibration } from "../src/core.ts";
 import type { OnsetCalibration } from "../src/records.ts";
 import { sampleRecords } from "../src/service.ts";
+import { reviewScope } from "../ui/src/review-scope.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 
 interface VerdictCounts {
@@ -42,6 +43,12 @@ interface ScenarioFacts {
   movedFlaggedFrom?: string;
   movedFlaggedTo?: string;
   flaggedIdsChanged?: number;
+}
+
+interface ReviewScopeCounts {
+  measurements: number;
+  lots: number;
+  shippedCustomers: number;
 }
 
 interface AmendmentFacts {
@@ -113,6 +120,12 @@ interface Facts {
       { earlier: string; version2: string }
     >;
   };
+  decisionSummary: { headline: string; renew: string };
+  reviewScope: {
+    baseline: { blanket: ReviewScopeCounts; evidenceDirected: ReviewScopeCounts };
+    correctedExport: { blanket: ReviewScopeCounts; evidenceDirected: ReviewScopeCounts };
+  };
+  rovoEval: { questions: number };
   sources: Record<string, string[]>;
   scan: { include: string[]; exclude: string[]; optional: string[]; otherCases: string[] };
 }
@@ -584,6 +597,43 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(allHashes.size, 9);
   });
 
+  test("decision summary, review scope and Rovo evaluation facts match the merged source", () => {
+    const deltaSource = readRepo("forge/ui/src/DecisionDelta.tsx");
+    const deltaTest = readRepo("forge/ui/test/decision-delta.test.tsx");
+    assert.ok(deltaSource.includes("approval no longer covers the corrected evidence"));
+    assert.ok(deltaSource.includes("still for older evidence: renew the hold and approval before release"));
+    assert.ok(deltaTest.includes(JSON.stringify(facts.decisionSummary.headline)));
+    assert.ok(facts.decisionSummary.renew.includes("renew the hold and approval before release"));
+
+    const counts = (value: ReviewScopeCounts): ReviewScopeCounts => ({
+      measurements: value.measurements,
+      lots: value.lots,
+      shippedCustomers: value.shippedCustomers,
+    });
+    assert.deepEqual(facts.reviewScope, {
+      baseline: {
+        blanket: counts(reviewScope(baseline).blanket),
+        evidenceDirected: counts(reviewScope(baseline).evidenceDirected),
+      },
+      correctedExport: {
+        blanket: counts(reviewScope(corrected).blanket),
+        evidenceDirected: counts(reviewScope(corrected).evidenceDirected),
+      },
+    });
+    assert.deepEqual(facts.reviewScope.baseline.blanket, { measurements: 65, lots: 4, shippedCustomers: 3 });
+    assert.deepEqual(facts.reviewScope.baseline.evidenceDirected, { measurements: 16, lots: 3, shippedCustomers: 2 });
+    assert.deepEqual(facts.reviewScope.correctedExport.evidenceDirected, { measurements: 16, lots: 2, shippedCustomers: 1 });
+
+    const evalSource = readRepo("forge/test/rovo-eval.test.ts");
+    const start = evalSource.indexOf("const QUESTIONS: JudgeQuestion[] = [");
+    const end = evalSource.indexOf("\n];\n", start);
+    assert.notEqual(start, -1);
+    assert.notEqual(end, -1);
+    const count = evalSource.slice(start, end).match(/\bid: "Q\d{2}"/g)?.length ?? 0;
+    assert.equal(facts.rovoEval.questions, count);
+    assert.equal(facts.rovoEval.questions, 34);
+  });
+
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
@@ -772,6 +822,19 @@ const SOURCE_TOKENS: Record<string, Array<string | string[]>> = {
     "179bac82af1f4611b3ed3a47fb896d3b2d778437a86c9fc6412e11f4fc0f22ea",
     "f1fd3e6a17685daf3a52f65862be31ecca9640dc4a8c8daed85b15b928f47d98",
   ]],
+  "decisionSummary.headline": [
+    ["approval no longer covers the corrected evidence"],
+    ["16 readings still need review. But Fictional Customer B leaves review"],
+  ],
+  "decisionSummary.renew": [
+    ["still for older evidence: renew the hold and approval before release"],
+  ],
+  "reviewScope.baseline": [
+    "const SCOPE_BLANKET =",
+    "const SCOPE_BASELINE =",
+  ],
+  "reviewScope.correctedExport": ["const SCOPE_CORRECTED ="],
+  "rovoEval.questions": ["const QUESTIONS: JudgeQuestion[] = ["],
 };
 
 interface Finding {
@@ -1971,5 +2034,55 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     t.diagnostic(
       `owner-maintained errors: README.md ${ownerErrors("README.md")}, scripts/verify-site.md ${ownerErrors("scripts/verify-site.md")}`,
     );
+  });
+
+  test("release drafts carry no [DEPENDS] marker and every live marker maps to a numbered checklist row", () => {
+    const checklist = readRepo("docs/release/checklist.md");
+    const numbered = new Set(
+      [...checklist.matchAll(/^(\d+)\. \[ \]/gm)].map((match) => Number(match[1])),
+    );
+    assert.equal(numbered.size, 28);
+    const files = [
+      "docs/release/judge-guide.md",
+      "docs/release/devpost-draft.md",
+      "docs/release/bonus-writeups.md",
+      "docs/release/demo-script.md",
+      "docs/release/shot-list.md",
+    ];
+    for (const file of files) {
+      const text = readRepo(file);
+      assert.equal(text.includes("[DEPENDS"), false, `${file} has a [DEPENDS] marker`);
+      assert.equal(text.includes("\u2014"), false, `${file} has an em dash`);
+      assert.equal(text.includes("\u2013"), false, `${file} has an en dash`);
+    }
+    const guide = readRepo("docs/release/judge-guide.md");
+    const appendixAt = guide.indexOf("## Appendix: detailed walkthrough (unchanged)");
+    assert.notEqual(appendixAt, -1);
+    const head = guide.slice(0, appendixAt);
+    const appendix = guide.slice(appendixAt);
+    const markerLines = (text: string) =>
+      text.split("\n").filter((line) => line.includes("[VERIFY LIVE"));
+    for (const line of markerLines(head)) {
+      const rows = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
+      assert.ok(rows.length > 0, `judge-guide marker without a checklist row: ${line.slice(0, 120)}`);
+      for (const row of rows) assert.ok(numbered.has(row), `checklist row ${row}`);
+    }
+    const mapSection = head.slice(head.indexOf("## Live-check map for the appendix"));
+    const mapRows = mapSection
+      .split("\n")
+      .filter((line) => /^\| .+ \| [\d, ]+ \|$/.test(line) && !line.startsWith("| ---"));
+    assert.equal(mapRows.length, markerLines(appendix).length);
+    for (const row of mapRows) {
+      const numbers = (row.split("|")[2] ?? "").match(/\d+/g)?.map(Number) ?? [];
+      assert.ok(numbers.length > 0, `appendix map row without a checklist row: ${row}`);
+      for (const number of numbers) assert.ok(numbered.has(number), `checklist row ${number}`);
+    }
+    for (const file of files.filter((entry) => entry !== "docs/release/judge-guide.md")) {
+      for (const line of markerLines(readRepo(file))) {
+        const rows = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
+        assert.ok(rows.length > 0, `${file} marker without a checklist row: ${line.slice(0, 120)}`);
+        for (const row of rows) assert.ok(numbered.has(row), `${file}: checklist row ${row}`);
+      }
+    }
   });
 });
