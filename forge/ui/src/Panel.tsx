@@ -28,6 +28,7 @@ import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
+import { CorrectionChanges } from "./Reversal.tsx";
 import { consequence, date, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
@@ -1788,6 +1789,12 @@ export function Panel({
           </p>
         }
       />
+      {data.containment?.corrections?.length ? (
+        <CorrectionChanges
+          corrections={data.containment.corrections}
+          truncated={data.containment.correctionsTruncated}
+        />
+      ) : null}
       {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList

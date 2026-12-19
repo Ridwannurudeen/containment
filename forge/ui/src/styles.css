@@ -1271,6 +1271,122 @@ footer {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.correction-record {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.correction-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 16px;
+}
+.correction-list > li {
+  min-width: 0;
+}
+.correction-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--focus);
+  border-radius: 3px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.correction-card h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.correction-card h4 {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.correction-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.correction-table th,
+.correction-table td {
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 8px 4px 0;
+}
+.correction-equal,
+.correction-changed {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+.correction-equal {
+  color: var(--success);
+}
+.correction-changed {
+  color: var(--warning);
+}
+.correction-plain {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+}
+.correction-hashes {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0;
+}
+.correction-hashes dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media screen and (max-width: 650px) {
+  .correction-card {
+    padding: 12px;
+  }
+  .correction-table thead {
+    position: absolute;
+    clip: rect(0, 0, 0, 0);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .correction-table tbody,
+  .correction-table tr,
+  .correction-table th,
+  .correction-table td {
+    display: block;
+  }
+  .correction-table tr {
+    padding-block: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .correction-table th,
+  .correction-table td {
+    border: 0;
+    padding-block: 4px;
+    padding-right: 0;
+  }
+  .correction-table td {
+    display: grid;
+    grid-template-columns: minmax(112px, 1fr) minmax(0, 1.6fr);
+    gap: 12px;
+  }
+  .correction-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+  .correction-hashes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .correction-hashes dd + dt {
+    margin-top: 8px;
+  }
+}
 @media (max-width: 480px) {
   .three-outcome-column {
     padding: 12px;

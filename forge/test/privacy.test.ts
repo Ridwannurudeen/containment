@@ -12,6 +12,8 @@ import {
 } from "../src/database.ts";
 import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "../src/jira.ts";
 import { createPrivacyHandler, reportPersonalData } from "../src/privacy.ts";
+import { correctionKey, correctionOutboxKey } from "../src/onset-key.ts";
+import type { CorrectionRecord } from "../src/reversal.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { LabService, sampleRecords } from "../src/service.ts";
 
@@ -1333,6 +1335,141 @@ test("erasure scrubs app-authored mentions on notice draft and case-review issue
     );
     for (const issueId of ["123", "201", "202", "203", "301"]) assertScrubbed(issueId);
     assert.equal(deletedProps.length, 0);
+  } finally {
+    sql.db.close();
+  }
+});
+
+test("K3: correction rows and staged outbox rows follow privacy inventory, redaction and erasure", async () => {
+  const sql = new PrivacySql();
+  const now = 1800000000000;
+  const database = new Database(sql, () => now);
+  const side = {
+    hash: "a".repeat(64),
+    revision: "b".repeat(64),
+    counts: {
+      "still conforms": 0,
+      "now fails": 0,
+      indeterminate: 0,
+      "not made worse": 0,
+      "not accepted at release": 0,
+    },
+    needingReview: 0,
+    customers: [],
+    held: [],
+    lots: [],
+  };
+  const approval = {
+    lotId: "lot",
+    lotIssueId: "123",
+    calibrationId: "cal-1",
+    generation: "g1",
+    heldBy: "holder-account",
+    approvedBy: "judge-account",
+    approvedAt: "2026-12-14T10:30:00.000Z",
+    approvedHash: "c".repeat(64),
+    approvedRevision: "b".repeat(64),
+  };
+  const record: CorrectionRecord = {
+    id: "correction-1",
+    recordedAt: "2026-12-14T10:31:00.000Z",
+    calibrationId: "cal-1",
+    calibrationIssueId: "cal-issue",
+    policy: "step",
+    changes: [],
+    before: side,
+    after: { ...side, hash: "d".repeat(64) },
+    staleApprovals: [approval],
+  };
+  const key = correctionKey("cal-issue");
+  const correctionRow: ContainmentRecord = {
+    version: 1,
+    lotId: "correction",
+    lotIssueId: key,
+    corrections: [record],
+  };
+  const outboxRow: ContainmentRecord = {
+    version: 1,
+    lotId: "correction-outbox",
+    lotIssueId: correctionOutboxKey(),
+    pendingCorrections: [
+      {
+        batchId: "batch-1",
+        record: { ...record, id: "correction-pending" },
+        afterRevision: "b".repeat(64),
+        landed: [{ id: "M-1", value: 1, at: "2026-12-14T10:30:00.000Z" }],
+      },
+    ],
+  };
+  try {
+    await database.putContainment("site", structuredClone(correctionRow));
+    await database.putContainment("site", structuredClone(outboxRow));
+
+    const accounts = (await database.privacyAccounts("site")).map(
+      (entry) => entry.accountId,
+    );
+    assert.ok(accounts.includes("holder-account"));
+    assert.ok(accounts.includes("judge-account"));
+    const issueIds = await database.privacyIssueIds("site");
+    assert.equal(issueIds.includes(key), false);
+    assert.equal(issueIds.includes(correctionOutboxKey()), false);
+
+    await database.recordPrivacyReport("site", "judge-account", now + 604800000, "closed");
+    const redacted = await database.getContainment("site", key);
+    assert.equal(
+      redacted!.corrections![0].staleApprovals[0].approvedBy,
+      "asfound-erased-holder",
+    );
+    assert.equal(
+      redacted!.corrections![0].staleApprovals[0].heldBy,
+      "holder-account",
+    );
+    assert.equal(
+      redacted!.corrections![0].staleApprovals[0].approvedAt,
+      "2026-12-14T10:30:00.000Z",
+    );
+    const redactedOutbox = await database.getContainment(
+      "site",
+      correctionOutboxKey(),
+    );
+    assert.equal(
+      redactedOutbox!.pendingCorrections![0].record.staleApprovals[0].approvedBy,
+      "asfound-erased-holder",
+    );
+
+    await assert.rejects(
+      database.putContainment("site", structuredClone(correctionRow)),
+      /privacy/,
+    );
+    await database.putContainment("site", redacted!);
+    await database.putContainment("site", redactedOutbox!);
+
+    assert.equal(await database.erasePersonalData("site", "holder-account"), true);
+    const rawAfterHolder = sql.db
+      .prepare("SELECT state_json FROM asfound_containment WHERE site_id = ?")
+      .all("site") as { state_json: string }[];
+    assert.equal(
+      rawAfterHolder.some(({ state_json }) => state_json.includes("holder-account")),
+      false,
+    );
+    const stored = await database.getContainment("site", key);
+    assert.equal(
+      stored!.corrections![0].staleApprovals[0].heldBy,
+      "asfound-erased-holder",
+    );
+    assert.equal(
+      stored!.corrections![0].staleApprovals[0].approvedAt,
+      "2026-12-14T10:30:00.000Z",
+    );
+
+    assert.equal(await database.erasePersonalData("site", "judge-account"), true);
+    const rawAfterJudge = sql.db
+      .prepare("SELECT state_json FROM asfound_containment WHERE site_id = ?")
+      .all("site") as { state_json: string }[];
+    assert.equal(
+      rawAfterJudge.some(({ state_json }) => state_json.includes("judge-account")),
+      false,
+    );
   } finally {
     sql.db.close();
   }
