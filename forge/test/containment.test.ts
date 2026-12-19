@@ -4701,7 +4701,8 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   assert(before.report!.customers.some((group) => group.customer === customer && group.lots.includes(lotId)));
   const text = draftNoticeText(before.report!, lotId, `/browse/${f.failure.issueKey}`);
   assert(!text.includes(customer));
-  assert.equal(text.split("\n")[2], `Customer: [held in protected Forge SQL — review in Look-back]. Lot: ${lotId}.`);
+  assert.equal(text.split("\n")[2], `Customer: [held in protected Forge SQL: review in Look-back]. Lot: ${lotId}.`);
+  assert(!text.includes("\u2014"), "generated notice text carries no em dash");
   const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
   const draft = await f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access);
   const issue = f.issues.get(draft.noticeIssueId!)!;
@@ -4722,6 +4723,7 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   delete saved.notice!.flaggedCustomer;
   assert.equal((await obsolete())?.mayWithdraw, false);
   f.runs.set(before.report!.hash, { report: before.report! });
+  // The newly generated placeholder matches the saved report.
   assert.equal((await obsolete())?.mayWithdraw, true);
   const lines = saved.notice!.text.split("\n");
   saved.notice!.text = [...lines.slice(0, 2), `Customer: ${customer}. Lot: ${lotId}.`, ...lines.slice(3)].join("\n");
@@ -4729,6 +4731,17 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   saved.notice!.text = [...lines.slice(0, 2), `Customer: Fictional Customer A. Lot: ${lotId}.`, ...lines.slice(3)].join("\n");
   assert.equal((await obsolete())?.mayWithdraw, false);
   assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
+  // A draft written with the earlier placeholder still matches and withdraws.
+  saved.notice!.text = [
+    ...lines.slice(0, 2),
+    `Customer: [held in protected Forge SQL\u2014 review in Look-back]. Lot: ${lotId}.`,
+    ...lines.slice(3),
+  ].join("\n");
+  assert.equal((await obsolete())?.mayWithdraw, true);
+  await f.containment.withdrawNotice(
+    SITE, issueId, lotId, issue.id, corrected.report!.hash, corrected.revision, async () => {}, access,
+  );
+  assert(issue.fields.labels.includes("asfound-notice-withdrawn"));
 });
 
 test("the gate guards every configured release status and keeps legacy protection receipts", async () => {
