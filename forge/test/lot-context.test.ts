@@ -310,6 +310,26 @@ test("lot panel requires repair when a held marker has no saved hold", async () 
   assert.equal(lot?.approval, "repair");
 });
 
+test("lot panel requires repair when a hold is signed by the person who placed it", async () => {
+  const f = fixture();
+  f.approve();
+  const state = f.states.get(f.lot.issueId)!;
+  state.hold!.signer = state.hold!.by;
+  f.issues.get(f.lot.issueId)!.properties!["asfound-containment"] = mirror(
+    state,
+    `/browse/${f.failure.issueKey}`,
+  );
+  for (const actor of ["holder", "reviewer", "other"]) {
+    const lot = (await f.service.panel("site", f.lot.issueId, { ...f.access, actor })).lotContext;
+    assert.equal(lot?.approval, "repair", actor);
+    assert.equal(lot?.sources[0].approval, "repair", actor);
+    assert.equal(lot?.sources[0].approvedSource, false, actor);
+    assert.equal(lot?.sources[0].maySign, undefined, actor);
+    assert.equal(lot?.sources[0].signReason, undefined, actor);
+    assert.equal(lot?.releaseBlocked, true, actor);
+  }
+});
+
 test("lot panel refuses a snapshot whose caller visibility cannot be verified", async () => {
   const f = fixture();
   f.access.verifySnapshot = async () => {
