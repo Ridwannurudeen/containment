@@ -984,75 +984,73 @@ export function App({
         aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
         onKeyDown={dismissDisclosure}
       >
+        {panel?.lotContext && <ReleaseBlockers lot={panel.lotContext} />}
         {panel ? (
-          <>
-            {panel.lotContext && <ReleaseBlockers lot={panel.lotContext} />}
-            <Panel
-              data={panel}
-              busy={busy}
-              investigation={
-                panel.report
-                  ? {
-                      client,
-                      revision: panel.revision,
-                      snapshotEpoch: editorVersion,
-                      busy,
-                      canAccept: !dirty,
-                      onAccept: (proposal, stability) =>
-                        acceptCheck(undefined, proposal, stability),
-                    }
-                  : undefined
-              }
-              onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
-              onOnset={(action, input) => void changeOnset(action, input)}
-              onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
-              containmentFeedback={containmentFeedback}
-              impact={{
-                blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
-                containmentGeneration: containment.generation,
-                refresh: (button) => refreshFrom(button, "impact-record"),
-              }}
-              attachRecord={client.attachRecord}
-              evidenceHistory={panel.evidenceCursor ? {
-                evidence: currentHistory?.evidence,
-                loadAll: () => loadAllEvidence(panel, sequence),
-                controls: (
-                  <>
-                    {!currentHistory?.evidence && (
-                      <button
-                        type="button"
-                        aria-disabled={busy || Boolean(currentHistory && !currentHistory.error)}
-                        onClick={() => {
-                          if (!busy && (!currentHistory || currentHistory.error))
-                            void showHistory(panel, sequence);
-                        }}
-                      >
-                        {currentHistory?.error
-                          ? "Retry stored evidence"
-                          : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
-                      </button>
-                    )}
-                    <p className="muted" role="status">
-                      {currentHistory?.evidence ? (
-                        historyAddedEvidence ? "Stored evidence loaded." :
-                          panel.evidence.length ? "No additional visible stored evidence found." :
-                            "No visible stored evidence found."
-                      ) :
-                        currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
-                    </p>
-                    {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}
-                  </>
-                ),
-              } : undefined}
-              loadEvidence={(hash, receipt) =>
-                client.request<FullEvidence>(
-                  "storedEvidence",
-                  receipt === undefined ? { hash } : { hash, receipt },
-                )
-              }
-              openIssue={(key) => void open(key)}
-            />
-          </>
+          <Panel
+            data={panel}
+            busy={busy}
+            investigation={
+              panel.report
+                ? {
+                    client,
+                    revision: panel.revision,
+                    snapshotEpoch: editorVersion,
+                    busy,
+                    canAccept: !dirty,
+                    onAccept: (proposal, stability) =>
+                      acceptCheck(undefined, proposal, stability),
+                  }
+                : undefined
+            }
+            onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
+            onOnset={(action, input) => void changeOnset(action, input)}
+            onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
+            containmentFeedback={containmentFeedback}
+            impact={{
+              blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
+              containmentGeneration: containment.generation,
+              refresh: (button) => refreshFrom(button, "impact-record"),
+            }}
+            attachRecord={client.attachRecord}
+            evidenceHistory={panel.evidenceCursor ? {
+              evidence: currentHistory?.evidence,
+              loadAll: () => loadAllEvidence(panel, sequence),
+              controls: (
+                <>
+                  {!currentHistory?.evidence && (
+                    <button
+                      type="button"
+                      aria-disabled={busy || Boolean(currentHistory && !currentHistory.error)}
+                      onClick={() => {
+                        if (!busy && (!currentHistory || currentHistory.error))
+                          void showHistory(panel, sequence);
+                      }}
+                    >
+                      {currentHistory?.error
+                        ? "Retry stored evidence"
+                        : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
+                    </button>
+                  )}
+                  <p className="muted" role="status">
+                    {currentHistory?.evidence ? (
+                      historyAddedEvidence ? "Stored evidence loaded." :
+                        panel.evidence.length ? "No additional visible stored evidence found." :
+                          "No visible stored evidence found."
+                    ) :
+                      currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
+                  </p>
+                  {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}
+                </>
+              ),
+            } : undefined}
+            loadEvidence={(hash, receipt) =>
+              client.request<FullEvidence>(
+                "storedEvidence",
+                receipt === undefined ? { hash } : { hash, receipt },
+              )
+            }
+            openIssue={(key) => void open(key)}
+          />
         ) : mode === "lab" ? (
           <Lab
             epoch={editorVersion}

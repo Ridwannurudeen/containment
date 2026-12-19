@@ -150,11 +150,14 @@ export function ReleaseBlockers({ lot }: { lot: LotContext }) {
   const id = useId();
   const { readiness, steps } = releaseReadiness(lot);
   const headline = HEADLINE[readiness];
+  const summary = readiness === "met" && lot.sources.length === 0
+    ? "No source calibration flags this lot, and no hold is recorded for it."
+    : headline.text;
   return (
     <section className="advisory" aria-labelledby={id} data-readiness={readiness}>
       <h2 id={id}>Release readiness for lot {lot.lotId}</h2>
       <p>
-        <strong className={headline.className}>{headline.label}</strong> {headline.text}
+        <strong className={headline.className}>{headline.label}</strong> {summary}
       </p>
       {steps.length > 0 && (
         <ol>

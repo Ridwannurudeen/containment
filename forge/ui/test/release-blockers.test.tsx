@@ -188,6 +188,9 @@ test("a damaged lot marker or an unexplained blocker is listed rather than left 
   ]);
   const clear = lot([], { releaseBlocked: false, approval: "none", held: false });
   assert.equal(releaseReadiness(clear).readiness, "met");
+  const view = render(<ReleaseBlockers lot={clear} />);
+  assert.match(view.container.textContent!, /Evidence requirements met\. No source calibration flags this lot, and no hold is recorded for it\./);
+  assert.doesNotMatch(view.container.textContent!, /has current second-person approval/);
 });
 
 test("met evidence requirements are worded apart from a Jira release or verified workflow enforcement", () => {
@@ -608,6 +611,12 @@ test("release readiness agrees with validateRelease on each parity state", async
     steps: [/^To do: Place a hold for CAL-FAIL-2, which flags lot LOT-1/],
   });
   await check("unflagged lot", await v3World(), "GP-26Q1", { allowed: true, steps: [] });
+  {
+    const unflagged = await readiness(await v3World(), "GP-26Q1");
+    const view = render(<ReleaseBlockers lot={unflagged.context} />);
+    assert.match(view.container.textContent!, /No source calibration flags this lot, and no hold is recorded for it\./);
+    view.unmount();
+  }
   {
     const world = await twoCauseWorld();
     await twoHolds(world, {}, { signer: undefined });
