@@ -541,6 +541,7 @@ tbody th {
 }
 .model-table tr.explored > :first-child {
   box-shadow: inset 4px 0 0 var(--ink);
+  padding-left: 8px;
 }
 .interval-strip {
   display: grid;
@@ -1009,6 +1010,9 @@ footer {
   .editor-fields {
     grid-template-columns: minmax(0, 1fr);
   }
+  .control-chart text {
+    font-size: 16px;
+  }
 }
 @media (max-width: 480px) {
   .whatif-drawer {
@@ -1060,6 +1064,9 @@ footer {
   .strip-track {
     grid-column: 1 / -1;
     grid-row: 2;
+  }
+  .control-chart text {
+    font-size: 20px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

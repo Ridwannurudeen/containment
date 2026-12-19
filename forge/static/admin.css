@@ -252,6 +252,8 @@ details {
 summary {
   width: fit-content;
   max-width: 100%;
+  min-height: 24px;
+  padding-block: 4px;
   cursor: pointer;
   color: var(--ds-text-subtle, var(--subtle));
 }
@@ -298,6 +300,10 @@ details[open] summary {
   padding: 6px 8px;
   border-bottom: 1px solid var(--ds-border, var(--border));
   vertical-align: top;
+  overflow-wrap: normal;
+}
+.lots-table .hash {
+  overflow-wrap: anywhere;
 }
 .lots-table thead th,
 .lots-table tbody th {
