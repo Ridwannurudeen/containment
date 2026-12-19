@@ -1789,7 +1789,10 @@ export function Panel({
         }
       />
       {data.containment?.corrections?.length ? (
-        <CorrectionChanges corrections={data.containment.corrections} />
+        <CorrectionChanges
+          corrections={data.containment.corrections}
+          truncated={data.containment.correctionsTruncated}
+        />
       ) : null}
       {looseFeedback}
       {historicalNotices}

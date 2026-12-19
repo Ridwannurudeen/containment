@@ -1,19 +1,20 @@
 import {
+  CORRECTION_LIMIT,
   CORRECTION_OUTCOMES,
   affectedLots,
   customerReviewChanges,
   totalsEqual,
+  type CorrectionActorKind,
   type CorrectionSide,
   type CorrectionView,
 } from "../../src/reversal.ts";
 
-const FIXTURE_ACCOUNT = "asfound-fixture-technician";
-const who = (account: string) => {
-  if (account === FIXTURE_ACCOUNT)
-    return "the fictional sample technician (a fixture, not a real person)";
-  if (account === "asfound-erased-holder") return "Erased account";
-  return `Atlassian account ${account}`;
+const ACTOR_LABELS: Record<CorrectionActorKind, string> = {
+  fictional: "the fictional sample technician (a fixture, not a real person)",
+  erased: "an erased account",
+  account: "an Atlassian account",
 };
+const who = (kind: CorrectionActorKind) => ACTOR_LABELS[kind];
 
 const value = (amount: number) =>
   amount.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
@@ -206,9 +207,9 @@ function CorrectionCard({
       ) : (
         <ul className="correction-plain">
           {correction.staleApprovals.map((approval) => (
-            <li key={`${approval.lotIssueId}:${approval.generation}`}>
+            <li key={`${approval.lotId}:${approval.generation}:${approval.approvedHash}`}>
               <strong>{approval.lotId}</strong>: approval by{" "}
-              {who(approval.approvedBy)}
+              {who(approval.approver)}
               {approval.approvedAt
                 ? ` recorded ${recordTime(approval.approvedAt)}`
                 : " (approval time not recorded)"}
@@ -269,8 +270,10 @@ function CorrectionCard({
  */
 export function CorrectionChanges({
   corrections,
+  truncated = 0,
 }: {
   corrections: CorrectionView[];
+  truncated?: number;
 }) {
   const ordered = [...corrections].reverse();
   return (
@@ -287,6 +290,12 @@ export function CorrectionChanges({
         newest first. It is built from the stored look-back, hold, approval and
         notice records. Viewing it makes no Jira changes.
       </p>
+      {truncated > 0 ? (
+        <p className="muted correction-truncated">
+          {truncated} earlier correction{truncated === 1 ? " is" : "s are"} not
+          kept; this record stores the newest {CORRECTION_LIMIT}.
+        </p>
+      ) : null}
       <ol className="correction-list">
         {ordered.map((correction, index) => (
           <li key={`${index}:${correction.after.hash}:${correction.recordedAt}`}>

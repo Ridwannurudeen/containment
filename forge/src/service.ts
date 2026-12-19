@@ -42,10 +42,13 @@ import {
 } from "./jira.ts";
 import {
   calculationUpgradeReason,
+  completePendingCorrections,
+  enqueuePendingCorrections,
   FIXTURE_HOLD_LOT,
   FIXTURE_HOLDER,
   finishFixtureHold,
   placeFixtureOnsetProposal,
+  reconcilePendingCorrections,
   startFixtureHold,
   HELD_LABEL,
   approvedLotEvidence,
@@ -56,6 +59,7 @@ import {
   holdMarkerMatches,
   lotCauseReports,
   flaggedLots,
+  type ContainmentRecord,
 } from "./containment.ts";
 import {
   evidenceCommentHasLinks,
@@ -69,12 +73,11 @@ import {
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
 import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
-import { correctionKey, onsetKey } from "./onset-key.ts";
+import { onsetKey } from "./onset-key.ts";
 import {
-  changedMeasurements,
   correctionSide,
   type CorrectionChange,
-  type CorrectionRecord,
+  type CorrectionJob,
   type StaleApproval,
 } from "./reversal.ts";
 import {
@@ -167,6 +170,8 @@ interface MeasurementConfirmation {
   deadline: number;
   expired: boolean;
   cacheWrite?: Promise<void>;
+  /** Secondary correction confirmation; waits for the records write and never decides the save result. */
+  correctionWrite?: Promise<void>;
   validation?: MeasurementValidation;
 }
 
@@ -205,6 +210,25 @@ function invalidGuardBand(
     value.decisionRule.guardBand >= 0 &&
     !guardBandFits(value.lower, value.upper, value.decisionRule.guardBand)
   );
+}
+
+/** Whether a reading at this instrument and time falls in a look-back's exposure windows. */
+function inCorrectionLookBack(
+  report: LookBackReport,
+  instrumentId: string,
+  at: string,
+): boolean {
+  const time = Date.parse(at);
+  return report.exposures.some((exposure) => {
+    if (exposure.instrumentId !== instrumentId) return false;
+    if (exposure.from !== null) {
+      const from = Date.parse(exposure.from);
+      // The failed calibration's own window excludes its start; every
+      // traceability window derived from a calibration includes it.
+      if (exposure.path.length > 1 ? time < from : time <= from) return false;
+    }
+    return exposure.to === null || time <= Date.parse(exposure.to);
+  });
 }
 
 export const GUARD_BAND_REPAIR =
@@ -2849,6 +2873,7 @@ export class LabService {
     checks?: AcceptedCheck[],
     beforeChecks?: () => Promise<void>,
     onMeasurementsSaved?: () => MeasurementConfirmation,
+    proposedValidation?: MeasurementValidation,
   ): Promise<LabSnapshot> {
     await verifySnapshot?.(snapshot);
     await beforeChecks?.();
@@ -2858,6 +2883,16 @@ export class LabService {
       throw new NotebookConflictError(
         "The lab changed. Reload before saving your edit.",
       );
+    const store = this.containmentStore();
+    // A correction is secondary to the edit: none of its work may decide the
+    // save result, so failures below are contained here and in the outbox.
+    if (store) {
+      try {
+        await reconcilePendingCorrections(site, store, current);
+      } catch {
+        // The outbox keeps the record for the next save or panel load.
+      }
+    }
     if (record) {
       const mapped = snapshot.records.find(
         (entry) => identity(entry.record) === identity(record),
@@ -2892,6 +2927,45 @@ export class LabService {
           mapped.issueKey,
           mapped.ready,
         );
+    }
+    const correctionBatch =
+      rows && onMeasurementsSaved && proposedValidation && store
+        ? randomUUID()
+        : undefined;
+    let correctionJobs: CorrectionJob[] = [];
+    let correctionReady = false;
+    if (correctionBatch && rows && store && proposedValidation) {
+      try {
+        const lab = this.proposedMeasurementLab(current, rows);
+        correctionJobs = await this.correctionJobs(
+          site,
+          store,
+          current,
+          { ...current, lab, revision: "" },
+          proposedValidation.reports,
+          () =>
+            snapshotRevision({
+              settings: current.settings,
+              lab: {
+                ...lab,
+                measurements: [...lab.measurements].sort(byTime),
+              },
+              records: current.records,
+              failures: current.failures,
+            }),
+        );
+        correctionReady = true;
+        if (correctionJobs.length)
+          await enqueuePendingCorrections(
+            site,
+            store,
+            correctionBatch,
+            correctionJobs,
+          );
+      } catch {
+        // The save proceeds without the secondary correction record.
+        correctionJobs = [];
+      }
     }
     if (rows) {
       await this.db.putMeasurements(
@@ -2929,7 +3003,6 @@ export class LabService {
         confirmation.validation = validateMeasurementEdit(fresh, confirmation);
       else if (record?.kind !== "lot" || !fresh.guardBandRepairs?.length)
         validateLabEdit(fresh);
-      await this.recordCorrection(site, current, fresh);
       for (const entry of fresh.records) {
         checkDeadline();
         const write = this.db.putRecord(
@@ -2964,6 +3037,39 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
+      if (confirmation && correctionBatch && store) {
+        let jobs = correctionJobs;
+        if (
+          !correctionReady ||
+          proposedValidation === undefined ||
+          confirmation.validation !== proposedValidation
+        ) {
+          // An authoritative change during the write made validation recompute:
+          // build the record from the confirmed snapshot instead.
+          try {
+            jobs = await this.correctionJobs(
+              site,
+              store,
+              current,
+              fresh,
+              confirmation.validation?.reports ?? new Map(),
+            );
+          } catch {
+            jobs = [];
+          }
+        }
+        const confirm = async () => {
+          checkDeadline();
+          await completePendingCorrections(site, store, correctionBatch, jobs);
+        };
+        confirmation.correctionWrite = (
+          confirmation.cacheWrite ?? Promise.resolve()
+        )
+          .then(confirm)
+          .catch(() => {
+            // The outbox keeps the staged record for reconcile.
+          });
+      }
       return confirmed;
     } catch (error: unknown) {
       if (error instanceof NotebookConflictError)
@@ -2974,28 +3080,90 @@ export class LabService {
   }
 
   /**
-   * Records what a saved measurement change did to each failed calibration's
-   * look-back: totals, affected lots and customers, approvals made stale, and
-   * the evidence hashes before and after. Appended to the correction row in
-   * the containment store, which the sample write lease already serializes.
+   * The notebook's measurements after this save writes its rows. Order does
+   * not matter to change detection or look-back membership; the revision
+   * callback sorts them only if a record is actually built.
    */
-  private async recordCorrection(
+  private proposedMeasurementLab(
+    before: LabSnapshot,
+    rows: readonly Measurement[],
+  ): Lab {
+    const proposed = new Map(before.lab.measurements.map((row) => [row.id, row]));
+    for (const row of rows) proposed.set(row.id, row);
+    return { ...before.lab, measurements: [...proposed.values()] };
+  }
+
+  /**
+   * Builds the correction records a measurement save should leave behind.
+   * The after-side look-back is the validation report the save already
+   * computed; the before-side look-back runs only when a changed existing
+   * reading lies inside that failed calibration's look-back or a current
+   * second-person approval was bound to the earlier evidence. New readings
+   * are not corrections. Records are staged on the outbox row before the
+   * measurement write and confirmed only after the save lands.
+   */
+  private async correctionJobs(
     site: string,
+    store: Pick<Database, "getContainment" | "putContainment">,
     before: LabSnapshot,
     after: LabSnapshot,
-  ): Promise<void> {
-    const store = this.containmentStore();
-    if (!store) return;
-    const changed = changedMeasurements(
-      before.lab.measurements,
-      after.lab.measurements,
-    );
-    if (changed.length === 0) return;
-    for (const failure of after.failures) {
-      const previous = before.failures.find(
+    reports: ReadonlyMap<string, LookBackReport>,
+    afterRevision: () => string = () => after.revision,
+  ): Promise<CorrectionJob[]> {
+    const priorRows = new Map(before.lab.measurements.map((row) => [row.id, row]));
+    // New readings are not corrections; only existing readings changed in place.
+    const modified: {
+      id: string;
+      lot: string;
+      instrumentId: string;
+      before: number;
+      after: number;
+      oldAt: string;
+      newAt: string;
+    }[] = [];
+    // What the measurement write stored, for reconcile to verify it landed.
+    const landed: { id: string; value: number; at: string }[] = [];
+    for (const now of after.lab.measurements) {
+      const was = priorRows.get(now.id);
+      if (was && was.value === now.value && was.at === now.at) continue;
+      landed.push({ id: now.id, value: now.value, at: now.at });
+      if (was)
+        modified.push({
+          id: now.id,
+          lot: now.lot,
+          instrumentId: now.instrumentId,
+          before: was.value,
+          after: now.value,
+          oldAt: was.at,
+          newAt: now.at,
+        });
+    }
+    if (!landed.length) return [];
+    const failures = after.failures.filter((failure) =>
+      before.failures.some(
         (entry) => entry.id === failure.id && entry.issueId === failure.issueId,
-      );
-      if (!previous) continue;
+      ),
+    );
+    if (!failures.length) return [];
+    const lots = after.records.flatMap((entry) =>
+      entry.record.kind === "lot" && entry.issueId
+        ? [{ lotId: entry.record.data.id, issueId: entry.issueId }]
+        : [],
+    );
+    // One containment read per lot for the whole save, shared by every failure.
+    const lotStates = new Map(
+      await Promise.all(
+        lots.map(
+          async (lot) =>
+            [
+              lot.issueId,
+              await store.getContainment(site, lot.issueId),
+            ] as const,
+        ),
+      ),
+    );
+    const jobs: CorrectionJob[] = [];
+    for (const failure of failures) {
       const priorCalibration = before.lab.calibrations.find(
         (entry) => entry.id === failure.id,
       );
@@ -3003,6 +3171,37 @@ export class LabService {
         (entry) => entry.id === failure.id,
       );
       if (!priorCalibration || !nextCalibration) continue;
+      const afterReport = reports.get(failure.id);
+      if (!afterReport) continue;
+      // A changed existing reading is inside the look-back when its old or new
+      // timestamp falls in one of this look-back's exposure windows.
+      const touches = modified.some(
+        (row) =>
+          inCorrectionLookBack(afterReport, row.instrumentId, row.oldAt) ||
+          inCorrectionLookBack(afterReport, row.instrumentId, row.newAt),
+      );
+      const candidates: {
+        lotId: string;
+        lotIssueId: string;
+        hold: NonNullable<ContainmentRecord["hold"]>;
+      }[] = [];
+      for (const lot of lots) {
+        const state = lotStates.get(lot.issueId);
+        if (!state) continue;
+        for (const hold of [state.hold, ...(state.additionalHolds ?? [])]) {
+          if (!hold || hold.calibrationIssueId !== failure.issueId) continue;
+          if (
+            (hold.calculationSemanticsVersion ?? 1) !==
+            afterReport.calculationSemanticsVersion
+          )
+            continue;
+          // Only a current second-person approval can be made stale.
+          if (!hold.ready || !hold.signer || hold.signer === hold.by) continue;
+          if (hold.revision !== before.revision) continue;
+          candidates.push({ lotId: lot.lotId, lotIssueId: lot.issueId, hold });
+        }
+      }
+      if (!touches && candidates.length === 0) continue;
       let priorReport: LookBackReport;
       try {
         priorReport = reportForCalibration(
@@ -3013,81 +3212,67 @@ export class LabService {
       } catch {
         continue;
       }
-      const nextReport = reportForCalibration(
-        after.lab,
-        nextCalibration,
-        after.settings.policy,
-      );
-      // A look-back the save did not touch has no change to record.
-      if (priorReport.hash === nextReport.hash) continue;
-      const inLookBack = new Set([
-        ...priorReport.results.map((row) => row.measurementId),
-        ...nextReport.results.map((row) => row.measurementId),
-      ]);
-      const changes: CorrectionChange[] = changed.flatMap((row) => {
-        if (!inLookBack.has(row.id)) return [];
-        const unit =
-          nextReport.results.find((entry) => entry.measurementId === row.id)?.unit ??
-          priorReport.results.find((entry) => entry.measurementId === row.id)?.unit ??
-          after.lab.instruments.find((entry) => entry.id === row.instrumentId)?.unit ??
-          "";
-        return [{ ...row, unit }];
-      });
       const staleApprovals: StaleApproval[] = [];
-      for (const entry of after.records) {
-        if (entry.record.kind !== "lot" || !entry.issueId) continue;
-        const lotId = entry.record.data.id;
-        const state = await store.getContainment(site, entry.issueId);
-        if (!state) continue;
-        for (const hold of [state.hold, ...(state.additionalHolds ?? [])]) {
-          if (!hold || hold.calibrationIssueId !== failure.issueId) continue;
-          if (
-            (hold.calculationSemanticsVersion ?? 1) !==
-            priorReport.calculationSemanticsVersion
-          )
-            continue;
-          // Only a current second-person approval can be made stale.
-          if (!hold.ready || !hold.signer || hold.signer === hold.by) continue;
-          if (hold.hash !== priorReport.hash || hold.revision !== before.revision)
-            continue;
-          if (!priorReport.lots.some((lot) => lot.lot === lotId)) continue;
-          if (hold.hash === nextReport.hash && hold.revision === after.revision)
-            continue;
-          staleApprovals.push({
-            lotId,
-            lotIssueId: entry.issueId,
-            calibrationId: failure.id,
-            generation: hold.generation,
-            heldBy: hold.by,
-            approvedBy: hold.signer,
-            ...(hold.signedAt ? { approvedAt: hold.signedAt } : {}),
-            ...(hold.by === FIXTURE_HOLDER
-              ? { fictionalHolder: true as const }
-              : {}),
-            approvedHash: hold.hash,
-            approvedRevision: hold.revision,
-          });
-        }
+      for (const { lotId, lotIssueId, hold } of candidates) {
+        if (hold.hash !== priorReport.hash || hold.revision !== before.revision)
+          continue;
+        if (!priorReport.lots.some((lot) => lot.lot === lotId)) continue;
+        if (
+          hold.hash === afterReport.hash &&
+          hold.revision === afterRevision()
+        )
+          continue;
+        staleApprovals.push({
+          lotId,
+          lotIssueId,
+          calibrationId: failure.id,
+          generation: hold.generation,
+          heldBy: hold.by,
+          approvedBy: hold.signer!,
+          ...(hold.signedAt ? { approvedAt: hold.signedAt } : {}),
+          ...(hold.by === FIXTURE_HOLDER
+            ? { fictionalHolder: true as const }
+            : {}),
+          approvedHash: hold.hash,
+          approvedRevision: hold.revision,
+        });
       }
-      const key = correctionKey(failure.issueId);
-      const state = (await store.getContainment(site, key)) ?? {
-        version: 1 as const,
-        lotId: "correction",
-        lotIssueId: key,
-      };
-      const correction: CorrectionRecord = {
-        recordedAt: new Date().toISOString(),
-        calibrationId: failure.id,
-        calibrationIssueId: failure.issueId,
-        policy: after.settings.policy,
-        changes,
-        before: correctionSide(priorReport, before.revision),
-        after: correctionSide(nextReport, after.revision),
-        staleApprovals,
-      };
-      state.corrections = [...(state.corrections ?? []), correction];
-      await store.putContainment(site, state);
+      // A save that changes no look-back reading records only when it makes a
+      // current approval stale; a changed reading outside the look-back is
+      // listed only alongside such a stale approval.
+      if (!touches && staleApprovals.length === 0) continue;
+      const changes: CorrectionChange[] = modified.map((row) => ({
+        id: row.id,
+        lot: row.lot,
+        unit:
+          afterReport.results.find((entry) => entry.measurementId === row.id)
+            ?.unit ??
+          priorReport.results.find((entry) => entry.measurementId === row.id)
+            ?.unit ??
+          after.lab.instruments.find((entry) => entry.id === row.instrumentId)
+            ?.unit ??
+          "",
+        before: row.before,
+        after: row.after,
+      }));
+      const revision = afterRevision();
+      jobs.push({
+        record: {
+          id: randomUUID(),
+          recordedAt: new Date().toISOString(),
+          calibrationId: failure.id,
+          calibrationIssueId: failure.issueId,
+          policy: after.settings.policy,
+          changes,
+          before: correctionSide(priorReport, before.revision),
+          after: correctionSide(afterReport, revision),
+          staleApprovals,
+        },
+        afterRevision: revision,
+        landed,
+      });
     }
+    return jobs;
   }
 
   async saveRecord(
@@ -3403,7 +3588,7 @@ export class LabService {
       const confirmed = await Promise.race([
         this.persistEdit(
           site, snapshot, verifySnapshot, undefined, rows,
-          undefined, undefined, undefined, acknowledge,
+          undefined, undefined, undefined, acknowledge, confirmation.validation,
         ),
         timeout,
       ]);
@@ -3418,14 +3603,40 @@ export class LabService {
       if (timer === undefined) throw error;
       result = { measurementSave: "reconciling" };
     } finally {
+      let priorDone = confirmation.cacheWrite === undefined;
+      let correctionDone = confirmation.correctionWrite === undefined;
       try {
-        // A cache write already issued must finish before another owner enters.
+        // Cache writes already issued must finish before another owner enters.
+        // The lease also waits for a staged correction, but a slow correction
+        // never turns a confirmed receipt into reconciling.
         const release = () => this.db.releaseLease(site, "sample", owner);
-        const cleanup = confirmation.cacheWrite?.then(release, release) ?? release();
+        const priorTracked = (confirmation.cacheWrite ?? Promise.resolve()).then(
+          () => {
+            priorDone = true;
+          },
+          () => {
+            priorDone = true;
+          },
+        );
+        const correctionTracked = (
+          confirmation.correctionWrite ?? Promise.resolve()
+        ).then(
+          () => {
+            correctionDone = true;
+          },
+          () => {
+            correctionDone = true;
+          },
+        );
+        const cleanup = Promise.all([priorTracked, correctionTracked]).then(
+          release,
+        );
         await Promise.race([cleanup, timeout]);
       } catch (error: unknown) {
         if (timer === undefined) throw error;
-        result = { measurementSave: "reconciling" };
+        // A timeout caused only by the secondary correction write keeps the
+        // save's own result; every other stalled stage still reconciles.
+        if (!priorDone || correctionDone) result = { measurementSave: "reconciling" };
       } finally {
         clearTimeout(timer);
       }

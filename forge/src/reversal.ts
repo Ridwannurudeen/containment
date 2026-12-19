@@ -9,10 +9,15 @@ import type {
 /**
  * The lasting record of a saved reading correction: what the look-back showed
  * before and after, which lots and customers moved, which current approvals
- * the correction made stale, and the evidence hashes on both sides. Stored
- * oldest first on the containment row keyed by `correctionKey`, and built only
- * from stored snapshots and containment state, never from UI state.
+ * the correction made stale, and the evidence hashes on both sides. Confirmed
+ * records are stored oldest first on the containment row keyed by
+ * `correctionKey` (newest 50 kept), staged first on the outbox row keyed by
+ * `correctionOutboxKey`, and built only from stored snapshots and containment
+ * state, never from UI state.
  */
+
+/** How many confirmed corrections are kept per failed calibration. */
+export const CORRECTION_LIMIT = 50;
 
 /** The verdict totals in the order the panel and the amendment preview show them. */
 export const CORRECTION_OUTCOMES: readonly (readonly [Overall, string])[] = [
@@ -64,6 +69,8 @@ export interface StaleApproval {
 }
 
 export interface CorrectionRecord {
+  /** Stable identity of this stored record, used to confirm it at most once. */
+  id: string;
   recordedAt: string;
   calibrationId: string;
   calibrationIssueId: string;
@@ -73,6 +80,23 @@ export interface CorrectionRecord {
   after: CorrectionSide;
   staleApprovals: StaleApproval[];
 }
+
+/** One staged correction waiting on the outbox row for its save to land. */
+export interface PendingCorrection {
+  /** The save that staged this record. */
+  batchId: string;
+  record: CorrectionRecord;
+  /** Lab revision the staged save expects once its measurement write has landed. */
+  afterRevision: string;
+  /** Stored measurement values that show the staged save landed. */
+  landed: { id: string; value: number; at: string }[];
+}
+
+/** A staged correction before its save batch is attached. */
+export type CorrectionJob = Omit<PendingCorrection, "batchId">;
+
+/** How an approval's account is shown without sending its account id to the panel. */
+export type CorrectionActorKind = "fictional" | "erased" | "account";
 
 export interface CorrectionEvidence {
   calibrationIssueId: string;
@@ -99,9 +123,42 @@ export interface CorrectionNotices {
   withdrawn: WithdrawnNotice[];
 }
 
+/** A stale approval as the panel shows it, without the holder or approver account ids. */
+export interface StaleApprovalView extends Omit<StaleApproval, "heldBy" | "approvedBy" | "lotIssueId"> {
+  holder: CorrectionActorKind;
+  approver: CorrectionActorKind;
+}
+
 /** A stored correction with the notices derived from current containment records. */
-export interface CorrectionView extends CorrectionRecord {
+export interface CorrectionView extends Omit<CorrectionRecord, "staleApprovals"> {
+  staleApprovals: StaleApprovalView[];
   notices: CorrectionNotices;
+}
+
+/**
+ * Appends confirmed records, skipping ids already stored, and keeps only the
+ * newest `CORRECTION_LIMIT` records. `truncated` counts records dropped.
+ */
+export function addCorrectionRecords(
+  current: readonly CorrectionRecord[],
+  added: readonly CorrectionRecord[],
+  truncated = 0,
+): { corrections: CorrectionRecord[]; truncated: number; changed: boolean } {
+  const corrections = [...current];
+  let changed = false;
+  for (const record of added) {
+    if (corrections.some((entry) => entry.id === record.id)) continue;
+    corrections.push(record);
+    changed = true;
+  }
+  let nextTruncated = truncated;
+  if (corrections.length > CORRECTION_LIMIT) {
+    const drop = corrections.length - CORRECTION_LIMIT;
+    corrections.splice(0, drop);
+    nextTruncated += drop;
+    changed = true;
+  }
+  return { corrections, truncated: nextTruncated, changed };
 }
 
 /** `flagged` in shared/engine.ts, copied so the browser bundle avoids node:crypto. */

@@ -19,8 +19,15 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
-import { correctionKey, onsetKey } from "./onset-key.ts";
-import type { CorrectionRecord, CorrectionView } from "./reversal.ts";
+import { correctionKey, correctionOutboxKey, onsetKey } from "./onset-key.ts";
+import {
+  addCorrectionRecords,
+  type CorrectionActorKind,
+  type CorrectionJob,
+  type CorrectionRecord,
+  type CorrectionView,
+  type PendingCorrection,
+} from "./reversal.ts";
 import {
   LEGACY_RELEASE_STATUS,
   ONSET_REAPPROVAL,
@@ -322,8 +329,12 @@ export interface ContainmentRecord {
   withdrawals?: StoredWithdrawal[];
   /** Present only on the row keyed by `onsetKey`: a calibration's onset state. */
   onset?: OnsetState;
-  /** Present only on the row keyed by `correctionKey`: saved corrections, oldest first. */
+  /** Present only on the row keyed by `correctionKey`: newest 50 saved corrections, oldest first. */
   corrections?: CorrectionRecord[];
+  /** Saved corrections dropped from the front once more than the newest 50 were kept. */
+  correctionsTruncated?: number;
+  /** Present only on the outbox row keyed by `correctionOutboxKey`: staged corrections waiting to be confirmed. */
+  pendingCorrections?: PendingCorrection[];
 }
 
 export function holdForSource(state: ContainmentRecord | undefined, source: string) {
@@ -456,8 +467,10 @@ export interface ContainmentView {
   holds: LotContainmentView[];
   historicalNoticeLots?: string[];
   onset?: OnsetView;
-  /** Saved reading corrections for this failed calibration, oldest first. */
+  /** Saved reading corrections for this failed calibration, oldest first (newest 50 kept). */
   corrections?: CorrectionView[];
+  /** Earlier corrections no longer stored once more than the newest 50 were kept. */
+  correctionsTruncated?: number;
 }
 
 /** Said for a hidden, unlinked, undated or absent ticket alike. */
@@ -780,11 +793,21 @@ async function view(
   return value;
 }
 
+type CorrectionStore = Pick<Store, "getContainment" | "putContainment">;
+
+function correctionActorKind(account: string): CorrectionActorKind {
+  if (account === FIXTURE_HOLDER) return "fictional";
+  if (account === "asfound-erased-holder") return "erased";
+  return "account";
+}
+
 /**
  * Saved corrections for one failed calibration, with notices derived from the
  * lot containment records: a draft withdrawn after this correction's evidence
  * (its superseding hash and revision) or a draft made for the corrected
  * evidence. Reads storage only; callers have already filtered visibility.
+ * Account ids stay in storage: each stale approval carries actor kinds, and
+ * approvals on lots without a lot view are omitted.
  */
 async function correctionViews(
   db: Pick<Store, "getContainment">,
@@ -793,10 +816,14 @@ async function correctionViews(
   snapshot: PanelSnapshot,
   holds: LotContainmentView[],
   states: ReadonlyMap<string, ContainmentRecord>,
-): Promise<CorrectionView[]> {
+): Promise<{ corrections: CorrectionView[]; truncated?: number }> {
+  if (!snapshot.report) return { corrections: [] };
   const saved = await db.getContainment(site, correctionKey(calibrationIssueId));
   const records = saved?.corrections;
-  if (!records?.length) return [];
+  const truncated = saved?.correctionsTruncated ?? 0;
+  if (!records?.length)
+    return { corrections: [], ...(truncated ? { truncated } : {}) };
+  const visibleLots = new Set(holds.map((hold) => hold.lotId));
   const withdrawn = holds.flatMap((hold) =>
     (hold.withdrawals ?? []).flatMap((entry) =>
       entry.original.calibrationIssueId === calibrationIssueId
@@ -804,8 +831,15 @@ async function correctionViews(
         : [],
     ),
   );
-  return records.map((record) => ({
+  const corrections = records.map(({ staleApprovals, ...record }) => ({
     ...record,
+    staleApprovals: staleApprovals
+      .filter((approval) => visibleLots.has(approval.lotId))
+      .map(({ lotIssueId: _lotIssueId, heldBy, approvedBy, ...approval }) => ({
+        ...approval,
+        holder: correctionActorKind(heldBy),
+        approver: correctionActorKind(approvedBy),
+      })),
     notices: {
       drafted: [...states].flatMap(([lotId, state]) => {
         const notice = state.notice;
@@ -852,6 +886,120 @@ async function correctionViews(
         })),
     },
   }));
+  return { corrections, ...(truncated ? { truncated } : {}) };
+}
+
+/** Appends confirmed records per correction row, keeping the newest 50. */
+async function writeCorrectionRecords(
+  site: string,
+  db: CorrectionStore,
+  records: readonly CorrectionRecord[],
+): Promise<void> {
+  const byCalibration = new Map<string, CorrectionRecord[]>();
+  for (const record of records) {
+    const key = correctionKey(record.calibrationIssueId);
+    const list = byCalibration.get(key);
+    if (list) list.push(record);
+    else byCalibration.set(key, [record]);
+  }
+  for (const [key, list] of byCalibration) {
+    const state: ContainmentRecord = (await db.getContainment(site, key)) ?? {
+      version: 1,
+      lotId: "correction",
+      lotIssueId: key,
+    };
+    const next = addCorrectionRecords(
+      state.corrections ?? [],
+      list,
+      state.correctionsTruncated ?? 0,
+    );
+    if (!next.changed) continue;
+    state.corrections = next.corrections;
+    if (next.truncated) state.correctionsTruncated = next.truncated;
+    await db.putContainment(site, state);
+  }
+}
+
+/**
+ * Confirms staged corrections whose save landed: either the snapshot is the
+ * revision the save expected, or the measurements the save wrote are stored.
+ * Unlanded staged records are dropped. Callers hold the sample lease.
+ */
+export async function reconcilePendingCorrections(
+  site: string,
+  db: CorrectionStore,
+  snapshot: Pick<LabSnapshot, "revision" | "lab">,
+): Promise<void> {
+  const key = correctionOutboxKey();
+  const outbox = await db.getContainment(site, key);
+  const pending = outbox?.pendingCorrections;
+  if (!outbox || !pending?.length) return;
+  const readings = new Map(snapshot.lab.measurements.map((row) => [row.id, row]));
+  const landed = pending.flatMap((job) => {
+    const reached =
+      job.afterRevision === snapshot.revision ||
+      (job.landed.length > 0 &&
+        job.landed.every((expected) => {
+          const row = readings.get(expected.id);
+          return row?.value === expected.value && row.at === expected.at;
+        }));
+    return reached ? [job.record] : [];
+  });
+  await writeCorrectionRecords(site, db, landed);
+  const cleared: ContainmentRecord = { ...outbox };
+  delete cleared.pendingCorrections;
+  await db.putContainment(site, cleared);
+}
+
+/** Stages corrections on the outbox row before the measurement write. */
+export async function enqueuePendingCorrections(
+  site: string,
+  db: CorrectionStore,
+  batchId: string,
+  jobs: readonly CorrectionJob[],
+): Promise<void> {
+  if (!jobs.length) return;
+  const key = correctionOutboxKey();
+  const outbox: ContainmentRecord = (await db.getContainment(site, key)) ?? {
+    version: 1,
+    lotId: "correction-outbox",
+    lotIssueId: key,
+  };
+  await db.putContainment(site, {
+    ...outbox,
+    pendingCorrections: [
+      ...(outbox.pendingCorrections ?? []),
+      ...jobs.map((job) => ({ batchId, ...job })),
+    ],
+  });
+}
+
+/**
+ * Confirms a save's corrections: appends the authoritative records, then
+ * drops the save's staged records from the outbox. A failed append leaves the
+ * outbox intact for reconcile; a repeated append skips records already stored.
+ */
+export async function completePendingCorrections(
+  site: string,
+  db: CorrectionStore,
+  batchId: string,
+  jobs: readonly CorrectionJob[],
+): Promise<void> {
+  const key = correctionOutboxKey();
+  const outbox = await db.getContainment(site, key);
+  await writeCorrectionRecords(
+    site,
+    db,
+    jobs.map((job) => job.record),
+  );
+  const pending = outbox?.pendingCorrections;
+  if (!outbox || !pending?.length) return;
+  const remaining = pending.filter((job) => job.batchId !== batchId);
+  if (remaining.length === pending.length) return;
+  const next: ContainmentRecord = { ...outbox };
+  if (remaining.length) next.pendingCorrections = remaining;
+  else delete next.pendingCorrections;
+  await db.putContainment(site, next);
 }
 
 export class ContainmentService {
@@ -960,6 +1108,11 @@ export class ContainmentService {
             ? await this.onsetView(site, snapshot, calibrationIssueId, actor, access)
             : undefined,
         };
+      try {
+        await reconcilePendingCorrections(site, this.db, snapshot);
+      } catch {
+        // A saved correction is secondary to showing the panel; the outbox keeps it.
+      }
       const states = new Map<string, ContainmentRecord>();
       const lots = await Promise.all(
         snapshot.lots.map(async (lot) => {
@@ -1059,7 +1212,7 @@ export class ContainmentService {
         access,
       );
       const holds = lots.flatMap(({ value }) => (value ? [value] : []));
-      const corrections = await correctionViews(
+      const correctionView = await correctionViews(
         this.db,
         site,
         calibrationIssueId,
@@ -1071,7 +1224,12 @@ export class ContainmentService {
         holds,
         ...(historicalNoticeLots.length ? { historicalNoticeLots } : {}),
         ...(onset ? { onset } : {}),
-        ...(corrections.length ? { corrections } : {}),
+        ...(correctionView.corrections.length
+          ? { corrections: correctionView.corrections }
+          : {}),
+        ...(correctionView.truncated
+          ? { correctionsTruncated: correctionView.truncated }
+          : {}),
       };
     });
   }

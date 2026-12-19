@@ -25,3 +25,12 @@ export const correctionKey = (calibrationId: string) =>
   CORRECTION_PREFIX.length + calibrationId.length <= 128
     ? `${CORRECTION_PREFIX}${calibrationId}`
     : `${CORRECTION_PREFIX}sha256-${createHash("sha256").update(calibrationId).digest("hex")}`;
+
+const CORRECTION_OUTBOX_KEY = "asfound-staged-corrections";
+
+/**
+ * Staged correction records wait on one outbox containment row until their
+ * save is confirmed, so a failed correction write or an interrupted save can
+ * never lose the record and the correction row is written only on confirm.
+ */
+export const correctionOutboxKey = () => CORRECTION_OUTBOX_KEY;

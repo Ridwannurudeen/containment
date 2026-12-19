@@ -18,14 +18,17 @@ import {
 } from "../../src/containment.ts";
 import type { MappedRecord } from "../../src/database.ts";
 import { SAMPLE_LABEL, commentBody, type JiraIssue } from "../../src/jira.ts";
-import { correctionKey } from "../../src/onset-key.ts";
+import { correctionKey, correctionOutboxKey } from "../../src/onset-key.ts";
 import type { SiteSettings } from "../../src/records.ts";
 import {
+  addCorrectionRecords,
   changedMeasurements,
+  CORRECTION_LIMIT,
   correctionSide,
   customerReviewChanges,
   flaggedForReview,
   totalsEqual,
+  type CorrectionRecord,
   type CorrectionView,
 } from "../../src/reversal.ts";
 import {
@@ -494,10 +497,20 @@ test("the hero correction shows equal totals, Customer B leaving review, the sta
   });
   const stale = correction.staleApprovals[0];
   assert.equal(stale?.lotId, "GP-26Q4");
-  assert.equal(stale?.approvedBy, JUDGE);
-  assert.equal(stale?.heldBy, FIXTURE_HOLDER);
+  assert.equal(stale?.approver, "account");
+  assert.equal(stale?.holder, "fictional");
   assert.equal(stale?.fictionalHolder, true);
   assert.equal(stale?.approvedAt, hero.signedAt);
+  assert.equal(
+    JSON.stringify(corrections).includes(JUDGE),
+    false,
+    "the correction view carries no approver account id",
+  );
+  assert.equal(
+    JSON.stringify(corrections).includes(FIXTURE_HOLDER),
+    false,
+    "the correction view carries no holder account id",
+  );
   assert.equal(correction.notices.withdrawn.length, 1);
   assert.equal(correction.notices.withdrawn[0].issueKey, hero.noticeKey);
   assert.equal(correction.notices.withdrawn[0].customer, "Fictional Customer B");
@@ -548,7 +561,7 @@ test("the hero correction shows equal totals, Customer B leaving review, the sta
   assert.match(text, /Fictional Customer B left review\./);
   assert.match(text, /Fictional Customer C stays in review\./);
   assert.doesNotMatch(text, /Fictional Customer B (?:stays|entered)/);
-  assert.match(text, /GP-26Q4: approval by Atlassian account fictional-judge-account/);
+  assert.match(text, /GP-26Q4: approval by an Atlassian account recorded/);
   assert.ok(
     text.includes(`recorded ${recordTime(hero.signedAt)}`),
     "the approval time is shown",
@@ -797,4 +810,265 @@ test("each saved correction view carries its own notices and corrections stay or
     !view2[0].notices.drafted.some((notice) => notice.issueKey === hero.noticeKey),
     "a withdrawn draft is not listed as drafted for the corrected evidence",
   );
+});
+
+test("a failed correction write leaves the measurement save result unchanged and the record reconciles later", async () => {
+  const control = heroFixture();
+  const controlInitial = await control.service.readSnapshot(SITE);
+  const controlSaved = await control.service.saveMeasurements(
+    SITE,
+    controlInitial.revision,
+    exchange(controlInitial, "GP-BAL01-03", "GP-BAL01-20"),
+  ) as LabSnapshot;
+
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const correctionRow = correctionKey(f.failureIssueId);
+  const putContainment = f.db.putContainment.bind(f.db);
+  f.db.putContainment = async (site: string, state: ContainmentRecord) => {
+    if (state.lotIssueId === correctionRow)
+      throw new Error("correction row unavailable");
+    await putContainment(site, state);
+  };
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in saved));
+  // The save returns and stores exactly the snapshot it would without the record feature.
+  assert.equal(JSON.stringify(saved), JSON.stringify(controlSaved));
+  assert.equal(
+    JSON.stringify(saved),
+    JSON.stringify(await f.service.readSnapshot(SITE)),
+  );
+  assert.equal(f.states.get(correctionRow)?.corrections, undefined);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections?.length, 1);
+  assert.equal(
+    f.states.get(correctionOutboxKey())?.pendingCorrections?.[0].batchId.length,
+    36,
+  );
+  // The fault clears; a panel load holding the lease reconciles the record.
+  f.db.putContainment = putContainment;
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections, undefined);
+  assert.equal(
+    view.corrections![0].before.hash,
+    snapshotReport(initial).hash,
+  );
+  assert.equal(
+    view.corrections![0].after.hash,
+    snapshotReport(saved as LabSnapshot).hash,
+  );
+  assert.equal(f.dataWrites(), control.dataWrites());
+});
+
+test("a save past the confirmation deadline still records its correction once reconciled", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const beforeReport = snapshotReport(initial);
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    undefined,
+    Date.now() - 23_000,
+  );
+  assert.deepEqual(saved, { measurementSave: "reconciling" });
+  const stored = await f.service.readSnapshot(SITE);
+  const afterReport = snapshotReport(stored);
+  assert.notEqual(stored.revision, initial.revision);
+  assert.equal(f.states.get(correctionKey(f.failureIssueId))?.corrections, undefined);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections?.length, 1);
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(view.corrections![0].before.hash, beforeReport.hash);
+  assert.equal(view.corrections![0].after.hash, afterReport.hash);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections, undefined);
+});
+
+test("two saves whose first correction write is held keep both corrections in order", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const beforeReport = snapshotReport(initial);
+  const correctionRow = correctionKey(f.failureIssueId);
+  const putContainment = f.db.putContainment.bind(f.db);
+  let releaseHeld!: () => void;
+  const held = new Promise<void>((resolve) => {
+    releaseHeld = resolve;
+  });
+  let reachedWrite!: () => void;
+  const atWrite = new Promise<void>((resolve) => {
+    reachedWrite = resolve;
+  });
+  let holding = true;
+  f.db.putContainment = async (site: string, state: ContainmentRecord) => {
+    if (holding && state.lotIssueId === correctionRow && state.corrections?.length) {
+      holding = false;
+      reachedWrite();
+      await held;
+    }
+    await putContainment(site, state);
+  };
+  const first = f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  await atWrite;
+  // The lease stays held while the first correction write waits.
+  await assert.rejects(
+    f.service.saveMeasurements(
+      SITE,
+      initial.revision,
+      exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    ),
+    /running|retry/i,
+  );
+  releaseHeld();
+  const firstResult = await first;
+  assert.ok(!("measurementSave" in firstResult));
+  const saved = firstResult as LabSnapshot;
+  const afterReport = snapshotReport(saved);
+  const second = await f.service.saveMeasurements(
+    SITE,
+    saved.revision,
+    exchange(saved, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in second));
+  const stored = f.states.get(correctionRow)?.corrections ?? [];
+  assert.equal(stored.length, 2);
+  assert.equal(stored[0].before.hash, beforeReport.hash);
+  assert.equal(stored[0].after.hash, afterReport.hash);
+  assert.equal(stored[1].before.hash, afterReport.hash);
+  assert.equal(stored[1].after.hash, beforeReport.hash);
+});
+
+test("a save that changes no reading inside the look-back, or only adds readings, records no correction", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const outside = initial.lab.measurements.find(
+    (row) => row.id === "GP-BAL01-PRE-01",
+  )!;
+  const edited = await f.service.saveMeasurements(SITE, initial.revision, [
+    { ...outside, value: outside.value + 1 },
+  ]);
+  assert.ok(!("measurementSave" in edited));
+  assert.notEqual(
+    snapshotReport(edited as LabSnapshot).hash,
+    snapshotReport(initial).hash,
+  );
+  assert.equal(f.states.get(correctionKey(f.failureIssueId))?.corrections, undefined);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections, undefined);
+
+  const added = await f.service.saveMeasurements(
+    SITE,
+    (edited as LabSnapshot).revision,
+    [{ ...outside, id: "REVIEW-NEW-1", value: outside.value + 1 }],
+  );
+  assert.ok(!("measurementSave" in added));
+  assert.equal(f.states.get(correctionKey(f.failureIssueId))?.corrections, undefined);
+  assert.equal(f.states.get(correctionOutboxKey())?.pendingCorrections, undefined);
+});
+
+test("a save that makes a current approval stale records the stale approval and its changed reading", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const beforeReport = snapshotReport(initial);
+  const q4 = f.lotIssueId("GP-26Q4");
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: q4,
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: beforeReport.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: beforeReport.calculationSemanticsVersion,
+      generation: "fixture-hold-1",
+      by: FIXTURE_HOLDER,
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  await f.containment.sign(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q4",
+    beforeReport.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  const outside = initial.lab.measurements.find(
+    (row) => row.id === "GP-BAL01-PRE-01",
+  )!;
+  const saved = await f.service.saveMeasurements(SITE, initial.revision, [
+    { ...outside, value: outside.value + 1 },
+  ]);
+  assert.ok(!("measurementSave" in saved));
+  const afterReport = snapshotReport(saved as LabSnapshot);
+  const record = f.states.get(correctionKey(f.failureIssueId))?.corrections?.[0];
+  assert.ok(record);
+  assert.deepEqual(record.changes.map(({ id }) => id), ["GP-BAL01-PRE-01"]);
+  assert.equal(record.staleApprovals.length, 1);
+  assert.equal(record.staleApprovals[0].lotId, "GP-26Q4");
+  assert.equal(record.staleApprovals[0].approvedBy, JUDGE);
+  assert.equal(record.staleApprovals[0].heldBy, FIXTURE_HOLDER);
+  assert.equal(record.staleApprovals[0].approvedHash, beforeReport.hash);
+  assert.equal(record.staleApprovals[0].approvedRevision, initial.revision);
+  assert.equal(record.before.hash, beforeReport.hash);
+  assert.equal(record.after.hash, afterReport.hash);
+});
+
+test("saved corrections keep the newest 50 and the view notes the truncated count", async () => {
+  const many = Array.from(
+    { length: 55 },
+    (_, index) => ({ id: `c${index + 1}` }) as CorrectionRecord,
+  );
+  const trimmed = addCorrectionRecords([], many, 0);
+  assert.equal(trimmed.corrections.length, CORRECTION_LIMIT);
+  assert.equal(trimmed.corrections[0].id, "c6");
+  assert.equal(trimmed.corrections.at(-1)?.id, "c55");
+  assert.equal(trimmed.truncated, 5);
+  const repeated = addCorrectionRecords(trimmed.corrections, [many[5]], trimmed.truncated);
+  assert.equal(repeated.changed, false);
+  assert.equal(repeated.truncated, 5);
+  const next = addCorrectionRecords(
+    trimmed.corrections,
+    [{ id: "c56" } as CorrectionRecord],
+    trimmed.truncated,
+  );
+  assert.equal(next.corrections.length, 50);
+  assert.equal(next.corrections[0].id, "c7");
+  assert.equal(next.truncated, 6);
+
+  const hero = await runHero();
+  hero.f.states.get(correctionKey(hero.f.failureIssueId))!.correctionsTruncated = 3;
+  const data = await panelData(hero.f);
+  assert.equal(data.containment?.correctionsTruncated, 3);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  assert.ok(
+    view.getByText(
+      /3 earlier corrections are not kept; this record stores the newest 50\./,
+    ),
+  );
+});
+
+test("corrections are omitted when the panel snapshot has no current report", async () => {
+  const hero = await runHero();
+  const snapshot = await hero.f.service.panelUnderLease(
+    SITE,
+    hero.f.failureIssueId,
+  );
+  const containment = new ContainmentService(
+    hero.f.db as unknown as ConstructorParameters<typeof ContainmentService>[0],
+    hero.f.jira as unknown as ConstructorParameters<typeof ContainmentService>[1],
+    {
+      panelUnderLease: async () => ({ ...snapshot, report: null, reports: null }),
+    } as unknown as ConstructorParameters<typeof ContainmentService>[2],
+  );
+  const view = await containment.snapshot(SITE, hero.f.failureIssueId, JUDGE);
+  assert.equal(view.corrections, undefined);
 });
