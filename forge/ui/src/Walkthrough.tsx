@@ -63,7 +63,7 @@ export function Walkthrough({
       <p className="walkthrough-action" aria-live="polite">Step {progress.current.number} of 7: {progress.current.label}. Next action: {progress.current.action}</p>
       <div className="walkthrough-recovery" aria-live="polite">
         {progress.recoveries.map((recovery) => (
-          <div key={recovery.deviation} data-deviation={recovery.deviation}>
+          <div key={recovery.deviation} role="note" data-deviation={recovery.deviation}>
             <p><strong>{recovery.title}.</strong> Still possible: {recovery.possible}</p>
             <p>Next: {recovery.next}</p>
             <p>Not established by this view: {recovery.unknown}</p>

@@ -177,20 +177,24 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const resume = `Continue with step ${current.number}: ${current.label}.`;
   const calibrationPanel = mode === "panel" && !lot;
   const approvalNow = approved === true
-    ? "The release on the corrected evidence: GP-26Q4 has a current approval."
+    ? "The release on the corrected evidence, because GP-26Q4 has a current approval."
     : "Jira's refusal on GP-26Q4 without a current approval, then a hold and a second-person approval on the corrected evidence, and the release.";
+  const restore = `${calibrationPanel ? "" : "open the failed calibration, then "}choose Propose restoring the unpinned assessment. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`;
+  const exercise = july && exportOffered && !onsetApplied;
   const recoveries: Recovery[] = [];
   if (onsetSaved)
     recoveries.push({
       deviation: "different-onset",
       title: july ? "The 14 July onset is saved" : "A different onset is saved",
       possible: onsetApplied
-        ? `The saved-onset exchange is applied: ${reads(MASS_V3_ONSET_CORRECTIONS)}. A current hold, a second-person approval and the release on this evidence remain possible.`
-        : july && exportOffered
-          ? "The saved-onset exercise: 11 results need review, and Load corrected export offers GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
+        ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. A current hold, a second-person approval and the release on this evidence remain possible.`
+        : exercise
+          ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
           : "A current hold, a second-person approval and the release on the saved onset's evidence. The hero figures assume the unpinned assessment.",
-      next: `${calibrationPanel ? "C" : "Open the failed calibration, then c"}hoose Propose restoring the unpinned assessment. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`,
-      unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved: this view shows the saved onset's evidence.",
+      next: exercise
+        ? `Continue the saved-onset exercise. Use Edit lab, CSV import, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
+        : `${restore[0].toUpperCase()}${restore.slice(1)}`,
+      unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved, because this view shows the saved onset's evidence.",
     });
   if (newer.length > 0 || edited.length > 0 || pairOther || (heroRecord && pairOriginal)) {
     const others = edited.length ? ` Also restore ${list(edited)} to the sample values.` : "";
@@ -200,7 +204,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       possible: pairHero
         ? "A current hold, a second-person approval and the release on the current evidence. Approvals bind to the current evidence, so one made before the newer correction is stale. The guide's figures assume only the hero exchange."
         : heroOffered
-          ? "The hero exchange: both readings hold their original values, so Load corrected export is offered again."
+          ? "The hero exchange, because both readings hold their original values and Load corrected export is offered again."
           : "A current hold, a second-person approval and the release on the current evidence. The hero exchange is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.",
       next: pairHero
         ? edited.length
@@ -211,7 +215,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
           : onsetSaved
             ? `First restore the unpinned assessment, then use Edit lab, CSV import to restore ${reads(pair.map(({ before }) => [before.id, before.value]))}.${others}`
             : `Use Edit lab, CSV import so that ${reads(pair.map(({ before }) => [before.id, before.value]))}, then Load corrected export.${others}`,
-      unknown: `Which evidence an earlier hold or approval covered: this view shows only the current readings${records.length ? " and the saved correction records" : ""}.`,
+      unknown: `Which evidence an earlier hold or approval covered, because this view shows only the current readings${records.length ? " and the saved correction records" : ""}.`,
     });
   }
   if (calibrationPanel && corrected === true && hold && heroRecord &&
@@ -223,7 +227,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       next: `${approved === true
         ? "Complete the actual Jira release transition, subject to Jira's other workflow rules."
         : `Try the release transition on GP-26Q4 in Jira to see the refusal. ${approvalAction}`} To show a correction making an approval stale, use a fresh sample and approve GP-26Q4 before you correct.`,
-      unknown: "An approval of the original evidence that this correction made stale: the saved correction record lists none for GP-26Q4.",
+      unknown: "An approval of the original evidence that this correction made stale. The saved correction record lists none for GP-26Q4.",
     });
   if (calibrationPanel && corrected === true && notice && !notice.noticeIssueId && !notice.obsoleteNotice &&
     !withdrawn && !containment?.historicalNoticeLots?.includes("GP-26Q2") &&
@@ -233,7 +237,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       title: "No draft notice for Customer B",
       possible: "The refusal, re-hold, approval and release on GP-26Q4. After the correction B leaves review, so a draft for B and its withdrawal are not part of this run.",
       next: `Leave Withdraw draft aside. ${resume} To show the withdrawal, use a fresh sample and draft B's notice before you correct.`,
-      unknown: "Whether B's notice was ever drafted: none is visible here, and a deleted or hidden draft would not show.",
+      unknown: "Whether B's notice was ever drafted. None is visible here, and a deleted or hidden draft would not show.",
     });
   if (calibrationPanel && containment && corrected === true && records.length === 0)
     recoveries.push({
@@ -241,7 +245,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       title: "Correction already applied",
       possible: approvalNow,
       next: `Do not import the corrected export again. ${resume}`,
-      unknown: `Whether GP-26Q4 was approved before the correction: no saved correction record is ${containment.correctionsTruncated ? "still stored" : "loaded"} for this calibration.`,
+      unknown: `Whether GP-26Q4 was approved before the correction, because no saved correction record is ${containment.correctionsTruncated ? "still stored" : "loaded"} for this calibration.`,
     });
   return {
     steps: steps.map((step) => ({

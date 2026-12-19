@@ -226,8 +226,11 @@ function invariants(label: string, frame: Frame | LabView, result: Result) {
   if (heroApplied)
     assert.notEqual(state("approved"), "done", `${label}: no approval of the original evidence is invented`);
   for (const text of texts) assert.ok(!text.includes("\u2014"), `${label}: no em dash`);
-  for (const recovery of result.recoveries)
+  for (const recovery of result.recoveries) {
     assert.ok(recovery.title && recovery.possible && recovery.next && recovery.unknown, `${label}: every recovery is complete`);
+    for (const text of [recovery.possible, recovery.unknown])
+      assert.ok(!text.includes(":"), `${label}: no second colon after its label`);
+  }
 }
 
 test("every normal step keeps its scripted action and adds no recovery in calibration, lot and Lab contexts", () => {
@@ -347,15 +350,17 @@ test("each deviation names what is still possible, the next action and what cann
       build: () => saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET), expected: ["different-onset"],
       check: ({ recoveries: [recovery], steps }) => {
         assert.equal(recovery.title, "The 14 July onset is saved");
-        assert.match(recovery.possible, /saved-onset exercise: 11 results need review/);
-        assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/);
+        assert.match(recovery.possible, /saved-onset exercise, with 11 results needing review/);
+        assert.match(recovery.next, /^Continue the saved-onset exercise\. Use Edit lab, CSV import, Load corrected export, then Preview import, and check that the total stays at 11/);
+        assert.match(recovery.next, /To return to the hero run instead, choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/);
         assert.match(recovery.unknown, /before the onset was saved/);
         assert.equal(steps[3].action, IMPORT, "the saved-onset exchange is still on offer");
       } },
     { context: "calibration", deviation: "different-onset", name: "14 July saved and its exchange applied",
       build: julyApplied, expected: ["different-onset"],
       check: ({ recoveries: [recovery], steps }) => {
-        assert.match(recovery.possible, /^The saved-onset exchange is applied: GP-BAL03-03 reads 99964 mg and GP-BAL03-06 reads 100055 mg\./);
+        assert.match(recovery.possible, /^The saved-onset exchange is applied, so GP-BAL03-03 reads 99964 mg and GP-BAL03-06 reads 100055 mg\./);
+        assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\./);
         assert.match(steps[3].action, /^Applied under the saved onset: .* Do not import the corrected export again\.$/);
       } },
     { context: "calibration", deviation: "different-onset", name: "another date saved",
@@ -376,7 +381,10 @@ test("each deviation names what is still possible, the next action and what cann
       } },
     { context: "lab", deviation: "different-onset", name: "14 July saved",
       build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET), expected: ["different-onset"],
-      check: ({ recoveries: [recovery] }) => assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/) },
+      check: ({ recoveries: [recovery] }) => {
+        assert.match(recovery.next, /^Continue the saved-onset exercise\./);
+        assert.match(recovery.next, /To return to the hero run instead, open the failed calibration, then choose Propose restoring/);
+      } },
     { context: "calibration", deviation: "newer-correction", name: "a later saved record",
       build: () => withRecords(snapshot("stale", true), hero(), correction([[other.id, other.value]])),
       expected: ["newer-correction"],
@@ -454,6 +462,36 @@ test("each deviation names what is still possible, the next action and what cann
   }
 });
 
+test("the saved-onset exercise continues instead of being sent back to the unpinned assessment", () => {
+  const steps: { context: Context; name: string; build: () => Frame | LabView; exercise: boolean }[] = [
+    { context: "calibration", name: "14 July saved, exchange not applied", exercise: true,
+      build: () => saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET) },
+    { context: "lab", name: "14 July saved, exchange not applied", exercise: true,
+      build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET) },
+    { context: "calibration", name: "14 July saved, exchange applied", exercise: false,
+      build: () => MASS_V3_ONSET_CORRECTIONS.reduce((frame, [id, value]) => setReading(frame, id, value),
+        saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET)) },
+    { context: "calibration", name: "another onset saved", exercise: false,
+      build: () => saveOnset(snapshot("stale"), SAMPLE_V3_EVENTS[0].at) },
+  ];
+  for (const step of steps) {
+    const label = `${step.context} ${step.name}`;
+    const frame = step.build();
+    const result = run(step.context, frame);
+    const [recovery] = result.recoveries;
+    assert.equal(recovery.deviation, "different-onset", label);
+    if (step.exercise) {
+      assert.match(recovery.next, /^Continue the saved-onset exercise\. .*Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4\./, label);
+      assert.doesNotMatch(recovery.next, /^(Open the failed calibration, then c|C)hoose Propose restoring/, `${label}: restoring is not the next step`);
+      assert.match(recovery.next, /To return to the hero run instead, (open the failed calibration, then )?choose Propose restoring the unpinned assessment\. A different person/, label);
+    } else {
+      assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\./, label);
+      assert.doesNotMatch(recovery.next, /saved-onset exercise/, label);
+    }
+    invariants(label, frame, result);
+  }
+});
+
 function harness(stored: Frame | LabView) {
   const requests: string[] = [];
   const client: Client = {
@@ -503,6 +541,7 @@ test("the rendered rail shows each recovery beside an unchanged headline without
     const shown = [...rail.querySelectorAll("[data-deviation]")];
     assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
     for (const node of shown) {
+      assert.equal(node.getAttribute("role"), "note");
       assert.match(node.textContent!, /Still possible: /);
       assert.match(node.textContent!, /Next: /);
       assert.match(node.textContent!, /Not established by this view: /);
