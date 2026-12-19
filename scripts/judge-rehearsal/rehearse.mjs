@@ -660,9 +660,13 @@ async function attemptReleaseTransition(state, ctx, { currentStatus, point, shot
   const refusalWindow = Math.min(config.timeouts.transition, 6000);
   const refusalDeadline = Date.now() + refusalWindow;
   let liveReleaseStatus = null;
+  let refusalSignal = false;
   while (Date.now() < refusalDeadline) {
     await collectNewLines();
-    if (lib.extractRefusalMessage([...newLines].join("\n")).classification !== "none") break;
+    if (lib.extractRefusalMessage([...newLines].join("\n")).classification !== "none") {
+      refusalSignal = true;
+      break;
+    }
     const lotFrame = await findFrameNow(page, "lot");
     const observed = lotFrame ? await readLotPanel(lotFrame).catch(() => null) : null;
     if (lib.sameStatus(observed?.status, config.releaseStatus)) {
@@ -670,6 +674,12 @@ async function attemptReleaseTransition(state, ctx, { currentStatus, point, shot
       break;
     }
     await page.waitForTimeout(200).catch(() => {});
+  }
+  // Jira can render a second flag, for example a permission or timeout message, a poll after the first
+  // refusal line. Wait briefly and read once more so that line can veto a validator refusal.
+  if (refusalSignal) {
+    await page.waitForTimeout(1500).catch(() => {});
+    await collectNewLines();
   }
   // Captures any Jira flag or dialog before the reload below clears it.
   if (shot) await screenshot(state, ctx, shot);
@@ -1509,13 +1519,7 @@ async function step7PreviewJuly(state, ctx) {
     "the 14 July preview (Requiring review 16 to 11)",
   );
   if (preview.error) throw new Error(`The 14 July preview failed: ${preview.error}`);
-  const previewPass =
-    isAssetTag &&
-    preview.label.before === 16 &&
-    preview.label.after === 11 &&
-    preview.counts.stillConforms === 54 &&
-    preview.counts.nowFails === 4 &&
-    preview.counts.indeterminate === 7;
+  const previewPass = lib.july14PreviewPass({ isAssetTag, label: preview.label, counts: preview.counts });
   ctx.counts = {
     measurements: state.measurements ?? null,
     verdicts: {

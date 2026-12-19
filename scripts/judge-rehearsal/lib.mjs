@@ -80,11 +80,13 @@ export function siteFromUrl(value) {
 // ---------------------------------------------------------------------------
 // Refusal classification
 
-// The release gate's errorMessage (forge/src/containment.ts:67-68, RELEASE_APPROVAL_REQUIRED, returned by
-// forge/src/index.ts:1409), optionally with " Verification reference <ref>." (containment.ts:272-273).
-// Only this full sentence counts. The bare "Release requirements are outstanding." gate line
-// (forge/ui/src/Panel.tsx:1502), the approval comment (containment.ts:1595-1599), Rovo action summaries
-// (forge/src/actions.ts:1418-1633) and the module name (forge/manifest.yml:125) are not refusals.
+// The release gate's errorMessage (forge/src/containment.ts:69-70, RELEASE_APPROVAL_REQUIRED, returned by
+// forge/src/index.ts:1409). Only this full sentence, as the whole line or after a short Jira prefix of up
+// to 80 characters followed by ": " or ". " (for example "Error: "), counts as a validator refusal. The
+// setup probe's form, the same sentence followed by " Verification reference <ref>." (containment.ts:274-275),
+// is its own class, validator-setup-check, and never passes. The bare "Release requirements are outstanding."
+// gate line (forge/ui/src/Panel.tsx:1503), the approval comment (containment.ts:1781-1785), Rovo action
+// summaries (forge/src/actions.ts:1484-1699) and the module name (forge/manifest.yml:125) are not refusals.
 export const VALIDATOR_REFUSAL =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 
@@ -95,9 +97,13 @@ export const VALIDATOR_ERROR =
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// The full sentence, at the end of the line or followed only by the verification reference. Any prefix
-// Jira adds (for example "Error: ") is allowed, because the full sentence appears nowhere else on the page.
-const VALIDATOR_REFUSAL_LINE = new RegExp(`${escapeRegExp(VALIDATOR_REFUSAL)}(?: Verification reference \\S+\\.)?$`);
+// A whole-line match may follow a short Jira prefix such as "Error: " (at most 80 characters ending in ": "
+// or ". "). A longer lead-in, a quote or trailing text makes the line read as "other".
+const SHORT_PREFIX = "(?:.{0,80}?[:.] )?";
+const VALIDATOR_REFUSAL_LINE = new RegExp(`^${SHORT_PREFIX}${escapeRegExp(VALIDATOR_REFUSAL)}$`);
+// The setup probe's refusal (containment.ts:274-275) appends " Verification reference <ref>." to the same
+// sentence. It proves the setup probe ran, not the release gate, so it is its own class and never passes.
+const VALIDATOR_SETUP_CHECK_LINE = new RegExp(`^${SHORT_PREFIX}${escapeRegExp(VALIDATOR_REFUSAL)} Verification reference \\S+\\.$`);
 const VALIDATOR_ERROR_LINE = new RegExp(`${escapeRegExp(VALIDATOR_ERROR)}$`);
 
 const PERMISSION_PATTERNS = [
@@ -132,22 +138,25 @@ const TIMEOUT_PATTERNS = [
 ];
 
 /**
- * Classifies one visible line as a validator refusal, a validator error (the gate's catch path),
- * a permission error, a timeout, some other visible text, or none.
+ * Classifies one visible line in this order: the gate's crash-path sentence, a permission error, a
+ * timeout, the setup probe's refusal form, then the validator's exact evidence refusal. A line matching
+ * an earlier class is that class, so it can never be read as a validator refusal. Returns one of
+ * "validator-error", "permission", "timeout", "validator-setup-check", "validator", "other" or "none".
  */
 export function classifyRefusal(message) {
   const text = String(message ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "none";
   if (VALIDATOR_ERROR_LINE.test(text)) return "validator-error";
-  if (VALIDATOR_REFUSAL_LINE.test(text)) return "validator";
   if (PERMISSION_PATTERNS.some((pattern) => pattern.test(text))) return "permission";
   if (TIMEOUT_PATTERNS.some((pattern) => pattern.test(text))) return "timeout";
+  if (VALIDATOR_SETUP_CHECK_LINE.test(text)) return "validator-setup-check";
+  if (VALIDATOR_REFUSAL_LINE.test(text)) return "validator";
   return "other";
 }
 
-// A validator refusal is only reported when nothing else is: any validator error, permission or timeout
-// line wins, so a refusal check can never pass while one of those is also on the page.
-const REFUSAL_PRIORITY = ["validator-error", "permission", "timeout", "validator"];
+// A validator refusal is only reported when nothing else is: any validator error, permission, timeout or
+// setup-check line wins, so a refusal check can never pass while one of those is also on the page.
+const REFUSAL_PRIORITY = ["validator-error", "permission", "timeout", "validator-setup-check", "validator"];
 
 /** Finds the deciding refusal line in visible text and lists every refusal signal seen. */
 export function extractRefusalMessage(text) {
@@ -515,6 +524,18 @@ export function checkCorrectionPreview(table) {
       gp26q4Flagged: { saved: value("GP-26Q4 flagged (unshipped)", "saved"), proposed: value("GP-26Q4 flagged (unshipped)", "proposed") },
     },
   };
+}
+
+/** True only when the 14 July asset-tag marker preview shows review 16 to 11 with 54 conforming, 4 failing and 7 indeterminate. */
+export function july14PreviewPass({ isAssetTag, label, counts }) {
+  return (
+    isAssetTag === true &&
+    label?.before === 16 &&
+    label?.after === 11 &&
+    counts?.stillConforms === 54 &&
+    counts?.nowFails === 4 &&
+    counts?.indeterminate === 7
+  );
 }
 
 // ---------------------------------------------------------------------------

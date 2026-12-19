@@ -18,6 +18,7 @@ import {
   decideTransition,
   extractRefusalMessage,
   formatCounts,
+  july14PreviewPass,
   looksLikeErrorMessage,
   maskHost,
   parseConsequence,
@@ -141,21 +142,21 @@ test("siteFromUrl validates the site URL and returns masked parts", () => {
   assert.throws(() => siteFromUrl("ftp://example.com"), /http or https/);
 });
 
-// Strings below are copied verbatim from the app source at codex/m2-m3 (e4d952b).
-// forge/src/containment.ts:67-68 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage, index.ts:1409).
+// Strings below are copied verbatim from the app source at codex/m2-m3 (9ce17ca).
+// forge/src/containment.ts:69-70 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage, index.ts:1409).
 const VALIDATOR_SENTENCE =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 // forge/src/index.ts:1411-1417 (the validator's catch path).
 const VALIDATOR_CRASH =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
-// forge/ui/src/Panel.tsx:1500-1504 (the lot panel gate line, both branches).
+// forge/ui/src/Panel.tsx:1501-1505 (the lot panel gate line, both branches).
 const PANEL_GATE_LINES = ["Release requirements are outstanding.", "The current evidence satisfies the release requirements."];
-// forge/src/containment.ts:1595-1599 (the approval comment posted on the lot), composed as the app composes it.
+// forge/src/containment.ts:1781-1785 (the approval comment posted on the lot), composed as the app composes it.
 const APPROVAL_COMMENT =
   "Second-person approval recorded for lot GP-26Q4. Computed evidence; disposition by a qualified person. Hold 2." +
   " This approval covers this source only. Release requires current approval of every outstanding cause." +
   " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision.";
-// forge/src/actions.ts:1374, 1418, 1471 (Rovo action summaries) and forge/manifest.yml:125 (the validator module name).
+// forge/src/actions.ts:1440, 1484, 1537 (Rovo action summaries) and forge/manifest.yml:125 (the validator module name).
 const ROVO_AND_MODULE_LINES = [
   "Release is refused for lot GP-26Q4: it is flagged by LAB-1 and no hold is recorded. A hold must be placed under source calibration LAB-1, then a different person must approve the current evidence before release.",
   "Release is refused for lot GP-26Q4 on the current evidence. The hold is for older evidence. A different person must approve the current evidence under source calibration LAB-1 before release. Who may approve: anyone but the holder.",
@@ -163,11 +164,14 @@ const ROVO_AND_MODULE_LINES = [
   "As-Found release gate",
 ];
 
-test("classifyRefusal accepts only the validator's exact errorMessage as a validator refusal", () => {
+test("classifyRefusal accepts only the validator's exact errorMessage as a validator refusal, and the setup probe form as its own class", () => {
   assert.equal(VALIDATOR_REFUSAL, VALIDATOR_SENTENCE);
   assert.equal(VALIDATOR_ERROR, VALIDATOR_CRASH);
   assert.equal(classifyRefusal(VALIDATOR_SENTENCE), "validator");
-  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator");
+  // The " Verification reference <ref>." suffix is the setup probe's refusal (containment.ts:274-275), not proof of the gate.
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
+  assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c. Retry later.`), "other");
   assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
   assert.equal(classifyRefusal(`  ${VALIDATOR_SENTENCE.replace(/ /g, "  ")}  `), "validator");
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
@@ -175,6 +179,45 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   for (const line of PANEL_GATE_LINES) assert.equal(classifyRefusal(line), "other", line);
   assert.equal(classifyRefusal(APPROVAL_COMMENT), "other");
   for (const line of ROVO_AND_MODULE_LINES) assert.equal(classifyRefusal(line), "other", line);
+});
+
+test("classifyRefusal allows only a short Jira prefix before the gate sentence", () => {
+  assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
+  assert.equal(classifyRefusal(`Transition failed. ${VALIDATOR_SENTENCE}`), "validator");
+  assert.equal(classifyRefusal(`${"x".repeat(80)}: ${VALIDATOR_SENTENCE}`), "validator");
+  assert.equal(classifyRefusal(`${"x".repeat(81)}: ${VALIDATOR_SENTENCE}`), "other");
+  assert.equal(classifyRefusal(`Rovo: the gate reported ${VALIDATOR_SENTENCE}`), "other");
+  assert.equal(classifyRefusal(`X commented: the gate said ${VALIDATOR_SENTENCE}`), "other");
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} ${VALIDATOR_SENTENCE}`), "other");
+});
+
+test("a one-line permission, timeout, forbidden or crash prefix is never a validator refusal and never passes", () => {
+  const gate = VALIDATOR_SENTENCE;
+  const cases = [
+    [`You don't have permission to transition this work item. ${gate}`, "permission", "refused"],
+    [`The request timed out. ${gate}`, "timeout", "refused"],
+    [`403 Forbidden ${gate}`, "permission", "refused"],
+    [`${VALIDATOR_CRASH} ${gate}`, "other", "unobserved"],
+  ];
+  for (const [line, expected, outcome] of cases) {
+    assert.equal(classifyRefusal(line), expected, line);
+    const attempt = decideTransition({ newLines: [line], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+    assert.equal(attempt.outcome, outcome, line);
+    assert.notEqual(attempt.classification, "validator", line);
+    assert.equal(refusalCheckPasses(attempt, "To Do", "To Do", "Done"), false, line);
+  }
+});
+
+test("the setup probe refusal form never passes even beside a clean validator refusal", () => {
+  const setupCheck = `${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`;
+  const alone = decideTransition({ newLines: [setupCheck], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(alone.outcome, "refused");
+  assert.equal(alone.classification, "validator-setup-check");
+  assert.equal(refusalCheckPasses(alone, "To Do", "To Do", "Done"), false);
+  const beside = decideTransition({ newLines: [VALIDATOR_SENTENCE, setupCheck], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(beside.classification, "validator-setup-check");
+  assert.equal(refusalCheckPasses(beside, "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(decideTransition({ newLines: [VALIDATOR_SENTENCE], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 }), "To Do", "To Do", "Done"), true);
 });
 
 test("classifyRefusal separates permission errors and timeouts and ignores issue keys", () => {
@@ -415,6 +458,26 @@ test("checkCorrectionPreview passes the expected swap table and catches a wrong 
   const wrongLot = structuredClone(PREVIEW_TABLE);
   wrongLot["GP-26Q4 flagged (unshipped)"].proposed = "7";
   assert.equal(checkCorrectionPreview(wrongLot).pass, false);
+});
+
+test("july14PreviewPass requires the asset-tag marker, review 16 to 11 and 54 / 4 / 7", () => {
+  const good = {
+    isAssetTag: true,
+    label: { before: 16, after: 11 },
+    counts: { stillConforms: 54, nowFails: 4, indeterminate: 7 },
+  };
+  assert.equal(july14PreviewPass(good), true);
+  assert.equal(july14PreviewPass({ ...good, isAssetTag: false }), false);
+  assert.equal(july14PreviewPass({ ...good, isAssetTag: undefined }), false);
+  for (const [field, value] of [["before", 15], ["after", 12], ["before", 17], ["after", 10]]) {
+    assert.equal(july14PreviewPass({ ...good, label: { ...good.label, [field]: value } }), false, `${field} ${value}`);
+  }
+  for (const field of ["stillConforms", "nowFails", "indeterminate"]) {
+    assert.equal(july14PreviewPass({ ...good, counts: { ...good.counts, [field]: good.counts[field] + 1 } }), false, field);
+    assert.equal(july14PreviewPass({ ...good, counts: { ...good.counts, [field]: undefined } }), false, field);
+  }
+  assert.equal(july14PreviewPass({ ...good, label: undefined }), false);
+  assert.equal(july14PreviewPass({ ...good, counts: undefined }), false);
 });
 
 test("checkCorrectedPanel passes the expected corrected evidence and fails stale lists or hashes", () => {
