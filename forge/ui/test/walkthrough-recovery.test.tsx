@@ -360,9 +360,10 @@ test("each deviation names what is still possible, the next action and what cann
       } },
     { context: "calibration", deviation: "different-onset", name: "14 July saved and its exchange applied",
       build: julyApplied, expected: ["different-onset"],
-      check: ({ recoveries: [recovery], steps }) => {
+      check: ({ recoveries: [recovery], steps, headline }) => {
         assert.match(recovery.possible, /^The saved-onset exchange is applied, so GP-BAL03-03 reads 99964 mg and GP-BAL03-06 reads 100055 mg\./);
-        assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\./);
+        assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the hero run, choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/);
+        assert.equal(headline, `Saved onset: The 14 July onset is saved. Next action: ${recovery.next}`);
         assert.match(steps[3].action, /^Applied under the saved onset: .* Do not import the corrected export again\.$/);
       } },
     { context: "calibration", deviation: "different-onset", name: "another date saved",
@@ -374,7 +375,11 @@ test("each deviation names what is still possible, the next action and what cann
       } },
     { context: "lot", deviation: "different-onset", name: "onset needs re-approval",
       build: () => lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }), expected: ["different-onset"],
-      check: ({ recoveries: [recovery] }) => assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/) },
+      check: ({ recoveries: [recovery], headline }) => {
+        assert.equal(recovery.title, "An onset is saved");
+        assert.equal(headline, `Saved onset: An onset is saved. Next action: ${recovery.next}`);
+        assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/);
+      } },
     { context: "lot-only", deviation: "different-onset", name: "onset needs re-approval without readings",
       build: () => lotOnly(snapshot("stale"), "stale", { onsetNeedsReapproval: true }), expected: ["different-onset"],
       check: ({ recoveries: [recovery], steps }) => {
@@ -465,15 +470,15 @@ test("each deviation names what is still possible, the next action and what cann
 });
 
 test("the saved-onset exercise continues instead of being sent back to the unpinned assessment", () => {
-  const steps: { context: Context; name: string; build: () => Frame | LabView; exercise: boolean }[] = [
-    { context: "calibration", name: "14 July saved, exchange not applied", exercise: true,
+  const steps: { context: Context; name: string; build: () => Frame | LabView; next: "exercise" | "applied" | "restore" }[] = [
+    { context: "calibration", name: "14 July saved, exchange not applied", next: "exercise",
       build: () => saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET) },
-    { context: "lab", name: "14 July saved, exchange not applied", exercise: true,
+    { context: "lab", name: "14 July saved, exchange not applied", next: "exercise",
       build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET) },
-    { context: "calibration", name: "14 July saved, exchange applied", exercise: false,
+    { context: "calibration", name: "14 July saved, exchange applied", next: "applied",
       build: () => MASS_V3_ONSET_CORRECTIONS.reduce((frame, [id, value]) => setReading(frame, id, value),
         saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET)) },
-    { context: "calibration", name: "another onset saved", exercise: false,
+    { context: "calibration", name: "another onset saved", next: "restore",
       build: () => saveOnset(snapshot("stale"), SAMPLE_V3_EVENTS[0].at) },
   ];
   for (const step of steps) {
@@ -482,16 +487,38 @@ test("the saved-onset exercise continues instead of being sent back to the unpin
     const result = run(step.context, frame);
     const [recovery] = result.recoveries;
     assert.equal(recovery.deviation, "different-onset", label);
-    if (step.exercise) {
+    if (step.next === "exercise") {
       assert.match(recovery.next, /^Continue the saved-onset exercise\. .*Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4\./, label);
       assert.doesNotMatch(recovery.next, /^(Open the failed calibration, then c|C)hoose Propose restoring/, `${label}: restoring is not the next step`);
       assert.match(recovery.next, /To return to the hero run instead, (open the failed calibration, then )?choose Propose restoring the unpinned assessment\. A different person/, label);
+    } else if (step.next === "applied") {
+      assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the hero run, (open the failed calibration, then )?choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/, label);
+      assert.match(result.headline!, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\./, label);
+      assert.doesNotMatch(result.headline!, /Next action: (?:Open the failed calibration, then )?[Cc]hoose Propose restoring/, `${label}: the header does not lead with restoring`);
+      assert.doesNotMatch(recovery.next, /saved-onset exercise/, label);
     } else {
       assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\./, label);
       assert.doesNotMatch(recovery.next, /saved-onset exercise/, label);
     }
     invariants(label, frame, result);
   }
+});
+
+test("an applied saved-onset exchange keeps the header on hold, approve and release instead of leading with restoring", async () => {
+  const frame = MASS_V3_ONSET_CORRECTIONS.reduce(
+    (current, [id, value]) => setReading(current, id, value),
+    saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET),
+  );
+  const app = harness(frame);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\./);
+  const next = headline.slice(headline.indexOf("Next action: ") + "Next action: ".length);
+  assert.doesNotMatch(next, /^(?:Open the failed calibration, then )?[Cc]hoose Propose restoring/);
+  assert.match(next, /To return to the hero run, choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/);
+  assert.match(rail.querySelector('[data-deviation="different-onset"]')!.textContent!, /A current hold, a second-person approval and the release on this evidence remain possible/);
+  view.unmount();
 });
 
 function harness(stored: Frame | LabView) {
@@ -554,9 +581,18 @@ test("the panel header follows the rail and points to a saved correction", async
     "A correction is saved for earlier evidence. See What the correction changed below.",
   );
   view.unmount();
+
+  const saved = harness(saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET));
+  view = render(<App mode="panel" client={saved.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(
+    header(),
+    "Holds, notices and approvals are in Lots and customers below. Follow the saved-onset guidance above.",
+  );
+  view.unmount();
 });
 
-test("the rendered rail shows each recovery beside an unchanged headline without new requests", async () => {
+test("the rendered rail shows each recovery with its headline without new requests", async () => {
   const cases: {
     mode: "panel" | "lab";
     stored: Frame | LabView;
@@ -569,7 +605,9 @@ test("the rendered rail shows each recovery beside an unchanged headline without
       headline: /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/,
       requests: ["panelSnapshot", "onsetCandidates"] },
     { mode: "panel", stored: lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }),
-      deviations: ["different-onset"], headline: /^Step 5 of 7: /, requests: ["panelSnapshot"] },
+      deviations: ["different-onset"],
+      headline: /^Saved onset: An onset is saved\. Next action: Open the failed calibration, then choose Propose restoring the unpinned assessment\./,
+      requests: ["panelSnapshot"] },
     { mode: "lab", stored: setReading(labOnly(snapshot()), "GP-BAL01-03", 100016),
       deviations: ["newer-correction"], headline: /^Step 4 of 7: Correct two values\. Next action: Load corrected export is offered only while/,
       requests: ["labSnapshot", "onsetCandidates"] },
@@ -581,7 +619,7 @@ test("the rendered rail shows each recovery beside an unchanged headline without
     const app = harness(entry.stored);
     const view = render(<App mode={entry.mode} client={app.client} />);
     const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-    assert.match(within(rail).getByText(/^Step \d of 7:/).textContent!, entry.headline);
+    assert.match(within(rail).getByText(/^(?:Step \d of 7:|Saved onset:)/).textContent!, entry.headline);
     const shown = [...rail.querySelectorAll("[data-deviation]")];
     assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
     for (const node of shown) {

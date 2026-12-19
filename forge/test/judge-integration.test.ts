@@ -1542,7 +1542,9 @@ describe("seven-step judge journey integration", () => {
     assert.equal(afterPreviewPanel.revision, corrRev);
     assert.equal(afterPreviewPanel.report.pinnedOnset, undefined);
     assert.equal(afterPreviewPanel.report.results.filter(flagged).length, 16);
-    assert.equal(railState(afterPreviewPanel).states.join(","), "done,earlier,earlier,done,check,done,done,next");
+    assert.equal(railState(afterPreviewPanel).states.join(","), "done,earlier,earlier,done,check,done,done,current");
+    assert.equal(railState(afterPreviewPanel).current, "preview");
+    assert.match(railState(afterPreviewPanel).action!, /^Step 7 of 7: Preview 14 July\. Next action: After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview\.$/);
 
     const clearedReply = await w.invokeLab("whatIf", { revision: corrRev }, ext);
     assert.equal(clearedReply.ok, true, clearedReply.error);
@@ -1557,8 +1559,8 @@ describe("seven-step judge journey integration", () => {
     assert.equal(finalPanel.report.hash, corrHash);
     assert.equal(finalPanel.report.pinnedOnset, undefined);
     assert.equal(finalPanel.report.results.filter(flagged).length, 16);
-    assert.equal(railState(finalPanel).states.join(","), "done,earlier,earlier,done,check,done,done,next");
-    assert.equal(railState(finalPanel).current, "reapproved");
+    assert.equal(railState(finalPanel).states.join(","), "done,earlier,earlier,done,check,done,done,current");
+    assert.equal(railState(finalPanel).current, "preview");
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), { result: true });
     await assertAgreement(w, ext, failureKey, finalPanel, {
       reviewChanges: { kind: "none" },
@@ -1600,7 +1602,7 @@ describe("seven-step judge journey integration", () => {
     };
     const view = render(createElement(App, { mode: "panel", client }));
     try {
-      fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${julyCandidate.issueKey}` }));
+      fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${julyCandidate.issueKey}` }, { timeout: 5000 }));
       const clearPreview = await view.findByRole("button", { name: "Clear preview" });
       assert.match(view.container.textContent!, /Requiring review: 16 to 11/);
       fireEvent.click(clearPreview);

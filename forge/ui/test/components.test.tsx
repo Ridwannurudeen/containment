@@ -1734,7 +1734,7 @@ test("empty state contains no fictitious chain, timeline or containment action",
   assert.ok(view.queryByRole("button", { name: /^Hold lot / }) === null);
 });
 
-test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
+test("stored evidence shows the confirmer count and complete citation, also without a current failure", () => {
   const data = fixture().snapshot();
   const hash = "a".repeat(64);
   const confirmers = Array.from(
@@ -1768,11 +1768,32 @@ test("stored evidence lists every confirmer and complete citation, also without 
     view.getByRole("heading", { name: "No failed calibration on this item" }),
   );
   const section = within(view.getByRole("region", { name: "Stored evidence" }));
-  for (const id of confirmers) assert(section.getByText(id));
-  assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
-  assert(section.getByText(/Computed evidence; disposition/));
-  assert(section.getAllByText(new RegExp(hash)).length >= 1);
+  assert.ok(section.getByText("Confirmed by 101 Jira users"));
+  assert.ok(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
+  assert.ok(section.getByText(/Computed evidence; disposition/));
+  assert.ok(section.getAllByText(new RegExp(hash)).length >= 1);
   assert.ok(section.queryByText(/shortened/) === null);
+  assert.ok(section.queryByText(/Atlassian account/) === null);
+  for (const id of confirmers) assert.ok(section.queryByText(id) === null, `raw confirmer id ${id} is hidden`);
+});
+
+test("stored evidence counts a single confirmer as one Jira user without its raw id", () => {
+  const data = fixture().snapshot();
+  const hash = "b".repeat(64);
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [{ hash, inputs: [], confirmers: ["712020:single-confirmer"] }],
+      }}
+      openIssue={() => {}}
+    />,
+  );
+  const section = within(view.getByRole("region", { name: "Stored evidence" }));
+  assert.ok(section.getByText("Confirmed by 1 Jira user"));
+  assert.ok(section.queryByText(/712020:single-confirmer/) === null);
 });
 
 test("a shortened stored input is marked and its complete text loads on request", async () => {
@@ -3986,8 +4007,24 @@ test("a saved onset says saved, names its source ticket, proposer and approver, 
   const line = view.getByRole("status", { name: "" });
   assert.match(line.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert.match(line.textContent!, /fictional sample technician \(a fixture, not a real person\)/);
-  assert.match(line.textContent!, /approved by Atlassian account fictional-approver/);
+  assert.match(line.textContent!, /approved by a different Jira user/);
+  assert.doesNotMatch(line.textContent!, /fictional-approver|Atlassian account/);
   assert.match(view.container.textContent!, /use the saved policy and the saved onset/);
+});
+
+test("a saved onset shows real proposer and approver accounts as Jira users without raw ids", () => {
+  const view = render(
+    <Panel
+      data={onsetData({
+        proposedBy: "712020:11111111-2222-3333-4444-555555555555",
+        approvedBy: "712020:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      })}
+      openIssue={() => {}}
+    />,
+  );
+  const line = view.getByRole("status", { name: "" }).textContent!;
+  assert.match(line, /Proposed by a Jira user; approved by a different Jira user\./);
+  assert.doesNotMatch(line, /712020|Atlassian account|Proposed by a different Jira user/);
 });
 
 test("a saved onset preserves its evidence when both actor attributions are erased", () => {

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
-import { MASS_V3_CORRECTIONS, SAMPLES } from "../../../shared/sample-lab.ts";
+import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES } from "../../../shared/sample-lab.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
 import { labView, sampleRecords, type LabView } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
@@ -434,6 +435,123 @@ test("full-access lot uses the matching source hash and current approval, even w
   stale.lotContext!.sources[0].approval = "stale";
   await app.update(stale);
   assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[6], "next");
+});
+
+test("a released lot moves the walkthrough header to step 7 and never asks for the release again", async () => {
+  const stored = snapshot("approved", true);
+  stored.report = null;
+  delete stored.calibrationId;
+  delete stored.containment;
+  stored.settings.releaseStatus = "Done";
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "In Progress", held: true, approval: "current",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: false,
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
+      approval: "current",
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Complete the actual Jira release transition/);
+  const released = structuredClone(stored);
+  released.lotContext!.status = "Done";
+  await app.update(released);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Step 7 of 7: Preview 14 July\. Next action: /);
+  assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "preview");
+  assert.deepEqual(states(rail), ["done", "elsewhere", "earlier", "done", "check", "elsewhere", "done", "current"]);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  const stepSix = rail.querySelector('[data-step="reapproved"]')!.textContent!;
+  assert.match(stepSix, /Done/);
+  assert.match(stepSix, /Released in Jira\. Then Preview 14 July/);
+  assert.doesNotMatch(stepSix, /Complete the actual Jira release transition/);
+  view.unmount();
+});
+
+test("the calibration panel moves to step 7 once the held lot is released in Jira", async () => {
+  const pending = snapshot("approved", true);
+  pending.settings.releaseStatus = "Done";
+  const app = harness(pending);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Complete the actual Jira release transition/);
+  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "next"]);
+  const released = structuredClone(pending);
+  released.containment!.holds[1].released = true;
+  await app.update(released);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.equal(headline, "Step 7 of 7: Preview 14 July. Next action: After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.");
+  assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "preview");
+  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "current"]);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  const stepSix = rail.querySelector('[data-step="reapproved"]')!.textContent!;
+  assert.match(stepSix, /Done/);
+  assert.match(stepSix, /Released in Jira\. Then Preview 14 July/);
+  assert.doesNotMatch(stepSix, /Complete the actual Jira release transition/);
+  view.unmount();
+});
+
+test("a released lot with a saved onset needing re-approval keeps the saved-onset header and no current step", async () => {
+  const stored = snapshot("approved", true);
+  stored.report = null;
+  delete stored.calibrationId;
+  delete stored.containment;
+  stored.settings.releaseStatus = "Done";
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "Done", held: true, approval: "current",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: false,
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
+      approval: "current", onsetNeedsReapproval: true,
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Saved onset: An onset is saved\. Next action: Open the failed calibration, then choose Propose restoring the unpinned assessment\./);
+  assert.doesNotMatch(headline, /^Step \d of 7:/);
+  assert.ok(rail.querySelector('[aria-current="step"]') === null);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.deepEqual(states(rail), ["done", "elsewhere", "earlier", "done", "check", "elsewhere", "done", "next"]);
+  assert.ok(!states(rail).includes("current"), "a false-fact step under a saved onset is not marked current");
+  view.unmount();
+});
+
+test("a saved 14 July onset replaces the hero step header with the saved-onset exercise", async () => {
+  const stored = snapshot("stale", true);
+  delete stored.containment!.holds[0].noticeIssueId;
+  delete stored.containment!.holds[0].noticeIssueKey;
+  const identity = { calibrationIssueId: "10000", hash: "a".repeat(64), revision: "a".repeat(64) };
+  stored.containment!.holds[0].withdrawals = [{
+    issueId: "10099", issueKey: "LAB-99", customer: "B", original: identity,
+    superseding: { ...identity, revision: "b".repeat(64) },
+  }];
+  const calibration = stored.lab.calibrations.find(({ id }) => id === SAMPLES["mass-v3"].failureId) as OnsetCalibration;
+  calibration.savedOnset = {
+    date: MASS_V3_JULY_ONSET, issueId: "10042", issueKey: "LAB-42",
+    proposedBy: "asfound-fixture-technician", approvedBy: "712020:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  };
+  stored.report!.pinnedOnset = MASS_V3_JULY_ONSET;
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Saved-onset exercise: The 14 July onset is saved\. Next action: Continue the saved-onset exercise\. Use Edit lab, CSV import, Load corrected export, then Preview import/);
+  assert.doesNotMatch(headline, /^Step \d of 7:/);
+  assert.ok(rail.querySelector('[aria-current="step"]') === null);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.ok(!states(rail).includes("current"), "no hero step is marked as the current step under a saved onset");
+  assert.match(rail.querySelector('[data-deviation="different-onset"]')!.textContent!, /The 14 July onset is saved\. Still possible: The saved-onset exercise/);
+  view.unmount();
 });
 
 test("lot hero frames expose no Unknown and keep the repair route after withdrawal elsewhere", async () => {

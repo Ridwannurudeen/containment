@@ -25,6 +25,7 @@ import { needsReview, reviewChange } from "./lookback.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
+import { walkthroughState } from "./walkthrough-state.ts";
 
 const OUTCOME_ORDER = [
   "still conforms",
@@ -1104,7 +1105,9 @@ export function App({
                 ? panel.containment.corrections.at(-1)?.after.hash === panel.report.hash
                   ? "A correction is saved for this evidence. See What the correction changed below."
                   : "A correction is saved for earlier evidence. See What the correction changed below."
-                : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
+                : walkthroughState(panel, "panel")?.headline
+                  ? "Holds, notices and approvals are in Lots and customers below. Follow the saved-onset guidance above."
+                  : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
                 : data.failures.length

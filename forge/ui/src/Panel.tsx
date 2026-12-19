@@ -69,11 +69,11 @@ export type OnsetAction = {
 export type OnsetActionInput = { issueKey?: string; generation?: string; rationale?: string; restore?: true; fingerprint?: string };
 /** The sample's fictional technician: a fixture, not an account. */
 const FIXTURE_ACCOUNT = "asfound-fixture-technician";
-const who = (account: string) => {
+const who = (account: string, approval = false) => {
   if (account === FIXTURE_ACCOUNT)
     return "the fictional sample technician (a fixture, not a real person)";
   if (account === "asfound-erased-holder") return "Erased account";
-  return `Atlassian account ${account}`;
+  return approval ? "a different Jira user" : "a Jira user";
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
@@ -879,7 +879,7 @@ function StoredEvidenceList({
         {history?.incomplete
           ? "Check Jira for evidence behind this work item's look-back comments."
           : evidence.length > 0
-            ? "The evidence behind the look-back comments on this work item, with every confirmer and every context and procedure citation."
+            ? "The evidence behind the look-back comments on this work item, with its confirmer count and every context and procedure citation."
             : ""}
         {evidence.some(
           (entry) =>
@@ -944,14 +944,10 @@ function StoredEvidenceList({
               );
             })}
             {entry.confirmers.length > 0 && (
-              <>
-                <h3>Confirmed by (Atlassian account ids)</h3>
-                <ul>
-                  {entry.confirmers.map((id) => (
-                    <li key={id}>{id}</li>
-                  ))}
-                </ul>
-              </>
+              <p>
+                Confirmed by {entry.confirmers.length} Jira{" "}
+                {entry.confirmers.length === 1 ? "user" : "users"}
+              </p>
             )}
           </details>
         );
@@ -1310,7 +1306,7 @@ export function LookBack({
           <p className="saved-onset" role="status">
             Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date}</time>, from {savedOnset.issueKey}.
             Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
-            {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
+            {who(savedOnset.approvedBy, true)}. The counts, lots, holds, notices and
             release gate below use it.
             {savedOnset.rationale && <> Reason: {savedOnset.rationale}</>}
           </p>

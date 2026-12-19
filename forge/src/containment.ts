@@ -493,6 +493,8 @@ export interface LotContainmentView {
   approved: boolean;
   maySign: boolean;
   gate?: GateStatus;
+  /** The lot issue's current Jira status is a configured release status. */
+  released?: true;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -1469,6 +1471,8 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
+            if (isReleaseStatus(snapshot.settings, issue.fields.status.name))
+              value.released = true;
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
             const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (!holdMarkerMatches(state, issue, snapshot)) {

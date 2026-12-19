@@ -4,7 +4,7 @@ import {
   MASS_V3_ONSET_CORRECTIONS,
   SAMPLES,
 } from "../../../shared/sample-lab.ts";
-import type { OnsetCalibration } from "../../src/records.ts";
+import { releaseStatusesOf, type OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
 import type { LabView } from "../../src/service.ts";
 import { correctedExport } from "./corrected-export.ts";
@@ -51,6 +51,11 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     ? data.containment?.holds.find(({ lotId }) => lotId === "GP-26Q2")
     : undefined;
   const withdrawn = notice ? Boolean(notice.withdrawals?.length) : undefined;
+  const released = lot
+    ? releaseStatusesOf(data.settings).some(
+        (status) => status.toLowerCase() === lot.status.trim().toLowerCase(),
+      )
+    : Boolean(hold?.released);
   const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw;
   const gate = hold?.gate;
   const held = source?.heldSource ?? hold?.held;
@@ -164,11 +169,13 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
     {
       id: "reapproved", number: 6, label: "Re-hold, approve and release",
-      fact: mode === "lab" && approved === undefined ? false :
+      fact: released ? true : mode === "lab" && approved === undefined ? false :
         corrected === undefined || approved === undefined ? undefined : renewed,
-      action: renewed
-        ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
-        : approvalAction,
+      action: released
+        ? "Released in Jira. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+        : renewed
+          ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+          : approvalAction,
     },
     {
       id: "preview", number: 7, label: "Preview 14 July", fact: false,
@@ -176,8 +183,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
   ];
   const next = inLab ? corrected === true ? "refused" : "corrected" :
-    (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
-      notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
+    released ? "preview" :
+      (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
+        notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
   const active = !report && !lot ? "lookback" : next;
   const current = steps.find(({ id }) => id === active)!;
   const resume = `Continue with step ${current.number}: ${current.label}.`;
@@ -191,15 +199,17 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   if (onsetSaved)
     recoveries.push({
       deviation: "different-onset",
-      title: july ? "The 14 July onset is saved" : "A different onset is saved",
+      title: july ? "The 14 July onset is saved" : onsetDate ? "A different onset is saved" : "An onset is saved",
       possible: onsetApplied
         ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. A current hold, a second-person approval and the release on this evidence remain possible.`
         : exercise
           ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
           : "A current hold, a second-person approval and the release on the saved onset's evidence. The hero figures assume the unpinned assessment.",
-      next: exercise
-        ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
-        : `${restore[0].toUpperCase()}${restore.slice(1)}`,
+      next: onsetApplied
+        ? `The saved-onset exchange is applied. Hold, approve and release on this evidence if you want to show it. To return to the hero run, ${restore}`
+        : exercise
+          ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
+          : `${restore[0].toUpperCase()}${restore.slice(1)}`,
       unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved, because this view shows the saved onset's evidence.",
     });
   if (newer.length > 0 || edited.length > 0 || pairOther || (heroRecord && pairOriginal)) {
@@ -253,15 +263,20 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       next: `Do not import the corrected export again. ${resume}`,
       unknown: `Whether GP-26Q4 was approved before the correction, because no saved correction record is ${containment.correctionsTruncated ? "still stored" : "loaded"} for this calibration.`,
     });
+  const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
+  const headline = savedOnsetRecovery
+    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. Next action: ${savedOnsetRecovery.next}`
+    : undefined;
   return {
     steps: steps.map((step) => ({
       ...step,
       state: (step.id === "refused" ? "check" : step.fact === true ? "done" :
         step.earlier ? "earlier" : step.elsewhere ? "elsewhere" : step.fact === undefined ? "unknown" :
-          step.id === active ? "current" : "next") as State,
+          step.id === active && !headline ? "current" : "next") as State,
     })),
     active,
     current,
+    headline,
     withdrawalState: (withdrawn ? "done" : mayWithdraw ? "current" :
       withdrawn === undefined ? "elsewhere" : "next") as State,
     recoveries,
