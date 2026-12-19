@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { StoragePendingError } from "../src/database.ts";
 import { createReleaseValidator } from "../src/index.ts";
+import { Jira } from "../src/jira.ts";
+import { EvidenceUnavailable } from "../src/read-auth.ts";
 
 function fixture() {
   const calls: unknown[] = [];
@@ -108,7 +111,6 @@ async function captureError<T>(
 function throwingValidator(options: {
   status?: () => Promise<{ name: string }>;
   validateRelease?: () => Promise<boolean>;
-  issue?: (id: string) => Promise<{ id: string; key: string }>;
 } = {}) {
   return createReleaseValidator({
     appContext: () =>
@@ -125,7 +127,6 @@ function throwingValidator(options: {
       }) as never,
     jira: {
       status: options.status ?? (async () => ({ name: "Released" })),
-      ...(options.issue ? { issue: options.issue } : {}),
     },
     containment: {
       validateRelease:
@@ -186,8 +187,8 @@ test("validator catch logs each failing step and key names without values", asyn
         },
       }),
       step: "status",
-      summary: "RangeError: status unavailable",
-      secret: ["site-a", "10001", "20001"],
+      summary: "RangeError: message withheld",
+      secret: ["site-a", "10001", "20001", "status unavailable"],
     },
     {
       event: {
@@ -197,8 +198,8 @@ test("validator catch logs each failing step and key names without values", asyn
       },
       validate: throwingValidator(),
       step: "validate",
-      summary: "Error: SQL unavailable",
-      secret: ["site-a", "10001", "20001"],
+      summary: "Error: message withheld",
+      secret: ["site-a", "10001", "20001", "SQL unavailable"],
     },
   ];
   for (const entry of cases) {
@@ -273,116 +274,170 @@ test("validator accepts documented numeric IDs as strings or numbers", async () 
   ]);
 });
 
-test("validator resolves a key-only issue through Jira when lookup is available", async () => {
-  const calls: unknown[] = [];
-  const lookups: string[] = [];
-  const validate = createReleaseValidator({
-    appContext: () => ({}),
-    jira: {
-      async status(id) {
-        calls.push(["status", id]);
-        return { name: "Released" };
-      },
-      async issue(key) {
-        lookups.push(key);
-        return { id: "10001", key };
-      },
+test("validator catch keeps only allow-listed app messages", async () => {
+  const cases: { error: unknown; summary: string; secret: string[] }[] = [
+    {
+      error: new Error("Lab setup or another operation is running; retry shortly."),
+      summary: "Error: Lab setup or another operation is running; retry shortly.",
+      secret: [],
     },
-    containment: {
-      async validateRelease(site, issueId, target) {
-        calls.push([site, issueId, target]);
-        return true;
-      },
+    {
+      error: new EvidenceUnavailable(),
+      summary: "Error: The requested evidence is unavailable.",
+      secret: [],
     },
-  });
-  const event = {
-    context: { cloudId: "site-a" },
-    issue: { key: "KAN-21" },
-    transition: { to: { id: "20001" } },
-  };
-  assert.deepEqual(await validate(event), { result: true });
-  assert.deepEqual(lookups, ["KAN-21"]);
-  assert.deepEqual(calls, [
-    ["status", "20001"],
-    ["site-a", "10001", "Released"],
-  ]);
-
-  const refusedApp = fixture();
-  const { result, logs } = await captureError(() =>
-    refusedApp.validate({ ...refusedApp.event, issue: { key: "KAN-21" } }),
-  );
-  assert.deepEqual(result, { result: false, errorMessage: REFUSAL });
-  assert.match(String(logs[0][0]), /failed at ids: Error: Invalid workflow invocation/);
-  assert.deepEqual(refusedApp.calls, []);
-
-  const unsafe: string[] = [];
-  const mismatched = createReleaseValidator({
-    appContext: () => ({}),
-    jira: {
-      async status(id) {
-        unsafe.push(`status:${id}`);
-        return { name: "Released" };
-      },
-      async issue() {
-        unsafe.push("issue");
-        return { id: "../10001", key: "KAN-21" };
-      },
+    {
+      error: new StoragePendingError("Finishing lab storage setup. Retry continues setup."),
+      summary: "Error: Finishing lab storage setup. Retry continues setup.",
+      secret: [],
     },
-    containment: {
-      async validateRelease() {
-        unsafe.push("validate");
-        return true;
-      },
+    {
+      error: new StoragePendingError(
+        "Preparing lab storage for first use: 3 of 22 steps are ready. Retry continues setup. Forge SQL DDL cooldown active (2 s).",
+      ),
+      summary:
+        "Error: Preparing lab storage for first use: 3 of 22 steps are ready. Retry continues setup. Forge SQL DDL cooldown active (2 s).",
+      secret: [],
     },
-  });
-  const mismatch = await captureError(() =>
-    mismatched({
-      context: { cloudId: "site-a" },
-      issue: { key: "KAN-21" },
-      transition: { to: { id: "20001" } },
-    }),
-  );
-  assert.deepEqual(mismatch.result, { result: false, errorMessage: REFUSAL });
-  assert.deepEqual(unsafe, ["issue"]);
+    {
+      error: new StoragePendingError("Preparing lab storage for first use: customer-secret"),
+      summary: "Error: message withheld",
+      secret: ["customer-secret"],
+    },
+  ];
+  for (const entry of cases) {
+    const { result, logs } = await captureError(() =>
+      throwingValidator({
+        validateRelease: async () => {
+          throw entry.error;
+        },
+      })({
+        context: { cloudId: "site-a" },
+        issue: { id: "10001" },
+        transition: { to: { id: "20001" } },
+      }),
+    );
+    assert.deepEqual(result, { result: false, errorMessage: REFUSAL });
+    assert.equal(logs.length, 1);
+    const line = String(logs[0][0]);
+    assert.ok(line.startsWith(`release validator failed at validate: ${entry.summary}`), line);
+    for (const value of ["site-a", "10001", "20001", ...entry.secret])
+      assert.equal(line.includes(value), false, value);
+  }
 });
 
-test("validator accepts a bounded non-numeric destination identifier and rejects unsafe ones", async () => {
-  const calls: unknown[] = [];
-  const validate = createReleaseValidator({
-    appContext: () => ({}),
-    jira: {
-      async status(id) {
-        calls.push(["status", id]);
-        return { name: "Released" };
-      },
-    },
-    containment: {
-      async validateRelease(site, issueId, target, _onStale, targetId) {
-        calls.push([site, issueId, target, targetId]);
-        return true;
-      },
-    },
+test("validator catch logs Jira HTTP status and withholds downstream text from JSON.parse", async () => {
+  const transport = async () => ({
+    status: 404,
+    ok: false,
+    text: async () => "",
   });
-  assert.deepEqual(
-    await validate({
-      context: { cloudId: "site-a" },
-      issue: { id: "10001" },
-      transition: { to: { id: "status:release-42" } },
-    }),
-    { result: true },
+  const jira = new Jira(transport);
+  const event = {
+    context: { cloudId: "site-a" },
+    issue: { id: "10001", key: "ACME-77" },
+    transition: { to: { id: "20001" } },
+  };
+  const statusFailure = await captureError(() =>
+    createReleaseValidator({
+      appContext: () => ({}),
+      jira,
+      containment: { validateRelease: async () => true },
+    })(event),
   );
-  assert.deepEqual(calls, [
-    ["status", "status:release-42"],
-    ["site-a", "10001", "Released", "status:release-42"],
-  ]);
+  assert.deepEqual(statusFailure.result, { result: false, errorMessage: REFUSAL });
+  assert.equal(statusFailure.logs.length, 1);
+  const statusLine = String(statusFailure.logs[0][0]);
+  assert.ok(
+    statusLine.startsWith("release validator failed at status: Error: HTTP 404"),
+    statusLine,
+  );
+  for (const value of ["ACME-77", "10001", "20001", "site-a", "/rest/api"])
+    assert.equal(statusLine.includes(value), false, value);
 
+  const validateCalls: string[] = [];
+  const issueFailure = await captureError(() =>
+    createReleaseValidator({
+      appContext: () => ({}),
+      jira: { status: async () => ({ name: "Released" }) },
+      containment: {
+        async validateRelease() {
+          validateCalls.push("validate");
+          await jira.issue("ACME-77");
+          return true;
+        },
+      },
+    })(event),
+  );
+  assert.deepEqual(issueFailure.result, { result: false, errorMessage: REFUSAL });
+  assert.equal(issueFailure.logs.length, 1);
+  const issueLine = String(issueFailure.logs[0][0]);
+  assert.ok(
+    issueLine.startsWith("release validator failed at validate: Error: HTTP 404"),
+    issueLine,
+  );
+  for (const value of ["ACME-77", "10001", "20001", "site-a", "/rest/api"])
+    assert.equal(issueLine.includes(value), false, value);
+  assert.deepEqual(validateCalls, ["validate"]);
+
+  const parseFailure = await captureError(() =>
+    createReleaseValidator({
+      appContext: () => ({}),
+      jira: { status: async () => ({ name: "Released" }) },
+      containment: {
+        async validateRelease() {
+          JSON.parse("Acme Pharma Ltd");
+          return true;
+        },
+      },
+    })(event),
+  );
+  assert.deepEqual(parseFailure.result, { result: false, errorMessage: REFUSAL });
+  assert.equal(parseFailure.logs.length, 1);
+  const parseLine = String(parseFailure.logs[0][0]);
+  assert.ok(
+    parseLine.startsWith("release validator failed at validate: SyntaxError: message withheld"),
+    parseLine,
+  );
+  for (const value of ["Acme", "Pharma", "is not valid JSON", "ACME-77", "10001", "20001", "site-a"])
+    assert.equal(parseLine.includes(value), false, value);
+});
+
+test("validator rejects non-numeric, unsafe and over-long destination identifiers before Jira or SQL calls", async () => {
   const app = fixture();
-  for (const id of ["bad/id", "bad id", "x".repeat(129), "\u0000"]) {
-    const { result } = await captureError(() =>
+  for (const id of [
+    "status:release-42",
+    "bad/id",
+    "bad id",
+    "x".repeat(129),
+    "\u0000",
+    "1".repeat(33),
+    "",
+  ]) {
+    const { result, logs } = await captureError(() =>
       app.validate({
         ...app.event,
         transition: { to: { id } },
       }),
+    );
+    assert.deepEqual(result, { result: false, errorMessage: REFUSAL });
+    assert.match(String(logs[0][0]), /failed at ids: Error: Invalid workflow invocation/);
+  }
+  assert.deepEqual(app.calls, []);
+
+  const longIssue = await captureError(() =>
+    app.validate({
+      ...app.event,
+      issue: { id: "1".repeat(33) },
+    }),
+  );
+  assert.deepEqual(longIssue.result, { result: false, errorMessage: REFUSAL });
+  assert.match(String(longIssue.logs[0][0]), /failed at ids: Error: Invalid workflow invocation/);
+  assert.deepEqual(app.calls, []);
+
+  for (const issue of [{ key: "KAN-21" }, { id: 0 }, { id: -1 }, { id: 1.5 }]) {
+    const { result } = await captureError(() =>
+      app.validate({ ...app.event, issue }),
     );
     assert.deepEqual(result, { result: false, errorMessage: REFUSAL });
   }
