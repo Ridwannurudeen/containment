@@ -925,6 +925,28 @@ export class LabService {
               throw new Error(
                 "A previous work-item create has an unknown outcome. Wait for Jira search to index it and retry Create sample lab before resetting.",
               );
+            // A definitive Jira refusal has no Jira side effect: release the
+            // pending claim (or restore the previous record) even when SQL
+            // drops an acknowledgement, so a refused create cannot strand it.
+            const releaseClaim = async () => {
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  if (previous)
+                    await this.db.putRecord(
+                      site,
+                      previous.record,
+                      previous.issueId,
+                      previous.issueKey,
+                      previous.ready,
+                    );
+                  else
+                    await this.db.deleteRecord(site, next.kind, next.data.id);
+                  return;
+                } catch (error: unknown) {
+                  if (attempt >= 3) throw error;
+                }
+              }
+            };
             try {
               await this.db.putRecord(site, next);
             } catch (error: unknown) {
@@ -936,17 +958,8 @@ export class LabService {
                 !claim.ready &&
                 !claim.issueId &&
                 canonical(claim.record) === canonical(next)
-              ) {
-                if (previous)
-                  await this.db.putRecord(
-                    site,
-                    previous.record,
-                    previous.issueId,
-                    previous.issueKey,
-                    previous.ready,
-                  );
-                else await this.db.deleteRecord(site, next.kind, next.data.id);
-              }
+              )
+                await releaseClaim();
               throw error;
             }
             let created: { id: string; key: string };
@@ -961,17 +974,8 @@ export class LabService {
               if (
                 error instanceof JiraError &&
                 [400, 401, 403, 422, 429].includes(error.status)
-              ) {
-                if (previous)
-                  await this.db.putRecord(
-                    site,
-                    previous.record,
-                    previous.issueId,
-                    previous.issueKey,
-                    previous.ready,
-                  );
-                else await this.db.deleteRecord(site, next.kind, next.data.id);
-              }
+              )
+                await releaseClaim();
               throw error;
             }
             issueId = created.id;
@@ -3510,7 +3514,36 @@ export class LabService {
         }
         if (!body) continue;
         const owner = randomUUID();
-        if (!(await this.db.claimEvidencePost(site, issueId, hash, owner))) {
+        let claimed: boolean;
+        try {
+          claimed = await this.db.claimEvidencePost(site, issueId, hash, owner);
+        } catch (error: unknown) {
+          // A lost SQL acknowledgement is confirmed by reading back this
+          // call's own claim; another writer's claim is never taken over.
+          // A failed read-back keeps failing closed and stays on the error.
+          let readbackError: unknown;
+          const confirmed = await this.db
+            .listEvidenceClaims(site, issueId)
+            .catch((cause: unknown) => {
+              readbackError = cause;
+              return [];
+            })
+            .then((claims) =>
+              claims.some(
+                (entry) =>
+                  entry.hash === hash &&
+                  entry.owner === owner &&
+                  entry.commentId === undefined,
+              ),
+            );
+          if (!confirmed) {
+            if (readbackError !== undefined && error instanceof Error)
+              error.cause = readbackError;
+            throw error;
+          }
+          claimed = true;
+        }
+        if (!claimed) {
           if (hash === report?.hash) activePending = true;
           continue;
         }
