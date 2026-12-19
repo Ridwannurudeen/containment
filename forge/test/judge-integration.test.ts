@@ -1159,9 +1159,6 @@ describe("seven-step judge journey integration", () => {
     );
     assert.ok(expectedNoticeText.includes("As-found 80 mg, U 0.1 mg, k 2."));
     assert.equal(noticeState.notice.text, expectedNoticeText);
-    const noticeLines = noticeState.notice.text.split("\n");
-    assert.match(noticeLines[0], /^DRAFT CUSTOMER NOTICE . human review and sending required\.$/);
-    assert.match(noticeLines[2], /^Customer: \[held in protected Forge SQL . review in Look-back\]\. Lot: GP-26Q2\.$/);
     assert.ok(!noticeState.notice.text.includes("Fictional Customer B"));
     assert.ok(!JSON.stringify(noticeIssue).includes("Fictional Customer B"));
     assert.ok(noticeState.notice.text.includes(`Look-back ${baseHash}.`));

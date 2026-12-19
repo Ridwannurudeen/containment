@@ -2,11 +2,11 @@
 
 `forge/test/judge-integration.test.ts` drives the seven-step judge walkthrough end to end against the real handlers, the real in-memory SQL database and the in-memory Jira transport reused from `forge/test/release-regression.test.ts` (`MemorySql`, `createWorld`, `prepareAndConfigure`, `createSampleFully` pattern at `forge/test/release-regression.test.ts:51-483`).
 
-Citations in this file are pinned to the merged head `650bfd8` (merge of `codex/m2-m3` at `6717ea7`) for product and document sources; `forge/test/judge-integration.test.ts` ranges are from the fix round on `w3-judge-integration`.
+Citations in this file are pinned to the merged head `32af82c` (merge of `codex/m2-m3` at `ebc6be3`) for product and document sources; `forge/test/judge-integration.test.ts` ranges are from fix round 2 on `w3-judge-integration`.
 
 ## What is covered
 
-### Main journey (test 1, lines 1059-1617)
+### Main journey (test 1, lines 1059-1614)
 
 | Step | Real calls | Asserted outcomes |
 |---|---|---|
@@ -18,7 +18,7 @@ Citations in this file are pinned to the merged head `650bfd8` (merge of `codex/
 | 6. Repair hold, approve and release | `holdLot` on GP-26Q4, `panelSnapshot`, `signRelease` as `account-signer`, `validateRelease`, Jira transition POST | New hold generation bound to corrected hash/revision, still by fictional technician; validator refuses while awaiting approval, then permits after second-person approval; Jira transition sets lot status Done; decision summary renew disappears after renewal while record headline stays; rail states/action; agreement and Panel render at both waiting and approved steps |
 | 7. Preview 14 July and clear | `onsetCandidates`, `whatIf` with `pinnedOnset` and without, `panelSnapshot`, `validateRelease`, `<App mode="panel">` with `client.request` routed to the lab resolver | 14 July candidate exists at `2026-07-14T09:00:00.000Z`; preview is unsaved (`saved: false`), counts 54/4/7, 11 flagged, review scope 11 results / 2 lots / 1 customer; saved panel stays 16 flagged on same hash/revision; clearing preview returns corrected saved report 16 flagged, 49/8/8, corrected review scope, same hash; release remains allowed; final agreement check and rail state; rendered App pins the 14 July onset and shows `Requiring review: 16 to 11`, then Clear preview removes it with no `saveMeasurements`, `proposeOnset` or `approveOnset` request |
 
-### Interrupted path (test 2, lines 1619-1807)
+### Interrupted path (test 2, lines 1616-1804)
 
 - Setup is interrupted after the first `createSample` call with `setFailCreateAfter(0)`, bootstrap reports `creating: true` with a recorded operation, then resume loops until done; mapped record identities are unique and count matches the sample.
 - Correction is imported and `runLookBack` runs before any approval. The fixture hold becomes stale, the correction record has no stale approvals, the decision summary has no approval clause, release is refused with exact `RELEASE_APPROVAL_REQUIRED`, and the Jira transition POST returns 400 with that exact refusal while the lot's status stays put.
@@ -54,18 +54,18 @@ Step 7's client-side preview and Clear preview are rendered through `<App mode="
 | Corrected values and July date | `shared/sample-lab.ts:265-269` |
 | Corrected export CSV and CSV import parser | `forge/ui/src/corrected-export.ts:10-31`, `forge/ui/src/csv.ts:85-88`, UI wiring `forge/ui/src/Lab.tsx:351-355` |
 | Lab revision hash inputs | `forge/src/service.ts:242-259` |
-| Fixture hold placement and repair rebind on corrected sample | `forge/src/service.ts:1115`, `forge/src/service.ts:1144-1231`, `forge/src/containment.ts:1596-1629`, `forge/src/containment.ts:81-115` |
-| Gate status transitions (`no-hold`, `clear`, `approved`, `stale`, `repair`, `awaiting-approval`) and fictional holder flag | `forge/src/containment.ts:926-1045`, `forge/src/containment.ts:1381-1534` |
-| Release refusal exact text | `forge/src/containment.ts:69-70`, `forge/src/index.ts:1383-1418`, `forge/src/containment.ts:2407-2434`, `forge/src/containment.ts:2593-2704` |
+| Fixture hold placement and repair rebind on corrected sample | `forge/src/service.ts:1115`, `forge/src/service.ts:1144-1231`, `forge/src/containment.ts:1601-1634`, `forge/src/containment.ts:83-117` |
+| Gate status transitions (`no-hold`, `clear`, `approved`, `stale`, `repair`, `awaiting-approval`) and fictional holder flag | `forge/src/containment.ts:931-1050`, `forge/src/containment.ts:1386-1539` |
+| Release refusal exact text | `forge/src/containment.ts:69-70`, `forge/src/index.ts:1383-1418`, `forge/src/containment.ts:2412-2439`, `forge/src/containment.ts:2598-2709` |
 | Validator refusal returned as `{ result: false, errorMessage }` | `forge/src/index.ts:1405-1410` |
-| Notice draft text, redaction, hash line and state binding | `forge/src/containment.ts:75`, `forge/src/containment.ts:790-884`, `forge/src/containment.ts:1910-1927`, `forge/src/containment.ts:1818-1938` |
-| Obsolete notice detection and withdrawal record | `forge/src/containment.ts:1940-2028`, `forge/src/containment.ts:1007-1039`, `forge/src/containment.ts:1991-1999` |
-| Correction record sides, changes, stale approvals and notices | `forge/src/reversal.ts:176-203`, `forge/src/service.ts:3214-3385`, `forge/src/containment.ts:1063-1141` |
+| Notice draft text, redaction, hash line and state binding | `forge/src/containment.ts:75`, `forge/src/containment.ts:795-889`, `forge/src/containment.ts:1915-1932`, `forge/src/containment.ts:1823-1943` |
+| Obsolete notice detection and withdrawal record | `forge/src/containment.ts:1945-2033`, `forge/src/containment.ts:1012-1044`, `forge/src/containment.ts:1996-2004` |
+| Correction record sides, changes, stale approvals and notices | `forge/src/reversal.ts:176-203`, `forge/src/service.ts:3215-3386`, `forge/src/containment.ts:1068-1146` |
 | Decision summary text, renew rule and lines | `forge/ui/src/DecisionDelta.tsx:77-185`, rendered by `forge/ui/src/Reversal.tsx:101`, mounted by `forge/ui/src/Panel.tsx:1831-1843` |
 | Impact record holds, evidence ordering, withdrawals, attachment projection | `forge/ui/src/impact-record.ts:100-164`, `forge/ui/src/impact-record.ts:171-207` |
 | Review-scope comparison numbers and rendered lines | `forge/ui/src/review-scope.ts:24-51`, `forge/ui/src/Impact.tsx:76-137`, `forge/ui/src/Impact.tsx:328` |
 | Rovo tool list and outputs | `forge/src/actions.ts:60-64`, `forge/src/actions.ts:1003-1017`, `forge/src/actions.ts:574-607`, `forge/src/actions.ts:1079-1083`, `forge/src/actions.ts:1328-1376`, `forge/src/actions.ts:1746-1759` |
-| Onset candidate and 14 July preview read-only | `forge/src/actions.ts:726-942`, `forge/src/index.ts:773-837`, `forge/src/service.ts:2201-2275` |
+| Onset candidate and 14 July preview read-only | `forge/src/actions.ts:726-942`, `forge/src/index.ts:773-837`, `forge/src/service.ts:2202-2276` |
 | Panel headline, gate line, decision/impact rendering | `forge/ui/src/lookback.ts:90-109`, `forge/ui/src/Panel.tsx:81-90`, `forge/ui/src/Panel.tsx:1103`, `forge/ui/src/Panel.tsx:1723-1727`, `forge/ui/src/Panel.tsx:1831-1843`, `forge/ui/src/Panel.tsx:1867-1883` |
 | Walkthrough rail state, action and current step logic | `forge/ui/src/walkthrough-state.ts:32-263`, rendering `forge/ui/src/Walkthrough.tsx:63`, `forge/ui/src/Walkthrough.tsx:78` |
 | Existing UI rail expectations referenced for regression context | `forge/ui/test/walkthrough.test.tsx:132-193`, `forge/ui/test/walkthrough.test.tsx:467-517` |
