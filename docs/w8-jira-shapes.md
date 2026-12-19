@@ -72,13 +72,13 @@ Only the `statusReference` fallback to `id` and the null and empty `nextPageToke
 
 | Method | Field | Class | Change |
 | --- | --- | --- | --- |
-| `projects()` | `values` | R array | field-named; `isLast` optional (missing or null falls back to `total` or an empty page); project ids numeric or string |
+| `projects()` | `values` | R array | field-named; `isLast` optional boolean (absent or null falls back to `total` or an empty page, another type is field-named); project ids numeric or string |
 | `projects()` / `project()` | `id`, `key`, `name`, `projectTypeKey` | id R ID; rest O strings | normalised; issue-types pages tolerate missing `total` |
 | `project()` | `issueTypes[].id`, `name`, `subtask` | id R ID; name O string; subtask O boolean | numeric or string ids; `subtask` absent means false |
 | `linkTypes()` | `issueLinkTypes[].id`, `name` | R ID, R string | field-named; numeric ids normalised |
 | `requirePermission()` | `permissions` | R object, entry optional | missing object is a field-named error instead of a TypeError; `havePermission` still must be `true` |
 | `requireAdmin()` | `permissions.ADMINISTER` | optional | missing map is a field-named error instead of a TypeError |
-| `issue()` | `id`, `fields.project.id` | R ID | numeric or string, normalised |
+| `issue()` | `id`, `fields.project.id` | id ID when present; project O object (absent kept absent for existing minimal fixtures) | numeric or string, normalised; present project without id is field-named |
 | `issue()` | `key`, `fields.description`, `summary`, `duedate`, `created` | O | null as absent |
 | `issue()` | `fields.status.name` | O string | null or absent becomes empty name; present wrong type is field-named |
 | `issue()` | `fields.labels`, `fields.issuelinks` | O arrays | null or absent becomes `[]`; type ids and linked issue ids normalised |
@@ -148,3 +148,26 @@ Invalid variants (each must return a field-named `WorkflowResponseError` message
 
 - `forge/src/index.ts`: `w3-trigger-lease` edits the same file. The lane merges `codex/m2-m3` before gates and before editing `index.ts`.
 - No manifest, scope, `shared/engine.ts`, verdict, release rule, `README.md` or `scripts/verify-site.md` change.
+
+
+## Implementation notes
+
+- New module `forge/src/jira-shapes.ts`: `ShapeReader` (object, array, text, identifier, boolean and non-negative integer readers with absent or null options), `describeShape`, and the release validator payload reader (`ReleaseValidatorPayloadError`, `releaseValidatorIds`).
+- `forge/src/workflow.ts` uses one `ShapeReader` whose failure builds `WorkflowResponseError` with `Jira returned an invalid workflow response: <path> <problem>.` plus the retry or editor action. The two pre-existing messages that existing tests match exactly (workflow identity changed, incomplete or repeated usage page) keep their original leading sentence and add the field path in parentheses.
+- `forge/src/jira.ts` normalises ids and optional fields at the boundary for `projects`, `project`, `linkTypes`, `issue`, `transitions`, `status`, `findSample`, `findCaseReview`, `requirePermission` and `requireAdmin`. `issue()` keeps an absent `id` and an absent `fields.project` absent when the response omits them, preserving existing minimal fixtures; a present wrong type is still field-named.
+- `forge/src/records.ts`: `parseSettings` reads `projectId`, `issueTypeId` and `linkTypeId` through `jiraId` (numeric or string, normalised) and treats null optional settings fields as absent.
+- `forge/src/index.ts`: `validatorId` is removed; `createReleaseValidator` calls `releaseValidatorIds(input)` at step `ids`; `validatorErrorDetail` returns the fixed `ReleaseValidatorPayloadError` message (field name only, never a payload value) and keeps every other rule unchanged.
+
+## Verification
+
+- `forge/test/jira-shapes.test.ts` has 96 tests. 52 fixture files in `forge/test/fixtures/jira-shapes/`, all labelled `synthesized`.
+- Temporary mutations in the emitted `dist/forge/src/*.js` (source untouched) were each killed by the new tests:
+  - empty `nextPageToken` no longer ends pagination: `usage-token-empty` test fails (1 failure).
+  - numeric ids rejected by `ShapeReader.identifier`: 21 tests fail, including the numeric workflow, Configure and self-test tests.
+  - `statusReference` no longer falls back to the status id: the absent-status-reference test fails.
+  - field-named workflow error replaced by the old catch-all: 23 invalid-shape tests fail.
+  - validator field-named message replaced by the bare text: the field-named validator tests fail.
+  - numeric ids rejected by `parseSettings.jiraId`: the Configure and parseSettings tests fail.
+  - `project.id` and link type `id` normalisation removed in `jira.ts`: the project, link type, Configure and self-test tests fail.
+  - numeric status id normalisation removed: the numeric workflow and missing status id tests fail.
+- Locked gates on commit `eb1a0b0` after merging `codex/m2-m3` (`ae8a7a1`) into the lane (merge commit `3a7a070`), lock taken at 2026-12-19T22:37:50Z and released: `npm run build` rc 0, `npm run check:manifest` rc 0, `npm run check:ui-budget` rc 0 (initial gzip 192665 bytes, 2736 under budget), `npm test` rc 0 with 2000 passed and 0 failed, bench-bridge `npm test` rc 0 with 20 passed, `node scripts/check-notice.mjs` rc 0.
