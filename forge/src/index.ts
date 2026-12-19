@@ -565,9 +565,47 @@ interface LabDependencies {
 
 function contextId(value: unknown): string | undefined {
   if (!value || typeof value !== "object" || !("id" in value)) return undefined;
-  return typeof value.id === "string" && /^\d+$/.test(value.id)
-    ? value.id
+  const id = (value as Context).id;
+  if (typeof id === "string" && /^\d{1,32}$/.test(id)) return id;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    ? String(id)
     : undefined;
+}
+
+/** A workflow status ID: a non-empty bounded identifier, documented as a string. */
+function workflowStatusId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("id" in value)) return undefined;
+  const id = (value as Context).id;
+  if (typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+    return String(id);
+  return typeof id === "string" &&
+      /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.test(id)
+    ? id
+    : undefined;
+}
+
+/**
+ * The numeric issue ID from the validator payload. When Jira sends only the
+ * issue key, resolve the ID through Jira if the dependency supports lookup.
+ */
+async function validatorIssueId(
+  value: unknown,
+  jira: { issue?: (id: string) => Promise<{ id: string; key: string }> },
+): Promise<string | undefined> {
+  const direct = contextId(value);
+  if (direct) return direct;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const key = (value as Context).key;
+  if (
+    typeof key !== "string" ||
+    !/^[A-Z][A-Z0-9_]*-\d{1,18}$/.test(key) ||
+    !jira.issue
+  )
+    return undefined;
+  const issue = await jira.issue(key);
+  const resolved = contextId(issue);
+  return resolved && issue && issue.key === key ? resolved : undefined;
 }
 
 export function createLabResolver(dependencies: LabDependencies) {
@@ -1379,19 +1417,26 @@ export const agentExplainVerdict = createAgentHandler(
 
 export function createReleaseValidator(dependencies: {
   appContext(): InstallationContext;
-  jira: Pick<Jira, "status">;
+  jira: Pick<Jira, "status"> & {
+    issue?: (id: string) => Promise<{ id: string; key: string }>;
+  };
   containment: Pick<ContainmentService, "validateRelease">;
 }) {
   return async (
     event: unknown,
   ): Promise<{ result: boolean; errorMessage?: string }> => {
+    let step = "payload";
     try {
       const input = payloadObject(event);
+      step = "site";
       const site = trustedSite(input.context, dependencies.appContext());
-      const issueId = contextId(input.issue);
-      const targetId = contextId(payloadObject(input.transition).to);
+      step = "ids";
+      const issueId = await validatorIssueId(input.issue, dependencies.jira);
+      const targetId = workflowStatusId(payloadObject(input.transition).to);
       if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
+      step = "status";
       const target = await dependencies.jira.status(targetId);
+      step = "validate";
       let setupRefusal: string | undefined;
       const result = await dependencies.containment.validateRelease(
         site,
@@ -1408,7 +1453,28 @@ export function createReleaseValidator(dependencies: {
             result: false,
             errorMessage: setupRefusal ?? RELEASE_APPROVAL_REQUIRED,
           };
-    } catch {
+    } catch (error: unknown) {
+      const keys = (value: unknown) => {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          return "";
+        return Object.keys(value).join(", ");
+      };
+      const record =
+        event && typeof event === "object" && !Array.isArray(event)
+          ? (event as Context)
+          : {};
+      const transition =
+        record.transition && typeof record.transition === "object" &&
+            !Array.isArray(record.transition)
+          ? (record.transition as Context)
+          : {};
+      const summary =
+        error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : typeof error;
+      console.error(
+        `release validator failed at ${step}: ${summary} [event keys: ${keys(event)}; issue keys: ${keys(record.issue)}; transition keys: ${keys(record.transition)}; transition.to keys: ${keys(transition.to)}]`,
+      );
       return {
         result: false,
         errorMessage:
