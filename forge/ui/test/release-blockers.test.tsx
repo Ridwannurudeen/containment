@@ -121,8 +121,8 @@ test("the checklist puts what must happen first at the top and names who acts in
     source("8", "current"),
   ]);
   assert.deepEqual(text(context), [
-    "To do: Place a hold for CAL-5, which flags lot LOT-9 with no hold recorded.",
     "To do: Repair the hold for CAL-7 before approval.",
+    "To do: Place a hold for CAL-5, which flags lot LOT-9 with no hold recorded.",
     "To do: Repair the hold for CAL-4. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
     "To do: Finish the interrupted approval for CAL-6.",
     "To do: Finish the interrupted approval for CAL-3.",
@@ -143,7 +143,7 @@ test("the checklist puts what must happen first at the top and names who acts in
   ]);
   assert.equal(steps[5].detail, "You placed this hold, so a different person must approve it.");
   assert.match(steps[6].detail!, /after every other cause has current approval/);
-  for (const step of steps) assert.doesNotMatch(`${step.action} ${step.who} ${step.detail ?? ""}`, /account|\u2014/);
+  for (const step of steps) assert.doesNotMatch(`${step.action} ${step.who} ${step.detail ?? ""}`, /account|[\u2013\u2014]/);
   const view = render(<ReleaseBlockers lot={context} />);
   assert.equal(view.getAllByRole("list").length, 1);
   assert.equal(view.getAllByRole("listitem").length, 8);
@@ -175,6 +175,20 @@ test("sources the viewer cannot see or check never produce a green ready", () =>
   ]);
 });
 
+test("a stale hold in a hidden-source view is reviewed rather than called repairable", () => {
+  const hiddenStale = lot([source("1", "stale")], { revision: undefined });
+  assert.equal(releaseReadiness(hiddenStale).readiness, "blocked");
+  assert.deepEqual(text(hiddenStale), [
+    "Not checked: Some source calibrations could not be checked in this view, so readiness cannot be confirmed.",
+    "To do: Review the hold for CAL-1. It is for older evidence, or its source no longer flags lot LOT-9.",
+  ]);
+  assert.equal(releaseReadiness(hiddenStale).steps[1].who, "Someone who can view every source calibration for this lot.");
+  assert.equal(
+    text(lot([source("1", "stale")]))[0],
+    "To do: Repair the hold for CAL-1. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
+  );
+});
+
 test("a damaged lot marker or an unexplained blocker is listed rather than left as an empty checklist", () => {
   const marker = lot([source("1", "none")], { approval: "repair" });
   assert.deepEqual(text(marker), [
@@ -199,7 +213,7 @@ test("met evidence requirements are worded apart from a Jira release or verified
   assert.match(content, /Evidence requirements met\./);
   assert.match(content, /Meeting the evidence requirements is not a Jira release\. Jira status In Review\./);
   assert.match(content, /does not check whether the Jira workflow enforces the release rule/);
-  assert.doesNotMatch(content, /\breleased\b|will allow|ready for release|can be released|\u2014/i);
+  assert.doesNotMatch(content, /\breleased\b|will allow|ready for release|can be released|[\u2013\u2014]/i);
   assert.ok(view.container.querySelector("[role=status], [aria-live]") === null);
   assert.ok(view.container.querySelector("button") === null);
 });
@@ -638,6 +652,27 @@ test("release readiness agrees with validateRelease on each parity state", async
     });
   }
   {
+    const world = await twoCauseWorld();
+    await world.setHold(
+      {
+        version: 1,
+        lotId: "LOT-1",
+        lotIssueId: "301",
+        hold: holdFrom("201", await run(world, "201")),
+      },
+      "LAB-3",
+    );
+    const lotIssue = world.items.get("301")!;
+    lotIssue.fields.labels = lotIssue.fields.labels.filter((label) => label !== HELD_LABEL);
+    await check("broken primary hold with an unheld second source", world, "LOT-1", {
+      allowed: false,
+      steps: [
+        /^To do: Repair the hold for CAL-FAIL-1/,
+        /^To do: Place a hold for CAL-FAIL-2/,
+      ],
+    });
+  }
+  {
     const world = await twoCauseWorld("REF-01");
     await twoHolds(world, {}, { hash: "0".repeat(64) });
     await check("stale hold whose source no longer flags", world, "LOT-1", {
@@ -658,7 +693,7 @@ test("release readiness agrees with validateRelease on each parity state", async
     await twoHolds(world, { signer: "holder-1" }, {});
     await check("self-approved primary hold", world, "LOT-1", {
       allowed: false,
-      steps: [/^To do: Approve the hold for CAL-FAIL-1\.$/, /^Done: CAL-FAIL-2: current/],
+      steps: [/^To do: Repair the hold for CAL-FAIL-1 before approval\.$/, /^Done: CAL-FAIL-2: current/],
     });
   }
   {
@@ -728,6 +763,7 @@ test("release readiness agrees with validateRelease on each parity state", async
     "unflagged lot: met true",
     "hold awaiting approval at another source: blocked false",
     "orphan Jira hold marker: blocked false",
+    "broken primary hold with an unheld second source: blocked false",
     "stale hold whose source no longer flags: blocked false",
     "fictional primary outside the fixture evidence: blocked false",
     "self-approved primary hold: blocked false",

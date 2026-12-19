@@ -18,7 +18,7 @@ const SECOND_PERSON = "A different person from the one who placed the hold.";
 
 // What must happen first comes first: a hold cannot be placed over a damaged
 // marker, approval needs a current hold, and a stale hold clears last.
-const ORDER = ["unchecked", "marker", "hold", "repair", "stale", "resume", "interrupted", "approve", "clear", "outstanding", "done"] as const;
+const ORDER = ["unchecked", "marker", "repair", "hold", "stale", "resume", "interrupted", "approve", "clear", "outstanding", "done"] as const;
 type Kind = (typeof ORDER)[number];
 
 function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: ReleaseStep } {
@@ -48,6 +48,12 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
     case "repair":
       return step("repair", `Repair the hold for ${name} before approval.`, EDITOR);
     case "stale":
+      if (lot.revision === undefined)
+        return step(
+          "stale",
+          `Review the hold for ${name}. It is for older evidence, or its source no longer flags lot ${lot.lotId}.`,
+          "Someone who can view every source calibration for this lot.",
+        );
       return step(
         "stale",
         `Repair the hold for ${name}. Its approval on lot ${lot.lotId} is for older evidence, not the current evidence.`,
