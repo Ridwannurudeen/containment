@@ -1250,7 +1250,7 @@ export function LookBack({
                   entry.record.data.id === lot.lot,
               );
               return (
-                <tr key={lot.lot}>
+                <tr key={lot.lot} data-lot-id={lot.lot}>
                   <th scope="row">
                     {mapped?.issueKey ? (
                       <button
@@ -1538,6 +1538,8 @@ export function Panel({
         {lot.sources.map((entry) => (
           <section
             key={entry.issueId}
+            data-lot-id={lot.lotId}
+            data-source-id={entry.issueId}
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             <h2>{entry.calibrationId}</h2>

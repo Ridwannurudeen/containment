@@ -336,6 +336,68 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.ok(document.activeElement === summary);
 });
 
+test("Review containment scrolls the Lots and customers heading into view every time", async () => {
+  const app = fixture("mass-v3");
+  const proto = dom.window.HTMLElement.prototype as unknown as {
+    scrollIntoView?: (options?: unknown) => void;
+  };
+  const originalScroll = proto.scrollIntoView;
+  const innerDescriptor = Object.getOwnPropertyDescriptor(dom.window, "innerHeight");
+  const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
+    dom.window.document.documentElement,
+    "scrollHeight",
+  );
+  const scrolled: { node: Element; options?: unknown }[] = [];
+  proto.scrollIntoView = function (this: Element, options?: unknown) {
+    scrolled.push({ node: this, options });
+  };
+  try {
+    const view = render(<App mode="panel" client={app.client} />);
+    const link = await view.findByRole("link", { name: "Review containment" });
+    const lots = view.getByRole("heading", { name: "Lots and customers" });
+    const checkHeading = view.getByRole("heading", { name: "Control chart" });
+    const space = view.container.querySelector<HTMLElement>(".anchor-space");
+    assert.ok(space, "the scroll anchor spacer is rendered");
+    const rect = lots.getBoundingClientRect.bind(lots);
+    Object.defineProperty(lots, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ ...rect(), top: 1200, y: 1200, bottom: 1220, height: 20 }),
+    });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(dom.window.document.documentElement, "scrollHeight", {
+      configurable: true,
+      value: 1700,
+    });
+    fireEvent.click(link);
+    assert.equal(scrolled.length, 1);
+    assert.ok(scrolled[0].node === lots);
+    assert.equal(scrolled[0].node === checkHeading, false);
+    assert.deepEqual(scrolled[0].options, { block: "start" });
+    assert.ok(document.activeElement === lots);
+    assert.equal(dom.window.location.hash, "#containment");
+    assert.equal(space.style.height, "300px", "short pages gain room so the heading reaches the top");
+    fireEvent.click(link);
+    assert.equal(scrolled.length, 2);
+    assert.ok(scrolled[1].node === lots);
+    assert.deepEqual(scrolled[1].options, { block: "start" });
+    assert.equal(space.style.height, "300px");
+  } finally {
+    if (originalScroll) proto.scrollIntoView = originalScroll;
+    else delete proto.scrollIntoView;
+    if (innerDescriptor)
+      Object.defineProperty(dom.window, "innerHeight", innerDescriptor);
+    if (scrollHeightDescriptor)
+      Object.defineProperty(
+        dom.window.document.documentElement,
+        "scrollHeight",
+        scrollHeightDescriptor,
+      );
+    else
+      delete (dom.window.document.documentElement as unknown as Record<string, unknown>).scrollHeight;
+    dom.window.history.replaceState(null, "", "/");
+  }
+});
+
 test("lot buttons in Lots and customers name the lot they open and keep the visible lot id", () => {
   const app = fixture("mass-v3");
   const opened: string[] = [];
@@ -691,6 +753,86 @@ test("containment stays busy and announces synchronization until publication fin
   assert.match(view.getByRole("status").textContent!, /Lot held/);
   assert.ok(document.activeElement === hold);
   assert.equal(hold.getAttribute("aria-disabled"), "false");
+});
+
+test("a panel action keeps the acted lot row, disposition text and controls mounted until the refresh lands", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let defer = false;
+  let finishSnapshot: (() => void) | undefined;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "panelSnapshot" && defer) {
+      await new Promise<void>((resolve) => {
+        finishSnapshot = resolve;
+      });
+    }
+    const result = await request<T>(name, payload);
+    if (name === "panelSnapshot") {
+      const panel = result as unknown as PanelData;
+      const state = panel.containment?.holds.find((entry) => entry.lotId === "GP-26Q4");
+      if (state) state.gate = state.held ? "awaiting-approval" : "no-hold";
+    }
+    return result;
+  };
+  const proto = dom.window.HTMLElement.prototype as unknown as {
+    scrollIntoView?: (options?: unknown) => void;
+  };
+  const originalScroll = proto.scrollIntoView;
+  const scrolled: { node: Element; options?: unknown }[] = [];
+  proto.scrollIntoView = function (this: Element, options?: unknown) {
+    scrolled.push({ node: this, options });
+  };
+  try {
+    const view = render(<App mode="panel" client={app.client} />);
+    const row = (await view.findByRole("rowheader", { name: "GP-26Q4" })).closest("tr")!;
+    const disposition = () =>
+      row.querySelector<HTMLTableCellElement>('td[data-label="Disposition"]')!
+        .textContent!;
+    const before = disposition();
+    assert.match(before, /This flagged lot has no hold/);
+    const hold = within(row).getByRole("button", { name: "Hold lot GP-26Q4" });
+    hold.focus();
+    defer = true;
+    fireEvent.click(hold);
+    await waitFor(() => assert.ok(finishSnapshot));
+    const pendingRow = view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!;
+    assert.ok(pendingRow === row, "the acted row is updated in place");
+    assert.equal(disposition(), before, "the disposition text stays while the refresh is in flight");
+    assert.ok(pendingRow.contains(hold), "the action button stays mounted");
+    assert.equal(hold.getAttribute("aria-disabled"), "true");
+    assert.equal(hold.hasAttribute("disabled"), false, "busy uses aria-disabled so focus stays");
+    assert.ok(document.activeElement === hold);
+    assert.equal(
+      view.getByRole("region", { name: "Look-back content" }).getAttribute("aria-busy"),
+      "true",
+    );
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+    await act(async () => finishSnapshot!());
+    await waitFor(() => assert.match(disposition(), /Held · awaiting second-person approval/));
+    assert.ok(view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr") === row);
+    assert.ok(pendingRow.contains(hold), "the same button node survives the refresh");
+    assert.equal(hold.textContent, "Repair hold");
+    assert.ok(document.activeElement === hold);
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1, "nothing is auto-clicked");
+    assert.ok(
+      scrolled.some(
+        ({ node, options }) =>
+          node === row &&
+          (options as { block?: string } | undefined)?.block === "nearest",
+      ),
+      "the acted row is kept in view after the refresh",
+    );
+    assert.equal(
+      view.getByRole("region", { name: "Look-back content" }).getAttribute("aria-busy"),
+      "false",
+    );
+  } finally {
+    if (originalScroll) proto.scrollIntoView = originalScroll;
+    else delete proto.scrollIntoView;
+  }
 });
 
 test("a confirmed hold blocks all stale impact exports until a read-only refresh succeeds", async (t) => {
@@ -2282,6 +2424,151 @@ test("loading state stays neutral until its resolver reply arrives", async () =>
   assert.ok(view.queryByText("No failed calibration on this item") === null);
   await act(async () => finish!(app.snapshot()));
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+});
+
+test("the panel retries the setup lease reason automatically with bounded backoff and then loads", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let busy = 2;
+  let reads = 0;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "panelSnapshot") {
+      reads += 1;
+      if (busy > 0) {
+        busy -= 1;
+        throw new Error("Lab setup or another operation is running; retry shortly.");
+      }
+    }
+    return request<T>(name, payload);
+  };
+  const flush = async () => {
+    await act(async () => {
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+  };
+  const advance = async (ms: number) => {
+    await act(async () => {
+      t.mock.timers.tick(ms);
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  try {
+    await flush();
+    assert.equal(reads, 1);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    assert.ok(view.queryByRole("alert") === null);
+    assert.ok(view.queryByRole("button", { name: "Retry" }) === null);
+    assert.equal(
+      view.getByRole("region", { name: "Look-back content" }).getAttribute("aria-busy"),
+      "true",
+    );
+    await advance(1999);
+    assert.equal(reads, 1, "the first retry waits two seconds");
+    await advance(1);
+    assert.equal(reads, 2);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    assert.ok(view.queryByRole("alert") === null);
+    await advance(3999);
+    assert.equal(reads, 2, "the second retry waits four seconds");
+    await advance(1);
+    assert.equal(reads, 3);
+    assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    assert.ok(view.queryByRole("alert") === null);
+    assert.doesNotMatch(view.getByRole("status").textContent!, /Updating evidence/);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("the panel stops after four setup lease attempts and offers a manual Retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let busy = 4;
+  let reads = 0;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "panelSnapshot") {
+      reads += 1;
+      if (busy > 0) {
+        busy -= 1;
+        throw new Error("Lab setup or another operation is running; retry shortly.");
+      }
+    }
+    return request<T>(name, payload);
+  };
+  const flush = async () => {
+    await act(async () => {
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+  };
+  const advance = async (ms: number) => {
+    await act(async () => {
+      t.mock.timers.tick(ms);
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  try {
+    await flush();
+    assert.equal(reads, 1);
+    await advance(2000);
+    assert.equal(reads, 2);
+    await advance(4000);
+    assert.equal(reads, 3);
+    await advance(8000);
+    assert.equal(reads, 4);
+    const alert = view.getByRole("alert");
+    assert.match(
+      alert.textContent!,
+      /Lab setup or another operation is running; retry shortly\./,
+    );
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    assert.ok(view.queryByText("Updating evidence…") === null);
+    await advance(20000);
+    assert.equal(reads, 4, "no further retry follows the fourth attempt");
+    fireEvent.click(retry);
+    await flush();
+    assert.equal(reads, 5, "manual Retry starts a fresh attempt");
+    assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    assert.ok(view.queryByRole("alert") === null);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a panel load error other than the setup lease reason is shown at once and not retried", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  app.flags.failRead = true;
+  const view = render(<App mode="panel" client={app.client} />);
+  try {
+    await act(async () => {
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+    assert.match(view.getByRole("alert").textContent!, /Jira permission denied/);
+    assert.ok(view.queryByText("Updating evidence…") === null);
+    assert.equal(view.getByRole("status").textContent, "");
+    assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 1);
+    await act(async () => {
+      t.mock.timers.tick(20000);
+      for (let index = 0; index < 8; index++) await Promise.resolve();
+    });
+    assert.equal(app.calls.filter((call) => call.name === "panelSnapshot").length, 1);
+    assert.ok(view.queryByText("Updating evidence…") === null);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
 });
 
 test("resolver error has a working retry and never masquerades as an empty result", async () => {
