@@ -341,7 +341,7 @@ function evaluateFitForUse(
   jiraStatusOf?: (kind: "instrument" | "calibration", id: string) => string | undefined,
   settings?: SiteSettings,
   onsetReapprovalIds?: readonly string[],
-  failureKeyOf?: (calibrationId: string) => string | undefined,
+  lookbackTargetOf?: (calibrationId: string) => string | undefined,
 ) {
   const configuredRefusal = new Set(
     (settings?.refusalStatuses ?? []).flatMap((s) => {
@@ -430,18 +430,22 @@ function evaluateFitForUse(
     if ((exposed || calibrations.includes(failureId)) && onsetReapprovalIds?.includes(failureId))
       onsetNeedsReapproval = true;
   }
-  const failedKeys = [
+  const failedTargets = [
     ...new Set(
       failedCalibrations
-        .map((id) => failureKeyOf?.(id))
-        .filter((key): key is string => !!key),
+        .map((id) => lookbackTargetOf?.(id))
+        .filter((target): target is string => !!target),
     ),
   ];
-  const nextStep = reasons.length
-    ? `${failedKeys.length ? `Run run_lookback with failed Calibration Jira key ${failedKeys.join(", ")}` : "Run run_lookback with the failed Calibration Jira key from Jira"} to review affected results, or open the Look-back panel in Jira.`
-    : statusWarnings.length
-      ? "Verify the instrument manually in Jira or add its Jira status to refusalStatuses, then open the Look-back panel in Jira to review recorded evidence."
-      : "Open the Look-back panel in Jira to review this instrument's recorded calibration evidence; a missing expiry is not a statement of validity.";
+  const nextStep = failedCalibrations.length
+    ? failedTargets.length
+      ? `Run run_lookback with issueId ${failedTargets.join(" or ")} for the failed Calibration to review affected results.`
+      : "Run run_lookback with the failed Calibration Jira key from Jira to review affected results, or open the Look-back panel in Jira."
+    : reasons.length
+      ? "Review the recorded refusal conditions listed in reasons against this instrument's calibration records in Jira, and record a current calibration there if one is missing or lapsed; a qualified person decides whether the instrument may be used."
+      : statusWarnings.length
+        ? "Verify the instrument manually in Jira or add its Jira status to refusalStatuses, then open the Look-back panel in Jira to review recorded evidence."
+        : "Open the Look-back panel in Jira to review this instrument's recorded calibration evidence; a missing expiry is not a statement of validity.";
   return {
     instrumentId,
     at,
@@ -747,6 +751,10 @@ export function createAgentActions(dependencies: ActionDependencies) {
           at,
           evaluated.failedCalibrationIds,
           (calId) => evaluated.reports.get(calId)!,
+          undefined,
+          undefined,
+          undefined,
+          (calId) => `case:${resolvedCase.caseId}:${calId}`,
         );
         return {
           saved: false,

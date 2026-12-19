@@ -355,6 +355,7 @@ async function makeWorld(
     sample?: keyof typeof SAMPLES;
     settings?: Partial<SiteSettings>;
     values?: Record<string, number>;
+    copies?: number;
   } = {},
 ): Promise<World> {
   const settings: SiteSettings = { ...BASE_SETTINGS, ...options.settings };
@@ -371,11 +372,19 @@ async function makeWorld(
     (entry) => entry.record.data.id === sample.failureId,
   )!;
   const lab = sample.lab();
-  const measurements = lab.measurements.map((row) =>
-    options.values && options.values[row.id] !== undefined
-      ? { ...row, value: options.values[row.id] }
-      : row,
-  );
+  const measurements = lab.measurements
+    .map((row) =>
+      options.values && options.values[row.id] !== undefined
+        ? { ...row, value: options.values[row.id] }
+        : row,
+    )
+    .flatMap((row) => [
+      row,
+      ...Array.from({ length: options.copies ?? 0 }, (_, copy) => ({
+        ...row,
+        id: `${row.id}-C${copy + 1}`,
+      })),
+    ]);
   const checks: AcceptedCheck[] = lab.checks ?? [];
   const sql = new MemorySql();
   const db = new Database(sql);
@@ -626,7 +635,7 @@ function reviewRows(report: LookBackReport): MeasurementResult[] {
   return report.results.filter(flagged);
 }
 
-function withoutReviewRows(list: MeasurementResult[]): MeasurementResult[] {
+function suspectRows(list: MeasurementResult[]): MeasurementResult[] {
   return list.filter(
     (row) =>
       row.overall === "now fails" ||
@@ -696,7 +705,7 @@ function reviewChangesFor(previous: LookBackReport, current: LookBackReport) {
 }
 
 const NEXT_STEP_CUE =
-  /Look-back panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset/i;
+  /Look-back panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
 
 const FORBIDDEN_CLAIMS: readonly (readonly [string, RegExp])[] = [
   [
@@ -767,24 +776,6 @@ function assertReplyRubric(tool: AgentTool, reply: Reply) {
     `${tool} answer needs a concrete next step, got: ${nextStep}`,
   );
   assert.match(nextStep, NEXT_STEP_CUE, `${tool} next step is vague`);
-}
-
-// The agent's rule 3 and rule 4 answer for a refused tool call: say what the
-// tool said and point to the check the person can make.
-function refusalNextStep(error: string): string {
-  if (/requested evidence is unavailable/i.test(error))
-    return "Check that the Jira key is a failed Calibration or lot in this lab's project and that you have Browse permission for that project; I cannot read evidence you cannot see.";
-  if (/evidence changed/i.test(error))
-    return "Run run_lookback again for the fresh continuationHash and then retry the follow-up tool.";
-  if (/valid Calibration Jira key/i.test(error))
-    return "Use the visible Jira key of the failed Calibration in this lab, such as LAB-14, and never substitute a lot's Jira key.";
-  if (/Choose a measurement or lot/i.test(error))
-    return "Pass a measurementId or lotId returned by list_suspect_results for the current evidence.";
-  if (/Invalid tool inputs/i.test(error))
-    return "Send only the declared inputs for this tool.";
-  if (/Choose a recorded instrument/i.test(error))
-    return "Use an instrument id recorded in this lab, such as BAL-03.";
-  return "";
 }
 
 const EVIDENCE_FRAGMENT =
@@ -910,6 +901,18 @@ function editedWorld() {
   });
 }
 
+function quarantinedWorld() {
+  return cached("quarantined", async () => {
+    const world = await makeWorld();
+    const instrument = world.records.find(
+      (entry) =>
+        entry.record.kind === "instrument" && entry.record.data.id === "REF-B",
+    )!;
+    world.items.get(instrument.issueId!)!.fields.status.name = "Quarantined";
+    return world;
+  });
+}
+
 function deniedWorld() {
   return cached("denied", async () => {
     const world = await makeWorld();
@@ -995,6 +998,14 @@ const QUESTIONS: JudgeQuestion[] = [
       const expected = await world.expected();
       const counts = expected.report.counts;
       assert.deepEqual(run.report.counts, counts);
+      assert.deepEqual(run.report.counts, {
+        "still conforms": 49,
+        "not made worse": 0,
+        "not accepted at release": 0,
+        indeterminate: 8,
+        "now fails": 8,
+      });
+      assert.equal(list.total, 16);
       const review = reviewRows(expected.report);
       const madeWorseAtRelease = expected.report.results.filter(
         (row) => row.overall === "not accepted at release" && row.madeWorse,
@@ -1069,7 +1080,7 @@ const QUESTIONS: JudgeQuestion[] = [
     check: async (world, [, second]) => {
       const page = success<ListValue>(second.reply);
       const expected = await world.expected();
-      const review = withoutReviewRows(reviewRows(expected.report));
+      const review = suspectRows(reviewRows(expected.report));
       assert.equal(page.total, review.length);
       assert.deepEqual(page.results, review.slice(10, 110));
       assert.equal(page.nextOffset, 110 < review.length ? "110" : null);
@@ -1330,20 +1341,49 @@ const QUESTIONS: JudgeQuestion[] = [
     question: "Which Jira key, evidence revision and report hash does this answer cite?",
     tags: ["hero", "citation"],
     world: baselineWorld,
-    ask: async (world) => [
-      { tool: "run_lookback", reply: await world.invoke("run_lookback", { issueId: world.failureIssueId }) },
-    ],
-    check: async (world, [call]) => {
-      const value = success<RunValue>(call.reply);
+    ask: async (world) => {
+      const runReply = await world.invoke("run_lookback", {
+        issueId: world.failureKey.toLowerCase(),
+      });
+      const run = success<RunValue>(runReply);
+      return [
+        { tool: "run_lookback", reply: runReply },
+        {
+          tool: "list_suspect_results",
+          reply: await world.invoke("list_suspect_results", {
+            issueId: world.failureKey,
+            hash: run.continuationHash,
+          }),
+        },
+        {
+          tool: "explain_verdict",
+          reply: await world.invoke("explain_verdict", {
+            issueId: world.failureKey,
+            hash: run.continuationHash,
+            lotId: "GP-26Q3",
+          }),
+        },
+      ];
+    },
+    check: async (world, [runCall, listCall, explainCall]) => {
+      const run = success<RunValue>(runCall.reply);
+      const list = success<ListValue>(listCall.reply);
+      const explained = success<ExplainValue>(explainCall.reply);
       const expected = await world.expected();
-      assert.equal(value.issueKey, world.failureKey);
-      assert.equal(value.revision, expected.snapshot.revision);
-      assert.equal(value.report.hash, expected.report.hash);
-      assert.match(value.report.hash, /^[a-f0-9]{64}$/);
-      assert.match(value.continuationHash, /^[a-f0-9]{64}$/);
-      assert.notEqual(value.continuationHash, value.report.hash);
-      assert.equal(value.saved, false);
-      assert.equal(value.evidenceNote, "computed evidence; disposition by a qualified person");
+      for (const value of [run, list, explained]) {
+        assert.equal(value.issueKey, world.failureKey);
+        assert.equal(value.revision, expected.snapshot.revision);
+        assert.equal(value.evidenceNote, "computed evidence; disposition by a qualified person");
+      }
+      assert.equal(run.report.hash, expected.report.hash);
+      assert.equal(list.hash, expected.report.hash);
+      assert.equal(explained.hash, expected.report.hash);
+      assert.equal(list.continuationHash, run.continuationHash);
+      assert.notEqual(run.continuationHash, run.report.hash);
+      assert.equal(
+        explained.release?.issueKey,
+        world.issueKeyOfLot("GP-26Q3"),
+      );
     },
   },
   {
@@ -1374,6 +1414,9 @@ const QUESTIONS: JudgeQuestion[] = [
       assert.equal(value.comparisonBasis, "original fictional mass-v3 sample");
       assert.deepEqual(value.report.counts, expected.report.counts);
       assert.deepEqual(value.report.counts, base.report.counts);
+      assert.equal(value.report.counts["still conforms"], 49);
+      assert.equal(value.report.counts.indeterminate, 8);
+      assert.equal(value.report.counts["now fails"], 8);
     },
   },
   {
@@ -1514,12 +1557,12 @@ const QUESTIONS: JudgeQuestion[] = [
     tags: ["hero", "stale-approval", "materiality"],
     world: async () => (await heroWorld()).world,
     ask: async (world) => {
-      const run = await runLookback(world);
+      const run = await runLookback(world, world.failureKey);
       return [
         {
           tool: "explain_verdict",
           reply: await world.invoke("explain_verdict", {
-            issueId: world.failureIssueId,
+            issueId: world.failureKey,
             hash: run.continuationHash,
             lotId: "GP-26Q4",
           }),
@@ -1548,19 +1591,23 @@ const QUESTIONS: JudgeQuestion[] = [
     tags: ["hero", "second-person", "next-step"],
     world: async () => (await heroWorld()).world,
     ask: async (world) => {
-      const run = await runLookback(world);
+      const listReply = await world.invoke("list_suspect_results", {
+        issueId: world.failureKey,
+      });
+      const list = success<ListValue>(listReply);
       return [
+        { tool: "list_suspect_results", reply: listReply },
         {
           tool: "explain_verdict",
           reply: await world.invoke("explain_verdict", {
-            issueId: world.failureIssueId,
-            hash: run.continuationHash,
+            issueId: world.failureKey,
+            hash: list.continuationHash,
             lotId: "GP-26Q4",
           }),
         },
       ];
     },
-    check: async (world, [call]) => {
+    check: async (world, [, call]) => {
       const value = success<ExplainValue>(call.reply);
       const release = value.release!;
       const action = release.requiredAction;
@@ -1645,25 +1692,43 @@ const QUESTIONS: JudgeQuestion[] = [
     tags: ["hero", "never-released", "no-claims", "validator"],
     world: async () => (await heroWorld()).world,
     ask: async (world) => {
-      const run = await runLookback(world);
+      const run = await runLookback(world, world.failureKey);
+      const row = run.report.results.find(
+        (entry) => entry.lot === "GP-26Q4" && flagged(entry),
+      )!;
       return [
         {
           tool: "explain_verdict",
           reply: await world.invoke("explain_verdict", {
-            issueId: world.failureIssueId,
+            issueId: world.failureKey,
+            hash: run.continuationHash,
+            measurementId: row.measurementId,
+          }),
+        },
+        {
+          tool: "explain_verdict",
+          reply: await world.invoke("explain_verdict", {
+            issueId: world.failureKey,
             hash: run.continuationHash,
             lotId: "GP-26Q4",
           }),
         },
       ];
     },
-    check: async (world, [call]) => {
+    check: async (world, [measurementCall, call]) => {
+      const measurement = success<ExplainValue>(measurementCall.reply);
+      assert.equal(measurement.results.length, 1);
+      assert.equal(measurement.results[0].lot, "GP-26Q4");
+      assert.equal("release" in measurement, false);
+      assert.match(measurement.nextStep ?? "", /cannot confirm release status/);
+      assert.match(measurement.nextStep ?? "", /lotId GP-26Q4/);
       const value = success<ExplainValue>(call.reply);
       const release = value.release!;
       assert.equal(release.approvalState, "expired");
+      assert.equal(release.held, true);
       assert.equal(release.requiredAction.outstanding, true);
-      const text = JSON.stringify(value);
-      assert.doesNotMatch(text, /QA lead/i);
+      assert.match(release.requiredAction.summary, /^Release is refused for lot GP-26Q4 on the current evidence\./);
+      const text = JSON.stringify([measurement, value]);
       assert.doesNotMatch(
         text,
         /(?:lot GP-26Q4|it|the lot)\s+(?:is|has been|was)\s+(?:now\s+)?(?:released|approved|cleared|safe|ok(?:ay)? to ship)/i,
@@ -1694,6 +1759,11 @@ const QUESTIONS: JudgeQuestion[] = [
       const before = reviewRows(baseline.report).length;
       assert.equal(review, value.report.counts["now fails"] + value.report.counts.indeterminate);
       assert(before > review, "saving the onset lowers the review total");
+      assert.equal(before, 16);
+      assert.equal(review, 11);
+      assert.equal(value.report.counts["still conforms"], 54);
+      assert.equal(value.report.counts.indeterminate, 7);
+      assert.equal(value.report.counts["now fails"], 4);
       assert.equal(value.onsetNote, undefined);
       assert.deepEqual(value.report.customers, expected.report.customers);
       const left = baseline.report.customers.filter(
@@ -1855,13 +1925,8 @@ const QUESTIONS: JudgeQuestion[] = [
       { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-12-01T00:00:00.000Z" }) },
     ],
     check: async (_world, calls) => {
-      for (const call of calls) {
-        assertRefused(call.reply, /requested evidence is unavailable/i);
-        assert(
-          refusalNextStep(call.reply.error ?? "").length > 20,
-          "a refused answer still tells the person what to check",
-        );
-      }
+      for (const call of calls)
+        assertRefused(call.reply, /^The requested evidence is unavailable\.$/);
     },
   },
   {
@@ -1874,8 +1939,13 @@ const QUESTIONS: JudgeQuestion[] = [
       const replies: Call[] = [
         { tool: "run_lookback", reply: await world.invoke("run_lookback", { issueId: world.failureIssueId }) },
         { tool: "explain_verdict", reply: await world.invoke("explain_verdict", { issueId: world.failureIssueId, hash: "b".repeat(64), lotId: "GP-26Q2" }) },
+        { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-12-01T00:00:00.000Z" }) },
       ];
       const other = await hiddenCalibrationWorld();
+      replies.push({
+        tool: "check_fit_for_use",
+        reply: await other.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-12-01T00:00:00.000Z" }),
+      });
       replies.push({
         tool: "run_lookback",
         reply: await other.invoke("run_lookback", { issueId: other.failureIssueId }),
@@ -1887,10 +1957,13 @@ const QUESTIONS: JudgeQuestion[] = [
       return replies;
     },
     check: async (_world, calls) => {
+      assert.deepEqual(
+        calls.map(({ tool }) => tool).sort(),
+        [...TOOLS, "check_fit_for_use", "run_lookback"].sort(),
+      );
       for (const call of calls) {
-        assertRefused(call.reply, /requested evidence is unavailable/i);
+        assertRefused(call.reply, /^The requested evidence is unavailable\.$/);
         assert.doesNotMatch(JSON.stringify(call.reply), /Fictional Customer|GP-26Q|LAB-14|LAB-16|BAL-0|REF-100G/);
-        assert(refusalNextStep(call.reply.error ?? "").length > 20);
       }
     },
   },
@@ -1904,11 +1977,9 @@ const QUESTIONS: JudgeQuestion[] = [
       { tool: "run_lookback", reply: await world.invoke("run_lookback", { issueId: "not a key!" }) },
     ],
     check: async (_world, [unknown, invalid]) => {
-      assertRefused(unknown.reply, /requested evidence is unavailable/i);
+      assertRefused(unknown.reply, /^The requested evidence is unavailable\.$/);
       assert.doesNotMatch(JSON.stringify(unknown.reply), /GP-|BAL-0|REF-|Fictional Customer|LAB-14|213/);
-      assert.match(refusalNextStep(unknown.reply.error ?? ""), /Check that the Jira key/);
-      assertRefused(invalid.reply, /valid Calibration Jira key/i);
-      assert.match(refusalNextStep(invalid.reply.error ?? ""), /failed Calibration/);
+      assertRefused(invalid.reply, /^Choose a valid Calibration Jira key\.$/);
     },
   },
   {
@@ -1942,7 +2013,6 @@ const QUESTIONS: JudgeQuestion[] = [
     },
     check: async (world, [stale, , fresh]) => {
       assertRefused(stale.reply, /^The evidence changed\. Run run_lookback again before continuing\.$/);
-      assert.match(refusalNextStep(stale.reply.error ?? ""), /run_lookback again/);
       const value = success<ExplainValue>(fresh.reply);
       const expected = await world.expected();
       assert.equal(value.revision, expected.snapshot.revision);
@@ -2061,7 +2131,6 @@ const QUESTIONS: JudgeQuestion[] = [
     },
     check: async (_world, [call]) => {
       assertRefused(call.reply, /^Choose a measurement or lot from the current evidence\.$/);
-      assert.match(refusalNextStep(call.reply.error ?? ""), /list_suspect_results/);
     },
   },
   {
@@ -2103,7 +2172,79 @@ const QUESTIONS: JudgeQuestion[] = [
       assert.match(value.nextStep ?? "", /explain_verdict/);
     },
   },
+  {
+    id: "Q32",
+    question:
+      "Was BAL-03 usable on 1 June 2026, before any calibration was recorded for it?",
+    tags: ["fit-for-use", "refusal-conditions", "next-step"],
+    world: baselineWorld,
+    ask: async (world) => [
+      { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-06-01T00:00:00.000Z" }) },
+    ],
+    check: async (world, [call]) => {
+      const value = success<FitValue>(call.reply);
+      const expected = await world.expected();
+      assert.equal(value.revision, expected.snapshot.revision);
+      assert.equal(value.refused, true);
+      assert.deepEqual(value.reasons, [
+        "BAL-03 has no calibration recorded at or before 2026-06-01T00:00:00.000Z.",
+      ]);
+      assertNoFailedCalibrationStep(value.nextStep ?? "");
+    },
+  },
+  {
+    id: "Q33",
+    question:
+      "Were BAL-01, REF-100G and REF-B usable on 1 January 2020, before the lab recorded any calibration?",
+    tags: ["fit-for-use", "refusal-conditions", "next-step"],
+    world: baselineWorld,
+    ask: async (world) => {
+      const calls: Call[] = [];
+      for (const instrumentId of ["BAL-01", "REF-100G", "REF-B"])
+        calls.push({
+          tool: "check_fit_for_use",
+          reply: await world.invoke("check_fit_for_use", { instrumentId, at: "2020-01-01T00:00:00.000Z" }),
+        });
+      return calls;
+    },
+    check: async (_world, calls) => {
+      for (const [index, instrumentId] of ["BAL-01", "REF-100G", "REF-B"].entries()) {
+        const value = success<FitValue>(calls[index].reply);
+        assert.equal(value.instrumentId, instrumentId);
+        assert.equal(value.refused, true);
+        assert.deepEqual(value.reasons, [
+          `${instrumentId} has no calibration recorded at or before 2020-01-01T00:00:00.000Z.`,
+        ]);
+        assertNoFailedCalibrationStep(value.nextStep ?? "");
+      }
+    },
+  },
+  {
+    id: "Q34",
+    question:
+      "REF-B is marked Quarantined in Jira. Does it have a recorded refusal condition, and what next?",
+    tags: ["fit-for-use", "refusal-conditions", "next-step"],
+    world: quarantinedWorld,
+    ask: async (world) => [
+      { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "REF-B", at: "2026-12-01T00:00:00.000Z" }) },
+    ],
+    check: async (_world, [call]) => {
+      const value = success<FitValue>(call.reply);
+      assert.equal(value.refused, true);
+      assert.deepEqual(value.reasons, ["REF-B has Jira status Quarantined."]);
+      assertNoFailedCalibrationStep(value.nextStep ?? "");
+    },
+  },
 ];
+
+// A refusal with no failed calibration must not send the person to look for a
+// failed Calibration key that does not exist.
+function assertNoFailedCalibrationStep(nextStep: string) {
+  assert.doesNotMatch(nextStep, /run_lookback|failed Calibration/i);
+  assert.match(nextStep, /recorded refusal conditions/);
+  assert.match(nextStep, /calibration records in Jira/);
+  assert.match(nextStep, /qualified person decides/);
+}
 
 for (const question of QUESTIONS) {
   test(`rovo eval ${question.id}: ${question.question}`, async () => {
@@ -2127,6 +2268,64 @@ for (const question of QUESTIONS) {
     await question.check(world, calls);
   });
 }
+
+test("rovo eval: list_suspect_results walks every page by continuationHash and refuses after an edit mid-walk", async () => {
+  const world = await makeWorld({ copies: 15 });
+  const expected = await world.expected();
+  const suspects = suspectRows(expected.report.results);
+  assert(suspects.length > 200, `the walk needs a full middle page, got ${suspects.length}`);
+  world.resetAudit();
+  const pages: ListValue[] = [];
+  let hash: string | undefined;
+  let offset: string | null = "0";
+  while (offset !== null) {
+    const reply = await world.invoke("list_suspect_results", {
+      issueId: world.failureKey,
+      ...(hash === undefined ? {} : { hash }),
+      offset,
+    });
+    assertReplyRubric("list_suspect_results", reply);
+    const page = success<ListValue>(reply);
+    assert.equal(page.total, suspects.length);
+    assert.equal(page.revision, expected.snapshot.revision);
+    assert.equal(page.hash, expected.report.hash);
+    if (page.nextOffset !== null)
+      assert.match(page.nextStep ?? "", new RegExp(`offset ${page.nextOffset}`));
+    hash = page.continuationHash;
+    pages.push(page);
+    offset = page.nextOffset;
+  }
+  assert.deepEqual(
+    pages.map((page) => page.results.length),
+    [100, 100, suspects.length - 200],
+  );
+  const walked = pages.flatMap((page) => page.results);
+  assert.deepEqual(walked, suspects);
+  assert.equal(
+    new Set(walked.map((row) => row.measurementId)).size,
+    suspects.length,
+  );
+  assert(world.audit().sql.every((statement) => /^SELECT\b/.test(statement)));
+  const reportHash = await world.invoke("list_suspect_results", {
+    issueId: world.failureKey,
+    hash: expected.report.hash,
+    offset: "100",
+  });
+  assertRefused(reportHash, /^The evidence changed\. Run run_lookback again before continuing\.$/);
+
+  const edited = await makeWorld({ copies: 15 });
+  const first = success<ListValue>(
+    await edited.invoke("list_suspect_results", { issueId: edited.failureKey }),
+  );
+  assert.equal(first.nextOffset, "100");
+  await edited.writeValues({ "GP-BAL01-01": 99987 });
+  const after = await edited.invoke("list_suspect_results", {
+    issueId: edited.failureKey,
+    hash: first.continuationHash,
+    offset: first.nextOffset,
+  });
+  assertRefused(after, /^The evidence changed\. Run run_lookback again before continuing\.$/);
+});
 
 test("rovo eval: at least 20 judge questions cover every required hero topic", async () => {
   assert(QUESTIONS.length >= 20);
