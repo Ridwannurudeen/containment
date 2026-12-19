@@ -4,7 +4,7 @@ import {
   MASS_V3_ONSET_CORRECTIONS,
   SAMPLES,
 } from "../../../shared/sample-lab.ts";
-import type { OnsetCalibration } from "../../src/records.ts";
+import { releaseStatusesOf, type OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
 import type { LabView } from "../../src/service.ts";
 import { correctedExport } from "./corrected-export.ts";
@@ -51,6 +51,11 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     ? data.containment?.holds.find(({ lotId }) => lotId === "GP-26Q2")
     : undefined;
   const withdrawn = notice ? Boolean(notice.withdrawals?.length) : undefined;
+  const released = lot
+    ? releaseStatusesOf(data.settings).some(
+        (status) => status.toLowerCase() === lot.status.trim().toLowerCase(),
+      )
+    : false;
   const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw;
   const gate = hold?.gate;
   const held = source?.heldSource ?? hold?.held;
@@ -164,11 +169,13 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
     {
       id: "reapproved", number: 6, label: "Re-hold, approve and release",
-      fact: mode === "lab" && approved === undefined ? false :
+      fact: released ? true : mode === "lab" && approved === undefined ? false :
         corrected === undefined || approved === undefined ? undefined : renewed,
-      action: renewed
-        ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
-        : approvalAction,
+      action: released
+        ? "Released in Jira. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+        : renewed
+          ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+          : approvalAction,
     },
     {
       id: "preview", number: 7, label: "Preview 14 July", fact: false,
@@ -176,8 +183,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
   ];
   const next = inLab ? corrected === true ? "refused" : "corrected" :
-    (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
-      notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
+    released ? "preview" :
+      (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
+        notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
   const active = !report && !lot ? "lookback" : next;
   const current = steps.find(({ id }) => id === active)!;
   const resume = `Continue with step ${current.number}: ${current.label}.`;
@@ -253,15 +261,20 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       next: `Do not import the corrected export again. ${resume}`,
       unknown: `Whether GP-26Q4 was approved before the correction, because no saved correction record is ${containment.correctionsTruncated ? "still stored" : "loaded"} for this calibration.`,
     });
+  const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
+  const headline = savedOnsetRecovery
+    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. Next action: ${savedOnsetRecovery.next}`
+    : undefined;
   return {
     steps: steps.map((step) => ({
       ...step,
       state: (step.id === "refused" ? "check" : step.fact === true ? "done" :
         step.earlier ? "earlier" : step.elsewhere ? "elsewhere" : step.fact === undefined ? "unknown" :
-          step.id === active ? "current" : "next") as State,
+          step.id === active && !headline ? "current" : "next") as State,
     })),
     active,
     current,
+    headline,
     withdrawalState: (withdrawn ? "done" : mayWithdraw ? "current" :
       withdrawn === undefined ? "elsewhere" : "next") as State,
     recoveries,

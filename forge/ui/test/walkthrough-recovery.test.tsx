@@ -556,7 +556,7 @@ test("the panel header follows the rail and points to a saved correction", async
   view.unmount();
 });
 
-test("the rendered rail shows each recovery beside an unchanged headline without new requests", async () => {
+test("the rendered rail shows each recovery with its headline without new requests", async () => {
   const cases: {
     mode: "panel" | "lab";
     stored: Frame | LabView;
@@ -569,7 +569,9 @@ test("the rendered rail shows each recovery beside an unchanged headline without
       headline: /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/,
       requests: ["panelSnapshot", "onsetCandidates"] },
     { mode: "panel", stored: lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }),
-      deviations: ["different-onset"], headline: /^Step 5 of 7: /, requests: ["panelSnapshot"] },
+      deviations: ["different-onset"],
+      headline: /^Saved onset: A different onset is saved\. Next action: Open the failed calibration, then choose Propose restoring the unpinned assessment\./,
+      requests: ["panelSnapshot"] },
     { mode: "lab", stored: setReading(labOnly(snapshot()), "GP-BAL01-03", 100016),
       deviations: ["newer-correction"], headline: /^Step 4 of 7: Correct two values\. Next action: Load corrected export is offered only while/,
       requests: ["labSnapshot", "onsetCandidates"] },
@@ -581,7 +583,7 @@ test("the rendered rail shows each recovery beside an unchanged headline without
     const app = harness(entry.stored);
     const view = render(<App mode={entry.mode} client={app.client} />);
     const rail = await view.findByRole("region", { name: "Hero walkthrough" });
-    assert.match(within(rail).getByText(/^Step \d of 7:/).textContent!, entry.headline);
+    assert.match(within(rail).getByText(/^(?:Step \d of 7:|Saved onset:)/).textContent!, entry.headline);
     const shown = [...rail.querySelectorAll("[data-deviation]")];
     assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
     for (const node of shown) {

@@ -3263,8 +3263,24 @@ test("a saved onset says saved, names its source ticket, proposer and approver, 
   const line = view.getByRole("status", { name: "" });
   assert.match(line.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert.match(line.textContent!, /fictional sample technician \(a fixture, not a real person\)/);
-  assert.match(line.textContent!, /approved by Atlassian account fictional-approver/);
+  assert.match(line.textContent!, /approved by a different Jira user/);
+  assert.doesNotMatch(line.textContent!, /fictional-approver|Atlassian account/);
   assert.match(view.container.textContent!, /use the saved policy and the saved onset/);
+});
+
+test("a saved onset shows real proposer and approver accounts as Jira users without raw ids", () => {
+  const view = render(
+    <Panel
+      data={onsetData({
+        proposedBy: "712020:11111111-2222-3333-4444-555555555555",
+        approvedBy: "712020:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      })}
+      openIssue={() => {}}
+    />,
+  );
+  const line = view.getByRole("status", { name: "" }).textContent!;
+  assert.match(line, /Proposed by a Jira user; approved by a different Jira user\./);
+  assert.doesNotMatch(line, /712020|Atlassian account|Proposed by a different Jira user/);
 });
 
 test("a saved onset preserves its evidence when both actor attributions are erased", () => {

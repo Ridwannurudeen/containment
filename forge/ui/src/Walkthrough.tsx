@@ -60,7 +60,9 @@ export function Walkthrough({
         <h2>Hero walkthrough</h2>
         <button type="button" ref={toggle} onClick={toggleWalkthrough}>Dismiss walkthrough</button>
       </div>
-      <p className="walkthrough-action" aria-live="polite">Step {progress.current.number} of 7: {progress.current.label}. Next action: {progress.current.action}</p>
+      <p className="walkthrough-action" aria-live="polite">
+        {progress.headline ?? `Step ${progress.current.number} of 7: ${progress.current.label}. Next action: ${progress.current.action}`}
+      </p>
       <div className="walkthrough-recovery" aria-live="polite">
         {progress.recoveries.map((recovery) => (
           <div key={recovery.deviation} role="note" data-deviation={recovery.deviation}>
@@ -75,7 +77,7 @@ export function Walkthrough({
         <ol>
           {progress.steps.map((step) => (
             <li key={step.id} value={step.number} data-step={step.id} data-state={busy ? "checking" : step.state}
-              aria-current={step.id === progress.active ? "step" : undefined}>
+              aria-current={!progress.headline && step.id === progress.active ? "step" : undefined}>
               <div>
                 <strong>{step.label}</strong>
                 <span>

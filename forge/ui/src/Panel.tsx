@@ -69,11 +69,11 @@ export type OnsetAction = {
 export type OnsetActionInput = { issueKey?: string; generation?: string; rationale?: string; restore?: true; fingerprint?: string };
 /** The sample's fictional technician: a fixture, not an account. */
 const FIXTURE_ACCOUNT = "asfound-fixture-technician";
-const who = (account: string) => {
+const who = (account: string, approval = false) => {
   if (account === FIXTURE_ACCOUNT)
     return "the fictional sample technician (a fixture, not a real person)";
   if (account === "asfound-erased-holder") return "Erased account";
-  return `Atlassian account ${account}`;
+  return approval ? "a different Jira user" : "a Jira user";
 };
 
 export const MODELS: Model[] = ["step", "linear", "bounded"];
@@ -1296,7 +1296,7 @@ export function LookBack({
           <p className="saved-onset" role="status">
             Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date}</time>, from {savedOnset.issueKey}.
             Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
-            {who(savedOnset.approvedBy)}. The counts, lots, holds, notices and
+            {who(savedOnset.approvedBy, true)}. The counts, lots, holds, notices and
             release gate below use it.
             {savedOnset.rationale && <> Reason: {savedOnset.rationale}</>}
           </p>
