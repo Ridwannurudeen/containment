@@ -18,6 +18,7 @@ import {
   type WorkflowProtection,
 } from "../src/containment.ts";
 import {
+  commentBody,
   Jira,
   JiraError,
   SAMPLE_LABEL,
@@ -1597,14 +1598,18 @@ for (const phase of ["property", "label", "transition"] as const)
 test("draft numbers and text are deterministic engine output and an uncertain create is recovered before linking", async () => {
   const f = fixture();
   f.faults.create = true;
+  const unit = f.panel.lab.instruments.find(
+    ({ id }) => id === f.report.failure.instrumentId,
+  )!.unit;
   const text = draftNoticeText(
     f.report,
     f.lot.id,
     `/browse/${f.failure.issueKey}`,
+    unit,
   );
   assert.equal(
     text,
-    draftNoticeText(f.report, f.lot.id, `/browse/${f.failure.issueKey}`),
+    draftNoticeText(f.report, f.lot.id, `/browse/${f.failure.issueKey}`, unit),
   );
   assert(text.includes(String(f.report.failure.asFound)));
   assert(
@@ -4699,7 +4704,7 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   const lot = before.lots.find(({ id }) => id === lotId)!;
   const customer = before.report!.results.find((row) => row.lot === lotId)!.customer!;
   assert(before.report!.customers.some((group) => group.customer === customer && group.lots.includes(lotId)));
-  const text = draftNoticeText(before.report!, lotId, `/browse/${f.failure.issueKey}`);
+  const text = draftNoticeText(before.report!, lotId, `/browse/${f.failure.issueKey}`, "mg");
   assert(!text.includes(customer));
   assert.equal(text.split("\n")[2], `Customer: [held in protected Forge SQL — review in Look-back]. Lot: ${lotId}.`);
   const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
@@ -4729,6 +4734,46 @@ test("draftNoticeText redacts customer name in Jira description while SQL flagge
   saved.notice!.text = [...lines.slice(0, 2), `Customer: Fictional Customer A. Lot: ${lotId}.`, ...lines.slice(3)].join("\n");
   assert.equal((await obsolete())?.mayWithdraw, false);
   assert.match((await obsolete())?.withdrawalReason ?? "", /reconcile it manually in Jira/);
+});
+
+test("an interrupted notice create resumes with its stored pre-brief text and refuses a body holding the current draft", async () => {
+  const f = massV3();
+  const issueId = f.failure.issueId;
+  const lotId = "GP-26Q2";
+  const before = await f.panelNow();
+  const lot = before.lots.find(({ id }) => id === lotId)!;
+  const access = { verifySnapshot: async () => {}, readIssue: (id: string) => f.jira.issue(id) };
+  const draft = () =>
+    f.containment.draftNotice(SITE, issueId, lotId, before.report!.hash, HOLDER, undefined, before.revision, access);
+  f.faults.create = true;
+  await assert.rejects(draft(), /create acknowledgement interrupted/i);
+  const state = f.states.get(lot.issueId!)!;
+  const current = state.notice!.text;
+  // The service passes the failed standard's unit from the lab.
+  assert(current.includes("the as-found deviation was 80 mg (U 0.1 mg, k 2)."));
+  assert(current.includes("As-found 80 mg, U 0.1 mg, k 2."));
+  // A draft stored before the brief and the unit were added.
+  const lines = current.split("\n");
+  const legacy = [
+    ...lines.slice(0, 3),
+    ...lines.slice(lines.findIndex((line) => line.startsWith("Policy: "))),
+  ]
+    .join("\n")
+    .replace("As-found 80 mg, U 0.1 mg, k 2.", "As-found 80, U 0.1, k 2.");
+  assert(!legacy.includes("Investigation brief") && !legacy.includes("As-found 80 mg"));
+  state.notice!.text = legacy;
+  const notices = () => [...f.issues.values()].filter((item) => item.properties?.["asfound-notice"]);
+  assert.equal(notices().length, 1);
+  const issue = notices()[0];
+  await assert.rejects(draft(), /differs from the engine draft/);
+  issue.fields.description = commentBody(legacy);
+  const resumed = await draft();
+  assert.equal(resumed.noticeIssueId, issue.id);
+  assert.equal(notices().length, 1);
+  const stored = f.states.get(lot.issueId!)!.notice!;
+  assert.equal(stored.text, legacy);
+  assert.equal(stored.ready, true);
+  assert.deepEqual(issue.fields.description, commentBody(legacy));
 });
 
 test("the gate guards every configured release status and keeps legacy protection receipts", async () => {

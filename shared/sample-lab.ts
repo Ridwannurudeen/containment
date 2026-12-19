@@ -223,13 +223,18 @@ export function sampleLab(): Lab {
   };
 }
 
-/** A dated work item linked to a standard: a candidate for when its fault began. */
+/**
+ * A dated work item linked to a standard, or to another sample event when
+ * `linkedTo` names it: a candidate for when its fault began.
+ */
 export interface SampleEvent {
   id: string;
   instrumentId: string;
   at: string;
   kind: "asset tag" | "maintenance" | "deviation";
   summary: string;
+  /** Another sample event this item links to instead of the standard. */
+  linkedTo?: string;
 }
 
 /**
@@ -279,6 +284,15 @@ export const SAMPLE_V3_EVENTS: SampleEvent[] = [
     kind: "asset tag",
     summary:
       "Fixed-asset audit: an adhesive asset label was applied to REF-100G.",
+  },
+  {
+    id: "EV-0714-LABEL",
+    instrumentId: "REF-100G",
+    at: MASS_V3_JULY_ONSET,
+    kind: "maintenance",
+    linkedTo: "EV-0714-TAG",
+    summary:
+      "Maintenance follow-up: reference-weight labels were logged during the fixed-asset audit; check whether an adhesive label was left on a reference weight.",
   },
   {
     id: "EV-0803-DEV",

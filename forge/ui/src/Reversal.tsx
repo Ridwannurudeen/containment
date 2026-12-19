@@ -8,6 +8,7 @@ import {
   type CorrectionSide,
   type CorrectionView,
 } from "../../src/reversal.ts";
+import { DecisionDelta, type CurrentEvidence } from "./DecisionDelta.tsx";
 
 const ACTOR_LABELS: Record<CorrectionActorKind, string> = {
   fictional: "the fictional sample technician (a fixture, not a real person)",
@@ -70,10 +71,12 @@ function CorrectionCard({
   correction,
   number,
   latest,
+  current,
 }: {
   correction: CorrectionView;
   number: number;
   latest: boolean;
+  current?: CurrentEvidence;
 }) {
   const { before, after, notices } = correction;
   const equal = totalsEqual(before, after);
@@ -94,6 +97,8 @@ function CorrectionCard({
         Saved {recordTime(correction.recordedAt)}. Look-back policy:{" "}
         {POLICY_NAMES[correction.policy]} ({correction.policy}).
       </p>
+
+      <DecisionDelta correction={correction} current={current} />
 
       <h4>Totals</h4>
       <p className={equal ? "correction-equal" : "correction-changed"}>
@@ -271,9 +276,11 @@ function CorrectionCard({
 export function CorrectionChanges({
   corrections,
   truncated = 0,
+  current,
 }: {
   corrections: CorrectionView[];
   truncated?: number;
+  current?: CurrentEvidence;
 }) {
   const ordered = [...corrections].reverse();
   return (
@@ -303,6 +310,7 @@ export function CorrectionChanges({
               correction={correction}
               number={ordered.length - index}
               latest={index === 0}
+              current={index === 0 ? current : undefined}
             />
           </li>
         ))}

@@ -92,6 +92,45 @@ test("R12 linked context passes bounded unique numeric graph item ids and refuse
   );
 });
 
+test("R12 linked context forwards validated graph source labels with the graph ids", async () => {
+  const app = fixture();
+  const sources = { "30001": "same-parent", "30002": "two-hops" };
+  const ok = (await app.invoke("onsetCandidates", {
+    graphIssueIds: ["30001", "30002"],
+    graphIssueSources: sources,
+  })) as { ok: boolean };
+  assert.equal(ok.ok, true);
+  assert.deepEqual(app.calls.find((call) => call.name === "context")!.sources, sources);
+  for (const graphIssueSources of [
+    null,
+    [],
+    "same-parent",
+    { "30001": "parent" },
+    { "39999": "linked" },
+    { "ari:cloud:jira:x:issue/30001": "linked" },
+    { "30001": "linked", "39999": "same-parent" },
+  ]) {
+    const before = app.calls.filter((call) => call.name === "context").length;
+    assert.deepEqual(
+      await app.invoke("onsetCandidates", {
+        graphIssueIds: ["30001"],
+        graphIssueSources,
+      }),
+      { ok: false, error: "Reload the linked context." },
+    );
+    assert.equal(app.calls.filter((call) => call.name === "context").length, before);
+  }
+  assert.equal(
+    (
+      (await app.invoke("onsetCandidates", {
+        graphIssueIds: ["30001"],
+        graphIssueSources: { "30001": "linked" },
+      })) as { ok: boolean }
+    ).ok,
+    true,
+  );
+});
+
 test("R10 read paths use only the read database and reject hidden, moved and newly added items", async () => {
   for (const name of ["whatIf", "onsetCandidates"]) {
     const app = fixture();
@@ -347,6 +386,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     site?: string;
     issueId?: string;
     value?: unknown;
+    sources?: unknown;
   }[] = [];
   const records: MappedRecord[] = sampleRecords(SAMPLES["mass-v2"]).map(
     (record, index) => ({
@@ -432,8 +472,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
           ranking: [],
         };
       },
-      async investigationContext(site, issueId, _read, verify, graphIssueIds) {
-        calls.push({ name: "context", site, issueId, value: graphIssueIds });
+      async investigationContext(site, issueId, _read, verify, graphIssueIds, graphSources) {
+        calls.push({ name: "context", site, issueId, value: graphIssueIds, sources: graphSources });
         onRead?.();
         await verify?.(snapshot);
         return {
