@@ -3242,6 +3242,46 @@ test("the calibration panel requires repair when a signed human hold loses its J
   assert.equal(invalid.maySign, false);
 });
 
+test("a held lot view reports release only from the lot's Jira status, never from approval", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const lotIssue = f.issues.get(f.lot.issueId!)!;
+  const calibrationHold = async () =>
+    (await f.containment.snapshot(SITE, f.failure.issueId, HOLDER)).holds.find(
+      ({ lotId }) => lotId === f.lot.id,
+    )!;
+  await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
+  assert.equal((await calibrationHold()).gate, "awaiting-approval");
+  assert.equal((await calibrationHold()).released, undefined, "a held lot outside a release status is not released");
+  await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
+  assert.equal((await calibrationHold()).gate, "approved");
+  assert.equal((await calibrationHold()).released, undefined, "an approval is not a release");
+  lotIssue.fields.status = { name: "Done" };
+  assert.equal((await calibrationHold()).released, true);
+  lotIssue.fields.status = { name: "Held" };
+  assert.equal((await calibrationHold()).released, undefined, "leaving the release status clears release");
+  lotIssue.fields.status = { name: "Done" };
+  const panelUnderLease = f.lab.panelUnderLease.bind(f.lab);
+  let armLotRead = true;
+  let failLotRead = false;
+  f.lab.panelUnderLease = async (site, issueId, allowOnsetRecovery) => {
+    const snapshot = await panelUnderLease(site, issueId, allowOnsetRecovery);
+    if (armLotRead) failLotRead = true;
+    armLotRead = false;
+    return snapshot;
+  };
+  const read = f.jira.issue.bind(f.jira);
+  f.jira.issue = async (id) => {
+    if (id === lotIssue.id && failLotRead) {
+      failLotRead = false;
+      throw new Error("Jira is unavailable.");
+    }
+    return read(id);
+  };
+  assert.equal((await calibrationHold()).released, undefined, "a failed lot read leaves release unknown");
+  assert.equal((await calibrationHold()).released, true);
+});
+
 test("the release status filter runs before the lease", async () => {
   const f = v3Fixture();
   const leases = f.leaseRequests;

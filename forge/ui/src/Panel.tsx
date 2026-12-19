@@ -866,7 +866,7 @@ function StoredEvidenceList({
         {history?.incomplete
           ? "Check Jira for evidence behind this work item's look-back comments."
           : evidence.length > 0
-            ? "The evidence behind the look-back comments on this work item, with every confirmer and every context and procedure citation."
+            ? "The evidence behind the look-back comments on this work item, with its confirmer count and every context and procedure citation."
             : ""}
         {evidence.some(
           (entry) =>
@@ -931,14 +931,10 @@ function StoredEvidenceList({
               );
             })}
             {entry.confirmers.length > 0 && (
-              <>
-                <h3>Confirmed by (Atlassian account ids)</h3>
-                <ul>
-                  {entry.confirmers.map((id) => (
-                    <li key={id}>{id}</li>
-                  ))}
-                </ul>
-              </>
+              <p>
+                Confirmed by {entry.confirmers.length} Jira{" "}
+                {entry.confirmers.length === 1 ? "user" : "users"}
+              </p>
             )}
           </details>
         );

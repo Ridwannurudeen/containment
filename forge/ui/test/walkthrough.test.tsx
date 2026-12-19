@@ -473,6 +473,59 @@ test("a released lot moves the walkthrough header to step 7 and never asks for t
   view.unmount();
 });
 
+test("the calibration panel moves to step 7 once the held lot is released in Jira", async () => {
+  const pending = snapshot("approved", true);
+  pending.settings.releaseStatus = "Done";
+  const app = harness(pending);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Complete the actual Jira release transition/);
+  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "next"]);
+  const released = structuredClone(pending);
+  released.containment!.holds[1].released = true;
+  await app.update(released);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.equal(headline, "Step 7 of 7: Preview 14 July. Next action: After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.");
+  assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "preview");
+  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "current"]);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  const stepSix = rail.querySelector('[data-step="reapproved"]')!.textContent!;
+  assert.match(stepSix, /Done/);
+  assert.match(stepSix, /Released in Jira\. Then Preview 14 July/);
+  assert.doesNotMatch(stepSix, /Complete the actual Jira release transition/);
+  view.unmount();
+});
+
+test("a released lot with a saved onset needing re-approval keeps the saved-onset header and no current step", async () => {
+  const stored = snapshot("approved", true);
+  stored.report = null;
+  delete stored.calibrationId;
+  delete stored.containment;
+  stored.settings.releaseStatus = "Done";
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "Done", held: true, approval: "current",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: false,
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
+      approval: "current", onsetNeedsReapproval: true,
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Saved onset: An onset is saved\. Next action: Open the failed calibration, then choose Propose restoring the unpinned assessment\./);
+  assert.doesNotMatch(headline, /^Step \d of 7:/);
+  assert.ok(rail.querySelector('[aria-current="step"]') === null);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.deepEqual(states(rail), ["done", "elsewhere", "earlier", "done", "check", "elsewhere", "done", "next"]);
+  assert.ok(!states(rail).includes("current"), "a false-fact step under a saved onset is not marked current");
+  view.unmount();
+});
+
 test("a saved 14 July onset replaces the hero step header with the saved-onset exercise", async () => {
   const stored = snapshot("stale", true);
   delete stored.containment!.holds[0].noticeIssueId;

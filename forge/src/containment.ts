@@ -493,6 +493,8 @@ export interface LotContainmentView {
   approved: boolean;
   maySign: boolean;
   gate?: GateStatus;
+  /** The lot issue's current Jira status is a configured release status. */
+  released?: true;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -980,6 +982,15 @@ async function view(
             : hold.by === actor
               ? "You placed this hold, so a different person must approve it."
               : "This hold already has second-person approval from someone else.";
+    }
+  }
+  if (hold && state?.lotIssueId) {
+    try {
+      const lotIssue = await jira.issue(state.lotIssueId);
+      if (isReleaseStatus(snapshot.settings, lotIssue.fields.status.name))
+        value.released = true;
+    } catch {
+      // An unreadable lot leaves release unknown; approval never implies release.
     }
   }
   const notice = state?.notice;

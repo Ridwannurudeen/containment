@@ -1334,7 +1334,7 @@ test("empty state contains no fictitious chain, timeline or containment action",
   assert.ok(view.queryByRole("button", { name: /^Hold lot / }) === null);
 });
 
-test("stored evidence lists every confirmer and complete citation, also without a current failure", () => {
+test("stored evidence shows the confirmer count and complete citation, also without a current failure", () => {
   const data = fixture().snapshot();
   const hash = "a".repeat(64);
   const confirmers = Array.from(
@@ -1368,11 +1368,32 @@ test("stored evidence lists every confirmer and complete citation, also without 
     view.getByRole("heading", { name: "No failed calibration on this item" }),
   );
   const section = within(view.getByRole("region", { name: "Stored evidence" }));
-  for (const id of confirmers) assert(section.getByText(id));
-  assert(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
-  assert(section.getByText(/Computed evidence; disposition/));
-  assert(section.getAllByText(new RegExp(hash)).length >= 1);
+  assert.ok(section.getByText("Confirmed by 101 Jira users"));
+  assert.ok(section.getByText(/https:\/\/example\.invalid\/procedure-v2/));
+  assert.ok(section.getByText(/Computed evidence; disposition/));
+  assert.ok(section.getAllByText(new RegExp(hash)).length >= 1);
   assert.ok(section.queryByText(/shortened/) === null);
+  assert.ok(section.queryByText(/Atlassian account/) === null);
+  for (const id of confirmers) assert.ok(section.queryByText(id) === null, `raw confirmer id ${id} is hidden`);
+});
+
+test("stored evidence counts a single confirmer as one Jira user without its raw id", () => {
+  const data = fixture().snapshot();
+  const hash = "b".repeat(64);
+  const view = render(
+    <Panel
+      data={{
+        ...data,
+        report: null,
+        reports: null,
+        evidence: [{ hash, inputs: [], confirmers: ["712020:single-confirmer"] }],
+      }}
+      openIssue={() => {}}
+    />,
+  );
+  const section = within(view.getByRole("region", { name: "Stored evidence" }));
+  assert.ok(section.getByText("Confirmed by 1 Jira user"));
+  assert.ok(section.queryByText(/712020:single-confirmer/) === null);
 });
 
 test("a shortened stored input is marked and its complete text loads on request", async () => {

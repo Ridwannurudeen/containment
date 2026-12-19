@@ -55,7 +55,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     ? releaseStatusesOf(data.settings).some(
         (status) => status.toLowerCase() === lot.status.trim().toLowerCase(),
       )
-    : false;
+    : Boolean(hold?.released);
   const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw;
   const gate = hold?.gate;
   const held = source?.heldSource ?? hold?.held;
@@ -199,15 +199,17 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   if (onsetSaved)
     recoveries.push({
       deviation: "different-onset",
-      title: july ? "The 14 July onset is saved" : "A different onset is saved",
+      title: july ? "The 14 July onset is saved" : onsetDate ? "A different onset is saved" : "An onset is saved",
       possible: onsetApplied
         ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. A current hold, a second-person approval and the release on this evidence remain possible.`
         : exercise
           ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
           : "A current hold, a second-person approval and the release on the saved onset's evidence. The hero figures assume the unpinned assessment.",
-      next: exercise
-        ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
-        : `${restore[0].toUpperCase()}${restore.slice(1)}`,
+      next: onsetApplied
+        ? `The saved-onset exchange is applied. Hold, approve and release on this evidence if you want to show it. To return to the hero run, ${restore}`
+        : exercise
+          ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
+          : `${restore[0].toUpperCase()}${restore.slice(1)}`,
       unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved, because this view shows the saved onset's evidence.",
     });
   if (newer.length > 0 || edited.length > 0 || pairOther || (heroRecord && pairOriginal)) {
