@@ -215,8 +215,8 @@ function controls(): void {
     state.sample.id !== "mass-v3" ||
     !!state.sample.resetting ||
     !!state.sample.resetRequired;
-  releaseGate.hidden = !state || !evidenceReady(state.sample);
-  selfTest.disabled = busy || dirty || !state?.settings;
+  releaseGate.hidden = !state?.settings;
+  selfTest.disabled = busy || dirty || (!!state && !state.settings);
   for (const button of conflictList.querySelectorAll("button"))
     button.disabled = busy;
   root.setAttribute("aria-busy", String(busy));
@@ -1205,7 +1205,7 @@ function renderPreview(
   toggle.id = "preview-correction-toggle";
   toggle.setAttribute("aria-pressed", String(correction));
   toggle.setAttribute("aria-describedby", "preview-correction-help");
-  toggle.textContent = correction ? "Show before the exchange" : "Try the correction";
+  toggle.textContent = "Try the correction";
   toggle.addEventListener("click", () => {
     if (!shownPreview) return;
     const next = !previewCorrection;

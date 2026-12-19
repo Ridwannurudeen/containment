@@ -24,7 +24,7 @@ export const selectors = {
     errorText: { css: "#error" }, // index.html:14, role=alert
     retryButton: { role: "button", name: /^Retry$|^Reload$/ }, // index.html:15, admin.ts:646
     checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // admin.ts:132-137
-    prepareButton: { role: "button", name: "Prepare hero walkthrough", exact: true }, // index.html:156-161
+    prepareButton: { role: "button", name: "Run guided setup", exact: true }, // index.html:162-170
     setupRailStates: { css: "#setup-rail .rail-state" }, // index.html:167-178, admin.ts:139
     selfTestButton: { role: "button", name: "Self-test", exact: true }, // index.html:302
     selfTestResults: { css: "#self-test-results" }, // index.html:303-309
@@ -52,7 +52,7 @@ export const selectors = {
     editLabButton: { role: "button", name: "Edit lab", exact: true }, // App.tsx:851-858
     refreshButton: { role: "button", name: "Refresh", exact: true }, // App.tsx:866-876
     // Failed calibration containment actions (Panel.tsx disposition, lines 1713-1817).
-    lotLink: { role: "button", name: "GP-26Q4", exact: true }, // Panel.tsx:1240-1247 (lot cell button)
+    lotLink: { role: "button", name: "Open lot GP-26Q4", exact: true }, // Panel.tsx:1254-1261 (lot cell button aria-label)
     holdLotButton: { role: "button", name: "Hold lot GP-26Q4", exact: true }, // Panel.tsx:1754 (aria-label)
     repairHoldLotButton: { role: "button", name: "Repair hold on lot GP-26Q4", exact: true }, // Panel.tsx:1754 (aria-label when held)
     draftNoticeQ2Button: { role: "button", name: "Draft notice for lot GP-26Q2", exact: true }, // Panel.tsx:1765 (aria-label)

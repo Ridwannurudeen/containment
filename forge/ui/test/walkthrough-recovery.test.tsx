@@ -527,12 +527,31 @@ test("the panel header follows the rail and points to a saved correction", async
   assert.doesNotMatch(header(), /Use Edit lab to compare/);
   view.unmount();
 
-  const corrected = harness(withRecords(snapshot("stale", true), hero()));
+  const frame = withRecords(snapshot("stale", true), hero());
+  const latest = frame.containment!.corrections!.at(-1)!;
+  latest.after = { ...latest.after, hash: frame.report!.hash };
+  const corrected = harness(frame);
   view = render(<App mode="panel" client={corrected.client} />);
   await view.findByRole("region", { name: "Hero walkthrough" });
   assert.equal(
     header(),
     "A correction is saved for this evidence. See What the correction changed below.",
+  );
+  view.unmount();
+
+  const earlierFrame = withRecords(snapshot("stale", true), hero());
+  const earlierCorrection = earlierFrame.containment!.corrections!.at(-1)!;
+  earlierCorrection.after = {
+    ...earlierCorrection.after,
+    hash: `${earlierFrame.report!.hash.slice(0, -1)}${earlierFrame.report!.hash.endsWith("0") ? "1" : "0"}`,
+  };
+  assert.notEqual(earlierCorrection.after.hash, earlierFrame.report!.hash);
+  const earlier = harness(earlierFrame);
+  view = render(<App mode="panel" client={earlier.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(
+    header(),
+    "A correction is saved for earlier evidence. See What the correction changed below.",
   );
   view.unmount();
 });

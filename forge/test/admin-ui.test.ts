@@ -286,7 +286,7 @@ test("Start here explains the non-contributor install, solo decision reversal an
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[0].textContent!, /Ask an organization administrator/);
-  assert.match(steps[0].textContent!.replace(/\s+/g, " "), /this app's Lab settings page\. Changing Lab settings requires Administer Jira\./);
+  assert.match(steps[0].textContent!.replace(/\s+/g, " "), /Manage apps, then choose Configure for this app to open its Lab settings page\. Changing Lab settings requires Administer Jira\./);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Look-back\s+panel/);
   const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
@@ -339,6 +339,14 @@ test("first open collapses the Start here guide, hides the release gate, gates S
   );
   assert.equal((doc.getElementById("save") as HTMLButtonElement).classList.contains("primary"), false);
   assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false);
+});
+
+test("saved settings without a sample reveal the release gate with Install enabled and Verify disabled", async () => {
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  const doc = f.document;
+  assert.equal(doc.getElementById("release-gate")!.hidden, false);
+  assert.equal((doc.getElementById("install-gate") as HTMLButtonElement).disabled, false);
+  assert.equal((doc.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
 });
 
 test("a ready sample reveals the release gate and enables Self-test", async () => {
@@ -409,7 +417,7 @@ test("admin copy names Lab settings and Guided setup without internal hero wordi
   const firstStep = f.document.querySelector("#start-here ol.steps > li")!;
   assert.match(
     firstStep.textContent!.replace(/\s+/g, " "),
-    /this app's Lab settings page\. Changing Lab settings requires Administer Jira\./,
+    /Manage apps, then choose Configure for this app to open its Lab settings page\. Changing Lab settings requires Administer Jira\./,
   );
 });
 
@@ -899,20 +907,12 @@ test("diagnostic messages are rendered as text rather than markup", async () => 
 });
 
 for (const error of ["SQL", "Jira", "types"] as const)
-  test(`Self-test stays disabled until settings load after initial ${error} loading fails`, async () => {
+  test(`self-test remains available after initial ${error} loading fails`, async () => {
     const f = await fixture(true, error);
     assert.match(
       f.document.getElementById("error")!.textContent!,
       /could not be read/,
     );
-    assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
-    f.button.click();
-    await f.settled();
-    assert.equal(f.calls.filter((name) => name === "selfTest").length, 0);
-    assert.equal(f.results.children.length, 0);
-    f.flags.loadError = undefined;
-    (f.document.getElementById("retry") as HTMLButtonElement).click();
-    await f.settled();
     assert.equal(f.button.disabled, false);
     f.flags.needsFix = true;
     f.button.click();
@@ -923,13 +923,16 @@ for (const error of ["SQL", "Jira", "types"] as const)
   });
 
 for (const error of ["SQL", "Jira", "types"] as const)
-  test(`Retry after failed ${error} settings loading restores the settings form and Self-test`, async () => {
+  test(`successful diagnostics preserve Retry for failed ${error} settings loading`, async () => {
     const f = await fixture(true, error);
-    assert.equal(f.button.disabled, true);
+    f.button.click();
+    await f.settled();
+    assert.match(f.status.textContent!, /self-test passed/);
+    assert.equal(f.results.children.length, 5);
     assert.equal(f.document.getElementById("problem")!.hidden, false);
     assert.match(
       f.document.getElementById("error")!.textContent!,
-      /could not be read/,
+      /Lab settings have not loaded/,
     );
     assert.equal(
       (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
@@ -947,20 +950,12 @@ for (const error of ["SQL", "Jira", "types"] as const)
       false,
     );
     assert.equal(f.document.getElementById("problem")!.hidden, true);
-    assert.equal(f.button.disabled, false);
-    f.button.click();
-    await f.settled();
-    assert.match(f.status.textContent!, /Core setup self-test passed/);
-    assert.equal(f.results.children.length, 5);
+    assert.equal(f.status.textContent, "");
+    assert.equal(f.results.hidden, true);
   });
 
-test("failed then successful diagnostics after a settings reload keep the retry path", async () => {
+test("failed then successful diagnostics retain the settings reload recovery", async () => {
   const f = await fixture(true, "SQL");
-  assert.equal(f.button.disabled, true);
-  f.flags.loadError = undefined;
-  (f.document.getElementById("retry") as HTMLButtonElement).click();
-  await f.settled();
-  assert.equal(f.button.disabled, false);
   f.flags.fail = true;
   f.button.click();
   await f.settled();
@@ -968,13 +963,19 @@ test("failed then successful diagnostics after a settings reload keep the retry 
     f.document.getElementById("error")!.textContent!,
     /administrator permission/,
   );
-  assert.equal(f.document.getElementById("problem")!.hidden, false);
   f.flags.fail = false;
+  f.button.click();
+  await f.settled();
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.doesNotMatch(
+    f.document.getElementById("error")!.textContent!,
+    /administrator permission/,
+  );
+  f.flags.loadError = undefined;
   (f.document.getElementById("retry") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
   assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
-  assert.match(f.status.textContent!, /self-test passed/);
   assert.equal(
     (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
       .disabled,
@@ -2602,7 +2603,7 @@ test("Try the correction toggles between the before view and a side-by-side fict
   toggle().click();
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "toggling uses the preview already in memory");
   assert.equal(toggle().getAttribute("aria-pressed"), "true");
-  assert.equal(toggle().textContent, "Show before the exchange");
+  assert.equal(toggle().textContent, "Try the correction");
   assert.ok(f.document.activeElement === toggle(), "focus stays on the toggle");
   assert.equal(report.querySelector("#preview-lots") === null, true);
   assert.equal(report.querySelector("#preview-figures") === null, true);
@@ -2731,7 +2732,7 @@ test("Preview the correction reaches the unchanged-totals insight in one click f
     ],
   );
   const toggle = f.document.getElementById("preview-correction-toggle") as HTMLButtonElement;
-  assert.equal(toggle.textContent, "Show before the exchange");
+  assert.equal(toggle.textContent, "Try the correction");
   assert.equal(toggle.getAttribute("aria-pressed"), "true");
   assert.deepEqual(rail(f).resolvers(), [], "the correction preview wrote nothing");
   toggle.click();
@@ -2745,7 +2746,7 @@ test("Preview the correction reaches the unchanged-totals insight in one click f
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "the correction button reuses the loaded preview");
   assert.equal(
     (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).textContent,
-    "Show before the exchange",
+    "Try the correction",
   );
   assert.match(
     f.status.textContent!,

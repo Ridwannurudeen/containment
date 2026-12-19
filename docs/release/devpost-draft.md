@@ -209,7 +209,7 @@ Atlassian Forge (Node.js 24 runtime [32]), Jira, Forge SQL, Forge Realtime, Rovo
 [OWNER: paste the final version of `docs/release/judge-guide.md` after the staging rehearsal. Short form:]
 
 1. Install from the private link as the site's **organization administrator** (the creator of a free Jira site has that role; the Teamwork Graph scope needs it). Configuration needs **Administer Jira** [20][35]. Use an isolated Jira software space.
-2. In Manage apps, open **As-Found → Configure**. Pick the space and types, keep **Step change**, choose **Post as the app** and the real release status (normally **Done**), then click **Prepare hero walkthrough**. It saves settings, creates the fictional sample with a fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal [20]. Run **Self-test** and check 71 of 71 reference rows match. [VERIFY LIVE] [OWNER: setup time from the install test]
+2. In Manage apps, open **As-Found → Configure**. Pick the space and types, keep **Step change**, choose **Post as the app** and the real release status (normally **Done**), then click **Run guided setup**. It saves settings, creates the fictional sample with a fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal [20]. Run **Self-test** and check 71 of 71 reference rows match. [VERIFY LIVE] [OWNER: setup time from the install test]
 3. Open the failed calibration's **Look-back**: 71 measurements, 65 in scope, 49 / 8 / 8, 16 needing review, customers B and C [2][3].
 3a. If Teamwork Graph is active on the site, **Linked onset candidates** also shows a 14 July item labelled `Teamwork Graph: two links away`, under the line `Teamwork Graph found 1 candidate that direct links did not.` Selecting it previews review falling from 16 to 11. If Graph is not active, the direct-link candidates show and the walkthrough is unchanged [35]. [VERIFY LIVE]
 4. Approve GP-26Q4 as the second person, leave it unreleased, then import the corrected export in **Lab → CSV import**. Totals stay 49 / 8 / 8; Customer B leaves; GP-26Q4 goes from 7 to 8 [3][4].
@@ -255,7 +255,7 @@ App repository, at commit `52f74eb`:
 17. `forge/manifest.yml:214-228`: Jira update trigger, five-minute reconcile, hourly privacy report, Forge SQL.
 18. `forge/manifest.yml:249-250`: `read:graph:issue:jira` and `report:personal-data` scopes.
 19. `docs/data-flows.md:15`, `:16`, `:18`, `:19`: Teamwork Graph queried as the user and checked against Jira access; Realtime change flag; workflow enforcement; native Rovo and MCP use four read-only actions.
-20. `docs/release/judge-guide.md:8`, `:15` and `:18-19`: installer roles; Prepare hero walkthrough's four steps; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
+20. `docs/release/judge-guide.md:8`, `:15` and `:18-19`: installer roles; the four steps of Run guided setup; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
 21. `docs/release/checklist.md:9-13`: oracle, graphics and census, unit conversion and notice check ticked as offline, author-run items only.
 22. `docs/release/checklist.md:30`: G3 signed metrologist verdict, practitioner runs and live unseen-case import remain open.
 23. `docs/release/checklist.md:31`: G4 MCP live proof and "Gate the bonus ... on the observed result".

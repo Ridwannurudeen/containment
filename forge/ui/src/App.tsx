@@ -59,7 +59,7 @@ function correctionDelta(before: LabView, after: LabView): string | undefined {
         ? `${totals}; ${reviewAfter} ${reviewAfter === 1 ? "result needs" : "results need"} review.`
         : `${totals}; results needing review ${reviewBefore} → ${reviewAfter}.`;
     const customers = (report: LookBackReport) =>
-      report.customers.map((group) => group.customer).join(", ") || "None";
+      report.customers.map((group) => group.customer);
     return `${totalsLine} ${reviewChange({ saved: customers(was), proposed: customers(now) }).line}`;
   }
   return undefined;
@@ -69,7 +69,7 @@ function savedCorrectionMessage(before: LabView | undefined, after: LabView): st
   const delta = before ? correctionDelta(before, after) : undefined;
   return delta
     ? `Saved. ${delta} Return to the failed calibration to review the correction.`
-    : "Saved. Return to the failed calibration to review the correction.";
+    : "Saved. Open the Look-back tab to see the updated evidence.";
 }
 
 export function App({
@@ -935,7 +935,9 @@ export function App({
           <p>
             {panel?.report
               ? panel.containment?.corrections?.length
-                ? "A correction is saved for this evidence. See What the correction changed below."
+                ? panel.containment.corrections.at(-1)?.after.hash === panel.report.hash
+                  ? "A correction is saved for this evidence. See What the correction changed below."
+                  : "A correction is saved for earlier evidence. See What the correction changed below."
                 : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."

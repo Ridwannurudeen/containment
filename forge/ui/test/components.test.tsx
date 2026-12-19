@@ -2319,6 +2319,42 @@ test("editing a measurement sends its current revision and retains its release e
   );
 });
 
+test("a Record edit that changes no look-back points to the Look-back tab without a correction sentence", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const result = await request<T>(name, payload);
+    if (name !== "labSnapshot" && name !== "saveMeasurements") return result;
+    const view = result as unknown as {
+      failures: unknown[];
+      lookBacks: unknown[];
+      report: unknown;
+      reports: unknown;
+    };
+    return {
+      ...view,
+      failures: [],
+      lookBacks: [],
+      report: null,
+      reports: null,
+    } as T;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
+  const input = await view.findByLabelText("Recorded value");
+  fireEvent.change(input, { target: { value: "99970" } });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  const status = view.container.querySelector("p.status")!;
+  await waitFor(() =>
+    assert.equal(
+      status.textContent,
+      "Saved. Open the Look-back tab to see the updated evidence.",
+    ),
+  );
+  assert.doesNotMatch(status.textContent!, /Return to the failed calibration/);
+  assert.ok(view.queryByRole("button", { name: "Return to failed calibration" }) === null);
+});
+
 test("a calibration edit refreshes another mounted panel through invalidation and the real engine", async () => {
   const app = fixture();
   const editor = render(<App mode="lab" client={app.client} />);
