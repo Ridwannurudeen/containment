@@ -213,10 +213,21 @@ async function openChallenge(app: AppFixture) {
   const view = await act(async () =>
     render(<App mode="panel" client={app.client} />),
   );
-  const disclosure = view.container.querySelector<HTMLDetailsElement>(
-    "details.challenge",
+  const landmark = view.container.querySelector<HTMLElement>(
+    "section.challenge",
   );
+  assert.ok(landmark, "expected the Test yourself section");
+  assert.ok(
+    landmark.classList.contains("challenge"),
+    "the section carries the challenge class",
+  );
+  const disclosure = landmark.querySelector<HTMLDetailsElement>("details");
   assert.ok(disclosure, "expected the Test yourself disclosure");
+  assert.equal(
+    disclosure.getAttribute("class"),
+    null,
+    "the details element carries no class",
+  );
   assert.equal(disclosure.open, false, "the disclosure is collapsed by default");
   assert.equal(
     disclosure.getAttribute("role"),
@@ -227,6 +238,7 @@ async function openChallenge(app: AppFixture) {
   assert.equal(disclosure.open, true, "the summary opens the disclosure");
   const region = await view.findByRole("region", { name: "Test yourself" });
   assert.equal(region.tagName, "SECTION", "a labelled section is the region landmark");
+  assert.ok(region === landmark, "the labelled section is the region landmark");
   assert.ok(region.contains(disclosure), "the disclosure sits inside the region");
   return { view, region, disclosure };
 }
@@ -449,7 +461,7 @@ test("without an investigation the failed Calibration panel adds no challenge se
   assert.ok(
     view.queryByRole("region", { name: "Test yourself" }) === null,
   );
-  assert.ok(view.container.querySelector("details.challenge") === null);
+  assert.ok(view.container.querySelector(".challenge") === null);
   assert.equal(app.calls.length, 0);
 });
 
@@ -1265,7 +1277,7 @@ test("Test yourself is a collapsed disclosure after containment and evidence, an
     render(<App mode="panel" client={app.client} />),
   );
   const disclosure = view.container.querySelector<HTMLDetailsElement>(
-    "details.challenge",
+    "section.challenge > details",
   );
   assert.ok(disclosure);
   assert.equal(disclosure.open, false, "collapsed by default");
@@ -1336,7 +1348,27 @@ test("the Lab Look-back tab does not show the Test yourself exercise", async () 
   );
   await view.findByRole("heading", { name: "Look-back: REF-100G", level: 2 });
   assert.ok(view.queryByText("Test yourself") === null);
-  assert.ok(view.container.querySelector("details.challenge") === null);
+  assert.ok(view.container.querySelector(".challenge") === null);
+});
+
+test("the challenge styling sits on the labelled section, not the inner details", () => {
+  const css = readFileSync(
+    new URL("../../../../ui/src/styles.css", import.meta.url),
+    "utf8",
+  );
+  const base = css.match(/\.challenge\s*\{([^}]*)\}/);
+  assert.ok(base, "missing base rule for .challenge");
+  assert.match(base[1], /margin-top:\s*28px/);
+  assert.match(base[1], /border-top:\s*1px solid var\(--line\)/);
+  assert.match(base[1], /padding-top:\s*20px/);
+  const summary = css.match(/\.challenge > details > summary\s*\{([^}]*)\}/);
+  assert.ok(summary, "missing .challenge > details > summary rule");
+  assert.match(summary[1], /color:\s*var\(--ink\)/);
+  assert.match(
+    css,
+    /\.challenge > details > summary h2,\s*\.challenge > details > summary h3\s*\{[^}]*display:\s*inline/,
+  );
+  assert.doesNotMatch(css, /\.challenge > summary/);
 });
 
 test("the challenge grid is three columns at 1440 px and stacks at 375 px", () => {

@@ -675,272 +675,272 @@ export function Challenge({
     customerMath !== undefined && customerChoice === customerMath.key;
 
   return (
-    <section aria-labelledby={label("title")}>
-      <details className="challenge">
-        <summary>
-          <SectionHeading id={label("title")}>Test yourself</SectionHeading>
-        </summary>
-        <div className="challenge-body">
-          <div className="challenge-toolbar">
-            <p className="challenge-intro">
-              Three quick predictions about this look-back. Pick an answer, reveal
-              what the engine computes from the current evidence, then reset to
-              try again. Revealing saves nothing and changes no evidence.
+    <section className="challenge" aria-labelledby={label("title")}>
+    <details>
+      <summary>
+        <SectionHeading id={label("title")}>Test yourself</SectionHeading>
+      </summary>
+      <div className="challenge-body">
+        <div className="challenge-toolbar">
+          <p className="challenge-intro">
+            Three quick predictions about this look-back. Pick an answer, reveal
+            what the engine computes from the current evidence, then reset to
+            try again. Revealing saves nothing and changes no evidence.
+          </p>
+          <button type="button" onClick={reset}>
+            Reset challenge
+          </button>
+        </div>
+        <ol className="challenge-grid">
+          <li className="challenge-item">
+            <article
+              className="challenge-card"
+              data-challenge="onset"
+              aria-labelledby={label("onset")}
+            >
+              <CardHeading id={label("onset")}>
+                1. Move the onset to 14 July
+              </CardHeading>
+            <p className="challenge-prompt">
+              If the fault began on 14 July, which lots do you expect to need
+              review? Tick all that apply.
             </p>
-            <button type="button" onClick={reset}>
-              Reset challenge
-            </button>
-          </div>
-          <ol className="challenge-grid">
-            <li className="challenge-item">
-              <article
-                className="challenge-card"
-                data-challenge="onset"
-                aria-labelledby={label("onset")}
-              >
-                <CardHeading id={label("onset")}>
-                  1. Move the onset to 14 July
-                </CardHeading>
-              <p className="challenge-prompt">
-                If the fault began on 14 July, which lots do you expect to need
-                review? Tick all that apply.
-              </p>
-              <fieldset className="challenge-options">
-                <legend className="sr-only">
-                  Lots needing review under a 14 July onset
-                </legend>
-                {lotChoices.map((lot) => (
-                  <label
-                    key={lot}
-                    className={`challenge-option${picked.includes(lot) ? " selected" : ""}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={picked.includes(lot)}
-                      onChange={() => toggleLot(lot)}
-                    />
-                    <span>{lot}</span>
-                  </label>
-                ))}
+            <fieldset className="challenge-options">
+              <legend className="sr-only">
+                Lots needing review under a 14 July onset
+              </legend>
+              {lotChoices.map((lot) => (
                 <label
-                  className={`challenge-option${predictedNone ? " selected" : ""}`}
+                  key={lot}
+                  className={`challenge-option${picked.includes(lot) ? " selected" : ""}`}
                 >
                   <input
                     type="checkbox"
-                    checked={predictedNone}
-                    onChange={() => toggleLot(NO_LOT)}
+                    checked={picked.includes(lot)}
+                    onChange={() => toggleLot(lot)}
                   />
-                  <span>No lot needs review</span>
+                  <span>{lot}</span>
                 </label>
-              </fieldset>
-              <div className="challenge-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  aria-label={
-                    pending(onset.state)
-                      ? "Revealing answer: move the onset to 14 July"
-                      : "Reveal answer: move the onset to 14 July"
-                  }
-                  disabled={picked.length === 0}
-                  aria-disabled={
-                    busy || pending(onset.state) || picked.length === 0
-                  }
-                  onClick={() => {
-                    if (busy || pending(onset.state) || picked.length === 0)
-                      return;
-                    void onset.reveal(() =>
-                      client.request<WhatIfResult>("whatIf", {
-                        ...(issueId === undefined ? {} : { issueId }),
-                        revision,
-                        pinnedOnset: CHALLENGE_ONSET,
-                      }),
-                    );
-                  }}
-                >
-                  {pending(onset.state) ? "Revealing…" : "Reveal answer"}
-                </button>
-              </div>
-              <div
-                className="challenge-result"
-                aria-live="polite"
-                aria-atomic="true"
+              ))}
+              <label
+                className={`challenge-option${predictedNone ? " selected" : ""}`}
               >
-                <RevealResult
-                  state={onset.state}
-                  content={
-                    onsetMath && {
-                      answer: onsetMath.answer,
-                      explanation: onsetMath.explanation,
-                      prediction: predictionLine(
-                        predictedNone ? "no lot" : listNames(predictedLots),
-                        onsetMatch,
-                      ),
-                      match: onsetMatch,
-                    }
-                  }
+                <input
+                  type="checkbox"
+                  checked={predictedNone}
+                  onChange={() => toggleLot(NO_LOT)}
                 />
-              </div>
+                <span>No lot needs review</span>
+              </label>
+            </fieldset>
+            <div className="challenge-actions">
+              <button
+                type="button"
+                className="primary"
+                aria-label={
+                  pending(onset.state)
+                    ? "Revealing answer: move the onset to 14 July"
+                    : "Reveal answer: move the onset to 14 July"
+                }
+                disabled={picked.length === 0}
+                aria-disabled={
+                  busy || pending(onset.state) || picked.length === 0
+                }
+                onClick={() => {
+                  if (busy || pending(onset.state) || picked.length === 0)
+                    return;
+                  void onset.reveal(() =>
+                    client.request<WhatIfResult>("whatIf", {
+                      ...(issueId === undefined ? {} : { issueId }),
+                      revision,
+                      pinnedOnset: CHALLENGE_ONSET,
+                    }),
+                  );
+                }}
+              >
+                {pending(onset.state) ? "Revealing…" : "Reveal answer"}
+              </button>
+            </div>
+            <div
+              className="challenge-result"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <RevealResult
+                state={onset.state}
+                content={
+                  onsetMath && {
+                    answer: onsetMath.answer,
+                    explanation: onsetMath.explanation,
+                    prediction: predictionLine(
+                      predictedNone ? "no lot" : listNames(predictedLots),
+                      onsetMatch,
+                    ),
+                    match: onsetMatch,
+                  }
+                }
+              />
+            </div>
+          </article>
+        </li>
+        <li className="challenge-item">
+          <article
+            className="challenge-card"
+            data-challenge="totals"
+            aria-labelledby={label("totals")}
+          >
+            <CardHeading id={label("totals")}>2. Swap two readings</CardHeading>
+            <p className="challenge-prompt">
+              If {CHALLENGE_SWAP[0]} and {CHALLENGE_SWAP[1]} exchanged their
+              recorded values, would the overall totals change?
+            </p>
+            <fieldset className="challenge-options">
+              <legend className="sr-only">Overall totals after the swap</legend>
+              {TOTAL_OPTIONS.map((option) => (
+                <label
+                  key={option.key}
+                  className={`challenge-option${totalsChoice === option.key ? " selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name={label("totals-options")}
+                    value={option.key}
+                    checked={totalsChoice === option.key}
+                    onChange={() => setTotalsChoice(option.key)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </fieldset>
+            <div className="challenge-actions">
+              <button
+                type="button"
+                className="primary"
+                aria-label={
+                  pending(totals.state)
+                    ? "Revealing answer: swap the two readings"
+                    : "Reveal answer: swap the two readings"
+                }
+                disabled={totalsChoice === ""}
+                aria-disabled={
+                  busy || pending(totals.state) || totalsChoice === ""
+                }
+                onClick={() => {
+                  if (busy || pending(totals.state) || totalsChoice === "")
+                    return;
+                  void revealTotals();
+                }}
+              >
+                {pending(totals.state) ? "Revealing…" : "Reveal answer"}
+              </button>
+            </div>
+            <div
+              className="challenge-result"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <RevealResult
+                state={totals.state}
+                content={
+                  totalsMath && {
+                    answer: totalsMath.answer,
+                    explanation: totalsMath.explanation,
+                    prediction: predictionLine(
+                      TOTAL_OPTIONS.find(
+                        (option) => option.key === totalsChoice,
+                      )?.label ?? totalsChoice,
+                      totalsMatch,
+                    ),
+                    match: totalsMatch,
+                  }
+                }
+              />
+            </div>
+          </article>
+        </li>
+        <li className="challenge-item">
+          <article
+            className="challenge-card"
+            data-challenge="customer"
+            aria-labelledby={label("customer")}
+          >
+            <CardHeading id={label("customer")}>
+              3. Who leaves the review list?
+            </CardHeading>
+            <p className="challenge-prompt">
+              After the same swap of {CHALLENGE_SWAP[0]} and{" "}
+              {CHALLENGE_SWAP[1]}, which shipped customer leaves the review
+              list?
+            </p>
+            <fieldset className="challenge-options">
+              <legend className="sr-only">
+                Shipped customer leaving the review list
+              </legend>
+              {customerOptions.map((option) => (
+                <label
+                  key={option.key}
+                  className={`challenge-option${customerChoice === option.key ? " selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name={label("customer-options")}
+                    value={option.key}
+                    checked={customerChoice === option.key}
+                    onChange={() => setCustomerChoice(option.key)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </fieldset>
+            <div className="challenge-actions">
+              <button
+                type="button"
+                className="primary"
+                aria-label={
+                  pending(customer.state)
+                    ? "Revealing answer: who leaves the review list"
+                    : "Reveal answer: who leaves the review list"
+                }
+                disabled={customerChoice === ""}
+                aria-disabled={
+                  busy || pending(customer.state) || customerChoice === ""
+                }
+                onClick={() => {
+                  if (busy || pending(customer.state) || customerChoice === "")
+                    return;
+                  void revealCustomer();
+                }}
+              >
+                {pending(customer.state) ? "Revealing…" : "Reveal answer"}
+              </button>
+            </div>
+            <div
+              className="challenge-result"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <RevealResult
+                state={customer.state}
+                content={
+                  customerMath && {
+                    answer: customerMath.answer,
+                    explanation: customerMath.explanation,
+                    prediction: predictionLine(
+                      customerOptions.find(
+                        (option) => option.key === customerChoice,
+                      )?.label ?? customerChoice,
+                      customerMatch,
+                    ),
+                    match: customerMatch,
+                  }
+                }
+              />
+            </div>
             </article>
           </li>
-          <li className="challenge-item">
-            <article
-              className="challenge-card"
-              data-challenge="totals"
-              aria-labelledby={label("totals")}
-            >
-              <CardHeading id={label("totals")}>2. Swap two readings</CardHeading>
-              <p className="challenge-prompt">
-                If {CHALLENGE_SWAP[0]} and {CHALLENGE_SWAP[1]} exchanged their
-                recorded values, would the overall totals change?
-              </p>
-              <fieldset className="challenge-options">
-                <legend className="sr-only">Overall totals after the swap</legend>
-                {TOTAL_OPTIONS.map((option) => (
-                  <label
-                    key={option.key}
-                    className={`challenge-option${totalsChoice === option.key ? " selected" : ""}`}
-                  >
-                    <input
-                      type="radio"
-                      name={label("totals-options")}
-                      value={option.key}
-                      checked={totalsChoice === option.key}
-                      onChange={() => setTotalsChoice(option.key)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                ))}
-              </fieldset>
-              <div className="challenge-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  aria-label={
-                    pending(totals.state)
-                      ? "Revealing answer: swap the two readings"
-                      : "Reveal answer: swap the two readings"
-                  }
-                  disabled={totalsChoice === ""}
-                  aria-disabled={
-                    busy || pending(totals.state) || totalsChoice === ""
-                  }
-                  onClick={() => {
-                    if (busy || pending(totals.state) || totalsChoice === "")
-                      return;
-                    void revealTotals();
-                  }}
-                >
-                  {pending(totals.state) ? "Revealing…" : "Reveal answer"}
-                </button>
-              </div>
-              <div
-                className="challenge-result"
-                aria-live="polite"
-                aria-atomic="true"
-              >
-                <RevealResult
-                  state={totals.state}
-                  content={
-                    totalsMath && {
-                      answer: totalsMath.answer,
-                      explanation: totalsMath.explanation,
-                      prediction: predictionLine(
-                        TOTAL_OPTIONS.find(
-                          (option) => option.key === totalsChoice,
-                        )?.label ?? totalsChoice,
-                        totalsMatch,
-                      ),
-                      match: totalsMatch,
-                    }
-                  }
-                />
-              </div>
-            </article>
-          </li>
-          <li className="challenge-item">
-            <article
-              className="challenge-card"
-              data-challenge="customer"
-              aria-labelledby={label("customer")}
-            >
-              <CardHeading id={label("customer")}>
-                3. Who leaves the review list?
-              </CardHeading>
-              <p className="challenge-prompt">
-                After the same swap of {CHALLENGE_SWAP[0]} and{" "}
-                {CHALLENGE_SWAP[1]}, which shipped customer leaves the review
-                list?
-              </p>
-              <fieldset className="challenge-options">
-                <legend className="sr-only">
-                  Shipped customer leaving the review list
-                </legend>
-                {customerOptions.map((option) => (
-                  <label
-                    key={option.key}
-                    className={`challenge-option${customerChoice === option.key ? " selected" : ""}`}
-                  >
-                    <input
-                      type="radio"
-                      name={label("customer-options")}
-                      value={option.key}
-                      checked={customerChoice === option.key}
-                      onChange={() => setCustomerChoice(option.key)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                ))}
-              </fieldset>
-              <div className="challenge-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  aria-label={
-                    pending(customer.state)
-                      ? "Revealing answer: who leaves the review list"
-                      : "Reveal answer: who leaves the review list"
-                  }
-                  disabled={customerChoice === ""}
-                  aria-disabled={
-                    busy || pending(customer.state) || customerChoice === ""
-                  }
-                  onClick={() => {
-                    if (busy || pending(customer.state) || customerChoice === "")
-                      return;
-                    void revealCustomer();
-                  }}
-                >
-                  {pending(customer.state) ? "Revealing…" : "Reveal answer"}
-                </button>
-              </div>
-              <div
-                className="challenge-result"
-                aria-live="polite"
-                aria-atomic="true"
-              >
-                <RevealResult
-                  state={customer.state}
-                  content={
-                    customerMath && {
-                      answer: customerMath.answer,
-                      explanation: customerMath.explanation,
-                      prediction: predictionLine(
-                        customerOptions.find(
-                          (option) => option.key === customerChoice,
-                        )?.label ?? customerChoice,
-                        customerMatch,
-                      ),
-                      match: customerMatch,
-                    }
-                  }
-                />
-              </div>
-              </article>
-            </li>
-          </ol>
-        </div>
-      </details>
+        </ol>
+      </div>
+    </details>
     </section>
   );
 }

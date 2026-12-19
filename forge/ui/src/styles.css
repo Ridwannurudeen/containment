@@ -1490,11 +1490,11 @@ footer {
   border-top: 1px solid var(--line);
   padding-top: 20px;
 }
-.challenge > summary {
+.challenge > details > summary {
   color: var(--ink);
 }
-.challenge > summary h2,
-.challenge > summary h3 {
+.challenge > details > summary h2,
+.challenge > details > summary h3 {
   display: inline;
   margin: 0;
 }

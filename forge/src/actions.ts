@@ -24,6 +24,7 @@ import {
   holdForSource,
   holdMarkerMatches,
   holdNeedsRepair,
+  matchesFixtureCalibration,
   matchesFixtureEvidence,
   matchesHoldEvidence,
   matchesLotIssue,
@@ -1079,7 +1080,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
             );
             return (
               lotId === FIXTURE_HOLD_LOT &&
-              !!calIssue?.fields.labels.includes(SAMPLE_LABEL) &&
+              !!calIssue &&
+              matchesFixtureCalibration(
+                calIssue,
+                snapshot.settings.projectId,
+                entry.calibrationIssueId,
+              ) &&
               (entry.calibrationIssueId === calibrationItem.id && calIsMassV3
                 ? verifiedMassV3
                 : matchesFixtureEvidence(snapshot, entry.calibrationIssueId))
