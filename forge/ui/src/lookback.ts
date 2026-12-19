@@ -1,4 +1,5 @@
-import type { LookBackReport, MeasurementResult, Model } from "../../../shared/engine.ts";
+import type { LookBackReport, MeasurementResult, Model, Verdict } from "../../../shared/engine.ts";
+import { MODELS, summariseAgreement } from "./model-agreement.ts";
 
 export const ONSETS: Record<Model, string> = {
   step: "Step change",
@@ -96,6 +97,48 @@ export function consequence(report: LookBackReport) {
           return `lot ${lot}, ${count} ${count === 1 ? "result" : "results"}`;
         }),
       )}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Which failures hold under every drift model, beside the saved-policy
+ * headline. Reads MeasurementResult.models only; the saved-policy overall
+ * verdicts stay as the engine set them.
+ */
+export function modelAgreement(report: LookBackReport) {
+  const summary = summariseAgreement(report.results);
+  if (summary.results === 0) return "No result to compare across drift models.";
+  const unanimous =
+    summary.robustFailures + summary.unanimousConform + summary.unanimousIndeterminate;
+  const largest = summary.largest;
+  const under = (verdict: Verdict, phrase: string) => {
+    const models = MODELS.filter((model) => largest?.verdicts[model] === verdict);
+    return models.length > 0
+      ? [`${phrase} under ${list(models.map((model) => ONSETS[model]))}`]
+      : [];
+  };
+  return [
+    summary.failures > 0 &&
+      [
+        `${summary.robustFailures} of ${summary.failures} ${summary.failures === 1 ? "failure" : "failures"} ${summary.robustFailures === 1 ? "holds" : "hold"} under every drift model`,
+        ...summary.failingUnder.map(
+          (group) =>
+            `${group.count} ${group.count === 1 ? "fails" : "fail"} only under ${list(group.models.map((model) => ONSETS[model]))}`,
+        ),
+      ].join("; ") + ".",
+    `All three models agree on ${unanimous} of ${summary.results} ${summary.results === 1 ? "result" : "results"}.`,
+    largest &&
+      `Largest disagreement: ${largest.measurementId} in lot ${largest.lot} (${
+        largest.shipped
+          ? largest.customer ? `shipped to ${largest.customer}` : "shipped"
+          : "not shipped"
+      }), which ${list([
+        ...under("fails", "fails"),
+        ...under("conforms", "conforms"),
+        ...under("indeterminate", "is indeterminate"),
+      ])}.`,
   ]
     .filter(Boolean)
     .join(" ");
