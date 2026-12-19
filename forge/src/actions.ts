@@ -341,6 +341,7 @@ function evaluateFitForUse(
   jiraStatusOf?: (kind: "instrument" | "calibration", id: string) => string | undefined,
   settings?: SiteSettings,
   onsetReapprovalIds?: readonly string[],
+  lookbackTargetOf?: (calibrationId: string) => string | undefined,
 ) {
   const configuredRefusal = new Set(
     (settings?.refusalStatuses ?? []).flatMap((s) => {
@@ -353,6 +354,7 @@ function evaluateFitForUse(
   const statusWarnings: string[] = [];
   const missingExpiry: string[] = [];
   const calibrations: string[] = [];
+  const failedCalibrations: string[] = [];
   let onsetNeedsReapproval = false;
   const visited = new Set<string>();
   const classifyStatus = (status: string | undefined, reasonText: string, warnText: string) => {
@@ -395,8 +397,10 @@ function evaluateFitForUse(
         `${id} calibration ${calibration.id} has Jira status ${state}.`,
         `Unrecognized Jira status "${state}" on ${id} calibration ${calibration.id}; verify fitness manually or add it to refusalStatuses.`,
       );
-      if (calibration.result === "fail")
+      if (calibration.result === "fail") {
+        failedCalibrations.push(calibration.id);
         reasons.push(`${id} failed calibration ${calibration.id}.`);
+      }
       if (calibration.validUntil === undefined) missingExpiry.push(id);
       else if (Date.parse(calibration.validUntil) <= Date.parse(at))
         reasons.push(
@@ -417,13 +421,31 @@ function evaluateFitForUse(
         (!entry.from || Date.parse(entry.from) <= Date.parse(at)) &&
         (!entry.to || Date.parse(entry.to) >= Date.parse(at)),
     );
-    if (exposed)
+    if (exposed) {
+      failedCalibrations.push(calibration.id);
       reasons.push(
         `${instrumentId} remains in the traceability window of failed calibration ${calibration.id}.`,
       );
+    }
     if ((exposed || calibrations.includes(failureId)) && onsetReapprovalIds?.includes(failureId))
       onsetNeedsReapproval = true;
   }
+  const failedTargets = [
+    ...new Set(
+      failedCalibrations
+        .map((id) => lookbackTargetOf?.(id))
+        .filter((target): target is string => !!target),
+    ),
+  ];
+  const nextStep = failedCalibrations.length
+    ? failedTargets.length
+      ? `Run run_lookback with issueId ${failedTargets.join(" or ")} for the failed Calibration to review affected results.`
+      : "Run run_lookback with the failed Calibration Jira key from Jira to review affected results, or open the Look-back panel in Jira."
+    : reasons.length
+      ? "Review the recorded refusal conditions listed in reasons against this instrument's calibration records in Jira, and record a current calibration there if one is missing or lapsed; a qualified person decides whether the instrument may be used."
+      : statusWarnings.length
+        ? "Verify the instrument manually in Jira or add its Jira status to refusalStatuses, then open the Look-back panel in Jira to review recorded evidence."
+        : "Open the Look-back panel in Jira to review this instrument's recorded calibration evidence; a missing expiry is not a statement of validity.";
   return {
     instrumentId,
     at,
@@ -440,6 +462,7 @@ function evaluateFitForUse(
       : {}),
     limitation:
       "Recorded refusal conditions only; missing expiry does not establish a calibration interval or fitness for a particular measurement.",
+    nextStep,
   };
 }
 
@@ -552,6 +575,7 @@ function respondSuspects(
   assessment: Record<string, unknown>,
   evidence: LookBackReport,
   offsetRaw: unknown,
+  continuationHash: string,
 ) {
   const results = evidence.results.filter((entry) =>
     ["now fails", "indeterminate", "not accepted at release"].includes(
@@ -561,14 +585,24 @@ function respondSuspects(
   const offset = Number(offsetRaw ?? "0");
   if (offset > results.length)
     throw new Error("The result offset is outside this evidence.");
+  const nextOffset =
+    offset + 100 < results.length ? String(offset + 100) : null;
+  const first = results[0];
+  const nextStep = nextOffset
+    ? `Call list_suspect_results again with offset ${nextOffset} and hash set to continuationHash for the next page.`
+    : first
+      ? `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${first.measurementId} in lot ${first.lot}) to read one result's verdict or a lot's recorded approval state; open the Look-back panel in Jira to review a hold, onset or release action.`
+      : "No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded approval state, or open the Look-back panel in Jira.";
   return {
     ...assessment,
     hash: evidence.hash,
+    continuationHash,
     policy: evidence.policy,
     assumptions: evidence.assumptions,
     total: results.length,
     results: results.slice(offset, offset + 100),
-    nextOffset: offset + 100 < results.length ? String(offset + 100) : null,
+    nextOffset,
+    nextStep,
   };
 }
 
@@ -637,11 +671,18 @@ export function createAgentActions(dependencies: ActionDependencies) {
         ...extraAssessment,
       };
       if (tool === "list_suspect_results")
-        return respondSuspects(assessment, evidence, value.offset);
+        return respondSuspects(
+          assessment,
+          evidence,
+          value.offset,
+          continuationHash,
+        );
       if (tool === "run_lookback")
         return {
           ...assessment,
           continuationHash,
+          nextStep:
+            "Pass continuationHash to list_suspect_results or explain_verdict with a measurementId or lotId from the current evidence; this imported case is read-only and carries no release authority.",
           ...advisoriesFor(evidence.results, evidence.policy, evaluated.lab.instruments),
           report: evidence,
         };
@@ -660,6 +701,10 @@ export function createAgentActions(dependencies: ActionDependencies) {
         policy: evidence.policy,
         assumptions: evidence.assumptions,
         results: rows,
+        nextStep:
+          value.measurementId !== undefined
+            ? `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${rows[0].lot} to read the lot's recorded results; this imported case carries no release authority.`
+            : "This imported case returns no release determination or release authority; open the case review in Jira to inspect its recorded evidence.",
       };
     };
 
@@ -706,6 +751,10 @@ export function createAgentActions(dependencies: ActionDependencies) {
           at,
           evaluated.failedCalibrationIds,
           (calId) => evaluated.reports.get(calId)!,
+          undefined,
+          undefined,
+          undefined,
+          (calId) => `case:${resolvedCase.caseId}:${calId}`,
         );
         return {
           saved: false,
@@ -870,6 +919,9 @@ export function createAgentActions(dependencies: ActionDependencies) {
         },
         snapshot.settings,
         snapshot.onsetReapprovalIds,
+        (calibrationId) =>
+          snapshot.failures.find((failure) => failure.id === calibrationId)
+            ?.issueKey,
       );
       return {
         ...base,
@@ -904,11 +956,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
       ]))
       .digest("hex");
     const calibrationId = snapshot.failures.find(({ issueId }) => issueId === calibrationItem.id)?.id;
+    const needsOnsetReapproval =
+      !!calibrationId && !!snapshot.onsetReapprovalIds?.includes(calibrationId);
     const assessment = {
       ...base,
       issueKey: calibrationItem.key,
-      ...(calibrationId && snapshot.onsetReapprovalIds?.includes(calibrationId)
-        ? { onsetNote: ONSET_REAPPROVAL } : {}),
+      ...(needsOnsetReapproval ? { onsetNote: ONSET_REAPPROVAL } : {}),
     };
     if (
       value.hash !== undefined &&
@@ -917,7 +970,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
     )
       throw new Error(evidenceChanged);
     if (tool === "list_suspect_results")
-      return respondSuspects(assessment, evidence, value.offset);
+      return respondSuspects(
+        assessment,
+        evidence,
+        value.offset,
+        continuationHash,
+      );
     const sample = SAMPLES["mass-v3"];
     const isMassV3 = snapshot.failures.some(
       (failure) =>
@@ -942,14 +1000,22 @@ export function createAgentActions(dependencies: ActionDependencies) {
     const readingComparison = changedReadings.length
       ? { changedReadings, comparisonBasis: "original fictional mass-v3 sample" }
       : { changedReadings };
-    if (tool === "run_lookback")
+    if (tool === "run_lookback") {
+      const exampleLot = evidence.held[0] ?? evidence.customers[0]?.lots[0];
+      const example = exampleLot
+        ? `lotId ${exampleLot} (or another flagged lotId or a measurementId from list_suspect_results)`
+        : "a lotId or a measurementId from list_suspect_results";
       return {
         ...assessment,
         continuationHash,
+        nextStep: needsOnsetReapproval
+          ? `The saved onset needs re-approval under the current approval rules: open the Look-back panel on the failed Calibration ${calibrationItem.key} in Jira to re-approve it, then run run_lookback again. To review current evidence now, pass continuationHash to list_suspect_results or explain_verdict with ${example}.`
+          : `Pass continuationHash to explain_verdict with ${example} to read a result or a lot's recorded approval state and required action; open the Look-back panel on the failed Calibration ${calibrationItem.key} in Jira to review a hold, onset or release action.`,
         ...readingComparison,
         ...advisoriesFor(evidence.results, evidence.policy, snapshot.lab.instruments),
         report: evidence,
       };
+    }
 
     const lotId = value.lotId as string | undefined;
     const rows = evidence.results.filter((entry) =>
@@ -1685,7 +1751,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
       policy: evidence.policy,
       assumptions: evidence.assumptions,
       results: rows,
-      ...(release ? { release } : {}),
+      ...(release
+        ? { release }
+        : {
+            nextStep: `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${rows[0].lot} to read the lot's recorded approval state and required action; open the Look-back panel in Jira to review a hold, onset or release action.`,
+          }),
     };
   };
 }
