@@ -1740,6 +1740,53 @@ test("a new hold generation invalidates the old signer after the notebook change
   );
 });
 
+test("repairing a self-approved hold clears the signer so a different person can approve", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  const state = f.states.get(f.lot.issueId!)!;
+  state.hold!.signer = HOLDER;
+  state.hold!.signedAt = "2026-01-01T00:00:00.000Z";
+  const selfApproved = state.hold!.generation;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+  const repaired = await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  const renewed = f.states.get(f.lot.issueId!)!.hold!;
+  assert.notEqual(renewed.generation, selfApproved);
+  assert.equal(renewed.by, SIGNER);
+  assert.equal(renewed.signer, undefined);
+  assert.equal(renewed.ready, true);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    JUDGE,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    true,
+  );
+});
+
 test("an earlier panel cannot approve a renewed hold with the same report hash", async () => {
   const f = fixture();
   const hash = f.report.hash;
