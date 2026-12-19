@@ -1,16 +1,37 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decimalSumText } from "../../shared/decimal.ts";
 import {
   flagged,
+  type Lab,
   type LookBackReport,
   type MeasurementResult,
 } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
-import { draftNoticeText } from "../src/containment.ts";
+import { convert } from "../../shared/units.ts";
+import {
+  evaluateImportedCase,
+  parseCase,
+  type CaseDocument,
+} from "../src/case-import.ts";
+import {
+  ContainmentService,
+  draftNoticeText,
+  type ContainmentRecord,
+} from "../src/containment.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "../src/core.ts";
+import type { MappedRecord } from "../src/database.ts";
 import { JIRA_COMMENT_LIMIT } from "../src/evidence-comment.ts";
-import { commentBody } from "../src/jira.ts";
+import {
+  commentBody,
+  Jira,
+  SAMPLE_LABEL,
+  type JiraIssue,
+  type JiraTransport,
+} from "../src/jira.ts";
+import { parseRecord, type LabRecord } from "../src/records.ts";
+import type { PanelSnapshot } from "../src/service.ts";
 
 const LINK = "/browse/LAB-FAIL";
 const UNIT = "mg";
@@ -394,4 +415,305 @@ test("when even the list of flagged IDs is too long, the draft names as many as 
     /^Draft shortened to fit Jira's size limit: \d+ later evidence lines were omitted\.$/,
   );
   assert.equal(lines.at(-1), "Review the evidence and agree disposition before sending this draft to the customer.");
+});
+
+
+const TORQUE_URL = new URL(
+  "../../../../forge/test/fixtures/cases/torque.json",
+  import.meta.url,
+);
+const NOTICE_SITE = "fictional-site";
+const NOTICE_HOLDER = "fictional-holding-person";
+
+/** The imported torque case with its failed reference standard rewritten in kNm. */
+function torqueCaseKNm(): CaseDocument {
+  const document = parseCase(readFileSync(TORQUE_URL, "utf8"));
+  const reference = document.instruments.find(
+    ({ id }) => id === "TRQ-REFERENCE-100",
+  )!;
+  assert.equal(reference.unit, "Nm");
+  const nominal = reference.nominal;
+  assert.equal(nominal, 100);
+  assert.ok(nominal !== undefined);
+  const knm = (value: number) => convert(value, "Nm", "kNm")!;
+  reference.unit = "kNm";
+  reference.nominal = knm(nominal);
+  for (const calibration of document.calibrations) {
+    if (calibration.instrumentId === reference.id) {
+      calibration.unit = "kNm";
+      calibration.asFound = knm(calibration.asFound);
+      calibration.asFoundU = knm(calibration.asFoundU);
+      if (calibration.asLeft !== undefined)
+        calibration.asLeft = knm(calibration.asLeft);
+      if (calibration.asLeftU !== undefined)
+        calibration.asLeftU = knm(calibration.asLeftU);
+    }
+    if (calibration.standardId === reference.id) {
+      const point = calibration.point;
+      assert.ok(point !== undefined);
+      calibration.point = knm(point);
+    }
+  }
+  return document;
+}
+
+function nativeRecords(lab: Lab): MappedRecord[] {
+  const records: LabRecord[] = [
+    ...lab.instruments.map(
+      (data): LabRecord => ({
+        version: 1,
+        kind: "instrument",
+        sample: true,
+        data,
+      }),
+    ),
+    ...lab.calibrations.map(
+      (data): LabRecord => ({
+        version: 1,
+        kind: "calibration",
+        sample: true,
+        data,
+      }),
+    ),
+    ...[...new Set(lab.measurements.map(({ lot }) => lot))].map(
+      (lotId): LabRecord => {
+        const rows = lab.measurements.filter((row) => row.lot === lotId);
+        const instrumentIds = [
+          ...new Set(rows.map(({ instrumentId }) => instrumentId)),
+        ];
+        return {
+          version: 1,
+          kind: "lot",
+          sample: true,
+          data: {
+            id: lotId,
+            customer: rows[0].customer!,
+            shipped: rows[0].shipped ?? false,
+            instrumentIds,
+            specifications: instrumentIds.map((instrumentId) => {
+              const row = rows.find(
+                (entry) => entry.instrumentId === instrumentId,
+              )!;
+              return {
+                instrumentId,
+                lower: row.lower,
+                upper: row.upper,
+                U: row.U,
+                k: row.k ?? 2,
+                decisionRule: row.decisionRule,
+              };
+            }),
+          },
+        };
+      },
+    ),
+  ];
+  return records.map((record, index) => ({
+    record: parseRecord(record),
+    issueId: String(20000 + index),
+    issueKey: `LAB-${index}`,
+    ready: true,
+  }));
+}
+
+function torqueNotice() {
+  const { lab, report } = evaluateImportedCase(torqueCaseKNm(), "step");
+  assert.ok(report);
+  const records = nativeRecords(lab);
+  const failure = lab.calibrations.find(({ result }) => result === "fail")!;
+  const failureRecord = records.find(
+    ({ record }) => record.kind === "calibration" && record.data.id === failure.id,
+  )!;
+  const lotId = "BOLT-2608-C";
+  const settings = {
+    projectId: "10000",
+    issueTypeId: "10001",
+    linkTypeId: "10002",
+    policy: "step" as const,
+    writeBack: "system" as const,
+    recordsMode: "jira" as const,
+  };
+  const panel: PanelSnapshot = {
+    revision: "b".repeat(64),
+    settings,
+    lab,
+    records,
+    failures: [
+      {
+        id: failure.id,
+        issueId: failureRecord.issueId!,
+        issueKey: failureRecord.issueKey,
+      },
+    ],
+    report,
+    reports: { step: report, linear: report, bounded: report },
+    lots: records.flatMap((entry) =>
+      entry.record.kind === "lot"
+        ? [
+            {
+              id: entry.record.data.id,
+              issueId: entry.issueId,
+              issueKey: entry.issueKey,
+            },
+          ]
+        : [],
+    ),
+  };
+  const issues = new Map<string, JiraIssue>(
+    records.map((entry) => [
+      entry.issueId!,
+      {
+        id: entry.issueId!,
+        key: entry.issueKey!,
+        fields: {
+          project: { id: settings.projectId },
+          status: { name: "To Do" },
+          labels: [SAMPLE_LABEL],
+          issuelinks: [],
+        },
+        properties: { asfound: entry.record },
+      },
+    ]),
+  );
+  const states = new Map<string, ContainmentRecord>();
+  const leases = new Set<string>();
+  const db = {
+    async getSettings() {
+      return panel.settings;
+    },
+    async getSampleOperation() {
+      return undefined;
+    },
+    async isResetting() {
+      return false;
+    },
+    async listRecords() {
+      return records;
+    },
+    async getContainment(_site: string, issueId: string) {
+      return structuredClone(states.get(issueId));
+    },
+    async putContainment(_site: string, state: ContainmentRecord) {
+      states.set(state.lotIssueId, structuredClone(state));
+    },
+    async acquireLease(_site: string, name: string, _owner: string) {
+      if (leases.has(name)) return false;
+      leases.add(name);
+      return true;
+    },
+    async releaseLease(_site: string, name: string, _owner: string) {
+      leases.delete(name);
+    },
+    async queueReleaseGuard(
+      _site: string,
+      _guard: { issueId: string; changeId: string; from: string },
+    ) {},
+    async listReleaseGuards() {
+      return [];
+    },
+    async completeReleaseGuard(
+      _site: string,
+      _issueId: string,
+      _changeId: string,
+    ) {},
+  };
+  let creates = 0;
+  const transport: JiraTransport = async (path, options) => {
+    const body: unknown = options.body ? JSON.parse(options.body) : undefined;
+    const response = (value: unknown, status = 200) => ({
+      status,
+      ok: status < 400,
+      text: async () => (value === undefined ? "" : JSON.stringify(value)),
+    });
+    if (path === "/rest/api/3/search/jql") return response({ issues: [] });
+    if (path === "/rest/api/3/issue" && options.method === "POST") {
+      creates++;
+      const created = body as {
+        fields: {
+          project: { id: string };
+          issuetype: { id: string };
+          summary: string;
+          description: unknown;
+          labels: string[];
+        };
+        properties: { key: string; value: unknown }[];
+      };
+      const issue: JiraIssue = {
+        id: String(40000 + creates),
+        key: `LAB-N${creates}`,
+        fields: {
+          project: created.fields.project,
+          status: { name: "To Do" },
+          labels: created.fields.labels,
+          description: created.fields.description,
+          summary: created.fields.summary,
+          issuelinks: [],
+        },
+        properties: Object.fromEntries(
+          created.properties.map((property) => [property.key, property.value]),
+        ),
+      };
+      issues.set(issue.id, issue);
+      return response({ id: issue.id, key: issue.key }, 201);
+    }
+    if (path === "/rest/api/3/issueLink") {
+      const link = body as {
+        inwardIssue: { id: string };
+        outwardIssue: { id: string };
+        type: { id: string };
+      };
+      issues
+        .get(link.inwardIssue.id)!
+        .fields.issuelinks.push({ type: link.type, outwardIssue: link.outwardIssue });
+      return response(undefined, 204);
+    }
+    const match = /^\/rest\/api\/3\/issue\/(\d+)/.exec(path);
+    assert(match, `Unexpected mock ${path}`);
+    const issue = issues.get(match[1]);
+    assert(issue, `Missing mock issue ${match[1]}`);
+    return response(issue);
+  };
+  const service = new ContainmentService(db, new Jira(transport), {
+    async panelUnderLease() {
+      return structuredClone(panel);
+    },
+  });
+  return { service, panel, failureRecord, lotId, report, states };
+}
+
+test("draftNotice takes the failed reference's unit from the failed item, not the measurements", async () => {
+  const { service, panel, failureRecord, lotId, report, states } = torqueNotice();
+  assert.equal(
+    panel.lab.instruments.find(({ id }) => id === report.failure.instrumentId)!.unit,
+    "kNm",
+  );
+  assert.equal(report.results[0].unit, "Nm");
+  const viewed = await service.draftNotice(
+    NOTICE_SITE,
+    failureRecord.issueId!,
+    lotId,
+    report.hash,
+    NOTICE_HOLDER,
+    undefined,
+    panel.revision,
+  );
+  assert.ok(viewed.noticeIssueId);
+  const notice = [...states.values()][0]!.notice!;
+  const lines = notice.text.split("\n");
+  assert.deepEqual(lines.slice(0, 3), header(lotId));
+  assert.deepEqual(lines.slice(3, policyIndex(lines)), [
+    "Investigation brief: calibration of TRQ-REFERENCE-100 failed at 2026-11-09T08:00:00.000Z; the as-found deviation was 0.002 kNm (U 0.00002 kNm, k 2). Measurements in this lot exposed to it were reassessed on the current evidence.",
+    "Measurements needing attention in this lot: 1 of 1 (now fails: 1; indeterminate: 0).",
+    "TRQ-READ-001 now fails.",
+    "Shipment status of the measurements needing attention: 1 recorded as shipped, 0 recorded as not shipped.",
+    establishLine,
+  ]);
+  assert.equal(
+    lines[policyIndex(lines) + 1],
+    "Failed reference or instrument: TRQ-REFERENCE-100. Failure at 2026-11-09T08:00:00.000Z. As-found 0.002 kNm, U 0.00002 kNm, k 2.",
+  );
+  assert.match(
+    lines.find((line) => line.startsWith("TRQ-READ-001:"))!,
+    /^TRQ-READ-001: 50 Nm; limits \[48, 50\.5\];/,
+  );
 });

@@ -100,7 +100,7 @@ As-Found is a Forge app for Jira. Instruments, calibrations and lots are Jira wo
 
 Customer notices are Jira drafts for a person to review and send. The draft names the lot but keeps the customer name in protected Forge SQL [30]. As-Found computes evidence; a qualified person decides what to do with it.
 
-[DEPENDS: notice-brief merged] Each draft opens with a short plain-language brief: which calibration failed and by how much, how many of the lot's measurements need attention, and what the recipient must establish before deciding what to do. The customer name still stays in protected Forge SQL.
+After a fixed three-line header that names the lot with the customer placeholder, each draft carries a short plain-language brief: which calibration failed and by how much, how many of the lot's measurements need attention, and what the recipient must establish before deciding what to do. The customer name still stays in protected Forge SQL.
 
 ## How it is built on Forge
 
