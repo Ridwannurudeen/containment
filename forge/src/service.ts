@@ -453,12 +453,16 @@ export interface EvidenceVisibility {
 
 export type LotVisibility = Pick<EvidenceVisibility, "actor" | "readIssue">;
 
+export type GraphRelation = "linked" | "same-parent" | "two-hops";
+
 export interface OnsetCandidate {
   issueKey: string;
   date: string;
   dateSource: "asfound-event" | "due date" | "created";
   summary: string;
   source: "jira-link" | "teamwork-graph";
+  /** How Teamwork Graph reached a graph-only item; absent when directly linked. */
+  graphSource?: GraphRelation;
   fingerprint?: string;
 }
 
@@ -1941,6 +1945,7 @@ export class LabService {
     graphIssueIds: string[] = [],
     loaded?: LabSnapshot,
     linkedIssueId?: string,
+    graphSources: Partial<Record<string, GraphRelation>> = {},
   ): Promise<{
     snapshot: LabSnapshot;
     onsetCandidates: (OnsetCandidate & { issueId: string })[];
@@ -2083,6 +2088,9 @@ export class LabService {
               : "created",
           summary: item.fields.summary,
           source: links.includes(id) ? "jira-link" : "teamwork-graph",
+          ...(links.includes(id)
+            ? {}
+            : { graphSource: graphSources[id] ?? "linked" }),
         });
       }
     }
@@ -2126,6 +2134,7 @@ export class LabService {
     readIssue: (id: string) => Promise<JiraIssue>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
     graphIssueIds: string[] = [],
+    graphSources: Partial<Record<string, GraphRelation>> = {},
   ): Promise<{
     onsetCandidates: OnsetCandidate[];
     checkProposals: CheckProposalView[];
@@ -2137,6 +2146,9 @@ export class LabService {
       readIssue,
       verifySnapshot,
       graphIssueIds,
+      undefined,
+      undefined,
+      graphSources,
     );
     const checkProposals: CheckProposalView[] = [];
     for (const mapped of snapshot.records.filter(
@@ -2950,6 +2962,7 @@ export class LabService {
     let correctionJobs: CorrectionJob[] = [];
     let correctionReady = false;
     let correctionStaged = false;
+    let correctionReplace = false;
     if (correctionBatch && rows && store && initialReports) {
       try {
         const lab = this.proposedMeasurementLab(current, rows);
@@ -3104,6 +3117,7 @@ export class LabService {
           if (correctionReady) {
             // Replace the phase-one staged batch so a failed confirmation or a
             // later reconcile never stores the pre-change record.
+            correctionReplace = true;
             try {
               await replacePendingCorrections(
                 site,
@@ -3111,8 +3125,10 @@ export class LabService {
                 correctionBatch,
                 jobs,
               );
+              correctionReplace = false;
               correctionStaged = jobs.length > 0;
             } catch (error: unknown) {
+              correctionStaged = false;
               console.error(
                 "Staged correction rewrite failed; confirmation will try again:",
                 errorSummary(error),
@@ -3124,12 +3140,22 @@ export class LabService {
           checkDeadline();
           if (!correctionStaged && jobs.length) {
             try {
-              await enqueuePendingCorrections(
-                site,
-                store,
-                correctionBatch,
-                jobs,
-              );
+              if (correctionReplace) {
+                await replacePendingCorrections(
+                  site,
+                  store,
+                  correctionBatch,
+                  jobs,
+                );
+                correctionReplace = false;
+              } else {
+                await enqueuePendingCorrections(
+                  site,
+                  store,
+                  correctionBatch,
+                  jobs,
+                );
+              }
               correctionStaged = true;
             } catch (error: unknown) {
               // Confirmation still writes the record itself.

@@ -14,6 +14,8 @@ import { createAgentActions } from "../src/actions.ts";
 import {
   ContainmentService,
   evidenceLinkOf,
+  FIXTURE_HOLDER,
+  FIXTURE_HOLD_LOT,
   HELD_LABEL,
   mirror,
   type ContainmentRecord,
@@ -737,7 +739,71 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
     );
   }
 
-  assert.equal(rows.length, 7);
+  // 8. Fictional primary hold with a valid additional hold, explained from
+  // the additional source. The two-cause records are not the fixture sample,
+  // so both the validator and explain_verdict refuse it. The valid fictional
+  // primary counterpart is covered by the separate parity test below.
+  {
+    const world = await twoCauseWorld();
+    const run1 = (await world.actions(
+      "run_lookback",
+      { issueId: "201" },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    const run2 = (await world.actions(
+      "run_lookback",
+      { issueId: "202" },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    await world.setHold(
+      {
+        version: 1,
+        lotId: "LOT-1",
+        lotIssueId: "301",
+        hold: {
+          calibrationIssueId: "201",
+          hash: run1.report.hash,
+          revision: run1.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g-fixture",
+          by: FIXTURE_HOLDER,
+          signer: "signer-1",
+          ready: true,
+        },
+        additionalHolds: [
+          {
+            calibrationIssueId: "202",
+            hash: run2.report.hash,
+            revision: run2.revision,
+            calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+            generation: "g-other",
+            by: "holder-2",
+            signer: "signer-2",
+            ready: true,
+          },
+        ],
+      },
+      "LAB-3",
+    );
+    await record(
+      "fictional primary hold with an additional hold, explained from the additional source",
+      world,
+      "202",
+      "LOT-1",
+      { state: "repair", code: "repair-containment", allowed: false },
+      (explained) => {
+        assert.deepEqual(
+          explained.release.conflicts.map(({ code, sourceIssueKey }) => ({
+            code,
+            sourceIssueKey,
+          })),
+          [{ code: "other-hold-repair", sourceIssueKey: "LAB-3" }],
+        );
+      },
+    );
+  }
+
+  assert.equal(rows.length, 8);
   assert.deepEqual(
     rows.map(({ state, code, outstanding, allowed }) => ({
       state,
@@ -753,6 +819,7 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
       { state: "awaiting", code: "resolve-conflicts", outstanding: true, allowed: false },
       { state: "repair", code: "repair-containment", outstanding: true, allowed: false },
       { state: "expired", code: "clear-stale-hold", outstanding: true, allowed: false },
+      { state: "repair", code: "repair-containment", outstanding: true, allowed: false },
     ],
   );
   for (const row of rows)
@@ -762,3 +829,173 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
       `${row.name}: outstanding ${row.outstanding} vs allowed ${row.allowed}`,
     );
 });
+test("xexam parity: a valid fictional primary hold with a valid additional hold is allowed by explain_verdict and validateRelease", async () => {
+  const inst1: Instrument = {
+    id: "BAL-01",
+    kind: "instrument",
+    unit: "mg",
+    resolution: 0.1,
+  };
+  const inst2: Instrument = { id: "REF-01", kind: "instrument", unit: "mg" };
+  const failureId = "CAL-ROVO-FIXTURE-A";
+  const otherFailureId = "CAL-ROVO-FIXTURE-B";
+  const additionalCalibration: Calibration = {
+    id: otherFailureId,
+    instrumentId: "REF-01",
+    at: "2026-08-02T00:00:00.000Z",
+    link: "offset",
+    result: "fail",
+    asFound: 8,
+    asFoundU: 0.5,
+    k: 2,
+    adjusted: false,
+    validUntil: "2027-08-02T00:00:00.000Z",
+  };
+  const measurements: Measurement[] = [
+    {
+      id: "M-1",
+      instrumentId: "BAL-01",
+      at: "2026-08-10T00:00:00.000Z",
+      value: 100,
+      lower: 95,
+      upper: 105,
+      U: 2,
+      k: 2,
+      decisionRule: { kind: "guarded", guardBand: 1 },
+      lot: FIXTURE_HOLD_LOT,
+      customer: "Customer A",
+      shipped: false,
+    },
+    {
+      id: "M-2",
+      instrumentId: "REF-01",
+      at: "2026-08-10T00:00:00.000Z",
+      value: 100,
+      lower: 95,
+      upper: 105,
+      U: 1,
+      k: 2,
+      decisionRule: { kind: "simple" },
+      lot: FIXTURE_HOLD_LOT,
+      customer: "Customer A",
+      shipped: false,
+    },
+  ];
+  const sample: Sample = {
+    name: "Fictional primary parity lab",
+    lab: () => ({
+      instruments: [inst1, inst2],
+      calibrations: [additionalCalibration],
+      measurements,
+      checks: [] as AcceptedCheck[],
+    }),
+    failure: {
+      instrumentId: "BAL-01",
+      at: "2026-08-01T00:00:00.000Z",
+      asFound: 8,
+      asFoundU: 0.5,
+      k: 2,
+      dateSource: "test",
+    },
+    failureId,
+    failureLink: "offset",
+    events: [],
+  };
+  // The shipped samples cannot reach this state: only the mass-v3 failure
+  // flags GP-26Q4, and any second failed source would change the records that
+  // matchesFixtureEvidence compares. Registering the sample for this test
+  // makes the fictional primary hold valid while a human additional hold
+  // covers a second failed source on the same lot.
+  const registry = SAMPLES as unknown as Record<string, Sample>;
+  const sampleKey = "rovo-fixture-parity";
+  assert.equal(Object.hasOwn(registry, sampleKey), false);
+  registry[sampleKey] = sample;
+  try {
+    const { records, measurements: rows, checks } = mappedFromSample(sample);
+    const world = await makeWorld(sample, records, rows, checks);
+    const primary = records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.id === failureId,
+    )!;
+    const additional = records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.id === otherFailureId,
+    )!;
+    const run1 = (await world.actions(
+      "run_lookback",
+      { issueId: primary.issueId! },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    const run2 = (await world.actions(
+      "run_lookback",
+      { issueId: additional.issueId! },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    await world.setHold(
+      {
+        version: 1,
+        lotId: FIXTURE_HOLD_LOT,
+        lotIssueId: lotIssueIdOf(records, FIXTURE_HOLD_LOT),
+        hold: {
+          calibrationIssueId: primary.issueId!,
+          hash: run1.report.hash,
+          revision: run1.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g-fixture-primary",
+          by: FIXTURE_HOLDER,
+          signer: "signer-1",
+          ready: true,
+        },
+        additionalHolds: [
+          {
+            calibrationIssueId: additional.issueId!,
+            hash: run2.report.hash,
+            revision: run2.revision,
+            calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+            generation: "g-additional",
+            by: "holder-2",
+            signer: "signer-2",
+            ready: true,
+          },
+        ],
+      },
+      primary.issueKey!,
+    );
+    const explained = await explainLot(
+      world,
+      additional.issueId!,
+      FIXTURE_HOLD_LOT,
+    );
+    const allowed = await world.containment.validateRelease(
+      SITE,
+      lotIssueIdOf(records, FIXTURE_HOLD_LOT),
+      "Done",
+    );
+    assert.equal(
+      allowed,
+      true,
+      "validator allows a valid fictional primary with a valid additional hold",
+    );
+    assert.equal(
+      explained.release.approvalState,
+      "current",
+      "explain_verdict approvalState",
+    );
+    assert.equal(
+      explained.release.requiredAction.outstanding,
+      false,
+      "explain_verdict outstanding",
+    );
+    assert.equal(
+      explained.release.requiredAction.code,
+      "none-outstanding",
+      "explain_verdict action code",
+    );
+    assert.deepEqual(explained.release.conflicts, []);
+  } finally {
+    delete registry[sampleKey];
+  }
+});
+

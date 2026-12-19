@@ -81,6 +81,13 @@ import {
 import type { ContainmentView, LotContainmentView } from "../src/containment.ts";
 import { correctedExport } from "../ui/src/corrected-export.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
+import {
+  CHILD_WORK_ITEMS,
+  LINKED_WORK_ITEMS,
+  PARENT_WORK_ITEMS,
+  discoverIssueIds,
+  type TeamworkGraph,
+} from "../ui/src/graph.ts";
 
 // These fixtures model a site created with mass-v2, the previous default sample.
 const SAMPLE_FAILURE_ID = SAMPLES["mass-v2"].failureId;
@@ -515,7 +522,10 @@ for (const mode of ["jira", "forge-storage"] as const)
     context.diagnostic(`Slowest Create step took ${Math.max(...durations)} simulated ms`);
     assert.deepEqual(leases.lapsed, []);
     assert.deepEqual([...leases.ttls], [WRITE_LEASE_SECONDS]);
-    assert.deepEqual(eventBatches, [1, 1, 1]);
+    assert.deepEqual(
+      eventBatches,
+      DEFAULT_SAMPLE.events.map(() => 1),
+    );
     assert.equal((await db.listRecords(SITE)).length, sampleRecords(DEFAULT_SAMPLE).length);
     assert.equal((await db.listMeasurements(SITE)).length, DEFAULT_SAMPLE.lab().measurements.length);
     assert.equal(await db.isSampleCreating(SITE), false);
@@ -1090,6 +1100,44 @@ async function fixture(
     (entry) => entry.record.data.id === sample.failureId,
   )!;
   return { db, fake, service, issueId: failure.issueId! };
+}
+
+function fakeTeamworkGraph(fake: FakeJira): TeamworkGraph {
+  return {
+    async cloudId() {
+      return "fictional-cloud";
+    },
+    async query(query, variables) {
+      const id = /:issue\/(\d+)$/.exec(String(variables?.id))?.[1];
+      if (query === PARENT_WORK_ITEMS || query === CHILD_WORK_ITEMS)
+        return {
+          data: {
+            jiraWorkItemHierarchy: {
+              edges: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        };
+      assert.equal(query, LINKED_WORK_ITEMS);
+      const issue = id ? fake.issues.get(id) : undefined;
+      const linked = [
+        ...new Set(
+          (issue?.fields.issuelinks ?? []).flatMap((link) => {
+            const target = link.outwardIssue?.id ?? link.inwardIssue?.id;
+            return target ? [target] : [];
+          }),
+        ),
+      ];
+      return {
+        data: {
+          jiraWorkItemHierarchy: {
+            edges: linked.map((issueId) => ({ node: { issueId } })),
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      };
+    },
+  };
 }
 
 test("Jira property mock lists ordinary and evidence keys only for the requested issue", async () => {
@@ -4694,7 +4742,10 @@ test("R9 after the flip, Create and Reset recover an old-sample create whose res
   await untilDone(() => service.resetSample(SITE));
   assert.equal(fake.issues.size, 0);
   await assertV3Created(service, db);
-  assert.equal(fake.issues.size, 21);
+  assert.equal(
+    fake.issues.size,
+    sampleRecords(SAMPLES["mass-v3"]).length + SAMPLES["mass-v3"].events.length,
+  );
 });
 
 test("R9 Reset keeps a create intent when Jira search cannot prove what happened", async () => {
@@ -4826,7 +4877,9 @@ test("Create without a choice seeds mass-v3 and its dated work items", async () 
   );
   assert.deepEqual(
     context.onsetCandidates.map((entry) => entry.date),
-    sample.events.map((event) => event.at),
+    sample.events
+      .filter((event) => event.linkedTo === undefined)
+      .map((event) => event.at),
   );
 });
 
@@ -5181,6 +5234,146 @@ test("R12 graph item ids merge with Jira links under the same rules, deduplicate
   assert.ok(["91001", "91002", "91003"].every((id) => seen.includes(id)));
   assert.ok(!seen.includes(issueId));
   assert.deepEqual(merged.checkProposals, linkOnly.checkProposals);
+});
+
+test("R12 graph source labels keep direct precedence and restricted graph items stay hidden", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const records = await db.listRecords(SITE);
+  const root = records.find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const standard = fake.issues.get(root.issueId!)!;
+  const add = (id: string, key: string, at: string, project?: string) => {
+    const item = structuredClone(standard);
+    item.id = id;
+    item.key = key;
+    Object.assign(item.fields, {
+      summary: `Fictional graph source ${key}`,
+      duedate: undefined,
+    });
+    if (project) item.fields.project = { id: project };
+    item.properties = {
+      "asfound-event": { version: 1, at },
+    } as JiraIssue["properties"];
+    fake.issues.set(id, item);
+  };
+  add("94000", "LAB-940", "2026-10-02T00:00:00.000Z");
+  add("94001", "LAB-941", "2026-10-03T00:00:00.000Z");
+  add("94002", "LAB-942", "2026-10-04T00:00:00.000Z");
+  add("94003", "LAB-943", "2026-10-05T00:00:00.000Z", "99999");
+  add("94004", "LAB-944", "2026-10-06T00:00:00.000Z");
+  standard.fields.issuelinks.push({
+    type: { id: SETTINGS.linkTypeId },
+    inwardIssue: { id: "94000" },
+  });
+  const read = async (id: string) => {
+    if (id === "94004") throw new JiraError(403, "Fictional restricted graph item");
+    return fake.issues.get(id)!;
+  };
+  const context = await service.investigationContext(
+    SITE,
+    issueId,
+    read,
+    undefined,
+    ["94000", "94001", "94002", "94003", "94004"],
+    {
+      "94000": "two-hops",
+      "94001": "same-parent",
+      "94002": "two-hops",
+      "94003": "same-parent",
+      "94004": "linked",
+    },
+  );
+  assert.deepEqual(
+    context.onsetCandidates.map((candidate) => [
+      candidate.issueKey,
+      candidate.source,
+      candidate.graphSource,
+    ]),
+    [
+      ["LAB-940", "jira-link", undefined],
+      ["LAB-941", "teamwork-graph", "same-parent"],
+      ["LAB-942", "teamwork-graph", "two-hops"],
+    ],
+  );
+  assert.equal(context.graphSkipped, 1);
+});
+
+test("R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds", async () => {
+  const db = new MemoryNotebook();
+  db.settings.set(SITE, { ...SETTINGS, recordsMode: "jira" });
+  const fake = new FakeJira();
+  const jira = new Jira(fake.transport);
+  const service = new LabService(db, jira, SAMPLES["mass-v3"]);
+  await untilDone(() => service.createSample(SITE));
+  const records = await db.listRecords(SITE);
+  const failure = records.find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const standard = records.find(
+    (entry) =>
+      entry.record.kind === "instrument" && entry.record.data.id === "REF-100G",
+  )!;
+  const read = (id: string) => jira.issue(id);
+  const linkOnly = await service.investigationContext(SITE, failure.issueId!, read);
+  assert.equal(linkOnly.onsetCandidates.length, 3);
+  assert.ok(
+    linkOnly.onsetCandidates.every(
+      (candidate) =>
+        candidate.source === "jira-link" && candidate.graphSource === undefined,
+    ),
+  );
+  const discovery = await discoverIssueIds(fakeTeamworkGraph(fake), standard.issueId!);
+  assert.equal(discovery.hierarchyUnavailable, false);
+  const merged = await service.investigationContext(
+    SITE,
+    failure.issueId!,
+    read,
+    undefined,
+    discovery.candidates.map((candidate) => candidate.issueId),
+    Object.fromEntries(
+      discovery.candidates.map((candidate) => [
+        candidate.issueId,
+        candidate.relation,
+      ]),
+    ),
+  );
+  const graphOnly = merged.onsetCandidates.filter(
+    (candidate) => candidate.source === "teamwork-graph",
+  );
+  assert.equal(graphOnly.length, 1);
+  const clue = SAMPLE_V3_EVENTS.find((event) => event.linkedTo !== undefined)!;
+  assert.equal(clue.linkedTo, SAMPLE_V3_EVENTS[1].id);
+  assert.equal(graphOnly[0].summary, clue.summary);
+  assert.equal(graphOnly[0].date, clue.at);
+  assert.equal(graphOnly[0].date, "2026-07-14T09:00:00.000Z");
+  assert.equal(graphOnly[0].graphSource, "two-hops");
+  assert.equal(
+    merged.onsetCandidates.filter((candidate) => candidate.source === "jira-link")
+      .length,
+    3,
+  );
+  const tagIssue = [...fake.issues.values()].find(
+    (issue) => issue.fields.summary === SAMPLE_V3_EVENTS[1].summary,
+  )!;
+  const sibling = [...fake.issues.values()].find(
+    (issue) => issue.fields.summary === clue.summary,
+  )!;
+  assert.ok(
+    tagIssue.fields.issuelinks.some(
+      (link) =>
+        link.outwardIssue?.id === sibling.id ||
+        link.inwardIssue?.id === sibling.id,
+    ),
+  );
+  assert.ok(
+    !sibling.fields.issuelinks.some(
+      (link) =>
+        link.outwardIssue?.id === standard.issueId ||
+        link.inwardIssue?.id === standard.issueId,
+    ),
+  );
 });
 
 test("R12 graph reads stay within 200 items, run in bounded parallel chunks and skip unreadable graph items", async () => {

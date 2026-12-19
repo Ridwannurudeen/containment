@@ -2008,6 +2008,13 @@ for (const example of [
     assert.match(String(imports[0].payload?.digest), /^[0-9a-f]{64}$/);
     assert.deepEqual(app.writes, ["insertImportedCase"]);
     assert.equal(app.stored.size, 1);
+    const listItem = view
+      .getByRole("button", { name: `Open ${plan.title}` })
+      .closest("li");
+    assert.ok(listItem);
+    const tag = within(listItem).getByText("Fictional example");
+    assert.equal(tag.tagName, "SPAN");
+    assert.equal(tag.className, "case-example-tag");
   });
 }
 
@@ -2050,7 +2057,7 @@ test("loading a pressure example that is already saved says so and offers no sec
   );
 });
 
-test("loading an example whose saved case differs reports that nothing new is saved", async () => {
+test("loading an example whose saved case id has different data reports that nothing new is saved", async () => {
   const { app, view, plan } = await loadExample("torque");
   const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
   const edited = JSON.parse(json.value) as {
@@ -2081,7 +2088,7 @@ test("loading an example whose saved case differs reports that nothing new is sa
   await waitFor(() =>
     assert.equal(
       view.getByRole("status").textContent,
-      "A saved case with this title differs from this fictional example. Nothing new is saved.",
+      "A saved case with this case id has different data from this fictional example. Nothing new is saved.",
     ),
   );
   assert.equal(
@@ -2102,6 +2109,11 @@ test("a saved case that is not a built-in example has no fictional example note"
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByRole("heading", { name: "Imported case: Pressure review" });
   assert.equal(view.queryByText(/Fictional example data/) === null, true);
+  const listItem = view
+    .getByRole("button", { name: "Open Pressure review" })
+    .closest("li");
+  assert.ok(listItem);
+  assert.equal(within(listItem).queryByText("Fictional example") === null, true);
 });
 
 test("editing the loaded pressure reading invalidates the old preview and the real preview shows changed verdicts", async () => {
