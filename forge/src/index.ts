@@ -1683,6 +1683,7 @@ export async function reconcile(
   _event: unknown,
   context: unknown,
 ): Promise<{ statusCode: number }> {
+  const started = Date.now();
   const site = trustedSite(context, getAppContext());
   try {
     await db.ensureSchema();
@@ -1699,7 +1700,7 @@ export async function reconcile(
   try {
     await containment.reconcileReleases(site, labPath);
   } finally {
-    await service.reconcile(site);
+    await service.reconcile(site, started);
   }
   try {
     await db.ensureSchema("cases");
