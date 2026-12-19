@@ -7,9 +7,11 @@ import {
   NO_CUSTOMER,
   PinnedOnsetError,
   type LookBackReport,
+  type MeasurementResult,
 } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, massV3Correction, SAMPLES } from "../../shared/sample-lab.ts";
 import type { Database, MappedRecord } from "./database.ts";
+import { JIRA_COMMENT_LIMIT } from "./evidence-comment.ts";
 import {
   Jira,
   JiraError,
@@ -665,6 +667,99 @@ async function verifyDecisionSources(
     if (id && id !== currentSource) await access.readIssue(id);
 }
 
+const NOTICE_BRIEF_SHORTENED =
+  "Note: the investigation brief was shortened to fit Jira's size limit.";
+
+function noticeIds(rows: readonly MeasurementResult[]): string {
+  return rows.map(({ measurementId }) => measurementId).join(", ");
+}
+
+type NoticeBriefDetail = "ids" | "summary" | "plain" | "counts" | "prompt";
+
+function noticeBriefLines(
+  report: LookBackReport,
+  rows: readonly MeasurementResult[],
+  detail: NoticeBriefDetail,
+  shortened: boolean,
+): string[] {
+  const attention = rows.filter(flagged);
+  const fails = attention.filter(({ overall }) => overall === "now fails");
+  const indeterminate = attention.filter(
+    ({ overall }) => overall === "indeterminate",
+  );
+  const worse = attention.filter(
+    ({ overall }) => overall === "not accepted at release",
+  );
+  const prompt =
+    `Investigation brief: calibration of ${report.failure.instrumentId} failed at ${report.failure.at}; ` +
+    `the as-found deviation was ${report.failure.asFound} (U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}). ` +
+    "Measurements in this lot exposed to it were reassessed on the current evidence.";
+  if (detail === "prompt")
+    return [prompt, ...(shortened ? [NOTICE_BRIEF_SHORTENED] : [])];
+  const counts = [
+    `now fails: ${fails.length}`,
+    `indeterminate: ${indeterminate.length}`,
+    ...(worse.length
+      ? [`already not accepted at release and made worse: ${worse.length}`]
+      : []),
+  ];
+  const lines = [
+    prompt,
+    attention.length === 0
+      ? `Measurements needing attention in this lot: 0 of ${rows.length}; no measurement now fails or remains indeterminate.`
+      : `Measurements needing attention in this lot: ${attention.length} of ${rows.length} (${counts.join("; ")}).`,
+  ];
+  if (attention.length > 0) {
+    if (detail === "ids") {
+      const clauses = [
+        ...(fails.length
+          ? [`${noticeIds(fails)} ${fails.length === 1 ? "now fails" : "now fail"}`]
+          : []),
+        ...(indeterminate.length
+          ? [`${noticeIds(indeterminate)} ${indeterminate.length === 1 ? "remains" : "remain"} indeterminate`]
+          : []),
+        ...(worse.length
+          ? [`${noticeIds(worse)} ${worse.length === 1 ? "was" : "were"} already not accepted at release and the fault made the result worse`]
+          : []),
+      ];
+      lines.push(`${clauses.join("; ")}.`);
+    } else if (detail === "summary") {
+      lines.push("Measurement IDs and arithmetic are in the evidence lines below.");
+    }
+    const shipped = attention.filter(({ shipped }) => shipped).length;
+    if (detail !== "counts") {
+      lines.push(
+        `Shipment status of the measurements needing attention: ${shipped} recorded as shipped, ${attention.length - shipped} recorded as not shipped.`,
+      );
+    }
+  }
+  if (detail === "ids" || detail === "summary") {
+    lines.push(
+      "Before deciding disposition, establish whether the failed calibration's error reached each measurement needing attention, how each corrected result compares with its acceptance limits, and which affected measurements were shipped. A qualified person decides disposition.",
+    );
+  }
+  if (shortened) lines.push(NOTICE_BRIEF_SHORTENED);
+  return lines;
+}
+
+function noticeBriefCandidates(
+  report: LookBackReport,
+  rows: readonly MeasurementResult[],
+): string[][] {
+  return [
+    noticeBriefLines(report, rows, "ids", false),
+    noticeBriefLines(report, rows, "summary", true),
+    noticeBriefLines(report, rows, "plain", true),
+    noticeBriefLines(report, rows, "counts", true),
+    noticeBriefLines(report, rows, "prompt", true),
+    [NOTICE_BRIEF_SHORTENED],
+    [],
+  ];
+}
+
+const noticeTextSize = (text: string) =>
+  JSON.stringify(commentBody(text)).length;
+
 export function draftNoticeText(
   report: LookBackReport,
   lotId: string,
@@ -674,12 +769,16 @@ export function draftNoticeText(
   const rows = report.results.filter((entry) => entry.lot === lotId);
   if (!lot || !rows.length)
     throw new Error("This lot is not in the current engine evidence.");
-  return [
+  const header = [
     "DRAFT CUSTOMER NOTICE — human review and sending required.",
     "Computed evidence; disposition by a qualified person.",
     `Customer: ${REDACTED_CUSTOMER}. Lot: ${lot.lot}.`,
+  ];
+  const opening = [
     `Policy: ${report.policy}. Lot verdict: ${lot.verdict}. Measurements: ${lot.measurements}.`,
     `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
+  ];
+  const evidence = [
     ...rows.map((row) => {
       const model = row.models[report.policy];
       const approximate = model.arithmetic === "approximate" ? "≈" : "";
@@ -692,9 +791,49 @@ export function draftNoticeText(
       return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction ${approximate}[${-model.bias[1]}, ${-model.bias[0]}]; corrected ${approximate}[${corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
     }),
     ...jiraEvidenceAssumptions(report),
+  ];
+  const closing = [
     `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
     "Review the evidence and agree disposition before sending this draft to the customer.",
-  ].join("\n");
+  ];
+  for (const brief of noticeBriefCandidates(report, rows)) {
+    const text = [...header, ...brief, ...opening, ...evidence, ...closing].join(
+      "\n",
+    );
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) return text;
+  }
+  // The arithmetic alone exceeds Jira's size limit: the brief is already gone,
+  // so keep the identity header, policy and failure lines and the closing
+  // evidence reference, and omit later evidence lines until the draft fits.
+  const shortened = (kept: number) => {
+    const omitted = evidence.length - kept;
+    return [
+      ...header,
+      ...opening,
+      ...evidence.slice(0, kept),
+      ...(omitted > 0
+        ? [
+            `Draft shortened to fit Jira's size limit: ${omitted} later evidence ${omitted === 1 ? "line was" : "lines were"} omitted.`,
+          ]
+        : []),
+      ...closing,
+    ].join("\n");
+  };
+  let low = 0;
+  let high = evidence.length;
+  let fitted: string | undefined;
+  while (low <= high) {
+    const kept = Math.floor((low + high) / 2);
+    const text = shortened(kept);
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) {
+      fitted = text;
+      low = kept + 1;
+    } else high = kept - 1;
+  }
+  if (fitted !== undefined) return fitted;
+  for (const text of [[...header, ...closing].join("\n"), header.join("\n")])
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) return text;
+  return header.join("\n");
 }
 
 export function mirror(state: ContainmentRecord, evidenceLink: string) {
