@@ -1142,7 +1142,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             if (approvalState === "current") {
               for (const cause of [primaryHold, ...(state.additionalHolds ?? [])]) {
                 if (cause === hold) continue;
-                const blocker: OtherHoldIssue | undefined = otherHoldIssue(
+                let blocker: OtherHoldIssue | undefined = otherHoldIssue(
                   cause,
                   lotId,
                   reports.get(cause.calibrationIssueId),
@@ -1150,6 +1150,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
                   cause !== primaryHold &&
                     cause.calibrationIssueId === primaryHold.calibrationIssueId,
                 );
+                if (
+                  blocker === "fictional-holder" &&
+                  cause === primaryHold &&
+                  validFixtureFor(cause, true)
+                )
+                  blocker = undefined;
                 if (!blocker) continue;
                 const causeSource = {
                   calibrationIssueId: cause.calibrationIssueId,
@@ -1482,13 +1488,13 @@ export function createAgentActions(dependencies: ActionDependencies) {
         const holdTarget = (entry: ReleaseHoldSummary) =>
           entry.sourceIssueKey ?? entry.sourceCalibrationId;
         const clearTargets = unique(
-          holds.filter(({ flagsLot }) => flagsLot === false).map(holdTarget),
+          holds.filter(({ flagsLot }) => flagsLot !== true).map(holdTarget),
         );
         const repairTargets = unique(
           holds
             .filter(
               ({ flagsLot, matchesCurrentEvidence, secondPersonApproval, ready }) =>
-                flagsLot !== false &&
+                flagsLot === true &&
                 (!matchesCurrentEvidence ||
                   secondPersonApproval !== "recorded" ||
                   !ready),

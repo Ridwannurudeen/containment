@@ -14,6 +14,7 @@ import { createAgentActions } from "../src/actions.ts";
 import {
   ContainmentService,
   evidenceLinkOf,
+  FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
   type ContainmentRecord,
@@ -737,7 +738,70 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
     );
   }
 
-  assert.equal(rows.length, 7);
+  // 8. Fictional primary hold with a valid additional hold, explained from
+  // the additional source. The two-cause records are not the fixture sample,
+  // so both the validator and explain_verdict refuse it.
+  {
+    const world = await twoCauseWorld();
+    const run1 = (await world.actions(
+      "run_lookback",
+      { issueId: "201" },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    const run2 = (await world.actions(
+      "run_lookback",
+      { issueId: "202" },
+      SITE,
+    )) as { report: LookBackReport; revision: string };
+    await world.setHold(
+      {
+        version: 1,
+        lotId: "LOT-1",
+        lotIssueId: "301",
+        hold: {
+          calibrationIssueId: "201",
+          hash: run1.report.hash,
+          revision: run1.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g-fixture",
+          by: FIXTURE_HOLDER,
+          signer: "signer-1",
+          ready: true,
+        },
+        additionalHolds: [
+          {
+            calibrationIssueId: "202",
+            hash: run2.report.hash,
+            revision: run2.revision,
+            calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+            generation: "g-other",
+            by: "holder-2",
+            signer: "signer-2",
+            ready: true,
+          },
+        ],
+      },
+      "LAB-3",
+    );
+    await record(
+      "fictional primary hold with an additional hold, explained from the additional source",
+      world,
+      "202",
+      "LOT-1",
+      { state: "repair", code: "repair-containment", allowed: false },
+      (explained) => {
+        assert.deepEqual(
+          explained.release.conflicts.map(({ code, sourceIssueKey }) => ({
+            code,
+            sourceIssueKey,
+          })),
+          [{ code: "other-hold-repair", sourceIssueKey: "LAB-3" }],
+        );
+      },
+    );
+  }
+
+  assert.equal(rows.length, 8);
   assert.deepEqual(
     rows.map(({ state, code, outstanding, allowed }) => ({
       state,
@@ -753,6 +817,7 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
       { state: "awaiting", code: "resolve-conflicts", outstanding: true, allowed: false },
       { state: "repair", code: "repair-containment", outstanding: true, allowed: false },
       { state: "expired", code: "clear-stale-hold", outstanding: true, allowed: false },
+      { state: "repair", code: "repair-containment", outstanding: true, allowed: false },
     ],
   );
   for (const row of rows)

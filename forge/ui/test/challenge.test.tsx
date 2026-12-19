@@ -218,9 +218,16 @@ async function openChallenge(app: AppFixture) {
   );
   assert.ok(disclosure, "expected the Test yourself disclosure");
   assert.equal(disclosure.open, false, "the disclosure is collapsed by default");
+  assert.equal(
+    disclosure.getAttribute("role"),
+    null,
+    "the details element carries no unsupported region role",
+  );
   fireEvent.click(disclosure.querySelector("summary")!);
   assert.equal(disclosure.open, true, "the summary opens the disclosure");
   const region = await view.findByRole("region", { name: "Test yourself" });
+  assert.equal(region.tagName, "SECTION", "a labelled section is the region landmark");
+  assert.ok(region.contains(disclosure), "the disclosure sits inside the region");
   return { view, region, disclosure };
 }
 
