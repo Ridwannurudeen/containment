@@ -282,7 +282,7 @@ async function fixture(
 
 test("Start here explains the non-contributor install, solo decision reversal and manual gate", async () => {
   const f = await fixture(false);
-  const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
+  const steps = f.document.querySelectorAll("#start-here ol.steps > li");
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[0].textContent!, /Ask an organization administrator/);
@@ -310,12 +310,48 @@ test("Start here explains the non-contributor install, solo decision reversal an
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
   );
+  assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
+});
+
+test("first open collapses the Start here guide, hides the release gate, gates Self-test and keeps one primary setup action", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3", generation: "" });
+  const doc = f.document;
+  const guide = doc.querySelector("#start-here details") as HTMLDetailsElement;
+  assert.ok(guide, "the Start here steps sit in a disclosure");
+  assert.equal(guide.open, false, "collapsed by default");
+  assert.equal(guide.querySelector("summary")!.textContent!.trim(), "Step-by-step guide (8 steps)");
+  assert.equal(guide.querySelectorAll("ol.steps > li").length, 8, "the list stays in the DOM");
+  assert.ok(doc.querySelector("#start-here > p"), "the closing note stays outside the disclosure");
+  const gate = doc.getElementById("release-gate")!;
+  assert.equal(gate.hidden, true, "the release gate section is hidden until a sample exists");
+  assert.equal((doc.getElementById("install-gate") as HTMLButtonElement).disabled, true);
+  assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
+  f.button.click();
+  await f.settled();
+  assert.equal(f.calls.includes("selfTest"), false, "a first-open click does not run Self-test");
+  assert.equal(f.results.hidden, true);
+  assert.equal(doc.getElementById("problem")!.hidden, true);
+  const primary = [...doc.querySelectorAll("button.primary")].filter((b) => !b.closest("[hidden]"));
+  assert.deepEqual(
+    primary.map((b) => b.id),
+    ["prepare-walkthrough"],
+    "the guided setup action is the single primary action on first open",
+  );
+  assert.equal((doc.getElementById("save") as HTMLButtonElement).classList.contains("primary"), false);
+  assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false);
+});
+
+test("a ready sample reveals the release gate and enables Self-test", async () => {
+  const f = await fixture(true);
+  const doc = f.document;
+  assert.equal(doc.getElementById("release-gate")!.hidden, false);
   assert.equal(f.button.disabled, false);
+  assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false, "the manual button stays secondary to guided setup");
 });
 
 test("Start here routes to the populated investigation before optional release setup", async () => {
   const f = await fixture(false);
-  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+  const steps = [...f.document.querySelectorAll("#start-here ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
   assert.match(steps[1], /Save settings.*Create sample lab.*Open investigation.*Look-back/);
@@ -335,7 +371,7 @@ test("Start here routes to the populated investigation before optional release s
 
 test("Start here and the judge guide make BAL-01 the correction and preview July after release", async () => {
   const f = await fixture(false);
-  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+  const steps = [...f.document.querySelectorAll("#start-here ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
   assert.equal(steps.length, 8);
@@ -841,12 +877,20 @@ test("diagnostic messages are rendered as text rather than markup", async () => 
 });
 
 for (const error of ["SQL", "Jira", "types"] as const)
-  test(`self-test remains available after initial ${error} loading fails`, async () => {
+  test(`Self-test stays disabled until settings load after initial ${error} loading fails`, async () => {
     const f = await fixture(true, error);
     assert.match(
       f.document.getElementById("error")!.textContent!,
       /could not be read/,
     );
+    assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
+    f.button.click();
+    await f.settled();
+    assert.equal(f.calls.filter((name) => name === "selfTest").length, 0);
+    assert.equal(f.results.children.length, 0);
+    f.flags.loadError = undefined;
+    (f.document.getElementById("retry") as HTMLButtonElement).click();
+    await f.settled();
     assert.equal(f.button.disabled, false);
     f.flags.needsFix = true;
     f.button.click();
@@ -857,16 +901,13 @@ for (const error of ["SQL", "Jira", "types"] as const)
   });
 
 for (const error of ["SQL", "Jira", "types"] as const)
-  test(`successful diagnostics preserve Retry for failed ${error} settings loading`, async () => {
+  test(`Retry after failed ${error} settings loading restores the settings form and Self-test`, async () => {
     const f = await fixture(true, error);
-    f.button.click();
-    await f.settled();
-    assert.match(f.status.textContent!, /self-test passed/);
-    assert.equal(f.results.children.length, 5);
+    assert.equal(f.button.disabled, true);
     assert.equal(f.document.getElementById("problem")!.hidden, false);
     assert.match(
       f.document.getElementById("error")!.textContent!,
-      /Lab settings have not loaded/,
+      /could not be read/,
     );
     assert.equal(
       (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
@@ -884,12 +925,20 @@ for (const error of ["SQL", "Jira", "types"] as const)
       false,
     );
     assert.equal(f.document.getElementById("problem")!.hidden, true);
-    assert.equal(f.status.textContent, "");
-    assert.equal(f.results.hidden, true);
+    assert.equal(f.button.disabled, false);
+    f.button.click();
+    await f.settled();
+    assert.match(f.status.textContent!, /Core setup self-test passed/);
+    assert.equal(f.results.children.length, 5);
   });
 
-test("failed then successful diagnostics retain the settings reload recovery", async () => {
+test("failed then successful diagnostics after a settings reload keep the retry path", async () => {
   const f = await fixture(true, "SQL");
+  assert.equal(f.button.disabled, true);
+  f.flags.loadError = undefined;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.button.disabled, false);
   f.flags.fail = true;
   f.button.click();
   await f.settled();
@@ -897,19 +946,13 @@ test("failed then successful diagnostics retain the settings reload recovery", a
     f.document.getElementById("error")!.textContent!,
     /administrator permission/,
   );
-  f.flags.fail = false;
-  f.button.click();
-  await f.settled();
   assert.equal(f.document.getElementById("problem")!.hidden, false);
-  assert.doesNotMatch(
-    f.document.getElementById("error")!.textContent!,
-    /administrator permission/,
-  );
-  f.flags.loadError = undefined;
+  f.flags.fail = false;
   (f.document.getElementById("retry") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(f.calls.filter((name) => name === "bootstrap").length, 2);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
   assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
+  assert.match(f.status.textContent!, /self-test passed/);
   assert.equal(
     (f.document.getElementById("settings-fields") as HTMLFieldSetElement)
       .disabled,

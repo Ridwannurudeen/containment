@@ -158,9 +158,10 @@
             mirrored into Jira.
           </p>
           <div class="actions">
-            <button id="save" class="primary" type="submit">Save settings</button>
+            <button id="save" type="submit">Save settings</button>
             <button
               id="prepare-walkthrough"
+              class="primary"
               type="button"
               aria-describedby="setup-rail-help"
             >
@@ -227,6 +228,8 @@
       </section>
       <section id="start-here" aria-labelledby="start-title">
         <h2 id="start-title">Start here</h2>
+        <details id="start-here-guide">
+          <summary>Step-by-step guide (8 steps)</summary>
         <ol class="steps">
           <li>
             <strong>Install.</strong> Ask an organization administrator to use
@@ -296,6 +299,7 @@
             saved assessment. Nothing is saved.
           </li>
         </ol>
+        </details>
         <p>
           To record a new failure, open Lab in the saved space, select a
           calibration, set Result to Fail and save. You can also move its work
@@ -324,7 +328,7 @@
           ></ol>
         </details>
       </section>
-      <section aria-labelledby="gate-title">
+      <section id="release-gate" aria-labelledby="gate-title" hidden>
         <h2 id="gate-title">Optional release gate</h2>
         <p>
           Install the second-person check on every transition to the saved

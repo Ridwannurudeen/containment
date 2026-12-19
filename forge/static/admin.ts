@@ -95,6 +95,7 @@ const refusalStatuses = element<HTMLTextAreaElement>("refusal-statuses");
 const saveButton = element<HTMLButtonElement>("save");
 const conflicts = element("customer-conflicts");
 const conflictList = element<HTMLUListElement>("conflict-list");
+const releaseGate = element<HTMLElement>("release-gate");
 const installGate = element<HTMLButtonElement>("install-gate");
 const verifyGate = document.createElement("button");
 verifyGate.id = "verify-gate";
@@ -214,7 +215,8 @@ function controls(): void {
     state.sample.id !== "mass-v3" ||
     !!state.sample.resetting ||
     !!state.sample.resetRequired;
-  selfTest.disabled = busy || dirty;
+  releaseGate.hidden = !state || !evidenceReady(state.sample);
+  selfTest.disabled = busy || dirty || !state?.settings;
   for (const button of conflictList.querySelectorAll("button"))
     button.disabled = busy;
   root.setAttribute("aria-busy", String(busy));
@@ -294,7 +296,6 @@ function sampleState(): void {
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
   create.textContent = optionalSetup ? "Finish optional sample setup" : "Create sample lab";
-  create.classList.toggle("primary", !ready);
   if (ready && sampleLab.previousElementSibling === form) form.before(sampleLab);
   if (!ready && form.previousElementSibling === sampleLab) form.after(sampleLab);
 }
