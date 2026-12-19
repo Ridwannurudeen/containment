@@ -1086,16 +1086,6 @@ export function LookBack({
           )}
         </p>
       </header>
-      {investigation && challengeApplies(report, calibrationId) && (
-        <Challenge
-          key={investigation.revision}
-          client={investigation.client}
-          revision={investigation.revision}
-          issueId={investigation.issueId}
-          busy={investigation.busy}
-          report={report}
-        />
-      )}
       <fieldset className="onset">
         <legend>Explore onset</legend>
         {MODELS.map((entry) => (
@@ -1809,6 +1799,18 @@ export function Panel({
           controls: evidenceHistory.controls,
         }}
       />
+      {investigation && challengeApplies(data.report, data.calibrationId) && (
+        <Challenge
+          key={investigation.revision}
+          client={investigation.client}
+          revision={investigation.revision}
+          issueId={investigation.issueId}
+          busy={investigation.busy}
+          report={data.report}
+          calibrationId={data.calibrationId}
+          heading="h1"
+        />
+      )}
       <ImpactRecord
         report={data.report}
         lab={data.lab}

@@ -1485,19 +1485,32 @@ footer {
 }
 
 /* Test yourself challenge */
+.challenge {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.challenge > summary {
+  color: var(--ink);
+}
+.challenge > summary h2,
+.challenge > summary h3 {
+  display: inline;
+  margin: 0;
+}
+.challenge-body {
+  margin-top: 12px;
+}
 .challenge-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 8px;
-}
-.challenge-toolbar h2 {
-  margin: 0;
+  margin-bottom: 16px;
 }
 .challenge-intro {
-  margin-bottom: 16px;
+  margin: 0;
   color: var(--muted);
 }
 .challenge-grid {
@@ -1522,7 +1535,8 @@ footer {
   background: var(--surface);
   overflow-wrap: anywhere;
 }
-.challenge-card h3 {
+.challenge-card h3,
+.challenge-card h4 {
   margin: 0 0 8px;
 }
 .challenge-prompt {

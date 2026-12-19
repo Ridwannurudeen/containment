@@ -12,7 +12,7 @@ import type {
 } from "../../src/amend.ts";
 import type { LabService } from "../../src/service.ts";
 import type { Client } from "./client.ts";
-import { needsReview } from "./Panel.tsx";
+import { needsReview } from "./lookback.ts";
 
 type WhatIfResult = Awaited<ReturnType<LabService["whatIf"]>>;
 type ComputedFailure = Extract<FailureComparison, { rows: ComparisonRow[] }>;
@@ -38,7 +38,7 @@ const listNames = (names: string[]) =>
 export function challengeApplies(
   report: LookBackReport,
   calibrationId?: string,
-): boolean {
+): calibrationId is string {
   return (
     calibrationId === SAMPLES["mass-v3"].failureId &&
     CHALLENGE_SWAP.every((id) =>
@@ -84,11 +84,15 @@ export function onsetAnswer(
   const gainedInstruments = unique(
     gained.map(({ instrumentId }) => instrumentId),
   ).sort();
-  const remainingInstruments = unique(
-    afterFlagged.map(({ instrumentId }) => instrumentId),
-  ).sort();
   const removedLots = beforeLots.filter((lot) => !lots.includes(lot));
   const addedLots = lots.filter((lot) => !beforeLots.includes(lot));
+  const stayingLots = lots.filter((lot) => beforeLots.includes(lot));
+  const instrumentsFor = (group: string[]) =>
+    unique(
+      afterFlagged
+        .filter((row) => group.includes(row.lot))
+        .map(({ instrumentId }) => instrumentId),
+    ).sort();
   const count = afterFlagged.length;
   const before = beforeFlagged.length;
   const answer =
@@ -130,8 +134,22 @@ export function onsetAnswer(
       listMoves.push(`putting ${listNames(addedLots)} on the list`);
     let sentence = capitalize(movements.join(" and "));
     if (listMoves.length > 0) sentence += `, ${listMoves.join(" and ")}`;
-    if (lots.length > 0)
-      sentence += `; ${listNames(lots)} still ${plural(lots.length, "needs", "need")} review${remainingInstruments.length > 0 ? ` for ${listNames(remainingInstruments)}` : ""}`;
+    const remaining: string[] = [];
+    const groupSentence = (
+      names: string[],
+      verb: "now" | "still",
+      instruments: string[],
+    ) =>
+      `${listNames(names)} ${verb} ${plural(names.length, "needs", "need")} review${instruments.length > 0 ? ` for ${listNames(instruments)}` : ""}`;
+    if (addedLots.length > 0)
+      remaining.push(
+        groupSentence(addedLots, "now", instrumentsFor(addedLots)),
+      );
+    if (stayingLots.length > 0)
+      remaining.push(
+        groupSentence(stayingLots, "still", instrumentsFor(stayingLots)),
+      );
+    if (remaining.length > 0) sentence += `; ${remaining.join("; ")}`;
     why = `${sentence}.`;
   }
   return {
@@ -152,16 +170,25 @@ const TOTAL_LABELS = [
   "Indeterminate",
   "Measurements needing review",
 ] as const;
+const RELEASE_LABELS = ["Not made worse", "Not accepted at release"] as const;
+type TotalLabel =
+  | (typeof TOTAL_LABELS)[number]
+  | (typeof RELEASE_LABELS)[number];
+const SHORT_LABELS: Record<TotalLabel, string> = {
+  "Still conforms": "conform",
+  "Now fails": "fail",
+  Indeterminate: "indeterminate",
+  "Not made worse": "not made worse",
+  "Not accepted at release": "not accepted at release",
+  "Measurements needing review": "review",
+};
 
 export interface TotalsAnswer {
-  key: TotalsKey;
+  keys: TotalsKey[];
   answer: string;
   explanation: string;
   changed: boolean;
-  totals: Record<
-    (typeof TOTAL_LABELS)[number],
-    { saved: number; proposed: number }
-  >;
+  totals: Record<string, { saved: number; proposed: number }>;
 }
 
 export interface CustomerAnswer {
@@ -173,12 +200,22 @@ export interface CustomerAnswer {
   explanation: string;
 }
 
-function computedFailure(
+function selectedFailure(
   comparison: AmendmentComparison,
-): ComputedFailure | undefined {
-  return comparison.failures.find(
-    (failure): failure is ComputedFailure => "rows" in failure,
+  failureId: string,
+): { failure: ComputedFailure } | { error: string } {
+  const entry = comparison.failures.find(
+    (failure) => failure.failureId === failureId,
   );
+  if (!entry)
+    return {
+      error: `The exchange preview did not include a comparison for ${failureId}.`,
+    };
+  if (!("rows" in entry))
+    return {
+      error: `The look-back for ${failureId} cannot be computed: ${entry.error}`,
+    };
+  return { failure: entry };
 }
 
 function rowFor(
@@ -201,9 +238,7 @@ function exchangeOutcomes(
   failureId: string,
 ): ExchangeOutcome[] {
   return (comparison.exchanged ?? []).flatMap((entry) => {
-    const result =
-      entry.results.find((item) => item.failureId === failureId) ??
-      entry.results[0];
+    const result = entry.results.find((item) => item.failureId === failureId);
     if (!result) return [];
     return [
       {
@@ -220,9 +255,11 @@ function exchangeOutcomes(
 /** Whether the exchange moves the overall totals, from the engine comparison rows. */
 export function totalsAnswer(
   comparison: AmendmentComparison,
+  failureId: string,
 ): TotalsAnswer | undefined {
-  const failure = computedFailure(comparison);
-  if (!failure) return undefined;
+  const selected = selectedFailure(comparison, failureId);
+  if (!("failure" in selected)) return undefined;
+  const { failure } = selected;
   const read = (label: string) => {
     const row = rowFor(failure, label);
     const saved = Number(row?.saved);
@@ -236,28 +273,60 @@ export function totalsAnswer(
   const indeterminate = read("Indeterminate");
   const review = read("Measurements needing review");
   if (!conform || !fail || !indeterminate || !review) return undefined;
-  const totals = {
-    "Still conforms": conform,
-    "Now fails": fail,
-    Indeterminate: indeterminate,
-    "Measurements needing review": review,
-  };
-  const changed = TOTAL_LABELS.some(
-    (label) => totals[label].saved !== totals[label].proposed,
+  const release = RELEASE_LABELS.flatMap((label) => {
+    const value = read(label);
+    return value ? [{ label, ...value }] : [];
+  });
+  const ordered: {
+    label: TotalLabel;
+    short: string;
+    saved: number;
+    proposed: number;
+  }[] = [
+    { label: "Still conforms", short: SHORT_LABELS["Still conforms"], ...conform },
+    { label: "Now fails", short: SHORT_LABELS["Now fails"], ...fail },
+    { label: "Indeterminate", short: SHORT_LABELS.Indeterminate, ...indeterminate },
+    ...release.map((row) => ({
+      label: row.label,
+      short: SHORT_LABELS[row.label],
+      saved: row.saved,
+      proposed: row.proposed,
+    })),
+    {
+      label: "Measurements needing review",
+      short: SHORT_LABELS["Measurements needing review"],
+      ...review,
+    },
+  ];
+  const totals = Object.fromEntries(
+    ordered.map((row) => [
+      row.label,
+      { saved: row.saved, proposed: row.proposed },
+    ]),
   );
-  const key: TotalsKey = !changed
-    ? "same"
-    : fail.proposed > fail.saved
-      ? "fail"
-      : conform.proposed > conform.saved
-        ? "conform"
-        : indeterminate.proposed > indeterminate.saved
-          ? "indeterminate"
-          : "other";
+  const changed = ordered.some((row) => row.saved !== row.proposed);
+  const keys: TotalsKey[] = [];
+  if (!changed) keys.push("same");
+  else {
+    if (fail.proposed > fail.saved) keys.push("fail");
+    if (conform.proposed > conform.saved) keys.push("conform");
+    if (indeterminate.proposed > indeterminate.saved) keys.push("indeterminate");
+    const otherChanged =
+      keys.length === 0 ||
+      review.saved !== review.proposed ||
+      release.some((row) => row.saved !== row.proposed);
+    if (otherChanged) keys.push("other");
+  }
+  const amount = (row: (typeof ordered)[number]) =>
+    row.label === "Measurements needing review"
+      ? `${row.proposed} need review`
+      : `${row.proposed} ${row.short}`;
   const answer = !changed
-    ? `The totals stay the same: ${conform.proposed} conform, ${fail.proposed} fail, ${indeterminate.proposed} indeterminate, ${review.proposed} need review.`
-    : `The totals change: conform ${conform.saved} to ${conform.proposed}, fail ${fail.saved} to ${fail.proposed}, indeterminate ${indeterminate.saved} to ${indeterminate.proposed}, review ${review.saved} to ${review.proposed}.`;
-  const changes = exchangeOutcomes(comparison, failure.failureId).flatMap(
+    ? `The totals stay the same: ${ordered.map(amount).join(", ")}.`
+    : `The totals change: ${ordered
+        .map((row) => `${row.short} ${row.saved} to ${row.proposed}`)
+        .join(", ")}.`;
+  const changes = exchangeOutcomes(comparison, failureId).flatMap(
     (entry) => {
       if (
         entry.savedOverall !== undefined &&
@@ -285,15 +354,12 @@ export function totalsAnswer(
         ? `${capitalize(changes.join(" and "))}, so the totals stay the same.`
         : "Neither swapped reading changes its verdict or review flag, so the totals stay the same.";
   } else {
-    const moved = TOTAL_LABELS.filter(
-      (label) => totals[label].saved !== totals[label].proposed,
-    ).map(
-      (label) =>
-        `${label} from ${totals[label].saved} to ${totals[label].proposed}`,
-    );
+    const moved = ordered
+      .filter((row) => row.saved !== row.proposed)
+      .map((row) => `${row.label} from ${row.saved} to ${row.proposed}`);
     explanation = `${changes.length > 0 ? `${capitalize(changes.join(" and "))}. ` : ""}The changed totals are ${moved.join(", ")}.`;
   }
-  return { key, answer, explanation, changed, totals };
+  return { keys, answer, explanation, changed, totals };
 }
 
 const customerNames = (value: string) =>
@@ -303,9 +369,11 @@ const customerNames = (value: string) =>
 export function customerAnswer(
   comparison: AmendmentComparison,
   saved: LookBackReport,
+  failureId: string,
 ): CustomerAnswer | undefined {
-  const failure = computedFailure(comparison);
-  if (!failure) return undefined;
+  const selected = selectedFailure(comparison, failureId);
+  if (!("failure" in selected)) return undefined;
+  const { failure } = selected;
   const row = rowFor(failure, "Shipped customers needing review");
   if (!row) return undefined;
   const before = customerNames(row.saved);
@@ -383,19 +451,24 @@ type RevealState<T> =
 function useReveal<T>() {
   const [state, setState] = useState<RevealState<T>>({ kind: "idle" });
   const sequence = useRef(0);
+  const running = useRef(false);
   const active = useRef(true);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
       sequence.current++;
+      running.current = false;
     };
   }, []);
   function reset() {
     sequence.current++;
+    running.current = false;
     setState({ kind: "idle" });
   }
   async function reveal(load: () => Promise<T>) {
+    if (running.current) return;
+    running.current = true;
     const request = ++sequence.current;
     setState({ kind: "pending" });
     try {
@@ -411,6 +484,8 @@ function useReveal<T>() {
               ? problem.message
               : "The engine answer could not be computed. Try again.",
         });
+    } finally {
+      if (request === sequence.current) running.current = false;
     }
   }
   return { state, reveal, reset };
@@ -421,7 +496,8 @@ const TOTAL_OPTIONS = [
   { key: "fail", label: "Yes, more readings fail" },
   { key: "conform", label: "Yes, more readings conform" },
   { key: "indeterminate", label: "Yes, more readings are indeterminate" },
-] as const;
+  { key: "other", label: "Yes, the totals change in another way" },
+] as const satisfies readonly { key: TotalsKey; label: string }[];
 
 function RevealResult({
   state,
@@ -465,6 +541,8 @@ export interface ChallengeProps {
   issueId?: string;
   busy: boolean;
   report: LookBackReport;
+  calibrationId: string;
+  heading: "h1" | "h2";
 }
 
 /** Three predict-then-reveal exercises over the saved look-back. Nothing is saved. */
@@ -474,6 +552,8 @@ export function Challenge({
   issueId,
   busy,
   report,
+  calibrationId,
+  heading,
 }: ChallengeProps) {
   const id = useId();
   const [picked, setPicked] = useState<string[]>([]);
@@ -482,6 +562,12 @@ export function Challenge({
   const onset = useReveal<WhatIfResult>();
   const totals = useReveal<AmendmentComparison>();
   const customer = useReveal<AmendmentComparison>();
+  const exchange = useRef<{
+    revision: string;
+    promise: Promise<AmendmentComparison>;
+  }>();
+  const SectionHeading = heading === "h1" ? "h2" : "h3";
+  const CardHeading = heading === "h1" ? "h3" : "h4";
   const lotChoices = report.lots.map(({ lot }) => lot);
   const customerOptions = [
     ...report.customers.map(({ customer: name }) => ({
@@ -509,24 +595,43 @@ export function Challenge({
     setPicked([]);
     setTotalsChoice("");
     setCustomerChoice("");
+    exchange.current = undefined;
     onset.reset();
     totals.reset();
     customer.reset();
   }
 
   function loadExchange() {
-    return client.request<AmendmentComparison>("previewAmendment", {
-      revision,
-      exchange: [CHALLENGE_SWAP[0], CHALLENGE_SWAP[1]],
+    if (exchange.current?.revision === revision)
+      return exchange.current.promise;
+    const promise = client
+      .request<AmendmentComparison>("previewAmendment", {
+        revision,
+        exchange: [CHALLENGE_SWAP[0], CHALLENGE_SWAP[1]],
+      })
+      .then((comparison) => {
+        if (comparison.revision !== revision)
+          throw new Error(
+            "The lab changed. Reload before previewing the exchange.",
+          );
+        return comparison;
+      });
+    const entry = { revision, promise };
+    exchange.current = entry;
+    promise.catch(() => {
+      if (exchange.current === entry) exchange.current = undefined;
     });
+    return promise;
   }
 
   async function revealTotals() {
     await totals.reveal(async () => {
       const comparison = await loadExchange();
-      if (!totalsAnswer(comparison))
+      const selected = selectedFailure(comparison, calibrationId);
+      if (!("failure" in selected)) throw new Error(selected.error);
+      if (!totalsAnswer(comparison, calibrationId))
         throw new Error(
-          "The exchange preview did not include a computed comparison.",
+          "The exchange preview did not report the totals for this look-back.",
         );
       return comparison;
     });
@@ -535,9 +640,11 @@ export function Challenge({
   async function revealCustomer() {
     await customer.reveal(async () => {
       const comparison = await loadExchange();
-      if (!customerAnswer(comparison, report))
+      const selected = selectedFailure(comparison, calibrationId);
+      if (!("failure" in selected)) throw new Error(selected.error);
+      if (!customerAnswer(comparison, report, calibrationId))
         throw new Error(
-          "The exchange preview did not include a computed comparison.",
+          "The exchange preview did not report the customer review list for this look-back.",
         );
       return comparison;
     });
@@ -555,34 +662,48 @@ export function Challenge({
     predictedLots.every((lot) => onsetMath.lots.includes(lot));
   const totalsMath =
     totals.state.kind === "ready"
-      ? totalsAnswer(totals.state.value)
+      ? totalsAnswer(totals.state.value, calibrationId)
       : undefined;
   const customerMath =
     customer.state.kind === "ready"
-      ? customerAnswer(customer.state.value, report)
+      ? customerAnswer(customer.state.value, report, calibrationId)
       : undefined;
+  const totalsMatch =
+    totalsMath !== undefined &&
+    (totalsMath.keys as readonly string[]).includes(totalsChoice);
+  const customerMatch =
+    customerMath !== undefined && customerChoice === customerMath.key;
 
   return (
-    <section className="challenge" aria-labelledby={label("title")}>
-      <div className="challenge-toolbar">
-        <h2 id={label("title")}>Test yourself</h2>
-        <button type="button" onClick={reset}>
-          Reset challenge
-        </button>
-      </div>
-      <p className="challenge-intro">
-        Three quick predictions about this look-back. Pick an answer, reveal
-        what the engine computes from the current evidence, then reset to try
-        again. Revealing saves nothing and changes no evidence.
-      </p>
-      <ol className="challenge-grid">
-        <li className="challenge-item">
-          <article
-            className="challenge-card"
-            data-challenge="onset"
-            aria-labelledby={label("onset")}
-          >
-            <h3 id={label("onset")}>1. Move the onset to 14 July</h3>
+    <details
+      className="challenge"
+      role="region"
+      aria-labelledby={label("title")}
+    >
+      <summary>
+        <SectionHeading id={label("title")}>Test yourself</SectionHeading>
+      </summary>
+      <div className="challenge-body">
+        <div className="challenge-toolbar">
+          <p className="challenge-intro">
+            Three quick predictions about this look-back. Pick an answer, reveal
+            what the engine computes from the current evidence, then reset to
+            try again. Revealing saves nothing and changes no evidence.
+          </p>
+          <button type="button" onClick={reset}>
+            Reset challenge
+          </button>
+        </div>
+        <ol className="challenge-grid">
+          <li className="challenge-item">
+            <article
+              className="challenge-card"
+              data-challenge="onset"
+              aria-labelledby={label("onset")}
+            >
+              <CardHeading id={label("onset")}>
+                1. Move the onset to 14 July
+              </CardHeading>
             <p className="challenge-prompt">
               If the fault began on 14 July, which lots do you expect to need
               review? Tick all that apply.
@@ -619,9 +740,18 @@ export function Challenge({
               <button
                 type="button"
                 className="primary"
-                aria-label="Reveal answer: move the onset to 14 July"
-                disabled={busy || pending(onset.state) || picked.length === 0}
+                aria-label={
+                  pending(onset.state)
+                    ? "Revealing answer: move the onset to 14 July"
+                    : "Reveal answer: move the onset to 14 July"
+                }
+                disabled={picked.length === 0}
+                aria-disabled={
+                  busy || pending(onset.state) || picked.length === 0
+                }
                 onClick={() => {
+                  if (busy || pending(onset.state) || picked.length === 0)
+                    return;
                   void onset.reveal(() =>
                     client.request<WhatIfResult>("whatIf", {
                       ...(issueId === undefined ? {} : { issueId }),
@@ -662,7 +792,7 @@ export function Challenge({
             data-challenge="totals"
             aria-labelledby={label("totals")}
           >
-            <h3 id={label("totals")}>2. Swap two readings</h3>
+            <CardHeading id={label("totals")}>2. Swap two readings</CardHeading>
             <p className="challenge-prompt">
               If {CHALLENGE_SWAP[0]} and {CHALLENGE_SWAP[1]} exchanged their
               recorded values, would the overall totals change?
@@ -689,9 +819,20 @@ export function Challenge({
               <button
                 type="button"
                 className="primary"
-                aria-label="Reveal answer: swap the two readings"
-                disabled={busy || pending(totals.state) || totalsChoice === ""}
-                onClick={() => void revealTotals()}
+                aria-label={
+                  pending(totals.state)
+                    ? "Revealing answer: swap the two readings"
+                    : "Reveal answer: swap the two readings"
+                }
+                disabled={totalsChoice === ""}
+                aria-disabled={
+                  busy || pending(totals.state) || totalsChoice === ""
+                }
+                onClick={() => {
+                  if (busy || pending(totals.state) || totalsChoice === "")
+                    return;
+                  void revealTotals();
+                }}
               >
                 {pending(totals.state) ? "Revealing…" : "Reveal answer"}
               </button>
@@ -711,9 +852,9 @@ export function Challenge({
                       TOTAL_OPTIONS.find(
                         (option) => option.key === totalsChoice,
                       )?.label ?? totalsChoice,
-                      totalsChoice === totalsMath.key,
+                      totalsMatch,
                     ),
-                    match: totalsChoice === totalsMath.key,
+                    match: totalsMatch,
                   }
                 }
               />
@@ -726,7 +867,9 @@ export function Challenge({
             data-challenge="customer"
             aria-labelledby={label("customer")}
           >
-            <h3 id={label("customer")}>3. Who leaves the review list?</h3>
+            <CardHeading id={label("customer")}>
+              3. Who leaves the review list?
+            </CardHeading>
             <p className="challenge-prompt">
               After the same swap of {CHALLENGE_SWAP[0]} and{" "}
               {CHALLENGE_SWAP[1]}, which shipped customer leaves the review
@@ -756,11 +899,20 @@ export function Challenge({
               <button
                 type="button"
                 className="primary"
-                aria-label="Reveal answer: who leaves the review list"
-                disabled={
+                aria-label={
+                  pending(customer.state)
+                    ? "Revealing answer: who leaves the review list"
+                    : "Reveal answer: who leaves the review list"
+                }
+                disabled={customerChoice === ""}
+                aria-disabled={
                   busy || pending(customer.state) || customerChoice === ""
                 }
-                onClick={() => void revealCustomer()}
+                onClick={() => {
+                  if (busy || pending(customer.state) || customerChoice === "")
+                    return;
+                  void revealCustomer();
+                }}
               >
                 {pending(customer.state) ? "Revealing…" : "Reveal answer"}
               </button>
@@ -780,16 +932,17 @@ export function Challenge({
                       customerOptions.find(
                         (option) => option.key === customerChoice,
                       )?.label ?? customerChoice,
-                      customerChoice === customerMath.key,
+                      customerMatch,
                     ),
-                    match: customerChoice === customerMath.key,
+                    match: customerMatch,
                   }
                 }
               />
             </div>
-          </article>
-        </li>
-      </ol>
-    </section>
+            </article>
+          </li>
+        </ol>
+      </div>
+    </details>
   );
 }

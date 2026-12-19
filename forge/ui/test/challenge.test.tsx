@@ -24,6 +24,7 @@ import type { MappedRecord } from "../../src/database.ts";
 import { parseWhatIf } from "../../src/records.ts";
 import {
   sampleRecords,
+  labView,
   type LabSnapshot,
 } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
@@ -32,6 +33,7 @@ import {
   CHALLENGE_SWAP,
   Challenge,
   challengeApplies,
+  onsetAnswer,
   totalsAnswer,
 } from "../src/Challenge.tsx";
 import type { Client } from "../src/client.ts";
@@ -69,7 +71,10 @@ const WRITE_RESOLVER =
   /^(save|hold|draft|recover|withdraw|sign|propose|approve|accept|clear|create|reset|install|verify|prune|delete)/i;
 
 /** The mass-v3 failed calibration panel with read-only what-if and exchange resolvers. */
-function fixture(mutate?: (measurements: Measurement[]) => void) {
+function fixture(
+  mutate?: (measurements: Measurement[]) => void,
+  options: { otherFailureFirst?: boolean } = {},
+) {
   const base = V3.lab();
   const measurements = structuredClone(base.measurements);
   mutate?.(measurements);
@@ -108,6 +113,19 @@ function fixture(mutate?: (measurements: Measurement[]) => void) {
       },
     ],
   };
+  if (options.otherFailureFirst) {
+    const original = snapshot.lab.calibrations.find(
+      ({ id }) => id === FAILURE_ID,
+    )!;
+    snapshot.lab.calibrations.push({
+      ...structuredClone(original),
+      id: OTHER_FAILURE,
+      instrumentId: "BAL-03",
+      at: "2026-05-01T09:00:00.000Z",
+      asFound: 500,
+    });
+    snapshot.failures.unshift({ id: OTHER_FAILURE, issueId: "29999" });
+  }
   const calibration = snapshot.lab.calibrations.find(
     ({ id }) => id === FAILURE_ID,
   )!;
@@ -179,6 +197,7 @@ function fixture(mutate?: (measurements: Measurement[]) => void) {
   return { snapshot, calibration, reports, panel, client, calls, writes };
 }
 
+const OTHER_FAILURE = "CAL-REF100G-OTHER-FAILED";
 type AppFixture = ReturnType<typeof fixture>;
 type ChallengeName = "onset" | "totals" | "customer";
 
@@ -194,8 +213,15 @@ async function openChallenge(app: AppFixture) {
   const view = await act(async () =>
     render(<App mode="panel" client={app.client} />),
   );
+  const disclosure = view.container.querySelector<HTMLDetailsElement>(
+    "details.challenge",
+  );
+  assert.ok(disclosure, "expected the Test yourself disclosure");
+  assert.equal(disclosure.open, false, "the disclosure is collapsed by default");
+  fireEvent.click(disclosure.querySelector("summary")!);
+  assert.equal(disclosure.open, true, "the summary opens the disclosure");
   const region = await view.findByRole("region", { name: "Test yourself" });
-  return { view, region };
+  return { view, region, disclosure };
 }
 
 async function revealedAnswer(card: HTMLElement) {
@@ -214,12 +240,15 @@ const list = (values: string[]) =>
     ? (values[0] ?? "")
     : `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
 
-function computedFailure(comparison: AmendmentComparison) {
+function computedFailure(
+  comparison: AmendmentComparison,
+  failureId: string = FAILURE_ID,
+) {
   const failure = comparison.failures.find(
     (entry): entry is Extract<FailureComparison, { rows: ComparisonRow[] }> =>
-      "rows" in entry,
+      entry.failureId === failureId && "rows" in entry,
   );
-  assert.ok(failure, "expected a computed amendment comparison");
+  assert.ok(failure, `expected a computed comparison for ${failureId}`);
   return failure;
 }
 
@@ -242,6 +271,29 @@ function expectedOnsetAnswer(report: LookBackReport) {
   return lots.length === 0
     ? "No lot needs review under the 14 July onset."
     : `${list(lots)} ${lots.length === 1 ? "needs" : "need"} review under the 14 July onset.`;
+}
+
+function syntheticComparison(rows: ComparisonRow[]): AmendmentComparison {
+  return {
+    revision: "a".repeat(64),
+    policy: "step",
+    changed: [],
+    exchanged: [],
+    identical: 69,
+    failures: [
+      {
+        failureId: FAILURE_ID,
+        rows,
+        consequence: true,
+        renewal: false,
+        unchanged: 69,
+        alsoChanged: [],
+        savedHash: "saved",
+        proposedHash: "proposed",
+      },
+    ],
+    unmatchedApprovals: [],
+  };
 }
 
 function expectedTotalsAnswer(failure: { rows: ComparisonRow[] }) {
@@ -350,7 +402,19 @@ test("the failed Calibration panel shows three predictions and calls no engine u
     3,
     "three challenge cards render",
   );
-  assert.ok(within(region).getByRole("heading", { name: "Test yourself" }));
+  assert.equal(
+    within(region).getByRole("heading", { name: "Test yourself" }).tagName,
+    "H2",
+  );
+  for (const title of [
+    "1. Move the onset to 14 July",
+    "2. Swap two readings",
+    "3. Who leaves the review list?",
+  ])
+    assert.equal(
+      within(region).getByRole("heading", { name: title }).tagName,
+      "H3",
+    );
   assert.equal(app.calls.filter(({ name }) => name === "whatIf").length, 0);
   assert.equal(
     app.calls.filter(({ name }) => name === "previewAmendment").length,
@@ -378,6 +442,7 @@ test("without an investigation the failed Calibration panel adds no challenge se
   assert.ok(
     view.queryByRole("region", { name: "Test yourself" }) === null,
   );
+  assert.ok(view.container.querySelector("details.challenge") === null);
   assert.equal(app.calls.length, 0);
 });
 
@@ -427,7 +492,7 @@ test("each revealed answer equals the engine result and no write resolver is inv
   );
   const exchangeOutcomes = CHALLENGE_SWAP.map((id) => {
     const entry = comparison.exchanged!.find((item) => item.id === id)!;
-    const result = entry.results[0];
+    const result = entry.results.find((item) => item.failureId === FAILURE_ID)!;
     return `${id} turns from ${result.saved!.result.overall} into ${result.proposed!.result.overall}`;
   });
   assert.equal(
@@ -479,8 +544,8 @@ test("each revealed answer equals the engine result and no write resolver is inv
       .map(({ payload }) => payload),
     [
       { revision: before.revision, exchange: [CHALLENGE_SWAP[0], CHALLENGE_SWAP[1]] },
-      { revision: before.revision, exchange: [CHALLENGE_SWAP[0], CHALLENGE_SWAP[1]] },
     ],
+    "cards 2 and 3 share one exchange preview",
   );
   assert.equal(app.panel().revision, before.revision);
   assert.equal(app.panel().report!.hash, beforeHash);
@@ -779,10 +844,10 @@ test("totalsAnswer reports changed counts from a comparison whose rows move", ()
     ],
     unmatchedApprovals: [],
   };
-  const result = totalsAnswer(synthetic);
+  const result = totalsAnswer(synthetic, FAILURE_ID);
   assert.ok(result);
   assert.equal(result.changed, true);
-  assert.equal(result.key, "fail");
+  assert.deepEqual(result.keys, ["fail", "other"]);
   assert.equal(
     result.answer,
     "The totals change: conform 49 to 48, fail 8 to 9, indeterminate 8 to 8, review 16 to 17.",
@@ -791,6 +856,480 @@ test("totalsAnswer reports changed counts from a comparison whose rows move", ()
     result.explanation,
     "The changed totals are Still conforms from 49 to 48, Now fails from 8 to 9, Measurements needing review from 16 to 17.",
   );
+});
+
+test("cards 2 and 3 read the comparison for the panel's own calibration when another failed calibration is listed first", async () => {
+  const app = fixture(undefined, { otherFailureFirst: true });
+  assert.deepEqual(
+    app.snapshot.failures.map(({ id }) => id),
+    [OTHER_FAILURE, FAILURE_ID],
+  );
+  const comparison = engineExchange(app);
+  assert.deepEqual(
+    comparison.failures.map(({ failureId }) => failureId),
+    [OTHER_FAILURE, FAILURE_ID],
+  );
+  const own = computedFailure(comparison, FAILURE_ID);
+  const other = computedFailure(comparison, OTHER_FAILURE);
+  assert.notEqual(
+    rowFor(other, "Still conforms").proposed,
+    rowFor(own, "Still conforms").proposed,
+    "the other failed calibration has different totals",
+  );
+  const { region } = await openChallenge(app);
+
+  const totalsCard = cardElement(region, "totals");
+  const totalsView = within(totalsCard);
+  fireEvent.click(
+    totalsView.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  fireEvent.click(totalsView.getByRole("button", { name: /^Reveal answer/ }));
+  const totalsText = await revealedAnswer(totalsCard);
+  assert.equal(totalsText, expectedTotalsAnswer(own).text);
+  assert.notEqual(totalsText, expectedTotalsAnswer(other).text);
+
+  const customerCard = cardElement(region, "customer");
+  const customerView = within(customerCard);
+  fireEvent.click(
+    customerView.getByRole("radio", { name: "Fictional Customer B" }),
+  );
+  fireEvent.click(customerView.getByRole("button", { name: /^Reveal answer/ }));
+  const customerText = await revealedAnswer(customerCard);
+  assert.equal(
+    customerText,
+    expectedCustomerAnswer(
+      rowFor(own, "Shipped customers needing review"),
+    ).text,
+  );
+  assert.equal(
+    customerText,
+    "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+  );
+  assert.equal(
+    app.calls.filter(({ name }) => name === "previewAmendment").length,
+    1,
+  );
+
+  // Exchange outcomes tagged for another failure are never borrowed.
+  const foreign = structuredClone(comparison);
+  for (const entry of foreign.exchanged ?? [])
+    for (const result of entry.results) result.failureId = OTHER_FAILURE;
+  const isolated = totalsAnswer(foreign, FAILURE_ID);
+  assert.ok(isolated);
+  assert.equal(
+    isolated.explanation,
+    "Neither swapped reading changes its verdict or review flag, so the totals stay the same.",
+  );
+});
+
+test("an exchange preview without the panel's comparison shows an honest alert", async () => {
+  const app = fixture();
+  const comparison = engineExchange(app);
+  assert.equal(
+    totalsAnswer(
+      {
+        ...comparison,
+        failures: comparison.failures.filter(
+          ({ failureId }) => failureId !== FAILURE_ID,
+        ),
+      },
+      FAILURE_ID,
+    ),
+    undefined,
+  );
+  assert.equal(
+    totalsAnswer(
+      { ...comparison, failures: [{ failureId: FAILURE_ID, error: "refused" }] },
+      FAILURE_ID,
+    ),
+    undefined,
+  );
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    const value = await request<T>(name, payload);
+    if (name !== "previewAmendment") return value;
+    return {
+      ...(value as AmendmentComparison),
+      failures: (value as AmendmentComparison).failures.filter(
+        ({ failureId }) => failureId !== FAILURE_ID,
+      ),
+    } as T;
+  };
+  const { region } = await openChallenge(app);
+  const card = cardElement(region, "totals");
+  const view = within(card);
+  fireEvent.click(
+    view.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  fireEvent.click(view.getByRole("button", { name: /^Reveal answer/ }));
+  const alert = await view.findByRole("alert");
+  assert.equal(
+    alert.textContent,
+    `The exchange preview did not include a comparison for ${FAILURE_ID}.`,
+  );
+  assert.ok(card.querySelector(".challenge-answer") === null);
+});
+
+test("Reveal keeps focus and an enabled control while pending, with a matching accessible name", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  let finish: (() => void) | undefined;
+  let previews = 0;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "previewAmendment") {
+      previews++;
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    }
+    return request<T>(name, payload);
+  };
+  const { region } = await openChallenge(app);
+  const card = cardElement(region, "totals");
+  const view = within(card);
+  fireEvent.click(
+    view.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  const button = view.getByRole("button", {
+    name: "Reveal answer: swap the two readings",
+  }) as HTMLButtonElement;
+  button.focus();
+  fireEvent.click(button);
+  assert.ok(
+    document.activeElement === button,
+    "focus stays on Reveal while pending",
+  );
+  assert.equal(button.disabled, false, "the pending control is not disabled");
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+  assert.equal(button.textContent, "Revealing…");
+  assert.equal(
+    button.getAttribute("aria-label"),
+    "Revealing answer: swap the two readings",
+  );
+  assert.ok(
+    view.getByRole("button", {
+      name: "Revealing answer: swap the two readings",
+    }) === button,
+  );
+  fireEvent.click(button);
+  assert.equal(previews, 1, "a second click while pending is ignored");
+  assert.ok(finish, "the exchange request started");
+  await act(async () => {
+    finish!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await revealedAnswer(card);
+  assert.ok(
+    document.activeElement === button,
+    "focus stays on Reveal after the answer",
+  );
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-disabled"), "false");
+  assert.equal(button.textContent, "Reveal answer");
+  assert.equal(
+    button.getAttribute("aria-label"),
+    "Reveal answer: swap the two readings",
+  );
+  assert.ok(
+    view.getByRole("button", {
+      name: "Reveal answer: swap the two readings",
+    }) === button,
+  );
+});
+
+test("a stale exchange revision is refused and the card shows no answer", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    const value = await request<T>(name, payload);
+    if (name === "previewAmendment")
+      return {
+        ...(value as AmendmentComparison),
+        revision: "b".repeat(64),
+      } as T;
+    return value;
+  };
+  const { region } = await openChallenge(app);
+  const card = cardElement(region, "totals");
+  const view = within(card);
+  fireEvent.click(
+    view.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  fireEvent.click(view.getByRole("button", { name: /^Reveal answer/ }));
+  const alert = await view.findByRole("alert");
+  assert.equal(
+    alert.textContent,
+    "The lab changed. Reload before previewing the exchange.",
+  );
+  assert.ok(card.querySelector(".challenge-answer") === null);
+  const button = view.getByRole("button", {
+    name: "Reveal answer: swap the two readings",
+  }) as HTMLButtonElement;
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-disabled"), "false");
+});
+
+test("cards 2 and 3 share one exchange preview and Reset clears it", async () => {
+  const app = fixture();
+  const { region } = await openChallenge(app);
+  const totalsCard = cardElement(region, "totals");
+  const totalsView = within(totalsCard);
+  fireEvent.click(
+    totalsView.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  fireEvent.click(totalsView.getByRole("button", { name: /^Reveal answer/ }));
+  await revealedAnswer(totalsCard);
+  assert.equal(
+    app.calls.filter(({ name }) => name === "previewAmendment").length,
+    1,
+  );
+  const customerCard = cardElement(region, "customer");
+  const customerView = within(customerCard);
+  fireEvent.click(
+    customerView.getByRole("radio", { name: "Fictional Customer B" }),
+  );
+  fireEvent.click(customerView.getByRole("button", { name: /^Reveal answer/ }));
+  await revealedAnswer(customerCard);
+  assert.equal(
+    app.calls.filter(({ name }) => name === "previewAmendment").length,
+    1,
+    "the second card reuses the comparison",
+  );
+  fireEvent.click(
+    within(region).getByRole("button", { name: "Reset challenge" }),
+  );
+  fireEvent.click(
+    totalsView.getByRole("radio", { name: "No, the totals stay the same" }),
+  );
+  fireEvent.click(totalsView.getByRole("button", { name: /^Reveal answer/ }));
+  await revealedAnswer(totalsCard);
+  assert.equal(
+    app.calls.filter(({ name }) => name === "previewAmendment").length,
+    2,
+    "Reset clears the shared comparison",
+  );
+});
+
+test("totalsAnswer derives keys and release-acceptance changes from the full comparison", () => {
+  const row = (label: string, saved: string, proposed: string): ComparisonRow => ({
+    kind: "outcome",
+    label,
+    saved,
+    proposed,
+    changed: saved !== proposed,
+  });
+  const both = totalsAnswer(
+    syntheticComparison([
+      row("Still conforms", "48", "49"),
+      row("Now fails", "8", "9"),
+      row("Indeterminate", "9", "8"),
+      row("Measurements needing review", "16", "16"),
+    ]),
+    FAILURE_ID,
+  );
+  assert.ok(both);
+  assert.equal(both.changed, true);
+  assert.deepEqual(both.keys, ["fail", "conform"]);
+  assert.equal(both.answer, "The totals change: conform 48 to 49, fail 8 to 9, indeterminate 9 to 8, review 16 to 16.");
+
+  const release = totalsAnswer(
+    syntheticComparison([
+      row("Still conforms", "49", "49"),
+      row("Now fails", "8", "8"),
+      row("Indeterminate", "8", "8"),
+      row("Not made worse", "3", "2"),
+      row("Not accepted at release", "1", "2"),
+      row("Measurements needing review", "16", "16"),
+    ]),
+    FAILURE_ID,
+  );
+  assert.ok(release);
+  assert.equal(release.changed, true);
+  assert.deepEqual(release.keys, ["other"]);
+  assert.equal(
+    release.answer,
+    "The totals change: conform 49 to 49, fail 8 to 8, indeterminate 8 to 8, not made worse 3 to 2, not accepted at release 1 to 2, review 16 to 16.",
+  );
+  assert.equal(
+    release.explanation,
+    "The changed totals are Not made worse from 3 to 2, Not accepted at release from 1 to 2.",
+  );
+  assert.deepEqual(release.totals["Not made worse"], { saved: 3, proposed: 2 });
+  assert.deepEqual(release.totals["Not accepted at release"], { saved: 1, proposed: 2 });
+});
+
+test("the totals card offers the other-change option and matches a release-acceptance change", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  const row = (label: string, saved: string, proposed: string): ComparisonRow => ({
+    kind: "outcome",
+    label,
+    saved,
+    proposed,
+    changed: saved !== proposed,
+  });
+  const comparison = syntheticComparison([
+    row("Still conforms", "49", "49"),
+    row("Now fails", "8", "8"),
+    row("Indeterminate", "8", "8"),
+    row("Not made worse", "3", "2"),
+    row("Not accepted at release", "1", "2"),
+    row("Measurements needing review", "16", "16"),
+  ]);
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "previewAmendment")
+      return { ...comparison, revision: app.snapshot.revision } as T;
+    return request<T>(name, payload);
+  };
+  const { region } = await openChallenge(app);
+  const card = cardElement(region, "totals");
+  const view = within(card);
+  fireEvent.click(
+    view.getByRole("radio", { name: "Yes, the totals change in another way" }),
+  );
+  fireEvent.click(view.getByRole("button", { name: /^Reveal answer/ }));
+  assert.equal(
+    await revealedAnswer(card),
+    "The totals change: conform 49 to 49, fail 8 to 8, indeterminate 8 to 8, not made worse 3 to 2, not accepted at release 1 to 2, review 16 to 16.",
+  );
+  const match = card.querySelector(".challenge-match")!;
+  assert.equal(match.getAttribute("data-match"), "true");
+  assert.equal(
+    match.textContent,
+    'You predicted "Yes, the totals change in another way". That matches the engine.',
+  );
+});
+
+test("onsetAnswer says which lots newly need review and which stay", () => {
+  const row = (
+    measurementId: string,
+    lot: string,
+    instrumentId: string,
+    flagged: boolean,
+  ) =>
+    ({
+      measurementId,
+      lot,
+      instrumentId,
+      overall: flagged ? "now fails" : "still conforms",
+    }) as unknown as Measurement;
+  const saved = {
+    results: [
+      row("A1", "LOT-A", "BAL-01", true),
+      row("B1", "LOT-B", "BAL-02", false),
+    ],
+    lots: [{ lot: "LOT-A" }, { lot: "LOT-B" }],
+  } as unknown as LookBackReport;
+  const preview = {
+    results: [
+      row("A1", "LOT-A", "BAL-01", true),
+      row("B1", "LOT-B", "BAL-02", true),
+    ],
+    lots: [{ lot: "LOT-A" }, { lot: "LOT-B" }],
+  } as unknown as LookBackReport;
+  const result = onsetAnswer(saved, preview);
+  assert.deepEqual(result.beforeLots, ["LOT-A"]);
+  assert.deepEqual(result.lots, ["LOT-A", "LOT-B"]);
+  assert.equal(
+    result.answer,
+    "LOT-A and LOT-B need review under the 14 July onset.",
+  );
+  assert.equal(
+    result.explanation,
+    "Under the 14 July onset, 2 results need review, up from 1. 1 previously unflagged BAL-02 reading starts needing review, putting LOT-B on the list; LOT-B now needs review for BAL-02; LOT-A still needs review for BAL-01.",
+  );
+});
+
+test("Test yourself is a collapsed disclosure after containment and evidence, and before the impact record", async () => {
+  const app = fixture();
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
+  const disclosure = view.container.querySelector<HTMLDetailsElement>(
+    "details.challenge",
+  );
+  assert.ok(disclosure);
+  assert.equal(disclosure.open, false, "collapsed by default");
+  assert.equal(disclosure.querySelector("summary")!.textContent, "Test yourself");
+  const containment = view.getByRole("heading", { name: "Lots and customers" });
+  const evidence = view.getByText("Evidence and assumptions");
+  const impact = view.getByRole("heading", {
+    name: "Impact assessment record",
+  });
+  const before = (first: Node, second: Node) =>
+    Boolean(
+      first.compareDocumentPosition(second) &
+        dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  assert.ok(before(containment, disclosure), "after Lots and customers");
+  assert.ok(before(evidence, disclosure), "after Evidence and assumptions");
+  assert.ok(before(disclosure, impact), "before Impact assessment record");
+});
+
+test("Challenge heading levels follow the panel heading context", () => {
+  const app = fixture();
+  const view = render(
+    <Challenge
+      client={app.client}
+      revision={app.snapshot.revision}
+      busy={false}
+      report={app.reports.step}
+      calibrationId={FAILURE_ID}
+      heading="h2"
+    />,
+  );
+  const disclosure = view.container.querySelector("details")!;
+  fireEvent.click(disclosure.querySelector("summary")!);
+  assert.equal(
+    view.getByRole("heading", { name: "Test yourself" }).tagName,
+    "H3",
+  );
+  for (const title of [
+    "1. Move the onset to 14 July",
+    "2. Swap two readings",
+    "3. Who leaves the review list?",
+  ])
+    assert.equal(
+      view.getByRole("heading", { name: title }).tagName,
+      "H4",
+    );
+});
+
+test("the Lab Look-back tab does not show the Test yourself exercise", async () => {
+  const app = fixture();
+  const data = labView(app.snapshot);
+  const client: Client = {
+    async request<T>(name: string): Promise<T> {
+      if (name === "labSnapshot") return data as T;
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [], checkProposals: [] } as T;
+      throw new Error(`Unexpected resolver call: ${name}`);
+    },
+    async watch() {
+      return async () => {};
+    },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  const view = await act(async () =>
+    render(<App mode="lab" client={client} />),
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 2 });
+  assert.ok(view.queryByText("Test yourself") === null);
+  assert.ok(view.container.querySelector("details.challenge") === null);
 });
 
 test("the challenge grid is three columns at 1440 px and stacks at 375 px", () => {
