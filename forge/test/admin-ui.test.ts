@@ -2054,6 +2054,26 @@ test("dark-mode Reset hover and press keep danger text at 7:1 or better", async 
   assert.match(css, /button\.danger:hover,\s*button\.danger:active \{\s*background: var\(\s*--danger-hover-surface,[\s\S]*?color: var\(--danger-hover,/);
 });
 
+test("Configure disclosure toggles meet the 24 px target above 480 px and preview tables stay in the scroll wrapper", async () => {
+  const css = await readFile("static/admin.css", "utf8");
+  const summary = css.match(/\nsummary \{([^}]*)\}/);
+  assert.ok(summary, "missing base summary rule");
+  const minHeight = summary[1].match(/min-height:\s*(\d+)px/);
+  assert.ok(minHeight && Number(minHeight[1]) >= 24, "disclosure toggles need a 24 px minimum target above 480 px");
+  const narrow = css.match(/@media \(max-width: 480px\) \{([\s\S]*?)\n\}/);
+  assert.ok(narrow && /summary\s*\{[^}]*min-height:\s*44px/.test(narrow[1]), "narrow screens keep the 44 px summary target");
+  const scroll = css.match(/\.table-scroll\s*\{([^}]*)\}/);
+  assert.ok(scroll && /overflow-x:\s*auto/.test(scroll[1]), "missing .table-scroll overflow wrapper");
+  const f = await fixture(true);
+  (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
+  await f.settled();
+  const lots = f.document.querySelector("#preview-lots")!;
+  assert.ok(lots.parentElement!.classList.contains("table-scroll"), "the preview lots table sits in the scroll wrapper");
+  (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).click();
+  const comparison = f.document.querySelector("#preview-correction-table")!;
+  assert.ok(comparison.parentElement!.classList.contains("table-scroll"), "the comparison table sits in the scroll wrapper");
+});
+
 test("setup rail Done steps clear when another action withdraws the protection receipt", async () => {
   const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
     if (name === "installReleaseGate")

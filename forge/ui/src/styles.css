@@ -541,6 +541,7 @@ tbody th {
 }
 .model-table tr.explored > :first-child {
   box-shadow: inset 4px 0 0 var(--ink);
+  padding-left: 8px;
 }
 .interval-strip {
   display: grid;

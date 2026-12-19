@@ -417,6 +417,33 @@ test("first-three-minute styles keep strip bars at 3:1, non-colour selection cue
     assert.match(css, cue);
 });
 
+test("narrow layouts keep the key wide containers inside the page and clear the explored row bar", async () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const explored = css.match(/\.model-table tr\.explored > :first-child\s*\{([^}]*)\}/);
+  assert.ok(explored, "missing .model-table tr.explored > :first-child rule");
+  const bar = explored[1].match(/box-shadow:\s*inset\s+(\d+)px\s+0\s+0/);
+  assert.ok(bar, "missing the explored row selection bar");
+  const padding = explored[1].match(/padding-left:\s*(\d+)px/);
+  assert.ok(padding, "the explored row first cell needs left padding so the bar does not cover its text");
+  assert.ok(Number(padding[1]) >= Number(bar[1]), "left padding must clear the inset selection bar");
+  const scroll = css.match(/\.table-scroll\s*\{([^}]*)\}/);
+  assert.ok(scroll && /overflow-x:\s*auto/.test(scroll[1]), "missing the horizontal scroll wrapper");
+  assert.match(css, /\.lots-table tbody,\s*\.lots-table tr,\s*\.lots-table th,\s*\.lots-table td,[\s\S]*?display: block;/);
+  assert.match(css, /\.model-table tbody,\s*\.model-table tr,\s*\.model-table th,\s*\.model-table td \{\s*display: block;/);
+  assert.match(css, /\.check-table tbody,[\s\S]*?\.ranking-table td \{\s*display: block;/);
+  assert.match(css, /\.impact-document tbody,[\s\S]*?\.amendment-table td \{\s*display: block;/);
+  const app = fixture("mass-v3");
+  const view = render(<Panel data={app.snapshot()} openIssue={() => {}} />);
+  const lots = view.container.querySelector("table.lots-table");
+  assert.ok(lots && lots.closest("section"), "the lots table renders in its section");
+  assert.ok(view.container.querySelector("table.model-table tr.explored"), "the explored model row renders");
+  assert.ok(view.container.querySelector("table.check-table"), "the control chart readings table renders");
+  assert.ok(view.container.querySelector(".control-chart svg"), "the control chart renders inside the figure");
+  const region = view.getByRole("region", { name: "Impact assessment record" });
+  fireEvent.click(within(region).getByText("Show the record"));
+  await waitFor(() => assert.ok(region.querySelector("article.impact-document table"), "the impact record renders its tables"));
+});
+
 test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
   const app = fixture("mass-v3");
   const data = app.snapshot();

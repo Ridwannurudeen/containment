@@ -252,6 +252,8 @@ details {
 summary {
   width: fit-content;
   max-width: 100%;
+  min-height: 24px;
+  padding-block: 4px;
   cursor: pointer;
   color: var(--ds-text-subtle, var(--subtle));
 }
