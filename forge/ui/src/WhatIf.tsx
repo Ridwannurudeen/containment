@@ -58,8 +58,10 @@ export function useInvestigation(
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const sequence = useRef(0);
   const active = useRef(true);
+  const source = useRef<{ client: Client; issueId?: string }>();
   useLayoutEffect(() => {
     active.current = true;
     sequence.current++;
@@ -80,28 +82,52 @@ export function useInvestigation(
   useEffect(() => {
     let cancelled = false;
     let merged = false;
-    setContext(undefined);
+    let pending = 0;
+    const settle = () => {
+      if (cancelled) return;
+      pending -= 1;
+      if (pending === 0) setRefreshing(false);
+    };
+    const previous = source.current;
+    const sameSource =
+      Boolean(config) &&
+      previous?.client === config?.client &&
+      previous?.issueId === config?.issueId;
+    source.current = config
+      ? { client: config.client, issueId: config.issueId }
+      : undefined;
     setContextError("");
-    setGraph(undefined);
-    setGraphHierarchyUnavailable(false);
-    setGraphTwoHopsPartial(false);
+    // Keep the rendered context on an epoch or revision refresh; clear it only
+    // when the linked issue or client changes.
+    if (!sameSource) {
+      setContext(undefined);
+      setGraph(undefined);
+      setGraphHierarchyUnavailable(false);
+      setGraphTwoHopsPartial(false);
+    }
+    setRefreshing(Boolean(config) && sameSource);
     if (config) {
       const payload = config.issueId ? { issueId: config.issueId } : undefined;
+      pending += 1;
       void config.client
         .request<Context>("onsetCandidates", payload)
         .then((value) => {
           if (!cancelled && !merged) setContext(value);
+          settle();
         })
         .catch((problem: unknown) => {
-          if (!cancelled && !merged)
+          if (!cancelled && !merged) {
             setContextError(
               problem instanceof Error
                 ? problem.message
                 : "Context could not be loaded. Retry context.",
             );
+          }
+          settle();
         });
       const teamworkGraph = config.client.graph;
-      if (teamworkGraph && standardIssueId)
+      if (teamworkGraph && standardIssueId) {
+        pending += 1;
         void discoverIssueIds(teamworkGraph, standardIssueId).then(
           async (discovery) => {
             if (cancelled) return;
@@ -125,6 +151,7 @@ export function useInvestigation(
                 : undefined;
             } catch {
               if (!cancelled) setGraph("unchecked");
+              settle();
               return;
             }
             if (cancelled) return;
@@ -136,11 +163,14 @@ export function useInvestigation(
             setGraph(value ? "read" : "empty");
             setGraphHierarchyUnavailable(discovery.hierarchyUnavailable);
             setGraphTwoHopsPartial(discovery.twoHopsPartial);
+            settle();
           },
           () => {
             if (!cancelled) setGraph("unavailable");
+            settle();
           },
         );
+      }
     }
     return () => {
       cancelled = true;
@@ -202,6 +232,7 @@ export function useInvestigation(
     graph,
     graphHierarchyUnavailable,
     graphTwoHopsPartial,
+    refreshing,
     preview,
     comparison,
     error,
@@ -429,7 +460,7 @@ export function WhatIf({
   const instrument = lab.instruments.find(
     (entry) => entry.id === instrumentId,
   )!;
-  const disabled = config.busy || accepting;
+  const disabled = config.busy || accepting || state.refreshing;
   useEffect(() => {
     if (open) drawer.current?.focus();
   }, [open]);
@@ -850,7 +881,7 @@ export function WhatIf({
           </p>
         )}
       </section>
-      <section aria-labelledby={`${id}-proposals`}>
+      <section aria-labelledby={`${id}-proposals`} aria-busy={state.refreshing}>
         <h2 id={`${id}-proposals`}>Proposed checks</h2>
         {state.context?.checkProposals.length === 0 && (
           <p className="muted">
