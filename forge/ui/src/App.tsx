@@ -879,7 +879,9 @@ export function App({
         {data && (
           <p>
             {panel?.report
-              ? "Use Edit lab to compare a corrected CSV. Review containment on this issue after saving."
+              ? panel.containment?.corrections?.length
+                ? "A correction is saved for this evidence. See What the correction changed below."
+                : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
                 : data.failures.length

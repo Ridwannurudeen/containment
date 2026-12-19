@@ -512,6 +512,29 @@ function harness(stored: Frame | LabView) {
   return { client, requests };
 }
 
+test("the panel header follows the rail and points to a saved correction", async () => {
+  const before = harness(snapshot("awaiting-approval"));
+  let view = render(<App mode="panel" client={before.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  const header = () =>
+    view.container.querySelector("header.journey > p")!.textContent!;
+  assert.equal(
+    header(),
+    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
+  );
+  assert.doesNotMatch(header(), /Use Edit lab to compare/);
+  view.unmount();
+
+  const corrected = harness(withRecords(snapshot("stale", true), hero()));
+  view = render(<App mode="panel" client={corrected.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(
+    header(),
+    "A correction is saved for this evidence. See What the correction changed below.",
+  );
+  view.unmount();
+});
+
 test("the rendered rail shows each recovery beside an unchanged headline without new requests", async () => {
   const cases: {
     mode: "panel" | "lab";
