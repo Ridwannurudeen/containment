@@ -48,6 +48,7 @@ import {
   settingsVersion,
   WRITE_LEASE_SECONDS,
   type FullEvidence,
+  type GraphRelation,
 } from "./service.ts";
 
 import {
@@ -793,6 +794,24 @@ export function createLabResolver(dependencies: LabDependencies) {
               ))
           )
             throw new Error("Reload the linked context.");
+          const graphSources = previewInput.graphIssueSources;
+          if (
+            name === "onsetCandidates" &&
+            graphSources !== undefined &&
+            (graphSources === null ||
+              typeof graphSources !== "object" ||
+              Array.isArray(graphSources) ||
+              !Array.isArray(graphIssueIds) ||
+              Object.entries(graphSources).some(
+                ([id, source]) =>
+                  !/^\d+$/.test(id) ||
+                  !(graphIssueIds as unknown[]).includes(id) ||
+                  (source !== "linked" &&
+                    source !== "same-parent" &&
+                    source !== "two-hops"),
+              ))
+          )
+            throw new Error("Reload the linked context.");
           const value =
             name === "whatIf"
               ? await dependencies.readService.whatIf(
@@ -813,6 +832,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   (id) => dependencies.user.issue(id),
                   verifySnapshot,
                   graphIssueIds as string[] | undefined,
+                  graphSources as Partial<Record<string, GraphRelation>> | undefined,
                 );
           return { ok: true, value };
         }

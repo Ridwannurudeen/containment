@@ -540,6 +540,45 @@ test("the hero correction shows equal totals, Customer B leaving review, the sta
   });
   const first = card(region);
   assert.equal(first.querySelector("h3")?.textContent, "Correction 1 (latest)");
+  // The decision summary reads the stored record and the lot's current gate.
+  const delta = first.querySelector(".decision-delta");
+  assert.ok(delta, "the decision summary is shown");
+  assert.equal(
+    delta.querySelector(".decision-delta-headline")?.textContent,
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.",
+  );
+  assert.equal(
+    data.containment?.holds.find((hold) => hold.lotId === "GP-26Q4")?.gate,
+    "stale",
+  );
+  assert.equal(
+    delta.querySelector(".decision-delta-renew")?.textContent,
+    "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release.",
+  );
+  // Only a hold whose live gate is stale earns the renew line.
+  for (const gate of ["approved", "awaiting-approval"] as const) {
+    const settled = render(
+      <Panel
+        data={{
+          ...data,
+          containment: {
+            ...data.containment!,
+            holds: data.containment!.holds.map((hold) =>
+              hold.lotId === "GP-26Q4" ? { ...hold, gate } : hold,
+            ),
+          },
+        }}
+        openIssue={() => {}}
+      />,
+    );
+    const settledDelta = settled.container.querySelector(".decision-delta");
+    assert.ok(settledDelta, `the decision summary is shown with gate ${gate}`);
+    assert.ok(
+      settled.container.querySelector(".decision-delta-renew") === null,
+      `no renew line with gate ${gate}`,
+    );
+    settled.unmount();
+  }
   assert.ok(
     within(first).getByText("Totals are equal before and after."),
     "the equal totals line is shown",
@@ -1218,6 +1257,104 @@ test("N2: a policy change during the save with a failed outbox clear reconciles 
         message.includes(JUDGE) || message.includes(FIXTURE_HOLDER),
     ),
     "the log carries no account id",
+  );
+  f.db.putContainment = putContainment;
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const records = f.states.get(correctionRow)?.corrections ?? [];
+  assert.equal(records.length, 1);
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(records[0].policy, "linear");
+  assert.equal(records[0].after.revision, savedSnapshot.revision);
+  assert.equal(records[0].after.hash, snapshotReport(savedSnapshot).hash);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
+});
+
+test("R2-1: a failed staged rewrite and correction row write reconcile to one record from the saved snapshot", async () => {
+  const control = heroFixture();
+  const controlInitial = await control.service.readSnapshot(SITE);
+  const controlPutMeasurements = control.db.putMeasurements.bind(control.db);
+  let controlSwitched = false;
+  control.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!controlSwitched) {
+      controlSwitched = true;
+      control.settings.policy = "linear";
+    }
+    await controlPutMeasurements(site, rows);
+  };
+  const controlSaved = (await control.service.saveMeasurements(
+    SITE,
+    controlInitial.revision,
+    exchange(controlInitial, "GP-BAL01-03", "GP-BAL01-20"),
+  )) as LabSnapshot;
+  assert.equal(controlSaved.settings.policy, "linear");
+
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const putMeasurements = f.db.putMeasurements.bind(f.db);
+  let switched = false;
+  f.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!switched) {
+      switched = true;
+      f.settings.policy = "linear";
+    }
+    await putMeasurements(site, rows);
+  };
+  const outboxKey = correctionOutboxKey();
+  const correctionRow = correctionKey(f.failureIssueId);
+  const putContainment = f.db.putContainment.bind(f.db);
+  let outboxStages = 0;
+  let rewriteFails = 1;
+  f.db.putContainment = async (site: string, state: ContainmentRecord) => {
+    if (state.lotIssueId === outboxKey && state.pendingCorrections?.length) {
+      outboxStages++;
+      if (outboxStages === 2 && rewriteFails > 0) {
+        rewriteFails--;
+        throw new Error("outbox rewrite unavailable");
+      }
+    }
+    if (state.lotIssueId === correctionRow && state.corrections?.length)
+      throw new Error("correction row unavailable");
+    await putContainment(site, state);
+  };
+  const { result: saved, messages } = await captureConsoleError(() =>
+    f.service.saveMeasurements(
+      SITE,
+      initial.revision,
+      exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    ),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const savedSnapshot = saved as LabSnapshot;
+  assert.equal(switched, true);
+  assert.equal(rewriteFails, 0);
+  assert.equal(JSON.stringify(saved), JSON.stringify(controlSaved));
+  assert.equal(outboxStages, 3);
+  assert.ok(
+    messages.some((message) => message.includes("outbox rewrite unavailable")),
+    "the failed staged rewrite is logged",
+  );
+  assert.ok(
+    messages.some((message) => message.includes("correction row unavailable")),
+    "the failed confirmation is logged",
+  );
+  assert.ok(
+    !messages.some(
+      (message) =>
+        message.includes(JUDGE) || message.includes(FIXTURE_HOLDER),
+    ),
+    "the log carries no account id",
+  );
+  assert.equal(f.states.get(correctionRow)?.corrections, undefined);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections?.length, 1);
+  assert.equal(
+    f.states.get(outboxKey)?.pendingCorrections?.[0].afterRevision,
+    savedSnapshot.revision,
   );
   f.db.putContainment = putContainment;
   const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
