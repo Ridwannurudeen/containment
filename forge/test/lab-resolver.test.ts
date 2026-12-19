@@ -406,6 +406,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     lab: sampleLab(),
     failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId! }],
   };
+  let configured = true;
   let canBrowse = true;
   let canEdit = true;
   let canCreate = true;
@@ -454,7 +455,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     readDb: {
       async getSettings(site) {
         calls.push({ name: "readonly-settings", site });
-        return settings;
+        return configured ? settings : undefined;
       },
       async listRecords(site) {
         calls.push({ name: "readonly-records", site });
@@ -493,7 +494,7 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     db: {
       async getSettings(site) {
         calls.push({ name: "settings", site });
-        return settings;
+        return configured ? settings : undefined;
       },
       async listRecords(site) {
         calls.push({ name: "records", site });
@@ -707,6 +708,9 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     setActor: (value: string | undefined) => {
       actor = value;
     },
+    setConfigured: (value: boolean) => {
+      configured = value;
+    },
     denyPermission: (value: string | undefined) => {
       deniedPermission = value;
     },
@@ -888,6 +892,18 @@ test("containment refuses reserved and malformed principals before reading or si
       assert.deepEqual(await app.invoke(name, payload), ACCESS_DENIED, actor);
   }
   assert.deepEqual(app.calls, []);
+});
+
+test("the Lab page reports setup instead of missing evidence before settings are saved", async () => {
+  const app = fixture();
+  app.setConfigured(false);
+  assert.deepEqual(await app.invoke("labSnapshot"), {
+    ok: false,
+    error:
+      "As-Found is not set up yet. A Jira admin can finish setup in Apps > Manage apps > As-Found > Configure.",
+  });
+  assert.equal(app.calls.some((call) => call.name === "BROWSE_PROJECTS"), false);
+  assert.equal(app.calls.some((call) => call.name === "records"), false);
 });
 
 test("every lab evidence resolver stops at project denial for an authenticated reader", async () => {

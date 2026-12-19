@@ -577,7 +577,15 @@ test("project-usage pages with a null nextPageToken pass preflight and install f
   const transitions = (app.workflow().transitions as Record<string, unknown>[]).map(
     (transition) => ({ ...transition, type: "GLOBAL", links: [] }),
   );
-  app.edit({ scope: { type: "PROJECT" }, transitions });
+  app.edit({
+    scope: { type: "PROJECT" },
+    transitions,
+    version: { id: "version-a", versionNumber: 0 },
+  });
+  for (const status of app.statuses)
+    Object.assign(status, {
+      scope: { type: "PROJECT", project: { id: input.projectId } },
+    });
   app.usages({
     "": {
       workflowId: "workflow-a",
