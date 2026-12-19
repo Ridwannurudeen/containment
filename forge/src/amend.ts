@@ -237,8 +237,9 @@ function labWithProposedRows(lab: Lab, rows: Measurement[]): Lab {
 }
 
 /**
- * The lab an exchange preview proposes: the rows, validation and calculation
- * order are the ones the amendment exchange preview uses. Pure: reads nothing.
+ * The lab an exchange preview proposes. It shares the exchange rows and the
+ * merge/sort with the amendment exchange preview, but skips proposedRows and
+ * validateLabEdit. Pure: reads nothing.
  */
 export function exchangedLab(snapshot: ExchangeSource, input: unknown): Lab {
   return labWithProposedRows(snapshot.lab, exchangeRows(snapshot, input));

@@ -2505,16 +2505,16 @@ test("Try the correction toggles between the before view and a side-by-side fict
     "Fictional preview: runs the GP-BAL01-03 ↔ GP-BAL01-20 reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.",
   );
   assert.ok(report.querySelector("#preview-lots"));
-  assert.equal(report.querySelector("#preview-correction-table"), null);
+  assert.equal(report.querySelector("#preview-correction-table") === null, true);
 
   toggle().focus();
   toggle().click();
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "toggling uses the preview already in memory");
   assert.equal(toggle().getAttribute("aria-pressed"), "true");
   assert.ok(f.document.activeElement === toggle(), "focus stays on the toggle");
-  assert.equal(report.querySelector("#preview-lots"), null);
-  assert.equal(report.querySelector("#preview-figures"), null);
-  assert.equal(report.querySelector("#preview-consequence"), null);
+  assert.equal(report.querySelector("#preview-lots") === null, true);
+  assert.equal(report.querySelector("#preview-figures") === null, true);
+  assert.equal(report.querySelector("#preview-consequence") === null, true);
   assert.match(
     report.textContent!.replace(/\s+/g, " "),
     /Preview only: fictional sample data computed in memory\. The correction is applied in memory only; nothing is saved, held or released in Jira\./,
@@ -2574,7 +2574,13 @@ test("Try the correction toggles between the before view and a side-by-side fict
     ],
   );
   assert.match(f.status.textContent!, /Correction preview on.*in memory only.*Nothing is held or released in Jira/);
-  assert.match(report.querySelector("#preview-evidence")!.textContent!, /Evidence hash: 054dcd29/);
+  const evidenceText = report.querySelector("#preview-evidence")!.textContent!;
+  assert.match(evidenceText, /Evidence hash before the exchange: 054dcd29/);
+  assert.match(
+    evidenceText,
+    new RegExp(`Evidence hash after the exchange: ${previewValue.correction.report.hash}`),
+  );
+  assert.doesNotMatch(evidenceText, /Evidence hash: /);
 
   toggle().click();
   assert.equal(toggle().getAttribute("aria-pressed"), "false");

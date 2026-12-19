@@ -1143,12 +1143,8 @@ function comparisonTable(
       term.append(marker);
     }
     row.append(term);
-    for (const [label, value] of [
-      ["Before the exchange", line.before],
-      ["After the exchange", line.after],
-    ] as const) {
+    for (const value of [line.before, line.after]) {
       const cell = document.createElement("td");
-      cell.dataset.label = label;
       cell.textContent = value;
       if (line.label === "Evidence hash") cell.className = "hash";
       row.append(cell);
@@ -1313,10 +1309,19 @@ function renderPreview(
     item.textContent = assumption;
     assumptionList.append(item);
   }
-  const hash = document.createElement("p");
-  hash.className = "hash";
-  hash.textContent = `Evidence hash: ${report.hash}`;
-  evidence.append(evidenceSummary, assumptionList, hash);
+  const hashes: [string, string][] = correction
+    ? [
+        ["Evidence hash before the exchange", report.hash],
+        ["Evidence hash after the exchange", preview.correction.report.hash],
+      ]
+    : [["Evidence hash", report.hash]];
+  const hashLines = hashes.map(([label, value]) => {
+    const line = document.createElement("p");
+    line.className = "hash";
+    line.textContent = `${label}: ${value}`;
+    return line;
+  });
+  evidence.append(evidenceSummary, assumptionList, ...hashLines);
   previewReport.replaceChildren(
     notice,
     heading,
