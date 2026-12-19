@@ -169,7 +169,7 @@ const unresolvedDestinations =
 function gatePresent(transition: JsonObject, extension: string): boolean {
   return objects(transition.validators ?? []).some((rule) => {
     const parameters =
-      rule.parameters === undefined ? {} : object(rule.parameters);
+      rule.parameters == null ? {} : object(rule.parameters);
     return (
       rule.ruleKey === "forge:expression-validator" &&
       parameters.key === extension &&
@@ -261,7 +261,7 @@ export class WorkflowSetup {
       };
     }
     const statuses = objects(read.statuses);
-    const version = workflow.version === undefined ? undefined : object(workflow.version);
+    const version = workflow.version == null ? undefined : object(workflow.version);
     const transitions = targets.map((transition) => ({
       id: text(transition.id),
       statusId: text(statuses.find(({ statusReference }) =>
@@ -551,7 +551,7 @@ export class WorkflowSetup {
     const capabilities = object(
       await this.json(`/rest/api/3/workflows/capabilities?${query}`, "GET"),
     );
-    const rule = objects(capabilities.forgeRules === undefined ? [] : capabilities.forgeRules).find(
+    const rule = objects(capabilities.forgeRules == null ? [] : capabilities.forgeRules).find(
       (candidate) =>
         candidate.id === extension &&
         candidate.ruleType === "Validator" &&
@@ -603,7 +603,7 @@ export class WorkflowSetup {
       const present = validators.find(
         (candidate) =>
           candidate.ruleKey === ruleKey &&
-          candidate.parameters !== undefined &&
+          candidate.parameters != null &&
           object(candidate.parameters).key === extension,
       );
       if (present) {

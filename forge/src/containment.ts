@@ -1616,6 +1616,7 @@ export class ContainmentService {
       // evidence is resumed. A finished hold gets a new generation and no approval.
       if (
         !hold ||
+        (!!hold.signer && hold.signer === hold.by) ||
         hold.by === "asfound-erased-holder" ||
         !matching ||
         (hold.by === FIXTURE_HOLDER &&
