@@ -18,7 +18,11 @@ import type {
   PanelView,
   StoredEvidence,
 } from "../../src/service.ts";
-import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
+import {
+  MeasurementSaveOutcomeUnknown,
+  StoragePendingError,
+  type Client,
+} from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
@@ -40,6 +44,23 @@ const PANEL_BUSY_RETRY_MESSAGE =
   "Lab setup or another operation is running; retry shortly.";
 /** Delays before each automatic panel retry, for four attempts in total. */
 const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;
+
+interface LoadOptions {
+  preserveStatus?: boolean;
+  onLoaded?: (next: LabView | PanelView) => void;
+  explicitRefresh?: boolean;
+  useCurrentReadings?: boolean;
+  keepContainment?: boolean;
+  automatic?: boolean;
+}
+
+function loadFailure(problem: unknown, mode: "panel" | "lab"): string {
+  return problem instanceof Error
+    ? problem.message
+    : mode === "panel"
+      ? "Look-back could not be loaded. Retry the request."
+      : "The lab could not be loaded. Retry the request.";
+}
 
 /** The saved look-back change in words, matching the correction preview and panel summary. */
 function correctionDelta(before: LabView, after: LabView): string | undefined {
@@ -90,6 +111,7 @@ export function App({
   const [data, setData] = useState<LabView | PanelData>();
   const [loading, setLoading] = useState(true);
   const [autoRetrying, setAutoRetrying] = useState(false);
+  const [storageWait, setStorageWait] = useState("");
   const [pendingAction, setPendingAction] = useState("");
   const [error, setError] = useState("");
   const [containment, setContainment] = useState<{
@@ -156,6 +178,7 @@ export function App({
   const retryTimer = useRef<ReturnType<typeof setTimeout>>();
   const retryOrigin = useRef(false);
   const retryAttempt = useRef(0);
+  const retryCancel = useRef<() => void>();
   const pendingScroll = useRef<{ lotId: string; sourceId?: string } | null>(null);
   const pendingFocus = useRef(false);
   const [scrollRequest, setScrollRequest] = useState(0);
@@ -192,6 +215,7 @@ export function App({
     (reconcilingMeasurements
       ? status.message
       : pendingAction ||
+        storageWait ||
         (autoRetrying
           ? "Updating evidence…"
           : loading
@@ -277,6 +301,23 @@ export function App({
       clearTimeout(retryTimer.current);
       retryTimer.current = undefined;
     }
+    const cancel = retryCancel.current;
+    retryCancel.current = undefined;
+    cancel?.();
+  }
+
+  function pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        if (retryCancel.current === finish) retryCancel.current = undefined;
+        resolve();
+      };
+      retryCancel.current = finish;
+      retryTimer.current = setTimeout(() => {
+        retryTimer.current = undefined;
+        finish();
+      }, ms);
+    });
   }
 
   function keepRowInView(lotId: string, sourceId?: string) {
@@ -364,18 +405,12 @@ export function App({
     useCurrentReadings = false,
     keepContainment = false,
     automatic = false,
-  }: {
-    preserveStatus?: boolean;
-    onLoaded?: (next: LabView | PanelView) => void;
-    explicitRefresh?: boolean;
-    useCurrentReadings?: boolean;
-    keepContainment?: boolean;
-    automatic?: boolean;
-  } = {}) {
+  }: LoadOptions = {}) {
     if (!automatic) {
       clearRetryTimer();
       retryAttempt.current = 0;
       setAutoRetrying(false);
+      setStorageWait("");
     }
     const sequence = ++requestId.current;
     historyRequest.current = undefined;
@@ -392,6 +427,7 @@ export function App({
       );
       if (!active.current || sequence !== requestId.current) return;
       setAutoRetrying(false);
+      setStorageWait("");
       retryAttempt.current = 0;
       const savedMeasurements = pendingMeasurementSave.current;
       if (savedMeasurements) {
@@ -478,12 +514,17 @@ export function App({
       return next;
     } catch (problem: unknown) {
       if (active.current && sequence === requestId.current) {
-        const message =
-          problem instanceof Error
-            ? problem.message
-            : mode === "panel"
-              ? "Look-back could not be loaded. Retry the request."
-              : "The lab could not be loaded. Retry the request.";
+        if (problem instanceof StoragePendingError) {
+          void recoverStorage(problem, {
+            preserveStatus,
+            onLoaded,
+            explicitRefresh,
+            useCurrentReadings,
+            keepContainment,
+          });
+          return;
+        }
+        const message = loadFailure(problem, mode);
         const delay =
           mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE
             ? PANEL_RETRY_DELAYS[retryAttempt.current]
@@ -506,6 +547,7 @@ export function App({
           }, delay);
         } else {
           setAutoRetrying(false);
+          setStorageWait("");
           retryAttempt.current = 0;
           if (mode === "panel") {
             clearContainment();
@@ -516,6 +558,87 @@ export function App({
       }
     } finally {
       if (active.current && sequence === requestId.current) setLoading(false);
+    }
+  }
+
+  function stopStorageRetry(message: string) {
+    setAutoRetrying(false);
+    setStorageWait("");
+    retryAttempt.current = 0;
+    if (mode === "panel") {
+      clearContainment();
+      setStatus(undefined);
+    }
+    setError(message);
+  }
+
+  /** Cold storage recovery: the same countdown and caps as the Configure page, re-issuing this read after prepareStorage. */
+  async function recoverStorage(
+    initial: StoragePendingError,
+    options: Omit<LoadOptions, "automatic">,
+  ) {
+    const sequence = requestId.current;
+    const stale = () => !active.current || sequence !== requestId.current;
+    setAutoRetrying(true);
+    setStorageWait("");
+    setError("");
+    const progressKey = (message: string) =>
+      message.replace(/\s+Forge SQL DDL cooldown active \(\d+ s\)\.$/, "");
+    let pending = initial;
+    let lastProgress = progressKey(initial.message);
+    let unchanged = 0;
+    let cooldownWaits =
+      initial.retryAfterSeconds && initial.retryAfterSeconds > 0 ? 1 : 0;
+    for (;;) {
+      if (stale()) return;
+      const seconds =
+        pending.retryAfterSeconds && pending.retryAfterSeconds > 0
+          ? Math.ceil(pending.retryAfterSeconds)
+          : 0;
+      if (seconds > 0) {
+        for (let remaining = seconds; remaining > 0 && !stale(); remaining--) {
+          setStorageWait(`${pending.message} Retrying in ${remaining} s…`);
+          await pause(1000);
+        }
+        if (stale()) return;
+      } else {
+        setStorageWait(pending.message);
+        await pause(3000);
+        if (stale()) return;
+      }
+      try {
+        await client.request("prepareStorage");
+        if (stale()) return;
+        setStorageWait("");
+        await load({ ...options, automatic: true });
+        return;
+      } catch (nextError: unknown) {
+        if (stale()) return;
+        if (!(nextError instanceof StoragePendingError)) {
+          stopStorageRetry(loadFailure(nextError, mode));
+          return;
+        }
+        pending = nextError;
+        const next = progressKey(pending.message);
+        const advanced = next !== lastProgress;
+        if (advanced) {
+          unchanged = 0;
+          lastProgress = next;
+        }
+        if (pending.retryAfterSeconds && pending.retryAfterSeconds > 0) {
+          if (++cooldownWaits > 10) {
+            stopStorageRetry(pending.message);
+            return;
+          }
+          continue;
+        }
+        setStorageWait(pending.message);
+        if (!advanced) unchanged++;
+        if (unchanged === 3) {
+          stopStorageRetry(pending.message);
+          return;
+        }
+      }
     }
   }
 

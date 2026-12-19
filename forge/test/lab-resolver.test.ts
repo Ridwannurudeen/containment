@@ -5,7 +5,7 @@ import { lookBack, type Calibration } from "../../shared/engine.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { createLabResolver } from "../src/index.ts";
 import { Jira } from "../src/jira.ts";
-import type { MappedRecord } from "../src/database.ts";
+import { StoragePendingError, type MappedRecord } from "../src/database.ts";
 import type { SiteSettings } from "../src/records.ts";
 import {
   sampleRecords,
@@ -407,6 +407,8 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
     failures: [{ id: SAMPLE_FAILURE_ID, issueId: failure.issueId! }],
   };
   let configured = true;
+  let prepareStorageError: Error | undefined;
+  let prepareStorageCalls = 0;
   let canBrowse = true;
   let canEdit = true;
   let canCreate = true;
@@ -701,10 +703,18 @@ function fixture(recordsMode: SiteSettings["recordsMode"] = "jira") {
         return {};
       },
     },
+    prepareStorage: async () => {
+      prepareStorageCalls++;
+      if (prepareStorageError) throw prepareStorageError;
+    },
   });
   return {
     calls,
     accessSeen,
+    setPrepareStorageError: (error: Error | undefined) => {
+      prepareStorageError = error;
+    },
+    prepareStorageCalls: () => prepareStorageCalls,
     setActor: (value: string | undefined) => {
       actor = value;
     },
@@ -904,6 +914,28 @@ test("the Lab page reports setup instead of missing evidence before settings are
   });
   assert.equal(app.calls.some((call) => call.name === "BROWSE_PROJECTS"), false);
   assert.equal(app.calls.some((call) => call.name === "records"), false);
+});
+
+test("the Lab prepareStorage handler advances storage and forwards the cooldown reply", async () => {
+  const app = fixture();
+  const message =
+    "Preparing lab storage for first use: 8 of 22 steps are ready. Retry continues setup.";
+  app.setPrepareStorageError(new StoragePendingError(message, 4));
+  assert.deepEqual(await app.invoke("prepareStorage"), {
+    ok: false,
+    pending: "storage",
+    retryAfterSeconds: 4,
+    error: message,
+  });
+  assert.equal(app.prepareStorageCalls(), 1);
+  app.setPrepareStorageError(undefined);
+  assert.deepEqual(await app.invoke("prepareStorage"), { ok: true, value: {} });
+  assert.equal(app.prepareStorageCalls(), 2);
+  for (const actor of INVALID_ACTORS) {
+    app.setActor(actor);
+    assert.deepEqual(await app.invoke("prepareStorage"), ACCESS_DENIED, actor);
+  }
+  assert.equal(app.prepareStorageCalls(), 2);
 });
 
 test("every lab evidence resolver stops at project denial for an authenticated reader", async () => {
