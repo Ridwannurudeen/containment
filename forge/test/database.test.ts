@@ -746,13 +746,13 @@ describe("W1 cold database preparation", () => {
     });
     const preparation = new Database(adapter, () => adapter.clock);
 
-    await assert.rejects(opening.getSettings("site-a"), /0 of 26/);
+    await assert.rejects(opening.getSettings("site-a"), /0 of 22/);
     assert.equal(adapter.migrationCalls, 0);
-    await assert.rejects(preparation.ensureSchema(), /11 of 26/);
-    await assert.rejects(opening.getSettings("site-a"), /11 of 26/);
+    await assert.rejects(preparation.ensureSchema(), /7 of 22/);
+    await assert.rejects(opening.getSettings("site-a"), /7 of 22/);
     assert.equal(adapter.migrationCalls, 1);
-    await assert.rejects(preparation.ensureSchema(), /18 of 26/);
-    await assert.rejects(preparation.ensureSchema(), /25 of 26/);
+    await assert.rejects(preparation.ensureSchema(), /14 of 22/);
+    await assert.rejects(preparation.ensureSchema(), /21 of 22/);
     await preparation.ensureSchema();
     assert.equal(await opening.getSettings("site-a"), undefined);
     assert.equal(adapter.migrationCalls, 4);
@@ -761,7 +761,7 @@ describe("W1 cold database preparation", () => {
   test("a previous schema version remains pending until sample setup columns are prepared", async () => {
     const adapter = await earlierSchema(17);
     const opening = new Database(adapter, Date.now, { deferSchema: true });
-    await assert.rejects(opening.getSettings("site-a"), /17 of 26/);
+    await assert.rejects(opening.getSettings("site-a"), /13 of 22/);
     assert.equal(adapter.migrationCalls, 1);
     await new Database(adapter).ensureSchema();
     assert.equal(await opening.getSampleChoice("site-a"), undefined);
@@ -1091,13 +1091,18 @@ describe("W1 cold database preparation", () => {
       adapter.clock += 10_000;
     }
     assert.deepEqual(messages, [
-      "Preparing lab storage for first use: 11 of 26 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 18 of 26 steps are ready. Retry continues setup.",
-      "Preparing lab storage for first use: 25 of 26 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 7 of 22 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 14 of 22 steps are ready. Retry continues setup.",
+      "Preparing lab storage for first use: 21 of 22 steps are ready. Retry continues setup.",
     ]);
     assert.equal(adapter.migrations.size, 26);
     assert.equal(new Set(adapter.executedMigrations).size, 22);
     assert.equal(adapter.executedMigrations.length, 22);
+    assert.equal(
+      Number(/of (\d+) steps are ready/.exec(messages[0])?.[1]),
+      adapter.executedMigrations.length,
+      "the fresh-install total equals the DDL steps that actually run",
+    );
     for (const [index, at] of adapter.ddl.entries())
       assert.ok(
         adapter.ddl.filter((other, j) => j >= index && other - at < 60_000)
@@ -1336,9 +1341,9 @@ describe("W1 cold database preparation", () => {
     const { adapter } = fixture();
     adapter.ddlMs = 0;
     const database = new Database(adapter, () => adapter.clock);
-    await assert.rejects(database.ensureSchema(), /12 of 26/);
+    await assert.rejects(database.ensureSchema(), /8 of 22/);
     assert.equal(adapter.ddl.length, 8);
-    await assert.rejects(database.ensureSchema(), /20 of 26/);
+    await assert.rejects(database.ensureSchema(), /16 of 22/);
     assert.equal(adapter.ddl.length, 16);
     await database.ensureSchema();
     assert.equal(adapter.ddl.length, 22);

@@ -453,14 +453,24 @@ export class StoragePendingError extends Error {
   }
 }
 
+// Folded ALTER migrations are recorded through their parent CREATE TABLE and never run on a fresh install.
+const IMPLIED_MIGRATIONS = new Set(
+  MIGRATIONS.flatMap(({ impliedApplied }) => impliedApplied ?? []),
+);
+
+/** Count the migrations that run as their own step, excluding folded ALTER aliases. */
+function runnableMigrations(migrations: readonly SqlMigration[]): number {
+  return migrations.filter(({ name }) => !IMPLIED_MIGRATIONS.has(name)).length;
+}
+
 function storagePending(
   remaining: number,
-  total = MIGRATIONS.length,
+  total = runnableMigrations(MIGRATIONS),
   retryAfterSeconds?: number,
 ): StoragePendingError {
   const base =
     remaining > 0
-      ? `Preparing lab storage for first use: ${total - remaining} of ${total} steps are ready. Retry continues setup.`
+      ? `Preparing lab storage for first use: ${Math.max(0, total - remaining)} of ${total} steps are ready. Retry continues setup.`
       : "Finishing lab storage setup. Retry continues setup.";
   return new StoragePendingError(
     retryAfterSeconds !== undefined
@@ -888,7 +898,7 @@ export class Database {
       },
     );
     if (remaining > 0 || !withinDeadline())
-      throw storagePending(remaining, migrations.length, retryAfterSeconds);
+      throw storagePending(remaining, runnableMigrations(migrations), retryAfterSeconds);
     await this.adapter.execute(
       `UPDATE asfound_runs SET posting_state = CASE
          WHEN comment_id IS NULL THEN 'legacy' ELSE 'posted' END
