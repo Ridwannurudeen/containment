@@ -3446,6 +3446,162 @@ test("a panel busy retry after storage recovery keeps its own lease retry budget
   }
 });
 
+test("a panel busy retry counts pending replies toward the unchanged cap", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let reads = 0;
+  let prepares = 0;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot") {
+      reads += 1;
+      if (reads % 2 === 1) throw new StoragePendingError(STORAGE_FIRST);
+      throw new Error("Lab setup or another operation is running; retry shortly.");
+    }
+    if (name === "prepareStorage") {
+      prepares += 1;
+      return {} as T;
+    }
+    return request<T>(name, payload);
+  };
+  const flush = async () => {
+    await act(async () => {
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+  };
+  const advance = async (ms: number) => {
+    await act(async () => {
+      t.mock.timers.tick(ms);
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const status = () =>
+    view.container.querySelector(".notebook-feedback p.status")!.textContent;
+  try {
+    await flush();
+    assert.equal(reads, 1);
+    assert.equal(prepares, 0);
+    assert.equal(status(), STORAGE_FIRST);
+    await advance(3000);
+    assert.equal(prepares, 1);
+    assert.equal(reads, 2, "the busy reply waits for the two second lease retry");
+    assert.ok(view.queryByRole("alert") === null);
+    await advance(2000);
+    assert.equal(reads, 3, "the busy retry is answered with another pending reply");
+    assert.ok(
+      view.queryByRole("alert") === null,
+      "the pending reply is counted in the same recovery, not restarted",
+    );
+    await advance(3000);
+    assert.equal(prepares, 2);
+    assert.equal(reads, 4);
+    await advance(2000);
+    assert.equal(reads, 5);
+    assert.ok(view.queryByRole("alert") === null);
+    await advance(3000);
+    assert.equal(prepares, 3);
+    assert.equal(reads, 6);
+    await advance(2000);
+    assert.equal(reads, 7);
+    const alert = view.getByRole("alert");
+    assert.equal(alert.textContent, `${STORAGE_FIRST}Retry`);
+    assert.equal(within(alert).getAllByRole("button", { name: "Retry" }).length, 1);
+    assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+    assert.equal(status(), "");
+    await advance(60000);
+    assert.equal(prepares, 3, "no prepareStorage call follows the stop");
+    assert.equal(reads, 7, "no read follows the stop");
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a panel pending reply followed by three busy replies repeating stops at the unchanged cap", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let reads = 0;
+  let prepares = 0;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "panelSnapshot") {
+      reads += 1;
+      if ((reads - 1) % 4 === 0) throw new StoragePendingError(STORAGE_FIRST);
+      throw new Error("Lab setup or another operation is running; retry shortly.");
+    }
+    if (name === "prepareStorage") {
+      prepares += 1;
+      return {} as T;
+    }
+    return request<T>(name, payload);
+  };
+  const flush = async () => {
+    await act(async () => {
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+  };
+  const advance = async (ms: number) => {
+    await act(async () => {
+      t.mock.timers.tick(ms);
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  const status = () =>
+    view.container.querySelector(".notebook-feedback p.status")!.textContent;
+  try {
+    await flush();
+    assert.equal(reads, 1);
+    assert.equal(prepares, 0);
+    assert.equal(status(), STORAGE_FIRST);
+    await advance(3000);
+    assert.equal(prepares, 1);
+    assert.equal(reads, 2);
+    await advance(2000);
+    assert.equal(reads, 3);
+    await advance(4000);
+    assert.equal(reads, 4);
+    await advance(8000);
+    assert.equal(reads, 5, "a pending reply follows the three busy retries");
+    assert.ok(view.queryByRole("alert") === null);
+    assert.equal(status(), STORAGE_FIRST);
+    await advance(3000);
+    assert.equal(prepares, 2);
+    assert.equal(reads, 6);
+    await advance(2000);
+    assert.equal(reads, 7);
+    await advance(4000);
+    assert.equal(reads, 8);
+    await advance(8000);
+    assert.equal(reads, 9);
+    assert.ok(
+      view.queryByRole("alert") === null,
+      "the second pending reply is still counted toward the cap",
+    );
+    await advance(3000);
+    assert.equal(prepares, 3);
+    assert.equal(reads, 10);
+    await advance(2000);
+    assert.equal(reads, 11);
+    await advance(4000);
+    assert.equal(reads, 12);
+    await advance(8000);
+    assert.equal(reads, 13);
+    const alert = view.getByRole("alert");
+    assert.equal(alert.textContent, `${STORAGE_FIRST}Retry`);
+    assert.equal(within(alert).getAllByRole("button", { name: "Retry" }).length, 1);
+    assert.equal(view.getAllByRole("button", { name: "Retry" }).length, 1);
+    assert.equal(status(), "");
+    await advance(60000);
+    assert.equal(prepares, 3, "no prepareStorage call follows the stop");
+    assert.equal(reads, 13, "no read follows the stop");
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
 test("a Lab load keeps the setup wording while the post-setup read is still pending", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const app = fixture("mass-v3");

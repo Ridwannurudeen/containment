@@ -551,6 +551,7 @@ export function App({
                 useCurrentReadings,
                 keepContainment,
                 automatic: true,
+                recovery,
               });
           }, delay);
         } else {
