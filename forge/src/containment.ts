@@ -72,7 +72,9 @@ const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hol
 const STILL_FLAGGED =
   "This source still flags this lot on the current evidence. Use Repair hold and a second-person approval instead.";
 /** Notice drafts name no customer: the name stays in protected Forge SQL. */
-const REDACTED_CUSTOMER = "[held in protected Forge SQL — review in Look-back]";
+const REDACTED_CUSTOMER = "[held in protected Forge SQL: review in Look-back]";
+/** Earlier releases wrote a dash between SQL and review; existing drafts still match. */
+const LEGACY_REDACTED_CUSTOMER = "[held in protected Forge SQL \u2014 review in Look-back]";
 
 /** Exact sample content, independent of the order returned by storage. */
 const sampleContent = (rows: readonly unknown[]) =>
@@ -187,8 +189,11 @@ async function noticeCustomer(
   const customer = saved.report.results.find((row) => row.lot === lotId)?.customer;
   if (
     customer === undefined ||
-    ![`Customer: ${customer}. Lot: ${lotId}.`, `Customer: ${REDACTED_CUSTOMER}. Lot: ${lotId}.`]
-      .includes(notice.text.split("\n", 3)[2])
+    ![
+      `Customer: ${customer}. Lot: ${lotId}.`,
+      `Customer: ${REDACTED_CUSTOMER}. Lot: ${lotId}.`,
+      `Customer: ${LEGACY_REDACTED_CUSTOMER}. Lot: ${lotId}.`,
+    ].includes(notice.text.split("\n", 3)[2])
   )
     return undefined;
   return flagsShipment(saved.report, lotId, customer) ? customer : null;
@@ -798,7 +803,7 @@ export function draftNoticeText(
   if (!lot || !rows.length)
     throw new Error("This lot is not in the current engine evidence.");
   const header = [
-    "DRAFT CUSTOMER NOTICE — human review and sending required.",
+    "DRAFT CUSTOMER NOTICE: human review and sending required.",
     "Computed evidence; disposition by a qualified person.",
     `Customer: ${REDACTED_CUSTOMER}. Lot: ${lot.lot}.`,
   ];

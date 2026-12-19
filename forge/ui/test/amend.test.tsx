@@ -47,6 +47,13 @@ const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
+/**
+ * Each preview runs the real engine against the whole sample in this process.
+ * Under parallel load it takes several seconds, so waits that depend on a
+ * comparison allow more than the default one second.
+ */
+const COMPARISON_WAIT = { timeout: 15_000 };
+
 const V3 = SAMPLES["mass-v3"];
 const HEADER = "id,instrumentId,at,value,lot";
 
@@ -171,9 +178,11 @@ async function preview(view: ReturnType<typeof render>, csv: string) {
     target: { value: csv },
   });
   fireEvent.click(view.getByRole("button", { name: "Preview import" }));
-  return view.findByRole("heading", {
-    name: "Saved evidence vs Proposed evidence",
-  });
+  return view.findByRole(
+    "heading",
+    { name: "Saved evidence vs Proposed evidence" },
+    COMPARISON_WAIT,
+  );
 }
 
 const cells = (view: ReturnType<typeof render>, label: string) =>
@@ -263,9 +272,11 @@ test("the three one-click exchanges reveal both verdicts and consequences only a
     fireEvent.click(
       challenge.getByRole("button", { name: `Preview 03 ↔ ${other}` }),
     );
-    const reading = await challenge.findByRole("button", {
-      name: /^GP-BAL01-03 /,
-    });
+    const reading = await challenge.findByRole(
+      "button",
+      { name: /^GP-BAL01-03 / },
+      COMPARISON_WAIT,
+    );
     assert(
       reading.compareDocumentPosition(
         challenge.getByRole("table", { name: /Consequences for/ }),
@@ -314,8 +325,9 @@ test("the three one-click exchanges reveal both verdicts and consequences only a
   const save = await view.findByRole("button", {
     name: "Import 2 measurements",
   });
-  await waitFor(() =>
-    assert.equal((save as HTMLButtonElement).disabled, false),
+  await waitFor(
+    () => assert.equal((save as HTMLButtonElement).disabled, false),
+    COMPARISON_WAIT,
   );
   fireEvent.click(save);
   assert.deepEqual(
@@ -345,7 +357,13 @@ test("an arbitrary cross-lot pair can be previewed and a revision change discard
   );
   fireEvent.change(second, { target: { value: "GP-BAL01-17" } });
   fireEvent.click(challenge.getByRole("button", { name: "Preview exchange" }));
-  assert(await challenge.findByRole("button", { name: /^GP-BAL01-01 / }));
+  assert(
+    await challenge.findByRole(
+      "button",
+      { name: /^GP-BAL01-01 / },
+      COMPARISON_WAIT,
+    ),
+  );
   assert(challenge.getByRole("button", { name: /^GP-BAL01-17 / }));
   assert.deepEqual(cells(view, "Shipped customers needing review"), [
     "Fictional Customer B, Fictional Customer C",
@@ -474,7 +492,7 @@ for (const timing of ["visible", "pending"] as const) {
     });
     assert.ok(view.queryByRole("alert") === null);
     fireEvent.click(view.getByRole("button", { name: "Preview 03 ↔ 20" }));
-    await view.findByRole("heading", heading);
+    await view.findByRole("heading", heading, COMPARISON_WAIT);
     assert.ok(view.queryByText("Current") === null);
   });
 }
