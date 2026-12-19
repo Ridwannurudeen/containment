@@ -7,6 +7,17 @@ export class MeasurementSaveOutcomeUnknown extends Error {
   }
 }
 
+/** Forge SQL storage is still being prepared; retryAfterSeconds carries the platform cooldown. */
+export class StoragePendingError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+    this.name = "StoragePendingError";
+  }
+}
+
 export interface Client {
   request<T>(name: string, payload?: Record<string, unknown>): Promise<T>;
   watch(

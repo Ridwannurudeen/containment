@@ -573,6 +573,8 @@ interface LabDependencies {
     Partial<Pick<ContainmentService, "workflowProtection" | "proposeOnset" | "approveOnset" | "withdrawNotice" | "clearStaleHold">>;
   previewAmendment?: (request: Request<unknown>) => Promise<unknown>;
   caseHandlers?: ReturnType<typeof createCaseHandlers>;
+  /** Advances cold Forge SQL preparation when the Lab or panel retry loop asks. */
+  prepareStorage?(): Promise<void>;
 }
 
 function contextId(value: unknown): string | undefined {
@@ -1271,6 +1273,24 @@ export function createLabResolver(dependencies: LabDependencies) {
       }
     };
   }
+  const prepareStorage = dependencies.prepareStorage;
+  if (prepareStorage)
+    handlers.prepareStorage = async ({ context }) => {
+      try {
+        trustedSite(context, dependencies.appContext());
+        const actor = context.accountId;
+        if (
+          typeof actor !== "string" ||
+          !/^[A-Za-z0-9:-]{1,128}$/.test(actor) ||
+          ["unknown", FIXTURE_HOLDER, "asfound-erased-holder"].includes(actor)
+        )
+          throw new EvidenceUnavailable();
+        await prepareStorage();
+        return { ok: true, value: {} };
+      } catch (error: unknown) {
+        return failureReply(error);
+      }
+    };
   if (dependencies.previewAmendment)
     handlers.previewAmendment = dependencies.previewAmendment;
   Object.assign(handlers, dependencies.caseHandlers);
@@ -1374,6 +1394,7 @@ export const labHandler = createLabResolver({
   service,
   appContext: getAppContext,
   containment,
+  prepareStorage: () => storagePreparation.ensureSchema(),
   caseHandlers: createCaseHandlers({
     readDb: db.readOnly(),
     db,
