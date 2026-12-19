@@ -236,7 +236,7 @@ function buildRules(facts) {
   };
 }
 
-const PLACEHOLDER = /\[(?:OWNER:[^\]\n]*|DEPENDS:[^\]\n]*|VERIFY LIVE|TIME AFTER INSTALL TEST|(?:TODO|TBD|FIXME|PLACEHOLDER|INSERT)(?::[^\]\n]*)?)\]|\[(?:N|[a-wyz]|list|link to [^\]\n]*)\](?![(\[:])/g;
+const PLACEHOLDER = /\[(?:OWNER:[^\]\n]*|DEPENDS:[^\]\n]*|VERIFY LIVE|TIME AFTER INSTALL TEST|(?:TODO|TBD|FIXME|PLACEHOLDER|INSERT)(?::[^\]\n]*)?)\]|(?<!\w)\[(?:N|[a-wyz]|list|link to [^\]\n]*)\](?![(\[:])/g;
 const DRAFT_STATUS = /\b(?:owner review draft|draft for owner review)\b/i;
 const QUOTED_MARKER = /<!--\s*submission-truth:\s*quoted\s*-->/i;
 const QUOTED_COLUMN = /\bqualifying text\b|\(rules\)/i;
@@ -262,6 +262,7 @@ const RETIRED_PATTERNS = [
   [/\bDB_FILE\b|\/etc\/asfound\.env\b|\basfound\.service\b|\/opt\/asfound\b|\b127\.0\.0\.1:8791\b|\bsystemctl\b|\bnginx\b|\bvhost\b|\bRestart=always\b/gi, "VPS deployment instruction"],
   [/\bhealthz\b/gi, "retired VPS health endpoint"],
   [/\bPOLICY_MODEL\b/g, "retired POLICY_MODEL policy selector"],
+  [/\bALLOWED_APP_IDS\b/g, "retired remote allow-list ALLOWED_APP_IDS"],
   [/[Oo]ut of tolerance at release/g, "retired verdict label"],
   [/\bTASK_STATE_[A-Z_]+\b/gi, "removed A2A task state"],
   [/\b(?:GetTask|SubscribeToTask)\b/g, "removed A2A long-task API"],
@@ -342,8 +343,11 @@ function scanHygiene(line, mode, add) {
   }
 }
 
-/** Claims the line asserts: sample figures, customers, lots, retired features, enforcement, compliance, firsts. */
-function scanAssertions(line, rules, add) {
+/** Names that tie a document to the fictional mass sample (v3, or the stale v2 it replaced). */
+const SAMPLE_IDENTIFIERS = /\bmass-v[23]\b|\bGP-26Q[1-4]\b|\bREF-100G\b|\bBAL-0\d\b|\bGP-BAL0\d|\bCustomers? [BC]\b|\bsample lab\b|\bAcme Medical\b|\bNimbus Diagnostics\b|\b229[0-2]\b/;
+
+/** Sample figures, customers, lots and hashes, checked against the facts file. */
+function scanSampleFigures(line, rules, add) {
   // Stale sample figures: verdict triples in words and in slash form.
   for (const match of line.matchAll(
     /\b(\d{1,3})\s*(?:still\s+|now\s+)?conform(?:s|ing|ity)?\b[^.;\n]{0,50}?\b(\d{1,3})\s*(?:now\s+|still\s+)?fail(?:s|ing|ed)?\b[^.;\n]{0,50}?\b(\d{1,3})\s*(?:are\s+|is\s+)?indeterminate\b/gi,
@@ -467,11 +471,11 @@ function scanAssertions(line, rules, add) {
   if (changeContext) {
     if (
       new RegExp(
-        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b[^.;\\n]{0,60}?\\b(?:remains|stays)\\b[^.;\\n]{0,40}?\\b(?:review|list|flagged|held|under review)\\b`,
+        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b(?:(?!\\bCustomer\\s+[A-Z]\\b|\\bleaves\\b)[^.;\\n]){0,60}?\\b(?:remains|stays)\\b[^.;\\n]{0,40}?\\b(?:review|list|flagged|held|under review)\\b`,
         "i",
       ).test(line) ||
       new RegExp(
-        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b[^.;\\n]{0,40}?\\b(?:still requires?|still needs?|continues? to require|is not cleared|isn't cleared|is not removed)\\b[^.;\\n]{0,30}?\\breview\\b`,
+        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b(?:(?!\\bCustomer\\s+[A-Z]\\b|\\bleaves\\b)[^.;\\n]){0,40}?\\b(?:still requires?|still needs?|continues? to require|is not cleared|isn't cleared|is not removed)\\b[^.;\\n]{0,30}?\\breview\\b`,
         "i",
       ).test(line) ||
       new RegExp(
@@ -524,6 +528,15 @@ function scanAssertions(line, rules, add) {
       );
     }
   }
+
+}
+
+/**
+ * Claims the line asserts. Sample figures are checked only when `sampleDocument` is set:
+ * a document about another fixture (an imported case) cannot contradict the mass sample.
+ */
+function scanAssertions(line, rules, add, sampleDocument) {
+  if (sampleDocument) scanSampleFigures(line, rules, add);
 
   // Obsolete remote-agent and VPS claims. A retirement or absence word exempts only its own clause.
   const retiredLabels = [];
@@ -678,7 +691,9 @@ function run(argv) {
     console.log(USAGE);
     return 0;
   }
-  const factsRefusal = deniedSegments(segmentsOf(options.facts));
+  const factsRefusal =
+    deniedSegments(segmentsOf(options.facts)) ??
+    (existsSync(options.facts) ? deniedSegments(segmentsOf(realpathSync(options.facts))) : null);
   if (factsRefusal) {
     console.error(`Refused --facts path, never read: ${options.facts} (${factsRefusal})`);
     return 2;
@@ -690,7 +705,9 @@ function run(argv) {
     console.error(`Cannot read facts file ${options.facts}: ${error.message}`);
     return 2;
   }
-  const rootRefusal = deniedSegments([...segmentsOf(options.root), "."]);
+  const rootRefusal =
+    deniedSegments([...segmentsOf(options.root), "."]) ??
+    (existsSync(options.root) ? deniedSegments([...segmentsOf(realpathSync(options.root)), "."]) : null);
   if (rootRefusal) {
     console.error(`Refused --root, never read: ${options.root} (${rootRefusal})`);
     return 2;
@@ -720,6 +737,7 @@ function run(argv) {
     const contents = readFileSync(path.join(options.root, file), "utf8");
     const lines = contents.split(/\r?\n/);
     const assertions = assertionText(lines);
+    const sampleDocument = SAMPLE_IDENTIFIERS.test(contents);
     const byKey = new Map();
     for (const [index, line] of lines.entries()) {
       const lineNumber = index + 1;
@@ -736,10 +754,10 @@ function run(argv) {
       };
       scanHygiene(line, options.mode, add);
       const { text, reason } = assertions[index];
-      scanAssertions(text, rules, add);
+      scanAssertions(text, rules, add, sampleDocument);
       if (reason) {
         const quotedRules = new Set();
-        scanAssertions(line, rules, (rule) => quotedRules.add(rule));
+        scanAssertions(line, rules, (rule) => quotedRules.add(rule), sampleDocument);
         for (const rule of quotedRules) {
           if (!byKey.has(`${lineNumber}:${rule}`)) suppressed.push({ file, line: lineNumber, rule, reason });
         }

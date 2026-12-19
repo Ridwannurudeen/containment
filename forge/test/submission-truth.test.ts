@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -847,19 +848,15 @@ const REGRESSION_LINES = [
   "| Exchange | First reading (mg) | Second reading (mg) | Conform / fail / indeterminate | Flagged by lot | Flagged IDs | Shipped customers needing review | Consequence |",
   "| --- | --- | --- | --- | --- | --- | --- | --- |",
   "| GP-BAL01-01 ↔ GP-BAL01-04 | 99973 → 100052.9784 (conform) | 99986 → 100065.9888 (conform) | 49 / 8 / 8 | 0 / 1 / 8 / 7 | GP-BAL01-03, GP-BAL01-08, GP-BAL01-11, GP-BAL01-14, GP-BAL01-18, GP-BAL03-03, GP-BAL03-05, GP-BAL03-08, GP-BAL03-12, GP-DOSE01-01, GP-DOSE01-03, GP-DOSE01-04, GP-DOSE01-06, GP-DOSE01-07, GP-DOSE01-09, GP-DOSE01-11 | Fictional Customer B, Fictional Customer C | Same individual verdicts |",
+  "",
+  "| D5 | New hero frame | none | The merged **Decision summary** in \"What the correction changed\" | It prints the film's thesis in the app's own words: \"16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.\" (`forge/ui/src/DecisionDelta.tsx:102`, `:133`, `:221`). Use it as the thumbnail. |",
 ];
 
-/** The 1-based number of the one line of `text` that contains `needle`, found by content so merges that move lines do not break it. */
+/** The 1-based number of the first line of `text` that contains `needle`, found by content so merges that move lines do not break it. */
 function lineOf(text: string, needle: string): number {
-  const matches = text
-    .split(/\r?\n/)
-    .flatMap((line, index) => (line.includes(needle) ? [index + 1] : []));
-  assert.equal(
-    matches.length,
-    1,
-    `exactly one line contains ${JSON.stringify(needle)}; found ${matches.length}`,
-  );
-  return matches[0];
+  const index = text.split(/\r?\n/).findIndex((line) => line.includes(needle));
+  assert.notEqual(index, -1, `a line contains ${JSON.stringify(needle)}`);
+  return index + 1;
 }
 
 /** Replace `needle` on the one line that holds it; returns the corrupted text and that line's number. */
@@ -1475,6 +1472,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ["placeholder"],
       ],
       ["- [x] Done item.", null, ["placeholder"]],
+      ["Index `rows[i]` and arr[N] in code are not template slots.", null, ["placeholder"]],
+      ["On a twin installation, confirm an id in `ALLOWED_APP_IDS` works.", "retired-claim"],
       [
         "Former removed assignment invocation: @mention and A2A are retired.",
         null,
@@ -1513,6 +1512,26 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
+  test("sample figures apply only to documents about the mass sample; other claims apply everywhere", () => {
+    const caseLines = [
+      "A fictional valve actuator case has 2 lots, 10 measurements and 2 deviation records.",
+      "The torque report gives 1 still conforms, 1 now fails, 1 indeterminate.",
+      "It runs on the VPS.",
+    ];
+    tempRepo((directory) => {
+      copyDoc(directory, "case.md", `${caseLines.join("\n")}\n`);
+      const other = checkJson(["--root", directory, "--files", "case.md", "--draft"]);
+      assert.deepEqual(
+        other.report.findings.map((finding) => [finding.line, finding.rule]),
+        [[3, "retired-claim"]],
+      );
+      copyDoc(directory, "case.md", `${caseLines.join("\n")}\nThe mass-v3 sample is separate.\n`);
+      const sample = checkJson(["--root", directory, "--files", "case.md", "--draft"]);
+      findFinding(sample.report, { file: "case.md", line: 1, rule: "stale-figure", severity: "error" });
+      findFinding(sample.report, { file: "case.md", line: 2, rule: "stale-figure", severity: "error" });
+    });
+  });
+
   test("refuses paths outside --root, under remote/, inside .git or node_modules and .env files without reading them", () => {
     const secret = "DUMMY-SCRATCH-VALUE-NEVER-PRINTED";
     const denied = [
@@ -1530,7 +1549,13 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       copyDoc(repo, "docs/numbers.md");
       for (const relative of denied) copyDoc(repo, relative, `# ${secret}\n`);
       const outside = copyDoc(directory, "outside.md", `# ${secret}\n`);
+      // Junctions need no elevation on Windows; one as --root and one under it both resolve into remote/.
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      symlinkSync(path.join(repo, "remote", "deploy"), path.join(directory, "root-link"), linkType);
+      symlinkSync(path.join(repo, "remote", "deploy"), path.join(repo, "docs-link"), linkType);
       const refusedRuns = [
+        ["--root", path.join(directory, "root-link"), "--files", "notes.md"],
+        ["--root", repo, "--files", "docs-link/notes.md"],
         ...[...denied, "../outside.md", outside, "docs/../../outside.md"].map(
           (file) => ["--root", repo, "--files", file],
         ),
