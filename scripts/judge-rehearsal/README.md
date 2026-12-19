@@ -16,7 +16,7 @@ The script was built and unit tested offline. It was not run against any Jira, C
 
 The script performs the same writes the judge guide asks a judge to make, on the fictional sample only:
 
-1. **Configure**: picks the space and work-item type, keeps the **Step change** policy, sets **Post as the app** and the release status (default **Done**), runs **Check release workflow**, **Prepare hero walkthrough** (saves settings, creates the sample with the fictional technician hold on GP-26Q4, installs the release gate, verifies Jira's refusal), then **Self-test**.
+1. **Configure**: picks the space and work-item type, keeps the **Step change** policy, sets **Post as the app** and the release status (default **Done**), runs **Check release workflow**, **Run guided setup** (saves settings, creates the sample with the fictional technician hold on GP-26Q4, installs the release gate, verifies Jira's refusal), then **Self-test**.
 2. **Draft Customer B's notice**: opens the failed calibration's Look-back, clicks **Review containment** and **Draft notice** on GP-26Q2, opens the draft Jira work item to check its text, leaves it unsent. It also exercises the optional **Test yourself** disclosure if present.
 3. **Approve the original hold**: opens GP-26Q4 in Jira, attempts the release transition (expects a refusal), then chooses **Approve release** under the held source calibration. The lot stays unreleased.
 4. **Correct two values**: **Edit lab** -> **CSV import** -> **Load corrected export** -> **Preview import** -> **Import 2 measurements** -> **Return to failed calibration**.
@@ -64,7 +64,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | `REHEARSAL_ACTION_TIMEOUT_MS` | no | Per-control timeout. Default 20000. |
 | `REHEARSAL_LOAD_TIMEOUT_MS` | no | Page and panel load timeout. Default 45000. |
 | `REHEARSAL_CONFIGURE_TIMEOUT_MS` | no | Configure page load timeout. Default 120000. |
-| `REHEARSAL_PREPARE_TIMEOUT_MS` | no | **Prepare hero walkthrough** timeout. Default 240000. |
+| `REHEARSAL_PREPARE_TIMEOUT_MS` | no | **Run guided setup** timeout. Default 240000. |
 | `REHEARSAL_SELFTEST_TIMEOUT_MS` | no | **Self-test** timeout. Default 120000. |
 | `REHEARSAL_TRANSITION_TIMEOUT_MS` | no | Release transition observation timeout. Default 20000. |
 | `REHEARSAL_LOGIN_WAIT_SECONDS` | no | How long to wait for manual sign-in if a login page appears. Default 240. |
@@ -118,7 +118,7 @@ During a release attempt the script reads only Jira's own page text: every frame
 - `validator-error`: "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval." (`forge/src/index.ts:1411-1417`). The gate hit an internal error, timeout or permission failure. Jira did refuse, but not on the evidence, so it never passes a refusal check.
 - `permission`: Jira permission wording, for example "You do not have permission...", "403 Forbidden", "Access denied".
 - `timeout`: timeout or network wording, for example "timed out", "Gateway Timeout", `net::ERR_...`.
-- `validator-setup-check`: the gate sentence followed by " Verification reference <ref>." (`forge/src/containment.ts:274-275`). This form comes from the Prepare hero walkthrough setup probe on the sample lot, not from proof of the release gate, so it never passes a refusal check.
+- `validator-setup-check`: the gate sentence followed by " Verification reference <ref>." (`forge/src/containment.ts:274-275`). This form comes from the Run guided setup probe on the sample lot, not from proof of the release gate, so it never passes a refusal check.
 - `validator`: the full release gate errorMessage, "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person." (`forge/src/containment.ts:69-70`, returned by `forge/src/index.ts:1409`), as the whole line or after a short Jira prefix of up to 80 characters followed by ": " or ". " (for example "Error: "). Trailing text, a longer quoted lead-in or a sentence that follows one of the earlier classes on the same line is not a validator refusal. The bare "Release requirements are outstanding." line in the lot panel (`forge/ui/src/Panel.tsx:1503`), the "Second-person approval recorded for lot ..." comment (`forge/src/containment.ts:1781-1785`), Rovo's "Release is refused for lot ..." summaries and the "As-Found release gate" module name are not refusals.
 - `other` or `none`: not a recognised refusal; the step FAILs and the observed text is saved in the summary.
 
@@ -154,4 +154,4 @@ node --test scripts/judge-rehearsal/rehearsal.test.mjs
 
 - This lane ran only offline. The Jira chrome selectors (status opener and its current-status fallback, transition target, dialog and confirm button), panel reveal controls, the layout of Jira's refusal flag around the validator message, the new-tab draft screenshots and the app-frame detection are unverified live. The summary records exactly what was seen so the owner can adjust `selectors.mjs` and re-run.
 - The script drives the main walkthrough only. Optional integrations (Rovo, MCP, Teamwork Graph) and the separate saved-onset exercise are not driven.
-- The script expects a fresh, ready installation where **Prepare hero walkthrough** creates the sample. If a sample already exists, use **Reset sample lab** or a fresh install first.
+- The script expects a fresh, ready installation where **Run guided setup** creates the sample. If a sample already exists, use **Reset sample lab** or a fresh install first.

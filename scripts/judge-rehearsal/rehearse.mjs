@@ -793,9 +793,9 @@ async function step1Configure(state, ctx) {
   });
   ctx.note(`Check release workflow: ${workflowCheck.message}`);
 
-  // Prepare hero walkthrough (four steps).
-  const prepare = await findInFrame(state.page, admin, selectors.admin.prepareButton, config.timeouts.action, "Prepare hero walkthrough button");
-  await clickTarget(state.page, prepare, config.timeouts.action, "Prepare hero walkthrough");
+  // Run guided setup (four steps).
+  const prepare = await findInFrame(state.page, admin, selectors.admin.prepareButton, config.timeouts.action, "Run guided setup button");
+  await clickTarget(state.page, prepare, config.timeouts.action, "Run guided setup");
   const rail = await waitFor(
     state.page,
     async () => {
@@ -808,18 +808,18 @@ async function step1Configure(state, ctx) {
       return null;
     },
     config.timeouts.prepare,
-    "Prepare hero walkthrough to finish its four steps",
+    "Run guided setup to finish its four steps",
     500,
   );
   const focusAfterReady = await admin.evaluate(() => document.activeElement?.id ?? "").catch(() => "");
   await screenshot(state, ctx, "configure-ready");
   if (rail.stopped) {
-    throw new Error(`Prepare hero walkthrough stopped: ${rail.problem || rail.status || "see the setup step list"} (steps: ${rail.states.join(", ")})`);
+    throw new Error(`Run guided setup stopped: ${rail.problem || rail.status || "see the setup step list"} (steps: ${rail.states.join(", ")})`);
   }
   ctx.addCheck("setup_rail", {
-    expected: "Four setup steps Done and status 'Hero walkthrough ready'; focus moves to Open failed calibration",
+    expected: "Four setup steps Done and status 'Guided setup ready'; focus moves to Open failed calibration",
     observed: { railStates: rail.states, status: rail.status, focusAfterReady, workflowCheck: workflowCheck.message },
-    pass: rail.states.length === 4 && rail.states.every((value) => value === "Done") && /Hero walkthrough ready/i.test(rail.status),
+    pass: rail.states.length === 4 && rail.states.every((value) => value === "Done") && /Guided setup ready/i.test(rail.status),
   });
 
   // Self-test.

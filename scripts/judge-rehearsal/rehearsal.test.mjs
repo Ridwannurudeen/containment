@@ -2,6 +2,7 @@
 // Run with: node --test scripts/judge-rehearsal/rehearsal.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   EXPECTATIONS,
   HASHES,
@@ -639,7 +640,8 @@ test("selectors map is well formed and carries the labels read from source", asy
       for (const matcher of matchers) assert.ok(valid(matcher), `${group}.${key} has an invalid matcher`);
     }
   }
-  assert.equal(selectors.admin.prepareButton.name, "Prepare hero walkthrough");
+  assert.equal(selectors.admin.prepareButton.name, "Run guided setup");
+  assert.equal(selectors.panel.lotLink.name, "Open lot GP-26Q4");
   assert.equal(selectors.admin.checkWorkflowButton.name, "Check release workflow");
   assert.equal(selectors.panel.draftNoticeQ2Button.name, "Draft notice for lot GP-26Q2");
   assert.equal(selectors.panel.reviewContainmentLink.name, "Review containment");
@@ -658,6 +660,15 @@ test("selectors map is well formed and carries the labels read from source", asy
   assert.ok(!opener[1].name.test("Not To Do"));
   assert.ok(selectors.jira.currentStatusButton("In (QA).").every((matcher) => matcher.role === "button"));
   assert.equal(typeof routes.configurePath, "string");
+});
+
+test("selectors and ready wording match the real admin and panel UI strings", async () => {
+  const html = await readFile(new URL("../../forge/static/index.html", import.meta.url), "utf8");
+  const admin = await readFile(new URL("../../forge/static/admin.ts", import.meta.url), "utf8");
+  const panel = await readFile(new URL("../../forge/ui/src/Panel.tsx", import.meta.url), "utf8");
+  assert.match(html, /<button\s+id="prepare-walkthrough"[^>]*>\s*Run guided setup\s*<\/button>/);
+  assert.ok(admin.includes('status.textContent = "Guided setup ready. Open the failed calibration to begin.";'));
+  assert.ok(panel.includes("aria-label={`Open lot ${lot.lot}`}"));
 });
 
 test("formatCounts summarises the counts recorded at each step", () => {

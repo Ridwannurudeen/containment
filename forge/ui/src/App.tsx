@@ -5,7 +5,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import type { Measurement } from "../../../shared/engine.ts";
+import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
 import type { OnsetView } from "../../src/containment.ts";
 import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
 import type {
@@ -20,9 +20,57 @@ import type {
 import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
+import { needsReview, reviewChange } from "./lookback.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
+
+const OUTCOME_ORDER = [
+  "still conforms",
+  "now fails",
+  "indeterminate",
+  "not made worse",
+  "not accepted at release",
+] as const;
+
+/** The saved look-back change in words, matching the correction preview and panel summary. */
+function correctionDelta(before: LabView, after: LabView): string | undefined {
+  for (const entry of after.lookBacks) {
+    if (!("report" in entry)) continue;
+    const prior = before.lookBacks.find((row) => row.failureId === entry.failureId);
+    if (!prior || !("report" in prior) || prior.report.hash === entry.report.hash) continue;
+    const was = prior.report;
+    const now = entry.report;
+    const counts = (report: LookBackReport) =>
+      OUTCOME_ORDER.filter((verdict) => report.counts[verdict] > 0)
+        .map((verdict) => `${report.counts[verdict]} ${verdict}`)
+        .join(", ");
+    const unchanged = OUTCOME_ORDER.every(
+      (verdict) => was.counts[verdict] === now.counts[verdict],
+    );
+    const totals = unchanged
+      ? `Verdict totals are unchanged: ${counts(now)}`
+      : `Verdict totals change from ${counts(was)} to ${counts(now)}`;
+    const review = (report: LookBackReport) =>
+      report.results.filter(needsReview).length;
+    const [reviewBefore, reviewAfter] = [review(was), review(now)];
+    const totalsLine =
+      reviewBefore === reviewAfter
+        ? `${totals}; ${reviewAfter} ${reviewAfter === 1 ? "result needs" : "results need"} review.`
+        : `${totals}; results needing review ${reviewBefore} → ${reviewAfter}.`;
+    const customers = (report: LookBackReport) =>
+      report.customers.map((group) => group.customer);
+    return `${totalsLine} ${reviewChange({ saved: customers(was), proposed: customers(now) }).line}`;
+  }
+  return undefined;
+}
+
+function savedCorrectionMessage(before: LabView | undefined, after: LabView): string {
+  const delta = before ? correctionDelta(before, after) : undefined;
+  return delta
+    ? `Saved. ${delta} Return to the failed calibration to review the correction.`
+    : "Saved. Open the Look-back tab to see the updated evidence.";
+}
 
 export function App({
   mode,
@@ -272,7 +320,10 @@ export function App({
         setStatus(matches
           ? {
               message: savedMeasurements.acknowledged
-                ? "Saved. The Look-back tab shows the updated evidence."
+                ? savedCorrectionMessage(
+                    mode === "lab" && data ? (data as LabView) : undefined,
+                    next as LabView,
+                  )
                 : "The current lab contains the imported readings.",
               savedRevision: next.revision,
             }
@@ -496,7 +547,10 @@ export function App({
       markDirty(false);
       setEditorVersion((value) => value + 1);
       setStatus({
-        message: "Saved. The Look-back tab shows the updated evidence.",
+        message:
+          "rows" in edit
+            ? savedCorrectionMessage(mode === "lab" ? (data as LabView) : undefined, next)
+            : "Saved. The Look-back tab shows the updated evidence.",
         savedRevision: next.revision,
       });
       await publish();
@@ -880,7 +934,11 @@ export function App({
         {data && (
           <p>
             {panel?.report
-              ? "Use Edit lab to compare a corrected CSV. Review containment on this issue after saving."
+              ? panel.containment?.corrections?.length
+                ? panel.containment.corrections.at(-1)?.after.hash === panel.report.hash
+                  ? "A correction is saved for this evidence. See What the correction changed below."
+                  : "A correction is saved for earlier evidence. See What the correction changed below."
+                : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
                 : data.failures.length

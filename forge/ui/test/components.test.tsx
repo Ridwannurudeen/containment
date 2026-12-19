@@ -336,6 +336,117 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.ok(document.activeElement === summary);
 });
 
+test("lot buttons in Lots and customers name the lot they open and keep the visible lot id", () => {
+  const app = fixture("mass-v3");
+  const opened: string[] = [];
+  const data = app.snapshot();
+  const view = render(
+    <Panel data={data} openIssue={(key) => opened.push(key)} />,
+  );
+  const section = view.getByRole("heading", { name: "Lots and customers" }).closest("section")!;
+  for (const lot of ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"]) {
+    const button = within(section).getByRole("button", { name: `Open lot ${lot}` });
+    assert.ok(button.textContent!.includes(lot), "the accessible name keeps the visible lot id");
+  }
+  fireEvent.click(within(section).getByRole("button", { name: "Open lot GP-26Q2" }));
+  const mapped = data.records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === "GP-26Q2",
+  )!;
+  assert.deepEqual(opened, [mapped.issueKey]);
+});
+
+test("first-three-minute styles keep strip bars at 3:1, non-colour selection cues and legible disabled controls", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
+  const bar = css.match(/\.strip-bar\s*\{([^}]*)\}/)![1];
+  assert.match(bar, /opacity:\s*0?\.85\b/);
+  assert.match(bar, /border:\s*1px solid currentColor/);
+  assert.match(
+    css,
+    /button:disabled,\s*button\[aria-disabled="true"\],\s*fieldset:disabled button\s*\{[^}]*opacity:\s*0?\.7\b/,
+  );
+  assert.match(
+    adminCss,
+    /button:disabled,\s*select:disabled,\s*input:disabled,\s*textarea:disabled\s*\{[^}]*opacity:\s*0?\.7\b/,
+  );
+  const tokens = (block: string) =>
+    Object.fromEntries(
+      [...block.matchAll(/--fallback-([a-z-]+):\s*(#[0-9a-f]{3,6})/gi)].map(([, name, hex]) => [name, hex]),
+    ) as Record<string, string>;
+  const light = tokens(css.match(/:root\s*\{([^}]*)\}/)![1]);
+  const dark = tokens(css.match(/html\[data-color-mode="dark"\]\s*\{([^}]*)\}/)![1]);
+  const rgb = (hex: string) => {
+    const full = hex.length === 4
+      ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+      : hex;
+    return [1, 3, 5].map((i) => parseInt(full.slice(i, i + 2), 16));
+  };
+  const luminance = (value: number[]) => {
+    const [r, g, b] = value.map((channel) => {
+      const c = channel / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: number[], b: number[]) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  const blend = (fg: number[], bg: number[], alpha: number) =>
+    fg.map((value, index) => value * alpha + bg[index] * (1 - alpha));
+  for (const [palette, name] of [[light, "light"], [dark, "dark"]] as const) {
+    const background = rgb(palette.selected);
+    for (const role of ["success", "danger", "warning"]) {
+      const measure = ratio(blend(rgb(palette[role]), background, 0.85), background);
+      assert.ok(measure >= 3, `${name} ${role} strip bar contrast ${measure.toFixed(2)}`);
+    }
+  }
+  for (const cue of [
+    /\.walkthrough li\[aria-current="step"\]\s*\{[^}]*border-inline-start:\s*4px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.onset label\.selected\s*\{[^}]*border-inline-start:\s*3px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.model-table tr\.explored > \*\s*\{[^}]*font-weight:\s*600/s,
+    /\.model-table tr\.explored > :first-child\s*\{[^}]*box-shadow:\s*inset 4px 0 0 var\(--ink\)/s,
+    /\.strip-row\.explored\s*\{[^}]*border-inline-start:\s*4px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.record-kinds \[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 0 -3px 0 var\(--ink\)/s,
+    /\.case-list button\[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 0 -3px 0 var\(--ink\)/s,
+    /\.amend-list button\[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 3px 0 0 var\(--ink\)/s,
+    /\.measurement-dot\[aria-pressed="true"\]\s*\{[^}]*border:\s*2px solid var\(--ink\)/s,
+    /\.candidate-marker\[aria-pressed="true"\]\s*\{[^}]*border:\s*2px solid var\(--ink\)/s,
+    /\.challenge-option\.selected\s*\{[^}]*border-inline-start:\s*3px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+  ])
+    assert.match(css, cue);
+});
+
+test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const counts = view.container.querySelector(".verdict-counts")!;
+  const text = counts.textContent!.replace(/\s+/g, " ").trim();
+  assert.equal(data.lab.measurements.length, 71);
+  assert.equal(data.report!.results.length, 65);
+  assert.match(text, /^71 measurements, 65 in scope\./);
+  assert.match(text, /Saved policy, Step change:/);
+  assert.match(text, /49 still conforms/);
+  assert.match(text, /8 now fails/);
+  assert.match(text, /8 indeterminate/);
+  assert.deepEqual(
+    [...counts.querySelectorAll("span")].slice(0, 2).map((span) => span.textContent!.replace(/\s+/g, " ").trim()),
+    ["71 measurements, 65 in scope.", "Saved policy, Step change:"],
+  );
+  view.unmount();
+
+  const other = fixture();
+  const otherData = other.snapshot();
+  const otherView = render(<Panel data={otherData} openIssue={() => {}} />);
+  const otherText = otherView.container.querySelector(".verdict-counts")!.textContent!.replace(/\s+/g, " ").trim();
+  assert.match(
+    otherText,
+    new RegExp(`^${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope\.`),
+    "the measurement and scope counts come from the loaded lab and report",
+  );
+});
+
 test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
   const app = fixture("mass-v3");
   const view = render(<App mode="panel" client={app.client} />);
@@ -1472,6 +1583,37 @@ test("each shortened text loads once, independently, with code-point counts and 
   assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
 });
 
+test("the Lab status after Import 2 measurements states the unchanged totals and the decision change", async () => {
+  const app = fixture("mass-v3");
+  const view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value: [
+        "id,instrumentId,at,value,lot",
+        "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100015,GP-26Q2",
+        "GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4",
+      ].join("\n"),
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(
+    await view.findByRole("button", { name: "Import 2 measurements" }),
+  );
+  const status = await waitFor(() => {
+    const text = view.container.querySelector("p.status")!.textContent!;
+    assert.match(text, /^Saved\. Verdict totals are unchanged/);
+    return text;
+  });
+  assert.equal(
+    status,
+    "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.",
+  );
+  assert.ok(view.getByRole("button", { name: "Return to failed calibration" }));
+});
+
 test("the Lab recovers an acknowledged import with a read and retains honest status while it is unavailable", async () => {
   const app = fixture("mass-v3");
   const before = app.snapshot();
@@ -2175,6 +2317,42 @@ test("editing a measurement sends its current revision and retains its release e
     (view.getByLabelText("Recorded value") as HTMLInputElement).value,
     "99970",
   );
+});
+
+test("a Record edit that changes no look-back points to the Look-back tab without a correction sentence", async () => {
+  const app = fixture();
+  const request = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    const result = await request<T>(name, payload);
+    if (name !== "labSnapshot" && name !== "saveMeasurements") return result;
+    const view = result as unknown as {
+      failures: unknown[];
+      lookBacks: unknown[];
+      report: unknown;
+      reports: unknown;
+    };
+    return {
+      ...view,
+      failures: [],
+      lookBacks: [],
+      report: null,
+      reports: null,
+    } as T;
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
+  const input = await view.findByLabelText("Recorded value");
+  fireEvent.change(input, { target: { value: "99970" } });
+  fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+  const status = view.container.querySelector("p.status")!;
+  await waitFor(() =>
+    assert.equal(
+      status.textContent,
+      "Saved. Open the Look-back tab to see the updated evidence.",
+    ),
+  );
+  assert.doesNotMatch(status.textContent!, /Return to the failed calibration/);
+  assert.ok(view.queryByRole("button", { name: "Return to failed calibration" }) === null);
 });
 
 test("a calibration edit refreshes another mounted panel through invalidation and the real engine", async () => {

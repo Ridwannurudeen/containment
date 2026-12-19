@@ -282,11 +282,11 @@ async function fixture(
 
 test("Start here explains the non-contributor install, solo decision reversal and manual gate", async () => {
   const f = await fixture(false);
-  const steps = f.document.querySelectorAll("#start-here > ol.steps > li");
+  const steps = f.document.querySelectorAll("#start-here ol.steps > li");
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[0].textContent!, /Ask an organization administrator/);
-  assert.match(steps[0].textContent!, /Configure[\s\S]*requires\s+Administer Jira/);
+  assert.match(steps[0].textContent!.replace(/\s+/g, " "), /Manage apps, then choose Configure for this app to open its Lab settings page\. Changing Lab settings requires Administer Jira\./);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Look-back\s+panel/);
   const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
@@ -310,12 +310,56 @@ test("Start here explains the non-contributor install, solo decision reversal an
     f.document.querySelectorAll("#gate-title ~ details li").length,
     2,
   );
+  assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
+});
+
+test("first open collapses the Start here guide, hides the release gate, gates Self-test and keeps one primary setup action", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3", generation: "" });
+  const doc = f.document;
+  const guide = doc.querySelector("#start-here details") as HTMLDetailsElement;
+  assert.ok(guide, "the Start here steps sit in a disclosure");
+  assert.equal(guide.open, false, "collapsed by default");
+  assert.equal(guide.querySelector("summary")!.textContent!.trim(), "Step-by-step guide (8 steps)");
+  assert.equal(guide.querySelectorAll("ol.steps > li").length, 8, "the list stays in the DOM");
+  assert.ok(doc.querySelector("#start-here > p"), "the closing note stays outside the disclosure");
+  const gate = doc.getElementById("release-gate")!;
+  assert.equal(gate.hidden, true, "the release gate section is hidden until a sample exists");
+  assert.equal((doc.getElementById("install-gate") as HTMLButtonElement).disabled, true);
+  assert.equal(f.button.disabled, true, "Self-test waits for loaded settings");
+  f.button.click();
+  await f.settled();
+  assert.equal(f.calls.includes("selfTest"), false, "a first-open click does not run Self-test");
+  assert.equal(f.results.hidden, true);
+  assert.equal(doc.getElementById("problem")!.hidden, true);
+  const primary = [...doc.querySelectorAll("button.primary")].filter((b) => !b.closest("[hidden]"));
+  assert.deepEqual(
+    primary.map((b) => b.id),
+    ["prepare-walkthrough"],
+    "the guided setup action is the single primary action on first open",
+  );
+  assert.equal((doc.getElementById("save") as HTMLButtonElement).classList.contains("primary"), false);
+  assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false);
+});
+
+test("saved settings without a sample reveal the release gate with Install enabled and Verify disabled", async () => {
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  const doc = f.document;
+  assert.equal(doc.getElementById("release-gate")!.hidden, false);
+  assert.equal((doc.getElementById("install-gate") as HTMLButtonElement).disabled, false);
+  assert.equal((doc.getElementById("verify-gate") as HTMLButtonElement).disabled, true);
+});
+
+test("a ready sample reveals the release gate and enables Self-test", async () => {
+  const f = await fixture(true);
+  const doc = f.document;
+  assert.equal(doc.getElementById("release-gate")!.hidden, false);
   assert.equal(f.button.disabled, false);
+  assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false, "the manual button stays secondary to guided setup");
 });
 
 test("Start here routes to the populated investigation before optional release setup", async () => {
   const f = await fixture(false);
-  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+  const steps = [...f.document.querySelectorAll("#start-here ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
   assert.match(steps[1], /Save settings.*Create sample lab.*Open investigation.*Look-back/);
@@ -335,7 +379,7 @@ test("Start here routes to the populated investigation before optional release s
 
 test("Start here and the judge guide make BAL-01 the correction and preview July after release", async () => {
   const f = await fixture(false);
-  const steps = [...f.document.querySelectorAll("#start-here > ol.steps > li")].map(
+  const steps = [...f.document.querySelectorAll("#start-here ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
   assert.equal(steps.length, 8);
@@ -353,6 +397,28 @@ test("Start here and the judge guide make BAL-01 the correction and preview July
   assert.match(journey, /16 to 11.*54 conforming, 4 failing and 7 indeterminate/);
   assert.match(journey, /Clear preview/);
   assert.doesNotMatch(journey, /Approve onset|GP-BAL03/);
+});
+
+test("admin copy names Lab settings and Guided setup without internal hero wording", async () => {
+  const html = await readFile("static/index.html", "utf8");
+  const source = await readFile("static/admin.ts", "utf8");
+  assert.doesNotMatch(html, /hero walkthrough/i);
+  assert.doesNotMatch(source, /hero walkthrough/i);
+  assert.doesNotMatch(html, /Configure page|Configuration requires/);
+  const f = await fixture(false);
+  assert.equal(
+    (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).textContent!.trim(),
+    "Run guided setup",
+  );
+  assert.equal(
+    f.document.getElementById("setup-rail")!.getAttribute("aria-label"),
+    "Guided setup steps",
+  );
+  const firstStep = f.document.querySelector("#start-here ol.steps > li")!;
+  assert.match(
+    firstStep.textContent!.replace(/\s+/g, " "),
+    /Manage apps, then choose Configure for this app to open its Lab settings page\. Changing Lab settings requires Administer Jira\./,
+  );
 });
 
 test("a fresh site requires an explicit space choice before loading types or saving", async () => {
@@ -1842,6 +1908,8 @@ test("setup rail chains saveSettings, full mass-v3 createSample without pauseAft
   assert.match(r.protection(), /^Workflow protection verified\. Recorded Jira refusal/);
   assert.equal(r.openFailure.hidden, false);
   assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  assert.equal(f.status.textContent, "Guided setup ready. Open the failed calibration to begin.");
+  assert.equal(r.prepare.textContent!.trim(), "Run guided setup");
   assert.ok(f.document.activeElement === r.openFailure);
   f.document.getElementById("project")!.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
   assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
@@ -2405,9 +2473,9 @@ test("Preview the investigation shows the engine's sample look-back before setup
   );
   assert.match(
     text,
-    /Next step: run real setup\..*Prepare hero walkthrough.*saves settings itself.*Check release workflow.*holds the flagged lot and installs the release gate/,
+    /Next step: run real setup\..*Run guided setup.*saves settings itself.*Check release workflow.*holds the flagged lot and installs the release gate/,
   );
-  assert.doesNotMatch(text, /save settings, then choose Prepare hero walkthrough/);
+  assert.doesNotMatch(text, /save settings, then choose Run guided setup/);
   assert.equal(
     f.document.getElementById("preview-consequence")!.textContent,
     "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
@@ -2535,6 +2603,7 @@ test("Try the correction toggles between the before view and a side-by-side fict
   toggle().click();
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "toggling uses the preview already in memory");
   assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  assert.equal(toggle().textContent, "Try the correction");
   assert.ok(f.document.activeElement === toggle(), "focus stays on the toggle");
   assert.equal(report.querySelector("#preview-lots") === null, true);
   assert.equal(report.querySelector("#preview-figures") === null, true);
@@ -2608,11 +2677,81 @@ test("Try the correction toggles between the before view and a side-by-side fict
 
   toggle().click();
   assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.equal(toggle().textContent, "Try the correction");
   assert.ok(f.document.activeElement === toggle());
   assert.equal(report.innerHTML, beforeHtml, "the before view is restored exactly");
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
   assert.match(f.status.textContent!, /Correction preview off.*before the exchange/);
   assert.deepEqual(rail(f).resolvers(), []);
+});
+
+test("Preview the correction reaches the unchanged-totals insight in one click from first open and leads with What changes", async () => {
+  const f = await fixture(false);
+  const button = f.document.getElementById("preview-correction-button") as HTMLButtonElement;
+  const report = f.document.getElementById("preview-report") as HTMLDivElement;
+  assert.equal(button.textContent!.trim(), "Preview the correction");
+  assert.equal(button.disabled, false, "available before a space is chosen or settings are saved");
+  assert.equal(report.hidden, true);
+  button.focus();
+  button.click();
+  await f.settled();
+  assert.equal(report.hidden, false);
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "one click runs only the read-only preview resolver");
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.ok(f.document.activeElement === button, "focus stays on the preview action");
+  assert.match(f.status.textContent!, /Correction preview on.*in memory only.*Nothing is held or released in Jira/);
+  assert.deepEqual(
+    [...report.children].map((child) => child.id || child.className),
+    [
+      "preview-notice",
+      "preview-heading",
+      "preview-failure",
+      "actions preview-actions",
+      "preview-correction-help",
+      "preview-changes-heading",
+      "preview-correction-summary",
+      "table-scroll",
+      "preview-next-step",
+      "preview-evidence",
+    ],
+    "What changes leads the correction view before the comparison table",
+  );
+  const heading = report.querySelector("#preview-changes-heading")!;
+  const table = report.querySelector("#preview-correction-table")!;
+  assert.ok(
+    heading.compareDocumentPosition(table) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "the What changes heading and summary come before the detailed comparison table",
+  );
+  assert.deepEqual(
+    [...report.querySelectorAll("#preview-correction-summary li")].map((item) => item.textContent),
+    [
+      "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review.",
+      "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+      "GP-26Q2 loses a failure: now fails 1 → 0, requiring review 1 → 0.",
+      "GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8.",
+    ],
+  );
+  const toggle = f.document.getElementById("preview-correction-toggle") as HTMLButtonElement;
+  assert.equal(toggle.textContent, "Try the correction");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(rail(f).resolvers(), [], "the correction preview wrote nothing");
+  toggle.click();
+  assert.ok(report.querySelector("#preview-figures"));
+  assert.equal(
+    (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).textContent,
+    "Try the correction",
+  );
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "the correction button reuses the loaded preview");
+  assert.equal(
+    (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).textContent,
+    "Try the correction",
+  );
+  assert.match(
+    f.status.textContent!,
+    /Correction preview on.*in memory only.*Nothing is held or released in Jira/,
+  );
 });
 
 test("Try the correction keeps a customer name containing a comma in one sentence", async () => {
