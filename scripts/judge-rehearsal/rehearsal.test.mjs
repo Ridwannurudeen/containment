@@ -6,6 +6,8 @@ import {
   EXPECTATIONS,
   HASHES,
   STEPS,
+  VALIDATOR_ERROR,
+  VALIDATOR_REFUSAL,
   buildSummary,
   checkBaselinePanel,
   checkCorrectedPanel,
@@ -13,6 +15,7 @@ import {
   classifyRefusal,
   compareExpectations,
   customerLetters,
+  decideTransition,
   extractRefusalMessage,
   formatCounts,
   looksLikeErrorMessage,
@@ -29,9 +32,14 @@ import {
   parseReferenceRows,
   parseSetupRail,
   parseVerdictCounts,
+  redactDeep,
   redactHost,
+  refusalCheckPasses,
   renderSummaryMarkdown,
+  sameStatus,
+  selfTestPassed,
   siteFromUrl,
+  statusUnchanged,
   stepStatus,
   sumLotMeasurements,
 } from "./lib.mjs";
@@ -99,6 +107,29 @@ test("redactHost removes the raw host from error text and keeps the masked label
   assert.equal(redactHost("no host here", "acme-test.example"), "no host here");
 });
 
+test("redactDeep removes the raw host from every string in a summary, including nested observations", () => {
+  const summary = {
+    outcome: "FAIL",
+    elapsedMs: 1200,
+    fatalError: null,
+    steps: [
+      {
+        step: 3,
+        refusal: { classification: "other", message: "Could not reach https://ACME-TEST.example/browse/LAB-1" },
+        checks: [{ id: "initial_release_refused", pass: false, observed: { message: "acme-test.example said no", lines: ["see acme-test.example/x"] } }],
+      },
+    ],
+  };
+  const clean = redactDeep(summary, "acme-test.example");
+  assert.ok(!JSON.stringify(clean).toLowerCase().includes("acme-test.example"));
+  assert.equal(clean.steps[0].refusal.message, "Could not reach https://ac*******/browse/LAB-1");
+  assert.equal(clean.steps[0].checks[0].observed.lines[0], "see ac*******/x");
+  assert.equal(clean.steps[0].checks[0].pass, false);
+  assert.equal(clean.elapsedMs, 1200);
+  assert.equal(clean.fatalError, null);
+  assert.ok(summary.steps[0].refusal.message.includes("ACME-TEST.example"));
+});
+
 test("siteFromUrl validates the site URL and returns masked parts", () => {
   const site = siteFromUrl("https://acme-test.example/");
   assert.deepEqual(site, {
@@ -110,22 +141,51 @@ test("siteFromUrl validates the site URL and returns masked parts", () => {
   assert.throws(() => siteFromUrl("ftp://example.com"), /http or https/);
 });
 
-test("classifyRefusal separates validator refusals, permission errors and timeouts", () => {
-  const validator =
-    "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
-  const validatorFallback =
-    "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
-  const validatorDetail =
-    "Release is refused for lot GP-26Q4 on the current evidence. The hold or approval is for older evidence.";
-  assert.equal(classifyRefusal(validator), "validator");
-  assert.equal(classifyRefusal(validatorFallback), "validator");
-  assert.equal(classifyRefusal(validatorDetail), "validator");
+// Strings below are copied verbatim from the app source at codex/m2-m3 (e4d952b).
+// forge/src/containment.ts:67-68 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage, index.ts:1409).
+const VALIDATOR_SENTENCE =
+  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
+// forge/src/index.ts:1411-1417 (the validator's catch path).
+const VALIDATOR_CRASH =
+  "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
+// forge/ui/src/Panel.tsx:1500-1504 (the lot panel gate line, both branches).
+const PANEL_GATE_LINES = ["Release requirements are outstanding.", "The current evidence satisfies the release requirements."];
+// forge/src/containment.ts:1595-1599 (the approval comment posted on the lot), composed as the app composes it.
+const APPROVAL_COMMENT =
+  "Second-person approval recorded for lot GP-26Q4. Computed evidence; disposition by a qualified person. Hold 2." +
+  " This approval covers this source only. Release requires current approval of every outstanding cause." +
+  " The hold was placed by a fictional sample technician on sample data. This approval is part of the sample walkthrough, not a real quality decision.";
+// forge/src/actions.ts:1374, 1418, 1471 (Rovo action summaries) and forge/manifest.yml:125 (the validator module name).
+const ROVO_AND_MODULE_LINES = [
+  "Release is refused for lot GP-26Q4: it is flagged by LAB-1 and no hold is recorded. A hold must be placed under source calibration LAB-1, then a different person must approve the current evidence before release.",
+  "Release is refused for lot GP-26Q4 on the current evidence. The hold is for older evidence. A different person must approve the current evidence under source calibration LAB-1 before release. Who may approve: anyone but the holder.",
+  "The recorded second-person approval matches the current evidence (report hash abc, Lab revision 7). No As-Found approval step is outstanding; the As-Found release gate and Jira's other workflow rules still decide the release transition to Done.",
+  "As-Found release gate",
+];
+
+test("classifyRefusal accepts only the validator's exact errorMessage as a validator refusal", () => {
+  assert.equal(VALIDATOR_REFUSAL, VALIDATOR_SENTENCE);
+  assert.equal(VALIDATOR_ERROR, VALIDATOR_CRASH);
+  assert.equal(classifyRefusal(VALIDATOR_SENTENCE), "validator");
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator");
+  assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
+  assert.equal(classifyRefusal(`  ${VALIDATOR_SENTENCE.replace(/ /g, "  ")}  `), "validator");
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
+  assert.equal(classifyRefusal(VALIDATOR_CRASH), "validator-error");
+  for (const line of PANEL_GATE_LINES) assert.equal(classifyRefusal(line), "other", line);
+  assert.equal(classifyRefusal(APPROVAL_COMMENT), "other");
+  for (const line of ROVO_AND_MODULE_LINES) assert.equal(classifyRefusal(line), "other", line);
+});
+
+test("classifyRefusal separates permission errors and timeouts and ignores issue keys", () => {
   assert.equal(classifyRefusal("You do not have permission to transition this issue."), "permission");
   assert.equal(classifyRefusal("403 Forbidden"), "permission");
   assert.equal(classifyRefusal("Access denied"), "permission");
   assert.equal(classifyRefusal("The request timed out."), "timeout");
   assert.equal(classifyRefusal("Gateway Timeout"), "timeout");
   assert.equal(classifyRefusal("net::ERR_CONNECTION_RESET"), "timeout");
+  assert.equal(classifyRefusal("LAB-403 Draft customer notice"), "other");
+  assert.equal(classifyRefusal("LAB-504"), "other");
   assert.equal(classifyRefusal("Something went wrong."), "other");
   assert.equal(classifyRefusal(""), "none");
   assert.equal(classifyRefusal(undefined), "none");
@@ -133,20 +193,69 @@ test("classifyRefusal separates validator refusals, permission errors and timeou
   assert.ok(!looksLikeErrorMessage("Done"));
 });
 
-test("extractRefusalMessage prefers a validator line over permission and timeout lines", () => {
-  const text = [
-    "Issue updated",
-    "Permission denied",
-    "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.",
-    "Request timed out",
-  ].join("\n");
-  const found = extractRefusalMessage(text);
-  assert.equal(found.classification, "validator");
-  assert.match(found.message, /^Release requirements are outstanding/);
-  assert.deepEqual(extractRefusalMessage("Issue updated\nEverything is fine"), {
-    classification: "none",
-    message: "",
-  });
+test("extractRefusalMessage never reports a validator refusal while a crash, permission or timeout line is present", () => {
+  const alone = extractRefusalMessage(["Issue updated", VALIDATOR_SENTENCE].join("\n"));
+  assert.equal(alone.classification, "validator");
+  assert.equal(alone.message, VALIDATOR_SENTENCE);
+  assert.equal(alone.signals.length, 1);
+  const withPermission = extractRefusalMessage([VALIDATOR_SENTENCE, "Permission denied"].join("\n"));
+  assert.equal(withPermission.classification, "permission");
+  assert.equal(withPermission.signals.length, 2);
+  assert.equal(extractRefusalMessage([VALIDATOR_SENTENCE, "Request timed out"].join("\n")).classification, "timeout");
+  assert.equal(extractRefusalMessage([VALIDATOR_SENTENCE, VALIDATOR_CRASH].join("\n")).classification, "validator-error");
+  const appText = extractRefusalMessage([...PANEL_GATE_LINES, APPROVAL_COMMENT, ...ROVO_AND_MODULE_LINES].join("\n"));
+  assert.deepEqual(appText, { classification: "none", message: "", signals: [] });
+});
+
+test("statusUnchanged needs two real equal reads that are not the release status", () => {
+  assert.equal(sameStatus("To Do", " to do "), true);
+  assert.equal(sameStatus(null, null), false);
+  assert.equal(sameStatus("", ""), false);
+  assert.equal(statusUnchanged("To Do", "To Do", "Done"), true);
+  assert.equal(statusUnchanged(null, null, "Done"), false);
+  assert.equal(statusUnchanged("To Do", null, "Done"), false);
+  assert.equal(statusUnchanged("To Do", "Done", "Done"), false);
+  assert.equal(statusUnchanged("Done", "Done", "Done"), false);
+});
+
+test("decideTransition reads the status before treating new lines as a refusal", () => {
+  const released = decideTransition({ newLines: [APPROVAL_COMMENT, "Release requirements are outstanding."], statusAfter: "Done", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(released.outcome, "released");
+  const releasedDespiteSentence = decideTransition({ newLines: [VALIDATOR_SENTENCE], statusAfter: "done", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(releasedDespiteSentence.outcome, "released");
+  const refused = decideTransition({ newLines: ["Issue updated", VALIDATOR_SENTENCE], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(refused.outcome, "refused");
+  assert.equal(refused.classification, "validator");
+  const appOnly = decideTransition({ newLines: [APPROVAL_COMMENT, ...PANEL_GATE_LINES], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(appOnly.outcome, "unobserved");
+  assert.equal(appOnly.classification, "none");
+  assert.match(appOnly.message, /within 6 s/);
+  const otherError = decideTransition({ newLines: ["Something went wrong."], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
+  assert.deepEqual([otherError.outcome, otherError.classification], ["unobserved", "other"]);
+});
+
+test("refusalCheckPasses passes only a validator refusal alone with the status proven unchanged", () => {
+  const attempt = (newLines, statusAfter) => decideTransition({ newLines, statusAfter, releaseStatus: "Done", waitedSeconds: 6 });
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_SENTENCE], "To Do"), "To Do", "To Do", "Done"), true);
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_SENTENCE], null), null, null, "Done"), false);
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_CRASH], "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_SENTENCE, "Permission denied"], "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_SENTENCE, "Request timed out"], "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt(["Release requirements are outstanding."], "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt([APPROVAL_COMMENT], "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt(ROVO_AND_MODULE_LINES, "To Do"), "To Do", "To Do", "Done"), false);
+  assert.equal(refusalCheckPasses(attempt([VALIDATOR_SENTENCE], "Done"), "To Do", "Done", "Done"), false);
+});
+
+test("selfTestPassed accepts only the sample-ready Self-test message", () => {
+  const reference = { matched: 71, total: 71 };
+  // forge/static/admin.ts:998-1002.
+  assert.equal(selfTestPassed({ statusText: "Investigation ready. Core setup self-test passed.", reference, problem: "" }), true);
+  assert.equal(selfTestPassed({ statusText: "Core setup self-test passed. Finish Create sample lab, then run Self-test again.", reference, problem: "" }), false);
+  assert.equal(selfTestPassed({ statusText: "Setup needs attention. Follow the fixes below, then run Self-test again.", reference, problem: "" }), false);
+  assert.equal(selfTestPassed({ statusText: "Investigation ready. Core setup self-test passed.", reference: { matched: 70, total: 71 }, problem: "" }), false);
+  assert.equal(selfTestPassed({ statusText: "Investigation ready. Core setup self-test passed.", reference: null, problem: "" }), false);
+  assert.equal(selfTestPassed({ statusText: "Investigation ready. Core setup self-test passed.", reference, problem: "Broken" }), false);
 });
 
 test("parseVerdictCounts reads the saved-policy verdict tallies", () => {
@@ -476,6 +585,15 @@ test("selectors map is well formed and carries the labels read from source", asy
   assert.equal(selectors.lab.previewImportButton.name, "Preview import");
   assert.equal(selectors.lab.returnToFailedCalibration.name, "Return to failed calibration");
   assert.ok(selectors.jira.transitionTarget("Done").some((matcher) => matcher.role === "button" && matcher.name === "Done"));
+  // Test yourself markup at codex/m2-m3: <section className="challenge"><details> (forge/ui/src/Challenge.tsx:678-679).
+  assert.equal(selectors.panel.challengeDetails.css, "section.challenge > details");
+  assert.ok(selectors.panel.challengeCards.css.startsWith("section.challenge > details "));
+  const opener = selectors.jira.currentStatusButton("To Do");
+  assert.equal(opener[0].name, "To Do");
+  assert.equal(opener[0].exact, true);
+  assert.ok(opener[1].name.test("To Do, change status"));
+  assert.ok(!opener[1].name.test("Not To Do"));
+  assert.ok(selectors.jira.currentStatusButton("In (QA).").every((matcher) => matcher.role === "button"));
   assert.equal(typeof routes.configurePath, "string");
 });
 

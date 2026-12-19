@@ -52,6 +52,16 @@ export function redactHost(text, host) {
   return raw.replace(new RegExp(escaped, "gi"), maskHost(host));
 }
 
+/** Returns a copy of a JSON-like value with the raw host redacted from every string in it. */
+export function redactDeep(value, host) {
+  if (typeof value === "string") return redactHost(value, host);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, host));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item, host)]));
+  }
+  return value;
+}
+
 /** Validates REHEARSAL_SITE and returns the parts the rehearsal needs. */
 export function siteFromUrl(value) {
   let url;
@@ -70,13 +80,25 @@ export function siteFromUrl(value) {
 // ---------------------------------------------------------------------------
 // Refusal classification
 
-const VALIDATOR_PATTERNS = [
-  /release requirements are outstanding/i,
-  /release is refused for lot/i,
-  /the release gate could not verify current evidence/i,
-  /as-found release gate/i,
-  /second-person approval/i,
-];
+// The release gate's errorMessage (forge/src/containment.ts:67-68, RELEASE_APPROVAL_REQUIRED, returned by
+// forge/src/index.ts:1409), optionally with " Verification reference <ref>." (containment.ts:272-273).
+// Only this full sentence counts. The bare "Release requirements are outstanding." gate line
+// (forge/ui/src/Panel.tsx:1502), the approval comment (containment.ts:1595-1599), Rovo action summaries
+// (forge/src/actions.ts:1418-1633) and the module name (forge/manifest.yml:125) are not refusals.
+export const VALIDATOR_REFUSAL =
+  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
+
+// The gate's catch path (forge/src/index.ts:1411-1417): an internal error, timeout or permission failure
+// inside the validator. It refuses the transition but is not an evidence-based refusal, so it never passes.
+export const VALIDATOR_ERROR =
+  "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The full sentence, at the end of the line or followed only by the verification reference. Any prefix
+// Jira adds (for example "Error: ") is allowed, because the full sentence appears nowhere else on the page.
+const VALIDATOR_REFUSAL_LINE = new RegExp(`${escapeRegExp(VALIDATOR_REFUSAL)}(?: Verification reference \\S+\\.)?$`);
+const VALIDATOR_ERROR_LINE = new RegExp(`${escapeRegExp(VALIDATOR_ERROR)}$`);
 
 const PERMISSION_PATTERNS = [
   /(?:do not|don't) have permission/i,
@@ -86,7 +108,7 @@ const PERMISSION_PATTERNS = [
   /unauthori[sz]ed/i,
   /access denied/i,
   /forbidden/i,
-  /\b403\b/,
+  /(?<![-\w])403\b/,
   /(?:do not|don't) have access/i,
   /not allowed to (?:transition|edit|view|update|comment)/i,
   /you cannot (?:transition|edit|update)/i,
@@ -105,35 +127,94 @@ const TIMEOUT_PATTERNS = [
   /err_timed_out/i,
   /err_connection/i,
   /gateway time-?out/i,
-  /\b504\b/,
+  /(?<![-\w])504\b/,
   /request (?:failed|aborted)/i,
 ];
 
 /**
- * Classifies a visible message as a validator refusal, a permission error, a
- * timeout, some other visible error, or none.
+ * Classifies one visible line as a validator refusal, a validator error (the gate's catch path),
+ * a permission error, a timeout, some other visible text, or none.
  */
 export function classifyRefusal(message) {
-  const text = String(message ?? "").trim();
+  const text = String(message ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "none";
-  if (VALIDATOR_PATTERNS.some((pattern) => pattern.test(text))) return "validator";
+  if (VALIDATOR_ERROR_LINE.test(text)) return "validator-error";
+  if (VALIDATOR_REFUSAL_LINE.test(text)) return "validator";
   if (PERMISSION_PATTERNS.some((pattern) => pattern.test(text))) return "permission";
   if (TIMEOUT_PATTERNS.some((pattern) => pattern.test(text))) return "timeout";
   return "other";
 }
 
-/** Finds the strongest refusal line in visible text. Validator wins over permission, then timeout. */
+// A validator refusal is only reported when nothing else is: any validator error, permission or timeout
+// line wins, so a refusal check can never pass while one of those is also on the page.
+const REFUSAL_PRIORITY = ["validator-error", "permission", "timeout", "validator"];
+
+/** Finds the deciding refusal line in visible text and lists every refusal signal seen. */
 export function extractRefusalMessage(text) {
   const lines = String(text ?? "")
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean);
-  for (const kind of ["validator", "permission", "timeout"]) {
-    for (const line of lines) {
-      if (classifyRefusal(line) === kind) return { classification: kind, message: line };
-    }
+  const signals = lines
+    .map((line) => ({ classification: classifyRefusal(line), message: line }))
+    .filter((signal) => REFUSAL_PRIORITY.includes(signal.classification));
+  for (const kind of REFUSAL_PRIORITY) {
+    const hit = signals.find((signal) => signal.classification === kind);
+    if (hit) return { classification: kind, message: hit.message, signals };
   }
-  return { classification: "none", message: "" };
+  return { classification: "none", message: "", signals };
+}
+
+export const sameStatus = (left, right) =>
+  typeof left === "string" && typeof right === "string" && left.trim() !== "" && left.trim().toLowerCase() === right.trim().toLowerCase();
+
+/** True only when both status reads are real, equal, and not the release status. */
+export function statusUnchanged(before, after, releaseStatus) {
+  return sameStatus(before, after) && !sameStatus(after, releaseStatus);
+}
+
+/**
+ * Decides a release attempt from the new lines Jira showed and the status read after a reload.
+ * The status decides first: a lot that reached the release status was released whatever else appeared.
+ */
+export function decideTransition({ newLines, statusAfter, releaseStatus, waitedSeconds }) {
+  const found = extractRefusalMessage((newLines ?? []).join("\n"));
+  if (sameStatus(statusAfter, releaseStatus)) {
+    return { outcome: "released", classification: "none", message: null, signals: found.signals };
+  }
+  if (found.classification !== "none") {
+    return { outcome: "refused", classification: found.classification, message: found.message, signals: found.signals };
+  }
+  const errorLines = (newLines ?? []).filter((line) => looksLikeErrorMessage(line));
+  if (errorLines.length > 0) {
+    return { outcome: "unobserved", classification: "other", message: errorLines.join(" | ").slice(0, 600), signals: [] };
+  }
+  return {
+    outcome: "unobserved",
+    classification: "none",
+    message: `No refusal message or status change appeared within ${waitedSeconds} s.`,
+    signals: [],
+  };
+}
+
+/** A refusal check passes only for a validator refusal alone, with the Jira status proven unchanged. */
+export function refusalCheckPasses(attempt, statusBefore, statusAfter, releaseStatus) {
+  return (
+    attempt?.outcome === "refused" &&
+    attempt.classification === "validator" &&
+    statusUnchanged(statusBefore, statusAfter, releaseStatus)
+  );
+}
+
+/** Self-test passes only on the sample-ready branch (forge/static/admin.ts:998-1002) with 71 of 71 rows. */
+export function selfTestPassed({ statusText, reference, problem }) {
+  return (
+    !problem &&
+    Boolean(reference) &&
+    reference.matched === 71 &&
+    reference.total === 71 &&
+    /^Investigation ready\./.test(String(statusText ?? "").trim())
+  );
 }
 
 /** True when a visible line is useful evidence of an error (classified or plainly an error). */
@@ -342,7 +423,7 @@ export function checkBaselinePanel({ verdicts, consequence, lots, evidenceHash }
     {
       id: "baseline_totals",
       pass: totalsPass,
-      expected: "71 measurements (in scope 65), 49 still conform, 8 now fail, 8 indeterminate, 16 needing review",
+      expected: "65 in scope, 49 still conform, 8 now fail, 8 indeterminate, 16 needing review (the 71 measurements are checked from the Lab header in step 4)",
       observed: { verdicts, requireReview: consequence.requireReview, inScope },
     },
     {

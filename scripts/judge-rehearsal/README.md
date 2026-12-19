@@ -30,14 +30,16 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 
 - Node.js 24 (the same version the rest of the repository uses).
 - Google Chrome installed. The script defaults to `REHEARSAL_CHANNEL=chrome` and uses your installed Chrome through Playwright's channel option.
-- A Playwright library. At this candidate commit `playwright` and `playwright-core` are not in `forge/node_modules` or `bench-bridge/node_modules`, so install `playwright-core` locally (it is gitignored):
+- A Playwright library. At this candidate commit `playwright` and `playwright-core` are not in `forge/node_modules` or `bench-bridge/node_modules`, so install `playwright-core` locally. From the repository root:
 
   ```powershell
-  cd C:\Users\gudma\OneDrive\Desktop\GITHUB-FILES\codegeist-2026\app-w3-judge-rehearsal\scripts\judge-rehearsal
+  cd scripts\judge-rehearsal
   npm install --no-save playwright-core
   ```
 
-- `npx playwright install chromium` is an owner step only if you set `REHEARSAL_CHANNEL=chromium` (Playwright's bundled browser) instead of using installed Chrome. The script does not run it for you.
+  npm installs into the folder of the nearest `package.json`, which is `scripts/package.json`, so the package lands in `scripts/node_modules` (gitignored by the root `node_modules/` rule). `--no-save` leaves `scripts/package.json` unchanged. `rehearse.mjs` still finds it, because Node looks up `scripts/judge-rehearsal/node_modules` and then `scripts/node_modules`.
+
+- `npx playwright-core install chromium` (run in `scripts\judge-rehearsal` after the install above) is an owner step only if you set `REHEARSAL_CHANNEL=chromium` (Playwright's bundled browser) instead of using installed Chrome. Use `playwright-core` here, not `playwright`: `playwright-core` has no `playwright` command, so `npx playwright` would download a separate package whose browser build may not match. The script does not run it for you.
 - A dedicated browser profile directory that is signed in to your test site. Do not point the script at your everyday Chrome profile while Chrome is open; use a separate folder:
 
   ```powershell
@@ -58,7 +60,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | `REHEARSAL_PROJECT` | when the site lists more than one software space | Space key or name fragment to pick in Configure, for example `LAB` or `Quality`. |
 | `REHEARSAL_ISSUE_TYPE` | no | Work-item type name fragment. Left unset, the page keeps its preferred choice (normally Task). |
 | `REHEARSAL_RELEASE_STATUS` | no | Release status to use. Default `Done`. |
-| `REHEARSAL_CHANNEL` | no | `chrome` (default, installed Chrome) or `chromium` (bundled Playwright browser after `npx playwright install chromium`). |
+| `REHEARSAL_CHANNEL` | no | `chrome` (default, installed Chrome) or `chromium` (bundled Playwright browser after `npx playwright-core install chromium`). |
 | `REHEARSAL_ACTION_TIMEOUT_MS` | no | Per-control timeout. Default 20000. |
 | `REHEARSAL_LOAD_TIMEOUT_MS` | no | Page and panel load timeout. Default 45000. |
 | `REHEARSAL_CONFIGURE_TIMEOUT_MS` | no | Configure page load timeout. Default 120000. |
@@ -69,8 +71,10 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 
 ## Owner run steps (PowerShell)
 
+From the repository root:
+
 ```powershell
-cd C:\Users\gudma\OneDrive\Desktop\GITHUB-FILES\codegeist-2026\app-w3-judge-rehearsal\scripts\judge-rehearsal
+cd scripts\judge-rehearsal
 
 # Once, if playwright-core is not already available:
 npm install --no-save playwright-core
@@ -85,7 +89,7 @@ node rehearse.mjs
 
 From the repository root the last line is `node scripts/judge-rehearsal/rehearse.mjs`. `node rehearse.mjs --help` prints the variable list.
 
-Exit codes: `0` all seven steps and all expected outcomes PASS; `1` a step failed or errored; `2` configuration or usage problem (nothing was opened).
+Exit codes: `0` when the summary outcome is PASS (all seven steps and all expected outcomes PASS, no fatal error); `1` otherwise; `2` configuration or usage problem (nothing was opened).
 
 ## Output
 
@@ -94,26 +98,39 @@ Each run writes to `scripts/judge-rehearsal/out/<timestamp>/` (gitignored):
 - `summary.md`: start here. Overall PASS or FAIL, a table with PASS/FAIL per step (elapsed time, Jira status, evidence hash, counts, screenshot), the expected-outcomes table, every refusal observed, and per-step check details.
 - `summary.json`: the same data, machine readable, including the candidate commit (`git rev-parse HEAD`).
 - `run.log`: scrubbed log lines (masked host only).
-- `NN-*.png`: screenshots taken at each step, for example `01-configure-ready.png`, `03-refusal-initial.png`, `04-preview.png`, `05-impact-record.png`, `07-preview-july14.png`.
+- `NN-*.png`: screenshots taken at each step, for example `01-configure-ready.png`, `02-draft.png` (the draft work item tab), `03-refusal-initial.png` (taken before the lot page is reloaded, so a Jira refusal flag is still on screen), `04-preview.png`, `05-withdrawn-draft.png`, `05-impact-record.png`, `06-release-attempt.png`, `07-preview-july14.png`.
+
+### Privacy: review `out/` before sharing it
+
+The `out/` folder can identify you and your site. Review it before you share it, attach it to anything or copy it off this machine.
+
+- Screenshots are full-page captures of Jira and cannot be redacted by the script. They can show your avatar and display name, the site name, space names, work-item keys, reporter and assignee fields. Crop or blur them before sharing. A login page is never captured: a login error skips the error screenshot, because the page could show your account email.
+- `summary.json`, `summary.md` and `run.log` can contain space names (the Configure choices note and the `REHEARSAL_PROJECT` mismatch error list every space), panel text, work-item keys and Jira page lines.
+- The raw site host is removed from every string in `summary.json` and `summary.md` (refusal messages and every check's observed values included) and from every `run.log` line, and replaced with the masked label. Other identifying text is not removed.
+- The sample customer names are fictional, from the app's sample lab.
 
 Per step the script records elapsed time, the visible counts (71 measurements, 65 in scope, 49 conform / 8 fail / 8 indeterminate, 16 needing review, the per-lot changes and the 14 July 54 / 4 / 7 preview), the Jira release status read from the lot panel's own "Jira status ..." line, and the evidence hash and revision shown. When a status is not visible in that step the summary shows the last status observed earlier and marks it as such.
 
 ### Refusal classification
 
-Every refusal message seen on the Jira page during a release attempt is classified by its visible text:
+During a release attempt the script reads only Jira's own page text: every frame is read in one in-page call that returns nothing for the app's own frames (the notebook, its loading shell and the Configure page) and for frames on another host. Only lines that were not on the page before the click count. Each new line is classified:
 
-- `validator`: the As-Found release gate refused. Recognised by the app's own refusal wording from `forge/src/containment.ts` and `forge/src/actions.ts`, for example "Release requirements are outstanding...", "Release is refused for lot...", "The release gate could not verify current evidence...".
-- `permission`: Jira permission wording, for example "You do not have permission...", "403 Forbidden", "Access denied". A permission error does not pass a refusal check.
-- `timeout`: timeout or network wording, for example "timed out", "Gateway Timeout", `net::ERR_...`. A timeout does not pass a refusal check.
+- `validator`: the full release gate errorMessage, "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person." (`forge/src/containment.ts:67-68`, returned by `forge/src/index.ts:1409`), optionally followed by " Verification reference ...". The bare "Release requirements are outstanding." line in the lot panel, the "Second-person approval recorded for lot ..." comment, Rovo's "Release is refused for lot ..." summaries and the "As-Found release gate" module name are not refusals.
+- `validator-error`: "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval." (`forge/src/index.ts:1411-1417`). The gate hit an internal error, timeout or permission failure. Jira did refuse, but not on the evidence, so it never passes a refusal check.
+- `permission`: Jira permission wording, for example "You do not have permission...", "403 Forbidden", "Access denied".
+- `timeout`: timeout or network wording, for example "timed out", "Gateway Timeout", `net::ERR_...`.
 - `other` or `none`: not a recognised refusal; the step FAILs and the observed text is saved in the summary.
+
+A `validator-error`, permission or timeout line outranks a validator line, so a refusal check never passes while one of them is also on the page. Every signal seen is listed in the check's `signals`. The script always reloads the lot page and reads the Jira status before deciding: a lot that reached the release status counts as released, and a refusal check passes only when both status reads are real, equal and not the release status.
 
 ## Adjusting selectors
 
 All selectors live in `selectors.mjs`; each app entry has a comment naming the source file and line it came from. The bottom `jira` group is Jira's own page chrome, which is not part of this repository. If the first run cannot find a Jira control, the error names the group to edit:
 
-- `selectors.jira.statusButton`: the control that opens the status/transition menu on the lot issue. The script also appends the current status text (read from the lot panel) as a button candidate.
+- `selectors.jira.statusButton`: the control that opens the status/transition menu on the lot issue. **Verify live at Install Test 1.**
+- `selectors.jira.currentStatusButton(status)`: fallback openers named by the current status read from the lot panel: an exact name, then any button whose name starts with the status. **Verify live at Install Test 1.**
 - `selectors.jira.transitionTarget(status)`: the menu entry for the release status.
-- `selectors.jira.confirmTransition(status)`: the confirm button if Jira opens a transition dialog.
+- `selectors.jira.confirmTransition(status)`: the confirm button, searched only inside the transition dialog Jira opens (`selectors.jira.dialog`).
 - `selectors.jira.revealCalibrationPanel`: used only if the Look-back panel does not appear on the failed calibration issue by itself.
 - `selectors.jira.revealLotContext`: used only if the Lot panel does not appear on the lot issue by itself (the As-Found context lozenge).
 
@@ -126,7 +143,7 @@ After changing a selector, re-run against a fresh sample or after Reset sample l
 
 ## Offline unit test
 
-The pure parts (summary building, refusal classification, host masking, expectation comparison, text parsers) have an offline test that needs no browser:
+The pure parts (summary building, refusal classification, transition decisions, host masking and redaction, expectation comparison, text parsers) have an offline test that needs no browser. Run it from the repository root, using the file form (on Node 24 the directory form `node --test scripts/judge-rehearsal/` fails with MODULE_NOT_FOUND):
 
 ```powershell
 node --test scripts/judge-rehearsal/rehearsal.test.mjs
@@ -134,6 +151,6 @@ node --test scripts/judge-rehearsal/rehearsal.test.mjs
 
 ## Known limits
 
-- This lane ran only offline. The Jira chrome selectors, panel reveal controls and the app's real site behaviour at Install Test 1 are unverified live. The summary records exactly what was seen so the owner can adjust `selectors.mjs` and re-run.
+- This lane ran only offline. The Jira chrome selectors (status opener and its current-status fallback, transition target, dialog and confirm button), panel reveal controls, the layout of Jira's refusal flag around the validator message, the new-tab draft screenshots and the app-frame detection are unverified live. The summary records exactly what was seen so the owner can adjust `selectors.mjs` and re-run.
 - The script drives the main walkthrough only. Optional integrations (Rovo, MCP, Teamwork Graph) and the separate saved-onset exercise are not driven.
 - The script expects a fresh, ready installation where **Prepare hero walkthrough** creates the sample. If a sample already exists, use **Reset sample lab** or a fresh install first.

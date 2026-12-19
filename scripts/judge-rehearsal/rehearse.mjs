@@ -137,8 +137,6 @@ function toLocator(frame, matcher) {
 const q = (frame, matcher) => toLocator(frame, matcher).first();
 const asArray = (value) => (Array.isArray(value) ? value : [value]);
 const compact = (value, max = 320) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const sameStatus = (left, right) =>
-  typeof left === "string" && typeof right === "string" && left.trim().toLowerCase() === right.trim().toLowerCase();
 
 async function waitFor(page, predicate, timeoutMs, label, interval = 250) {
   const deadline = Date.now() + timeoutMs;
@@ -175,6 +173,33 @@ async function framesFor(page, scope) {
     if (scope === "jira" && !notebook) out.push(frame);
   }
   return out;
+}
+
+/**
+ * Reads one frame's visible text in a single in-frame evaluate, so the app check and the read cannot
+ * race a re-render. App documents return "": the notebook (main.notebook), its pre-mount shell (title
+ * "Lab notebook", forge/ui/index.html:6) and the Configure page (#admin). Frames on another host,
+ * such as the Forge app iframes, return "" too.
+ */
+async function jiraFrameText(frame, site) {
+  let host = "";
+  try {
+    host = new URL(frame.url()).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  if (host && host !== site.host) return "";
+  return frame
+    .evaluate(() => {
+      if (document.querySelector("main.notebook, #admin") || document.title === "Lab notebook") return "";
+      return document.body ? document.body.innerText : "";
+    })
+    .catch(() => "");
+}
+
+async function readJiraLines(page, site) {
+  const texts = await Promise.all(page.frames().map((frame) => jiraFrameText(frame, site)));
+  return linesOf(texts.join("\n"));
 }
 
 async function findVisibleOn(page, frames, matchers, timeoutMs, description, { requireEnabled = false } = {}) {
@@ -313,7 +338,10 @@ async function ensureSignedIn(page, config, log) {
       return;
     }
   }
-  throw new Error("Login required. The browser profile is not signed in. Sign in manually in the open browser window once, close it, and run the rehearsal again.");
+  const error = new Error("Login required. The browser profile is not signed in. Sign in manually in the open browser window once, close it, and run the rehearsal again.");
+  // No error screenshot for this one: the login page can show the account email.
+  error.login = true;
+  throw error;
 }
 
 async function gotoSite(page, url, config, log) {
@@ -516,14 +544,14 @@ function newAlertText(before, now) {
   return now;
 }
 
-async function screenshot(state, ctx, label) {
+async function screenshot(state, ctx, label, page = state.page) {
   const filename = `${String(ctx.step).padStart(2, "0")}-${label}.png`;
   const filePath = path.join(state.outDir, filename);
   try {
-    await state.page.screenshot({ path: filePath, fullPage: true, timeout: 20000 });
+    await page.screenshot({ path: filePath, fullPage: true, timeout: 20000 });
   } catch {
     try {
-      await state.page.screenshot({ path: filePath, fullPage: false, timeout: 20000 });
+      await page.screenshot({ path: filePath, fullPage: false, timeout: 20000 });
     } catch (error) {
       state.log(`Screenshot ${filename} failed: ${error.message}`);
       return null;
@@ -597,15 +625,14 @@ function linesOf(text) {
     .filter(Boolean);
 }
 
-async function attemptReleaseTransition(state, { currentStatus, point }) {
-  const { context, config, log } = state;
+async function attemptReleaseTransition(state, ctx, { currentStatus, point, shot }) {
+  const { config, log } = state;
   const page = state.page;
-  const jiraFrames = await framesFor(page, "jira");
-  const baselineLines = new Set(linesOf((await Promise.all(jiraFrames.map((frame) => frame.locator("body").innerText({ timeout: 1000 }).catch(() => "")))).join("\n")));
+  const baselineLines = new Set(await readJiraLines(page, config.site));
 
   const openerMatchers = [...selectors.jira.statusButton];
-  if (currentStatus) openerMatchers.push({ role: "button", name: currentStatus, exact: true });
-  const opener = await findVisibleOn(page, jiraFrames, openerMatchers, config.timeouts.action, "Jira status control on the lot issue");
+  if (currentStatus) openerMatchers.push(...selectors.jira.currentStatusButton(currentStatus));
+  const opener = await findVisibleOn(page, await framesFor(page, "jira"), openerMatchers, config.timeouts.action, "Jira status control on the lot issue");
   await opener.locator.click({ timeout: config.timeouts.action });
 
   const targetMatchers = selectors.jira.transitionTarget(config.releaseStatus);
@@ -617,7 +644,7 @@ async function attemptReleaseTransition(state, { currentStatus, point }) {
   const dialog = await tryFindVisibleOn(page, await framesFor(page, "jira"), selectors.jira.dialog, 1200);
   if (dialog) {
     dialogSeen = true;
-    const confirm = await tryFindVisibleOn(page, await framesFor(page, "jira"), selectors.jira.confirmTransition(config.releaseStatus), 2500);
+    const confirm = await tryFindVisibleOn(page, [dialog.locator], selectors.jira.confirmTransition(config.releaseStatus), 2500);
     if (confirm) {
       await confirm.locator.click({ timeout: config.timeouts.action }).catch((error) => log(`Transition confirm click warning: ${compact(error.message)}`));
     } else {
@@ -626,82 +653,61 @@ async function attemptReleaseTransition(state, { currentStatus, point }) {
   }
 
   const newLines = new Set();
-  let statusAfter = null;
   const collectNewLines = async () => {
-    const frames = await framesFor(page, "jira");
-    const textNow = (await Promise.all(frames.map((frame) => frame.locator("body").innerText({ timeout: 1000 }).catch(() => "")))).join("\n");
-    for (const line of linesOf(textNow)) {
+    for (const line of await readJiraLines(page, config.site)) {
       if (!baselineLines.has(line)) newLines.add(line);
     }
   };
 
-  // Phase 1: watch for a visible refusal or error message for a short window.
+  // Phase 1: watch Jira's own text for a refusal signal, or the live lot panel for the release status.
   const refusalWindow = Math.min(config.timeouts.transition, 6000);
   const refusalDeadline = Date.now() + refusalWindow;
+  let liveReleaseStatus = null;
   while (Date.now() < refusalDeadline) {
     await collectNewLines();
-    if (newLines.size > 0) {
-      const found = lib.extractRefusalMessage([...newLines].join("\n"));
-      if (found.classification !== "none") {
-        return { outcome: "refused", classification: found.classification, message: found.message, statusAfter, dialogSeen, point };
-      }
-    }
+    if (lib.extractRefusalMessage([...newLines].join("\n")).classification !== "none") break;
     const lotFrame = await findFrameNow(page, "lot");
-    if (lotFrame) {
-      const observed = await readLotPanel(lotFrame).catch(() => null);
-      if (observed?.status) {
-        statusAfter = observed.status;
-        if (sameStatus(observed.status, config.releaseStatus)) {
-          return { outcome: "released", classification: "none", message: null, statusAfter: observed.status, dialogSeen, point };
-        }
-      }
+    const observed = lotFrame ? await readLotPanel(lotFrame).catch(() => null) : null;
+    if (lib.sameStatus(observed?.status, config.releaseStatus)) {
+      liveReleaseStatus = observed.status;
+      break;
     }
     await page.waitForTimeout(200).catch(() => {});
   }
+  // Captures any Jira flag or dialog before the reload below clears it.
+  if (shot) await screenshot(state, ctx, shot);
 
-  // Phase 2: no refusal message appeared. Reload the lot panel to read the real Jira status.
+  // Phase 2: always reload the lot panel and read the real Jira status before deciding anything.
+  let statusAfter = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const refreshed = await refreshLotPanel(state).catch(() => null);
     if (refreshed?.status) {
       statusAfter = refreshed.status;
-      if (sameStatus(statusAfter, config.releaseStatus)) {
-        return { outcome: "released", classification: "none", message: null, statusAfter, dialogSeen, point };
-      }
-      if (currentStatus && !sameStatus(statusAfter, currentStatus)) break;
+      if (lib.sameStatus(statusAfter, config.releaseStatus)) break;
+      if (currentStatus && !lib.sameStatus(statusAfter, currentStatus)) break;
     }
     if (attempt === 0) await page.waitForTimeout(1500).catch(() => {});
   }
+  statusAfter = statusAfter ?? liveReleaseStatus;
 
-  const errorLines = [...newLines].filter((line) => lib.looksLikeErrorMessage(line));
-  if (errorLines.length > 0) {
-    const classification = lib.classifyRefusal(errorLines.join("\n"));
-    return {
-      outcome: classification === "other" ? "unobserved" : "refused",
-      classification,
-      message: compact(errorLines.join(" | "), 600),
-      statusAfter,
-      dialogSeen,
-      point,
-    };
-  }
-  return {
-    outcome: "unobserved",
-    classification: "none",
-    message: `No refusal message or status change appeared within ${Math.round(config.timeouts.transition / 1000)} s.`,
+  const decision = lib.decideTransition({
+    newLines: [...newLines],
     statusAfter,
-    dialogSeen,
-    point,
-  };
+    releaseStatus: config.releaseStatus,
+    waitedSeconds: Math.round(refusalWindow / 1000),
+  });
+  return { ...decision, statusAfter, dialogSeen, point };
 }
 
-function recordRefusal(ctx, refusal, statusAfter) {
+function recordRefusal(ctx, refusal) {
   ctx.refusal = { classification: refusal.classification, message: refusal.message };
   ctx.refusals.push({
     classification: refusal.classification,
     message: refusal.message,
     outcome: refusal.outcome,
-    statusAfter: statusAfter ?? refusal.statusAfter ?? null,
+    statusAfter: refusal.statusAfter ?? null,
     point: refusal.point,
+    signals: refusal.signals ?? [],
   });
 }
 
@@ -834,9 +840,9 @@ async function step1Configure(state, ctx) {
   const workflowOk = /Workflow protection verified/i.test(workflowLine) || /Workflow protection:\s*ready/i.test(workflowLine);
   ctx.counts = { referenceRows: reference };
   ctx.addCheck("self_test", {
-    expected: "Self-test reports 71 of 71 reference rows match and core setup passed",
+    expected: "Self-test reports 71 of 71 reference rows match and 'Investigation ready. Core setup self-test passed.' (sample ready)",
     observed: { status: selfOutcome.statusText, problem: selfOutcome.problem || null, reference, coreChecks: coreItems.map((item) => compact(item, 160)) },
-    pass: Boolean(reference) && reference.matched === 71 && reference.total === 71 && /self-test passed|Investigation ready/i.test(selfOutcome.statusText) && !selfOutcome.problem,
+    pass: lib.selfTestPassed({ statusText: selfOutcome.statusText, reference, problem: selfOutcome.problem }),
   });
   ctx.addCheck("workflow_protection", {
     expected: "Self-test reports Workflow protection verified from the recorded refusal",
@@ -911,7 +917,7 @@ async function step2DraftNotice(state, ctx) {
     observed: draftObserved,
     pass: draftObserved.hasDraftNotice && draftObserved.hasProtectedLine && draftObserved.namesLot && !draftObserved.leaksCustomer,
   });
-  await screenshot(state, ctx, "draft");
+  await screenshot(state, ctx, "draft", draftPage);
 
   if (draftFollowed.isNew) {
     await draftPage.close().catch(() => {});
@@ -1002,21 +1008,15 @@ async function step3ApproveOriginal(state, ctx) {
   const readingMatch = before.sourceTexts.join("\n").match(/(\d+)\s+readings? require review/i);
   if (readingMatch) ctx.counts = { ...(ctx.counts ?? {}), lotReadings: Number(readingMatch[1]) };
 
-  const refusal = await attemptReleaseTransition(state, { currentStatus: before.status, point: "initial release attempt (before approval)" });
-  await screenshot(state, ctx, "refusal-initial");
-  let afterStatus = refusal.statusAfter;
-  if (refusal.outcome !== "released") {
-    const refreshed = await refreshLotPanel(state).catch(() => null);
-    afterStatus = refreshed?.status ?? afterStatus;
-  }
+  const refusal = await attemptReleaseTransition(state, ctx, { currentStatus: before.status, point: "initial release attempt (before approval)", shot: "refusal-initial" });
+  const afterStatus = refusal.statusAfter;
   ctx.observeStatus(afterStatus);
-  const statusUnchanged = afterStatus === before.status && !sameStatus(afterStatus, config.releaseStatus);
   ctx.addCheck("initial_release_refused", {
-    expected: `Validator refusal with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}")`,
-    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
-    pass: refusal.outcome === "refused" && refusal.classification === "validator" && statusUnchanged,
+    expected: `Validator refusal alone with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}")`,
+    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
+    pass: lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus),
   });
-  if (refusal.message) recordRefusal(ctx, refusal, afterStatus);
+  if (refusal.message) recordRefusal(ctx, refusal);
 
   lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   await scrollFrameIntoView(lotPanel);
@@ -1042,7 +1042,9 @@ async function step3ApproveOriginal(state, ctx) {
   const approved = await readLotPanel(lotPanel);
   ctx.observeStatus(approved.status);
   const approvalLine = approved.headerText.split(/\r?\n/).map(compact).find((line) => /approval/i.test(line)) ?? "";
-  const approvalOk = /Second-person approval is current|Current approval covers this source/i.test(approved.allText) && approved.status === afterStatus;
+  const approvalOk =
+    /Second-person approval is current|Current approval covers this source/i.test(approved.allText) &&
+    lib.statusUnchanged(afterStatus, approved.status, config.releaseStatus);
   ctx.addCheck("original_approval", {
     expected: "Second-person approval recorded under the held source calibration; lot left unreleased with Jira status unchanged",
     observed: { approvalLine, status: approved.status, fixtureHolderLine: compact(approved.headerText).slice(0, 400) },
@@ -1075,10 +1077,24 @@ async function step4CorrectValues(state, ctx) {
   }
   await settleAdoptedPage(state.page, config, log);
   const lab = await openNotebookPanel(state.page, "lab", config, log, []);
-  const headerText = compact(await q(lab, selectors.lab.headerCounts).innerText().catch(() => ""));
+  // The counts line renders only after the lab data loads (Lab.tsx:115-121), so wait for it.
+  const headerText = await waitFor(
+    state.page,
+    async () => {
+      const text = compact(await q(lab, selectors.lab.headerCounts).innerText().catch(() => ""));
+      return lib.parseLabHeaderCounts(text).measurements !== null ? text : null;
+    },
+    config.timeouts.load,
+    "the Lab header counts",
+  ).catch(() => "");
   const labCounts = lib.parseLabHeaderCounts(headerText);
   state.measurements = labCounts.measurements;
   ctx.note(`Lab header: ${headerText}`);
+  ctx.addCheck("baseline_measurements", {
+    expected: "The Lab header reports 71 measurements before the correction",
+    observed: { headerText, measurements: labCounts.measurements },
+    pass: labCounts.measurements === 71,
+  });
 
   const csvTab = await findInFrame(state.page, lab, selectors.lab.tabs, config.timeouts.action, "CSV import tab");
   await clickTarget(state.page, csvTab, config.timeouts.action, "CSV import tab");
@@ -1210,21 +1226,15 @@ async function step5RefusalWithdraw(state, ctx) {
   const before = await readLotPanel(lotPanel);
   ctx.observeStatus(before.status);
   const staleShown = /older evidence|needs repair|Repair hold/i.test(before.allText);
-  const refusal = await attemptReleaseTransition(state, { currentStatus: before.status, point: "release attempt on the stale approval" });
-  await screenshot(state, ctx, "refusal-stale");
-  let afterStatus = refusal.statusAfter;
-  if (refusal.outcome !== "released") {
-    const refreshed = await refreshLotPanel(state).catch(() => null);
-    afterStatus = refreshed?.status ?? afterStatus;
-  }
+  const refusal = await attemptReleaseTransition(state, ctx, { currentStatus: before.status, point: "release attempt on the stale approval", shot: "refusal-stale" });
+  const afterStatus = refusal.statusAfter;
   ctx.observeStatus(afterStatus);
-  const statusUnchanged = afterStatus === before.status && !sameStatus(afterStatus, config.releaseStatus);
   ctx.addCheck("stale_release_refused", {
-    expected: `Validator refusal on the stale approval with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}"); panel shows the stale hold`,
-    observed: { staleShown, outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
-    pass: refusal.outcome === "refused" && refusal.classification === "validator" && statusUnchanged && staleShown,
+    expected: `Validator refusal alone on the stale approval with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}"); panel shows the stale hold`,
+    observed: { staleShown, outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
+    pass: lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus) && staleShown,
   });
-  if (refusal.message) recordRefusal(ctx, refusal, afterStatus);
+  if (refusal.message) recordRefusal(ctx, refusal);
 
   // Back to the failed calibration through the lot panel's own button.
   lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
@@ -1279,7 +1289,7 @@ async function step5RefusalWithdraw(state, ctx) {
     textKept: /DRAFT CUSTOMER NOTICE/i.test(afterWithdrawText) && /held in protected Forge SQL/i.test(afterWithdrawText),
     labelVisible: /asfound-notice-withdrawn/i.test(afterWithdrawText),
   };
-  await screenshot(state, ctx, "withdrawn-draft");
+  await screenshot(state, ctx, "withdrawn-draft", withdrawnPage);
   if (withdrawnFollowed.isNew) {
     await withdrawnPage.close().catch(() => {});
   } else {
@@ -1430,19 +1440,14 @@ async function step6ReapproveRelease(state, ctx) {
   });
   await screenshot(state, ctx, "renewed-approval");
 
-  const refusal = await attemptReleaseTransition(state, { currentStatus: renewed.status, point: "release attempt after renewed approval" });
-  let afterStatus = refusal.statusAfter;
-  if (refusal.outcome !== "released") {
-    const refreshed = await refreshLotPanel(state).catch(() => null);
-    afterStatus = refreshed?.status ?? afterStatus;
-  }
+  const refusal = await attemptReleaseTransition(state, ctx, { currentStatus: renewed.status, point: "release attempt after renewed approval", shot: "release-attempt" });
+  const afterStatus = refusal.statusAfter;
   ctx.observeStatus(afterStatus);
-  const released = refusal.outcome === "released" && sameStatus(afterStatus, config.releaseStatus);
-  if (refusal.message) recordRefusal(ctx, refusal, afterStatus);
+  if (refusal.message) recordRefusal(ctx, refusal);
   ctx.addCheck("release_succeeds", {
     expected: `The Jira transition to "${config.releaseStatus}" succeeds and the lot status becomes "${config.releaseStatus}"`,
-    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, statusBefore: renewed.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
-    pass: released,
+    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: renewed.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
+    pass: refusal.outcome === "released",
   });
   await screenshot(state, ctx, "released");
 }
@@ -1473,7 +1478,9 @@ async function step7PreviewJuly(state, ctx) {
       openLabel: li.querySelector("button[aria-label^='Open context ']")?.getAttribute("aria-label") ?? null,
     })),
   );
-  const exact = list.find((item) => item.datetime === lib.JULY_14_ONSET && /Fixed-asset audit|asset label|asset tag/i.test(item.text));
+  // The direct-link asset-tag event (Panel.tsx:115, 364). EV-0714-LABEL (shared/sample-lab.ts:288-296) shares the
+  // date and mentions the audit too, but only Teamwork Graph finds it, two links away.
+  const exact = list.find((item) => item.datetime === lib.JULY_14_ONSET && /Direct Jira link/.test(item.text) && /Fixed-asset audit|asset label|asset tag/i.test(item.text));
   const candidate = exact ?? list.find((item) => item.datetime === lib.JULY_14_ONSET && !/Teamwork Graph/i.test(item.text)) ?? null;
   if (!candidate) {
     throw new Error(`No Linked onset candidates entry dated ${lib.JULY_14_ONSET} was found. Entries: ${list.map((item) => `${item.datetime ?? "?"} ${item.text.slice(0, 60)}`).join(" | ")}`);
@@ -1556,7 +1563,7 @@ async function step7PreviewJuly(state, ctx) {
   const finalLotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   const finalLot = await readLotPanel(finalLotPanel);
   ctx.observeStatus(finalLot.status);
-  const releaseRecorded = sameStatus(finalLot.status, config.releaseStatus);
+  const releaseRecorded = lib.sameStatus(finalLot.status, config.releaseStatus);
   await screenshot(state, ctx, "after-clear-lot-status");
 
   ctx.counts = {
@@ -1605,7 +1612,7 @@ async function loadPlaywright() {
     }
   }
   throw new Error(
-    `Playwright is not available for scripts/judge-rehearsal (${failures.join("; ")}). In scripts/judge-rehearsal run: npm install --no-save playwright-core. Chrome is used by default through its channel; run npx playwright install chromium only if you set REHEARSAL_CHANNEL=chromium.`,
+    `Playwright is not available for scripts/judge-rehearsal (${failures.join("; ")}). In scripts/judge-rehearsal run: npm install --no-save playwright-core (it lands in scripts/node_modules). Chrome is used by default through its channel; run npx playwright-core install chromium only if you set REHEARSAL_CHANNEL=chromium.`,
   );
 }
 
@@ -1723,6 +1730,7 @@ async function main() {
   };
   let fatalError = null;
   let playwright = null;
+  let summary = null;
   const stepFunctions = [
     [1, step1Configure],
     [2, step2DraftNotice],
@@ -1755,7 +1763,7 @@ async function main() {
       } catch (error) {
         ctx.error = log.scrub(compact(error?.message ?? error, 1200));
         log(`Step ${number} error: ${ctx.error}`);
-        await screenshot(state, ctx, "error").catch(() => {});
+        if (!error?.login) await screenshot(state, ctx, "error").catch(() => {});
       } finally {
         ctx.elapsedMs = Date.now() - stepStart;
         const record = ctx.toJSON();
@@ -1773,23 +1781,27 @@ async function main() {
   } finally {
     if (state.context) await state.context.close().catch(() => {});
     const finishedAt = new Date().toISOString();
-    const summary = lib.buildSummary({
-      candidateCommit,
-      startedAt,
-      finishedAt,
-      siteMasked: config.site.maskedHost,
-      releaseStatus: config.releaseStatus,
-      steps,
-      fatalError,
-      playwright: playwright ? `${playwright.packageName} ${playwright.version}` : null,
-    });
+    // Every string in the summary, including refusal messages and checks[].observed, loses the raw host.
+    summary = lib.redactDeep(
+      lib.buildSummary({
+        candidateCommit,
+        startedAt,
+        finishedAt,
+        siteMasked: config.site.maskedHost,
+        releaseStatus: config.releaseStatus,
+        steps,
+        fatalError,
+        playwright: playwright ? `${playwright.packageName} ${playwright.version}` : null,
+      }),
+      config.site.host,
+    );
     await writeFile(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     await writeFile(path.join(outDir, "summary.md"), lib.renderSummaryMarkdown(summary), "utf8");
     const relative = path.relative(repoRoot, outDir).replace(/\\/g, "/");
     log(`Summary: ${summary.outcome}. Files: ${relative}/summary.json, ${relative}/summary.md, screenshots in the same folder.`);
     await writeFile(path.join(outDir, "run.log"), `${log.lines()}\n`, "utf8");
   }
-  return steps.length === 7 && steps.every((step) => step.status === "PASS") && !fatalError ? 0 : 1;
+  return summary.outcome === "PASS" ? 0 : 1;
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
