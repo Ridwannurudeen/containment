@@ -540,6 +540,21 @@ test("the hero correction shows equal totals, Customer B leaving review, the sta
   });
   const first = card(region);
   assert.equal(first.querySelector("h3")?.textContent, "Correction 1 (latest)");
+  // The decision summary reads the stored record and the lot's current gate.
+  const delta = first.querySelector(".decision-delta");
+  assert.ok(delta, "the decision summary is shown");
+  assert.equal(
+    delta.querySelector(".decision-delta-headline")?.textContent,
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.",
+  );
+  assert.equal(
+    data.containment?.holds.find((hold) => hold.lotId === "GP-26Q4")?.gate,
+    "stale",
+  );
+  assert.equal(
+    delta.querySelector(".decision-delta-renew")?.textContent,
+    "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release.",
+  );
   assert.ok(
     within(first).getByText("Totals are equal before and after."),
     "the equal totals line is shown",
