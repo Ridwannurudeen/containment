@@ -34,10 +34,11 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createIssueUpdated, createLabResolver, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
+import { createAdminResolver, createIssueUpdated, createLabResolver, createReleaseValidator, reconcile, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
+import { Database } from "../src/database.ts";
 import type {
   MappedRecord,
   ReleaseGuard,
@@ -2828,7 +2829,7 @@ test("a background look-back gives up quietly without waiting while a user actio
   assert.equal(db.leases.has(`${SITE}:sample`), false);
 });
 
-test("a user look-back returns the busy message even in a world with no wait window", async () => {
+test("a user look-back returns the busy message even in a world with no wait window", { timeout: 20_000 }, async () => {
   const { db, fake } = await fixture();
   const jira = new Jira(fake.transport);
   const service = new LabService(db, jira, SAMPLES["mass-v2"], undefined, 0);
@@ -2917,7 +2918,7 @@ test("reconcile stops starting new calibrations after its 12 s time budget", asy
     (entry) => entry.record.kind === "calibration" && entry.issueId,
   );
   assert.ok(calibrations.length > 1);
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   const runs: string[] = [];
   service.run = async (_site: string, issueId: string) => {
     runs.push(issueId);
@@ -2927,6 +2928,77 @@ test("reconcile stops starting new calibrations after its 12 s time budget", asy
   await service.reconcile(SITE);
   context.mock.timers.reset();
   assert.deepEqual(runs, [calibrations[0].issueId]);
+});
+
+test("scheduled reconcile counts storage preparation and pending release guards against its 12 s budget", async (context) => {
+  const { db } = await fixture();
+  const records = await db.listRecords(SITE);
+  const calibrations = records.filter(
+    (entry) => entry.record.kind === "calibration" && entry.issueId,
+  );
+  assert.ok(calibrations.length > 0);
+  const runtime = {
+    aaid: "scheduled-reconcile",
+    appContext: {
+      appId: "fictional-app",
+      environmentId: "fictional-environment",
+      installationId: "fictional-installation",
+      invocationId: "scheduled-reconcile",
+      installation: { contexts: [{ cloudId: SITE }] },
+    },
+    lambdaContext: {},
+  };
+  const previous = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "__forge_runtime__",
+  );
+  Object.defineProperty(globalThis, "__forge_runtime__", {
+    configurable: true,
+    value: runtime,
+  });
+  context.after(() => {
+    if (previous)
+      Object.defineProperty(globalThis, "__forge_runtime__", previous);
+    else Reflect.deleteProperty(globalThis, "__forge_runtime__");
+  });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  context.mock.method(Database.prototype, "ensureSchema", async (feature?: string) => {
+    if (feature === undefined) context.mock.timers.tick(5_000);
+  });
+  context.mock.method(ContainmentService.prototype, "reconcileReleases", async () => {
+    context.mock.timers.tick(7_001);
+  });
+  context.mock.method(Database.prototype, "listRecords", async () => records);
+  const runs: string[] = [];
+  context.mock.method(LabService.prototype, "run", async (_site: string, issueId: string) => {
+    runs.push(issueId);
+    return undefined;
+  });
+  assert.deepEqual(await reconcile({}, { cloudId: SITE }), { statusCode: 204 });
+  assert.deepEqual(runs, []);
+  context.mock.timers.reset();
+});
+
+test("reconcile rotates the starting calibration on each tick so slow ones do not starve later ones", async (context) => {
+  const { db, service } = await fixture();
+  const calibrations = (await db.listRecords(SITE)).filter(
+    (entry) => entry.record.kind === "calibration" && entry.issueId,
+  );
+  assert.ok(calibrations.length > 1);
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const started: string[] = [];
+  service.run = async (_site: string, issueId: string) => {
+    started.push(issueId);
+    context.mock.timers.tick(12_001);
+    return undefined;
+  };
+  for (let index = 0; index < calibrations.length; index++) {
+    context.mock.timers.setTime(index * 300_000);
+    const before = started.length;
+    await service.reconcile(SITE);
+    assert.deepEqual(started.slice(before), [calibrations[index].issueId!]);
+  }
+  context.mock.timers.reset();
 });
 
 test("authorizeLabRead caps concurrent Jira issue fetches at 6 and read-only snapshot does not block on or hold a 300 s write lease", async () => {
