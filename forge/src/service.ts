@@ -3420,9 +3420,14 @@ export class LabService {
         } catch (error: unknown) {
           // A lost SQL acknowledgement is confirmed by reading back this
           // call's own claim; another writer's claim is never taken over.
+          // A failed read-back keeps failing closed and stays on the error.
+          let readbackError: unknown;
           const confirmed = await this.db
             .listEvidenceClaims(site, issueId)
-            .catch(() => [])
+            .catch((cause: unknown) => {
+              readbackError = cause;
+              return [];
+            })
             .then((claims) =>
               claims.some(
                 (entry) =>
@@ -3431,7 +3436,11 @@ export class LabService {
                   entry.commentId === undefined,
               ),
             );
-          if (!confirmed) throw error;
+          if (!confirmed) {
+            if (readbackError !== undefined && error instanceof Error)
+              error.cause = readbackError;
+            throw error;
+          }
           claimed = true;
         }
         if (!claimed) {

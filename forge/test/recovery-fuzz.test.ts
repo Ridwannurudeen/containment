@@ -29,6 +29,7 @@ import {
   type SqlMigration,
   type SqlValue,
 } from "../src/database.ts";
+import { evidenceHash, type AdfNode } from "../src/evidence-comment.ts";
 import {
   createAdminResolver,
   createLabResolver,
@@ -222,6 +223,8 @@ interface PlannedFault {
   target: string;
   mode: FaultMode;
   status?: number;
+  /** Runs in the same tick a planned fault is drawn, before the call executes. */
+  onFire?: () => void;
 }
 
 class Faults {
@@ -258,6 +261,7 @@ class Faults {
     );
     if (index >= 0) {
       const [entry] = this.planned.splice(index, 1);
+      entry.onFire?.();
       const record: FaultRecord = {
         call: entry.call,
         target: entry.target,
@@ -378,12 +382,19 @@ function initialWorkflow(): WorkflowState {
   };
 }
 
+interface EvidencePost {
+  issueId: string;
+  hash: string;
+}
+
 interface WorldState {
   issues: Map<string, FakeIssue>;
   workflow: WorkflowState;
   nextId: number;
   nextCommentId: number;
   actor: string;
+  /** Every evidence-comment POST the transport applied, in order. */
+  evidencePosts: EvidencePost[];
 }
 
 function coreTransport(state: WorldState, asApp: boolean): JiraTransport {
@@ -681,6 +692,12 @@ function coreTransport(state: WorldState, asApp: boolean): JiraTransport {
           created: now,
           updated: now,
         };
+        const evidence = evidenceHash(body?.body as AdfNode | undefined);
+        if (evidence)
+          state.evidencePosts.push({
+            issueId: commentMatch[1],
+            hash: evidence,
+          });
         issue._comments.push(comment);
         return json(201, comment);
       }
@@ -769,11 +786,17 @@ interface Ref {
   revision: string;
 }
 
+interface HoldFact {
+  lotIssueId: string;
+  generation: string;
+  by: string;
+  signer?: string;
+  kind: "hold" | "sign";
+}
+
 interface Ledger {
-  holds: Map<
-    string,
-    { lotIssueId: string; generation: string; by: string; signer?: string }
-  >;
+  /** Every successful holdLot and signRelease per lot, in success order. */
+  holds: Map<string, HoldFact[]>;
   notices: { lotIssueId: string; issueId: string }[];
   latestNotice: Map<string, { lotIssueId: string; issueId: string }>;
   withdrawn: { lotIssueId: string; issueId: string }[];
@@ -994,6 +1017,7 @@ function buildWorld(
     state,
     faults,
     rawDb,
+    service,
     coreTransport: core,
     invokeAdmin,
     invokeLab,
@@ -1011,6 +1035,7 @@ interface World {
   state: WorldState;
   faults: Faults;
   rawDb: Database;
+  service: LabService;
   coreTransport: (asApp: boolean) => JiraTransport;
   invokeAdmin: (name: string, payload?: unknown, actor?: string) => Promise<Reply>;
   invokeLab: (
@@ -1033,6 +1058,7 @@ interface TemplateState {
   workflow: WorkflowState;
   nextId: number;
   nextCommentId: number;
+  evidencePosts: EvidencePost[];
 }
 
 function emptyWorld(rng: () => number): World {
@@ -1043,6 +1069,7 @@ function emptyWorld(rng: () => number): World {
     nextId: 60000,
     nextCommentId: 95000,
     actor: "account-admin",
+    evidencePosts: [],
   };
   return buildWorld(rng, { sql, state });
 }
@@ -1055,6 +1082,7 @@ function cloneWorld(template: TemplateState, rng: () => number): World {
     nextId: template.nextId,
     nextCommentId: template.nextCommentId,
     actor: "account-admin",
+    evidencePosts: structuredClone(template.evidencePosts),
   };
   return buildWorld(rng, { sql, state });
 }
@@ -1068,6 +1096,7 @@ function captureTemplate(world: World): TemplateState {
     workflow: structuredClone(world.state.workflow),
     nextId: world.state.nextId,
     nextCommentId: world.state.nextCommentId,
+    evidencePosts: structuredClone(world.state.evidencePosts),
   };
 }
 
@@ -1221,12 +1250,15 @@ async function noteHold(
   const state = await world.rawDb.getContainment(SITE, lotIssue);
   if (kind === "hold") {
     assert(state?.hold, `holdLot reported success but lot ${lotId} has no hold`);
-    ctx.ledger.holds.set(lotId, {
+    const facts = ctx.ledger.holds.get(lotId) ?? [];
+    facts.push({
       lotIssueId: lotIssue,
       generation: state.hold.generation,
       by: state.hold.by,
       ...(state.hold.signer ? { signer: state.hold.signer } : {}),
+      kind: "hold",
     });
+    ctx.ledger.holds.set(lotId, facts);
   } else {
     assert(
       state?.hold,
@@ -1242,12 +1274,15 @@ async function noteHold(
       true,
       `signRelease reported success but lot ${lotId} hold is not ready`,
     );
-    ctx.ledger.holds.set(lotId, {
+    const facts = ctx.ledger.holds.get(lotId) ?? [];
+    facts.push({
       lotIssueId: lotIssue,
       generation: state.hold.generation,
       by: state.hold.by,
       signer: actor,
+      kind: "sign",
     });
+    ctx.ledger.holds.set(lotId, facts);
     ctx.justApproved = { by: state.hold.by };
   }
 }
@@ -2019,6 +2054,7 @@ async function runReadySequence(
         );
       }
     }
+    await probeReleaseState(world, trace, `probe after op ${index + 1}/${steps} (${op})`);
   }
   return operations;
 }
@@ -2162,10 +2198,170 @@ async function runSetupSequence(
   return operations;
 }
 
+/**
+ * Asks the real release validator after each operation, not only after the
+ * drain, about every lot the evidence does not support releasing: a hold that
+ * is stale, not ready or not second-person signed, an unheld lot with a hold
+ * marker, and an unheld flagged lot. Only an allow the evidence does not
+ * support is a violation. A live sample lease is skipped: the validator would
+ * refuse on lease contention before inspecting evidence.
+ */
+async function probeReleaseState(
+  world: World,
+  trace: string[],
+  label: string,
+): Promise<void> {
+  const lease = await world.rawDb.leaseSecondsRemaining(SITE, "sample");
+  if (lease > 0) {
+    trace.push(`  ${label}: probe skipped (sample lease held for ${lease}s)`);
+    return;
+  }
+  world.faults.disarm();
+  try {
+    const observed = await observe(world);
+    const failureEntry = observed.records.find(
+      (entry) =>
+        entry.record.kind === "calibration" &&
+        entry.record.data.id === FAILURE_ID,
+    );
+    assert(
+      failureEntry?.issueId && failureEntry.issueKey,
+      "the failed calibration is not mapped",
+    );
+    const failureIssueId = failureEntry.issueId!;
+    let checked = 0;
+    let allowed = 0;
+    for (const entry of observed.records) {
+      if (entry.record.kind !== "lot" || !entry.issueId) continue;
+      const lotId = entry.record.data.id;
+      const lotIssueId = entry.issueId;
+      const state = await world.rawDb.getContainment(SITE, lotIssueId);
+      const hold = state?.hold;
+      const lotIssue = world.state.issues.get(lotIssueId);
+      const flaggedNow = observed.report.results.some(
+        (row) => row.lot === lotId && flagged(row),
+      );
+      const markerPresent =
+        !!lotIssue &&
+        (lotIssue.fields.labels.includes(HELD_LABEL) ||
+          lotIssue._props.has("asfound-containment"));
+      const holdCurrent =
+        !!hold &&
+        hold.calibrationIssueId === failureIssueId &&
+        hold.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
+        hold.hash === observed.hash &&
+        hold.revision === observed.revision;
+      const markerOk =
+        !!state &&
+        !!hold &&
+        !!lotIssue &&
+        lotIssue.fields.labels.includes(HELD_LABEL) &&
+        canonical(lotIssue._props.get("asfound-containment")) ===
+          canonical(mirror(state, evidenceLinkOf(failureEntry.issueKey!)));
+      const approvedCurrent =
+        holdCurrent &&
+        !!hold &&
+        hold.ready &&
+        !!hold.signer &&
+        hold.by !== hold.signer &&
+        hold.by !== REMOVED_LABEL &&
+        !state?.releaseCheck;
+      // Ask about every lot the evidence does not support releasing: a stale,
+      // unsigned or self-approved hold, a marker without a hold, or a flagged
+      // unheld lot. A current second-person hold needs no refusal assertion.
+      const mustRefuse =
+        hold !== undefined
+          ? !(approvedCurrent && markerOk)
+          : !!state?.additionalHolds?.length || markerPresent || flaggedNow;
+      if (!mustRefuse) continue;
+      checked++;
+      const verdict = await world.releaseVerdict(lotIssueId, DONE_STATUS_ID);
+      if (!verdict.result) continue;
+      allowed++;
+      if (holdCurrent) {
+        assert(
+          approvedCurrent,
+          `${label}: validator ALLOWED release for lot ${lotId} without a ready current second-person approval`,
+        );
+        assert(
+          markerOk,
+          `${label}: validator ALLOWED release for lot ${lotId} with a mismatched Jira hold marker`,
+        );
+      } else {
+        assert(
+          !hold,
+          `${label}: validator ALLOWED release for lot ${lotId} on stale or missing approval (hold hash ${hold?.hash?.slice(0, 8)} vs current ${observed.hash.slice(0, 8)}; hold revision ${hold?.revision?.slice(0, 8)} vs current ${observed.revision.slice(0, 8)})`,
+        );
+        assert(
+          !state?.additionalHolds?.length && !markerPresent,
+          `${label}: validator ALLOWED release for lot ${lotId} with an unresolved hold marker`,
+        );
+        assert(
+          !flaggedNow,
+          `${label}: validator ALLOWED release for flagged lot ${lotId} without a current approved hold`,
+        );
+      }
+    }
+    trace.push(
+      `  ${label}: probe checked ${checked} lots the evidence refuses, validator allowed ${allowed}`,
+    );
+  } finally {
+    world.faults.arm();
+  }
+}
+
 function countComments(world: World): number {
   let total = 0;
   for (const issue of world.state.issues.values()) total += issue._comments.length;
   return total;
+}
+
+/** At most one evidence-comment POST per (issue, hash) across the sequence. */
+function assertNoDuplicateEvidencePosts(world: World): void {
+  const counts = new Map<string, number>();
+  for (const post of world.state.evidencePosts) {
+    const key = `${post.issueId}:${post.hash}`;
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    assert(
+      count <= 1,
+      `evidence comment POSTed ${count} times for issue ${post.issueId} hash ${post.hash.slice(0, 8)}`,
+    );
+  }
+}
+
+/**
+ * After reconciliation every (issue, hash) has one evidence comment and the
+ * failed calibration carries exactly one comment for the current evidence.
+ */
+function assertEvidenceCommentCounts(
+  world: World,
+  currentHash: string,
+  failureIssueId: string,
+): void {
+  assertNoDuplicateEvidencePosts(world);
+  for (const [issueId, issue] of world.state.issues) {
+    const counts = new Map<string, number>();
+    for (const comment of issue._comments) {
+      const hash = evidenceHash(comment.body as AdfNode | undefined);
+      if (!hash) continue;
+      counts.set(hash, (counts.get(hash) ?? 0) + 1);
+    }
+    for (const [hash, count] of counts)
+      assert.equal(
+        count,
+        1,
+        `issue ${issueId} has ${count} evidence comments for hash ${hash.slice(0, 8)} after reconciliation`,
+      );
+    if (issueId === failureIssueId) {
+      const current = counts.get(currentHash) ?? 0;
+      assert.equal(
+        current,
+        1,
+        `issue ${issueId} has ${current} current-evidence comments for hash ${currentHash.slice(0, 8)} after reconciliation`,
+      );
+    }
+  }
 }
 
 async function drain(
@@ -2200,6 +2396,8 @@ async function drain(
     }
   }
   assert(done, "sample creation did not complete during drain");
+  // Checked before reconcile can remove duplicates as well as after it.
+  assertNoDuplicateEvidencePosts(world);
   // A clean reconciliation settles pending recovery work; sampled repeat runs
   // must be no-ops that add no duplicate comments.
   await world.reconcile();
@@ -2376,6 +2574,7 @@ async function verifyInvariants(
     { hash: direct.hash },
     "stored Jira look-back hash differs from the fresh rebuild",
   );
+  assertEvidenceCommentCounts(world, direct.hash, failureIssueId);
 
   // ---- 3. Release gate: only a current, validly approved hold may pass -----
   const lots = records.filter((entry) => entry.record.kind === "lot" && entry.issueId);
@@ -2484,15 +2683,25 @@ async function verifyInvariants(
   );
 
   // ---- 4. No lost approval, proposal, notice or withdrawal -----------------
-  for (const [lotId, fact] of ledger.holds) {
-    const state = await db.getContainment(SITE, fact.lotIssueId);
+  for (const [lotId, facts] of ledger.holds) {
+    const state = await db.getContainment(SITE, facts[0].lotIssueId);
     assert(state?.hold, `lost the hold for lot ${lotId}`);
-    if (state.hold.generation === fact.generation) {
-      assert.equal(state.hold.by, fact.by, `hold for lot ${lotId} changed holder`);
-      if (fact.signer) {
-        assert.equal(state.hold.signer, fact.signer, `lost second-person approval for lot ${lotId}`);
-        assert.notEqual(state.hold.by, state.hold.signer, `self-approval recorded for lot ${lotId}`);
-      }
+    const hold = state!.hold;
+    // Check the stored generation's own facts, never a skipped comparison: a
+    // changed generation has to be a recorded re-hold the ledger saw succeed.
+    const matching = facts.filter((fact) => fact.generation === hold.generation);
+    if (!matching.length) {
+      const last = facts[facts.length - 1];
+      assert.fail(
+        `hold for lot ${lotId} changed generation without a recorded re-hold (recorded ${last.generation.slice(0, 8)} by ${last.by}${last.signer ? ` signed by ${last.signer}` : ""}; stored ${hold.generation.slice(0, 8)} by ${hold.by}${hold.signer ? ` signed by ${hold.signer}` : ""}, ready=${hold.ready})`,
+      );
+    }
+    const holder = matching[matching.length - 1];
+    assert.equal(hold.by, holder.by, `hold for lot ${lotId} changed holder`);
+    const signed = matching.find((fact) => fact.signer);
+    if (signed) {
+      assert.equal(hold.signer, signed.signer, `lost second-person approval for lot ${lotId}`);
+      assert.notEqual(hold.by, hold.signer, `self-approval recorded for lot ${lotId}`);
     }
   }
   const onsetState = (
@@ -2545,6 +2754,138 @@ async function verifyInvariants(
 }
 
 // ---------------------------------------------------------------------------
+// Directed claim-insert sequences: deterministic coverage of the lost SQL
+// acknowledgement on the evidence claim insert (writeEvidence recovery).
+// ---------------------------------------------------------------------------
+
+const DIRECTED_BASE_OFFSET = 300;
+const DIRECTED_VARIANTS = 5;
+
+async function directedReconcile(world: World, trace: string[]): Promise<void> {
+  await world.reconcile();
+  trace.push("  directed reconcile -> ok");
+}
+
+async function directedLookBack(world: World, trace: string[]): Promise<void> {
+  const reply = await world.invokeAdmin("runLookBack");
+  trace.push(`  directed runLookBack -> ${reply.ok ? "ok" : `refused: ${reply.error}`}`);
+  assert.equal(reply.ok, true, `directed runLookBack failed: ${reply.error}`);
+}
+
+async function directedPolicyFlip(world: World, trace: string[]): Promise<void> {
+  const current = await world.rawDb.getSettings(SITE);
+  assert(current, "settings missing before a directed policy flip");
+  const next = current.policy === "step" ? "bounded" : "step";
+  const reply = await world.invokeAdmin("saveSettings", {
+    settingsVersion: settingsVersion(current),
+    projectId: current.projectId,
+    issueTypeId: current.issueTypeId,
+    linkTypeId: current.linkTypeId,
+    policy: next,
+    writeBack: current.writeBack ?? "system",
+    releaseStatus: current.releaseStatus ?? LEGACY_RELEASE_STATUS,
+  });
+  trace.push(
+    `  directed saveSettings policy ${current.policy} -> ${next} -> ${reply.ok ? "ok" : `refused: ${reply.error}`}`,
+  );
+  assert.equal(reply.ok, true, `directed policy flip failed: ${reply.error}`);
+}
+
+async function directedSwap(world: World, trace: string[]): Promise<void> {
+  const base = await observeBase(world);
+  const byId = new Map(base.snapshot.lab.measurements.map((row) => [row.id, row]));
+  const first = byId.get("GP-BAL01-03");
+  const second = byId.get("GP-BAL01-20");
+  assert(first && second, "the corrected-export swap pair is missing");
+  const reply = await world.invokeLab(
+    "saveMeasurements",
+    {
+      revision: base.revision,
+      rows: [
+        { ...first, value: second.value },
+        { ...second, value: first.value },
+      ],
+    },
+    extFor(base.failureIssueId),
+    "account-member",
+  );
+  trace.push(`  directed corrected-export swap -> ${reply.ok ? "ok" : `refused: ${reply.error}`}`);
+  assert.equal(reply.ok, true, `directed swap failed: ${reply.error}`);
+}
+
+async function runDirectedSequence(
+  world: World,
+  trace: string[],
+  variant: number,
+): Promise<number> {
+  world.faults.rate = 0;
+  world.faults.disarm();
+  let operations = 0;
+  const claimFault = {
+    call: "sql" as const,
+    target: "INSERT IGNORE INTO asfound_evidence_posts",
+    mode: "after" as const,
+  };
+  trace.push(`directed claim-insert fault variant ${variant}`);
+  switch (variant % DIRECTED_VARIANTS) {
+    case 0:
+      // Reconcile claims and posts the first evidence comment.
+      world.faults.plan(claimFault);
+      world.faults.arm();
+      await directedReconcile(world, trace);
+      operations++;
+      break;
+    case 1:
+      // The admin look-back run claims and posts through writeEvidence.
+      world.faults.plan(claimFault);
+      world.faults.arm();
+      await directedLookBack(world, trace);
+      operations++;
+      break;
+    case 2:
+      // A baseline look-back publishes evidence, a corrected export changes the
+      // hash, then the new hash's claim insert loses its acknowledgement.
+      await directedLookBack(world, trace);
+      await directedSwap(world, trace);
+      operations += 2;
+      world.faults.plan(claimFault);
+      world.faults.arm();
+      await directedReconcile(world, trace);
+      operations++;
+      break;
+    case 3:
+      // A policy flip changes the report before the faulted look-back run.
+      await directedPolicyFlip(world, trace);
+      operations++;
+      world.faults.plan(claimFault);
+      world.faults.arm();
+      await directedLookBack(world, trace);
+      operations++;
+      break;
+    default:
+      // A policy flip and a correction both move the evidence hash.
+      await directedPolicyFlip(world, trace);
+      await directedSwap(world, trace);
+      operations += 2;
+      world.faults.plan(claimFault);
+      world.faults.arm();
+      await directedReconcile(world, trace);
+      operations++;
+      break;
+  }
+  assert(
+    world.faults.fired.some(
+      (fault) =>
+        fault.call === "sql" &&
+        fault.mode === "after" &&
+        fault.target === "INSERT IGNORE INTO asfound_evidence_posts",
+    ),
+    `directed sequence variant ${variant} did not reach the evidence claim insert`,
+  );
+  return operations;
+}
+
+// ---------------------------------------------------------------------------
 // Template: one clean prepared mass-v3 world, replayed for each ready sequence
 // ---------------------------------------------------------------------------
 
@@ -2556,6 +2897,7 @@ async function buildTemplate(): Promise<TemplateState> {
     nextId: 60000,
     nextCommentId: 95000,
     actor: "account-admin",
+    evidencePosts: [],
   };
   const world = buildWorld(rngFor(0x7e4a7e), { sql, state });
   const admin = async (name: string, payload: unknown = {}, actor = "account-admin") => {
@@ -2603,14 +2945,25 @@ async function buildTemplate(): Promise<TemplateState> {
 const SEQUENCE_COUNT = 300;
 const BASE_SEED = 0x52454300; // "REC"
 const WORKER_TAG = "recovery-fuzz-worker";
+const GAUNTLET_TIMEOUT_MS = 180_000;
+const WORKER_TIMEOUT_MS = 170_000;
+const REGRESSION_TIMEOUT_MS = 60_000;
+
+function isDirectedOffset(offset: number): boolean {
+  return offset >= DIRECTED_BASE_OFFSET && offset < DIRECTED_BASE_OFFSET + DIRECTED_VARIANTS;
+}
 
 function requestedOffsets(): number[] {
   const only = process.env.RECOVERY_FUZZ_SEEDS?.split(",")
     .map((entry) => Number(entry))
     .filter((entry) => Number.isFinite(entry));
   if (only?.length) return only;
-  const count = Number(process.env.RECOVERY_FUZZ_COUNT ?? SEQUENCE_COUNT);
-  return Array.from({ length: count }, (_, index) => index);
+  const rawCount = process.env.RECOVERY_FUZZ_COUNT;
+  const count = Number(rawCount ?? SEQUENCE_COUNT);
+  const offsets = Array.from({ length: count }, (_, index) => index);
+  if (rawCount === undefined)
+    offsets.push(...Array.from({ length: DIRECTED_VARIANTS }, (_, index) => DIRECTED_BASE_OFFSET + index));
+  return offsets;
 }
 
 interface BatchSummary {
@@ -2619,6 +2972,7 @@ interface BatchSummary {
   injectedFaults: number;
   setupSequences: number;
   readySequences: number;
+  directedSequences: number;
 }
 
 async function runBatch(offsets: number[]): Promise<BatchSummary> {
@@ -2629,6 +2983,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
     injectedFaults: 0,
     setupSequences: 0,
     readySequences: 0,
+    directedSequences: 0,
   };
   for (const offset of offsets) {
     const seed = BASE_SEED + offset;
@@ -2638,16 +2993,28 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
     let loggedFaults = 0;
     try {
       const rng = rngFor(seed);
-      kind = rng() < 0.1 ? "setup" : "ready";
-      world = kind === "setup" ? emptyWorld(rng) : cloneWorld(template, rng);
-      trace.push(`seed ${offset} (${seed}) kind=${kind}`);
       const ledger = emptyLedger();
-      if (kind === "setup") {
-        summary.operations += await runSetupSequence(world, rng, trace);
-        summary.setupSequences++;
+      if (isDirectedOffset(offset)) {
+        kind = "directed";
+        world = cloneWorld(template, rng);
+        trace.push(`seed ${offset} (${seed}) kind=directed variant=${offset - DIRECTED_BASE_OFFSET}`);
+        summary.operations += await runDirectedSequence(
+          world,
+          trace,
+          offset - DIRECTED_BASE_OFFSET,
+        );
+        summary.directedSequences++;
       } else {
-        summary.operations += await runReadySequence(world, rng, ledger, trace, offset);
-        summary.readySequences++;
+        kind = rng() < 0.1 ? "setup" : "ready";
+        world = kind === "setup" ? emptyWorld(rng) : cloneWorld(template, rng);
+        trace.push(`seed ${offset} (${seed}) kind=${kind}`);
+        if (kind === "setup") {
+          summary.operations += await runSetupSequence(world, rng, trace);
+          summary.setupSequences++;
+        } else {
+          summary.operations += await runReadySequence(world, rng, ledger, trace, offset);
+          summary.readySequences++;
+        }
       }
       summary.injectedFaults += world.faults.fired.length;
       for (const fault of world.faults.fired)
@@ -2670,39 +3037,77 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
   return summary;
 }
 
-function runWorker(offsets: number[]): Promise<BatchSummary> {
+function runWorker(
+  offsets: number[],
+  timeoutMs = WORKER_TIMEOUT_MS,
+): Promise<BatchSummary> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { tag: WORKER_TAG, offsets },
     });
     let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (action: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      action();
+    };
+    timer = setTimeout(() => {
+      finish(() =>
+        reject(
+          new Error(
+            `recovery fuzz worker timed out after ${timeoutMs} ms on seeds ${offsets.join(",")}`,
+          ),
+        ),
+      );
+      void worker.terminate();
+    }, timeoutMs);
     worker.once(
       "message",
       (message: { ok: boolean; summary?: BatchSummary; error?: string }) => {
-        settled = true;
-        if (message.ok && message.summary) resolve(message.summary);
-        else reject(new Error(message.error ?? "recovery fuzz worker failed"));
+        finish(() => {
+          if (message.ok && message.summary) resolve(message.summary);
+          else reject(new Error(message.error ?? "recovery fuzz worker failed"));
+        });
       },
     );
-    worker.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    });
+    worker.once("error", (error) => finish(() => reject(error)));
     worker.once("exit", (code) => {
-      if (settled) return;
-      settled = true;
-      reject(new Error(`recovery fuzz worker exited with code ${code}`));
+      finish(() => reject(new Error(`recovery fuzz worker exited with code ${code}`)));
     });
   });
 }
 
 function workerCountFor(offsets: number[]): number {
   const requested = Number(process.env.RECOVERY_FUZZ_WORKERS ?? NaN);
+  // Capped at four workers so the file keeps within its runtime budget on a
+  // four-core machine; the main thread only awaits the workers.
   const natural = Number.isFinite(requested)
     ? requested
-    : Math.min(8, Math.max(1, availableParallelism() - 1));
+    : Math.min(4, Math.max(1, availableParallelism()));
   return Math.max(1, Math.min(offsets.length, natural));
+}
+
+async function prepareEmptyLab(world: World): Promise<void> {
+  world.faults.disarm();
+  let prepared = false;
+  for (let attempt = 0; attempt < 12 && !prepared; attempt++)
+    prepared = (await world.invokeAdmin("prepareStorage")).ok;
+  assert(prepared, "storage was not prepared");
+  const boot = await world.invokeAdmin("bootstrap");
+  assert(boot.ok, boot.error);
+  const value = boot.value as unknown as BootstrapValue;
+  const saved = await world.invokeAdmin("saveSettings", {
+    settingsVersion: value.settingsVersion,
+    projectId: PROJECT_ID,
+    issueTypeId: ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    policy: "step",
+    writeBack: "system",
+    releaseStatus: "Done",
+  });
+  assert.equal(saved.ok, true, saved.error);
 }
 
 if (
@@ -2720,56 +3125,44 @@ if (
   );
 } else {
   describe("recovery fuzz gauntlet", () => {
-    test("seeded interruption and recovery sequences keep release safety invariants", async (context) => {
-      const started = Date.now();
-      const offsets = requestedOffsets();
-      const workers = workerCountFor(offsets);
-      let summaries: BatchSummary[];
-      if (workers <= 1) {
-        summaries = [await runBatch(offsets)];
-      } else {
-        const chunks = Array.from({ length: workers }, () => [] as number[]);
-        offsets.forEach((offset, index) => chunks[index % workers].push(offset));
-        summaries = await Promise.all(chunks.map((chunk) => runWorker(chunk)));
-      }
-      const failures = summaries.flatMap((summary) => summary.failures);
-      const operations = summaries.reduce((sum, summary) => sum + summary.operations, 0);
-      const injectedFaults = summaries.reduce((sum, summary) => sum + summary.injectedFaults, 0);
-      const setupSequences = summaries.reduce((sum, summary) => sum + summary.setupSequences, 0);
-      const readySequences = summaries.reduce((sum, summary) => sum + summary.readySequences, 0);
-      const elapsed = Date.now() - started;
-      context.diagnostic(
-        `recovery fuzz: ${offsets.length} sequences (${setupSequences} from empty setup, ${readySequences} from a prepared lab) across ${workers} worker${workers === 1 ? "" : "s"}, ${operations} operations, ${injectedFaults} injected faults, ${elapsed} ms`,
-      );
-      if (failures.length) {
-        assert.fail(
-          `${failures.length} of ${offsets.length} sequences failed:\n\n${failures.slice(0, 12).join("\n\n")}`,
+    test(
+      "seeded interruption and recovery sequences keep release safety invariants",
+      { timeout: GAUNTLET_TIMEOUT_MS },
+      async (context) => {
+        const started = Date.now();
+        const offsets = requestedOffsets();
+        const workers = workerCountFor(offsets);
+        let summaries: BatchSummary[];
+        if (workers <= 1) {
+          summaries = [await runBatch(offsets)];
+        } else {
+          const chunks = Array.from({ length: workers }, () => [] as number[]);
+          offsets.forEach((offset, index) => chunks[index % workers].push(offset));
+          summaries = await Promise.all(chunks.map((chunk) => runWorker(chunk)));
+        }
+        const failures = summaries.flatMap((summary) => summary.failures);
+        const operations = summaries.reduce((sum, summary) => sum + summary.operations, 0);
+        const injectedFaults = summaries.reduce((sum, summary) => sum + summary.injectedFaults, 0);
+        const setupSequences = summaries.reduce((sum, summary) => sum + summary.setupSequences, 0);
+        const readySequences = summaries.reduce((sum, summary) => sum + summary.readySequences, 0);
+        const directedSequences = summaries.reduce((sum, summary) => sum + summary.directedSequences, 0);
+        const elapsed = Date.now() - started;
+        context.diagnostic(
+          `recovery fuzz: ${offsets.length} sequences (${setupSequences} from empty setup, ${readySequences} from a prepared lab, ${directedSequences} directed claim-insert) across ${workers} worker${workers === 1 ? "" : "s"}, ${operations} operations, ${injectedFaults} injected faults, ${elapsed} ms`,
         );
-      }
-    });
+        if (failures.length) {
+          assert.fail(
+            `${failures.length} of ${offsets.length} sequences failed:\n\n${failures.slice(0, 12).join("\n\n")}`,
+          );
+        }
+      },
+    );
 
-    test("a definitive create refusal whose claim cleanup is interrupted still allows a clean retry", async () => {
+    test("a definitive create refusal whose claim cleanup is interrupted still allows a clean retry", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
       // Regression for recovery-fuzz seed 28: a 403 create refusal followed by
       // an interrupted claim cleanup must not strand sample creation.
       const world = emptyWorld(rngFor(424242));
-      world.faults.disarm();
-      let prepared = false;
-      for (let attempt = 0; attempt < 12 && !prepared; attempt++)
-        prepared = (await world.invokeAdmin("prepareStorage")).ok;
-      assert(prepared, "storage was not prepared");
-      const boot = await world.invokeAdmin("bootstrap");
-      assert(boot.ok, boot.error);
-      const value = boot.value as unknown as BootstrapValue;
-      const saved = await world.invokeAdmin("saveSettings", {
-        settingsVersion: value.settingsVersion,
-        projectId: PROJECT_ID,
-        issueTypeId: ISSUE_TYPE_ID,
-        linkTypeId: LINK_TYPE_ID,
-        policy: "step",
-        writeBack: "system",
-        releaseStatus: "Done",
-      });
-      assert.equal(saved.ok, true, saved.error);
+      await prepareEmptyLab(world);
       world.faults.rate = 0;
       world.faults.plan({
         call: "jira",
@@ -2835,10 +3228,10 @@ if (
       assert.equal(eventTickets.length, SAMPLE.events.length);
     });
 
-    test("a lost SQL acknowledgement on the evidence claim insert recovers during reconciliation without duplicate comments", async () => {
-      // Regression for recovery-fuzz seed 131: the claim insert committed
-      // before its timeout, and reconciliation must adopt that own claim
-      // instead of stranding the evidence as an unknown outcome.
+    test("a lost SQL acknowledgement on the evidence claim insert recovers during reconciliation without duplicate comments", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      // The claim insert committed before its timeout, and reconciliation must
+      // adopt that own claim instead of stranding the evidence as an unknown
+      // outcome.
       const template = await buildTemplate();
       const world = cloneWorld(template, rngFor(987654));
       const records = await world.rawDb.listRecords(SITE);
@@ -2858,6 +3251,15 @@ if (
       world.faults.arm();
       await world.reconcile();
       world.faults.disarm();
+      assert.equal(
+        world.faults.fired.filter(
+          (fault) =>
+            fault.call === "sql" &&
+            fault.target === "INSERT IGNORE INTO asfound_evidence_posts",
+        ).length,
+        1,
+        "the claim insert fault fired",
+      );
       const observed = await observe(world);
       const text = (comment: { body: unknown }) => JSON.stringify(comment.body);
       assert.equal(
@@ -2867,6 +3269,7 @@ if (
         1,
         "the current evidence comment is posted exactly once",
       );
+      assert.equal(world.state.evidencePosts.length, 1, "exactly one evidence POST was sent");
       const commentsAfterFirst = failureIssue()._comments.length;
       await world.reconcile();
       assert.equal(
@@ -2891,6 +3294,207 @@ if (
       await assert.rejects(
         foreign.reconcile(),
         /unknown outcome or is pending visibility/i,
+      );
+    });
+
+    test("a claim-insert fault while a foreign pending claim exists rethrows and never posts evidence", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      // The foreign claim appears after this call read its claim snapshot and
+      // before its INSERT IGNORE runs, as a concurrent writer would. The
+      // read-back finds only that foreign owner, so the original error must be
+      // rethrown (the owner guard is what rejects adopting it).
+      const template = await buildTemplate();
+      const world = cloneWorld(template, rngFor(987656));
+      const records = await world.rawDb.listRecords(SITE);
+      const failure = records.find(
+        (entry) =>
+          entry.record.kind === "calibration" &&
+          entry.record.data.id === FAILURE_ID,
+      )!;
+      assert.ok(failure.issueId);
+      const observed = await observe(world);
+      world.faults.rate = 0;
+      world.faults.plan({
+        call: "sql",
+        target: "INSERT IGNORE INTO asfound_evidence_posts",
+        mode: "after",
+        onFire: () => {
+          world.sql.db
+            .prepare(
+              "INSERT INTO asfound_evidence_posts (site_id, issue_id, run_hash, owner) VALUES (?, ?, ?, ?)",
+            )
+            .run(SITE, failure.issueId!, observed.hash, "another-writer");
+        },
+      });
+      world.faults.arm();
+      await assert.rejects(
+        world.reconcile(),
+        /Simulated SQL timeout after INSERT IGNORE INTO asfound_evidence_posts/,
+      );
+      world.faults.disarm();
+      assert.equal(
+        world.faults.fired.filter(
+          (fault) =>
+            fault.call === "sql" &&
+            fault.target === "INSERT IGNORE INTO asfound_evidence_posts",
+        ).length,
+        1,
+        "the claim insert fault fired",
+      );
+      assert.equal(
+        world.state.evidencePosts.length,
+        0,
+        "no evidence comment is posted while a foreign claim is pending",
+      );
+      const issue = world.state.issues.get(failure.issueId!)!;
+      assert.equal(
+        issue._comments.filter(
+          (comment) => evidenceHash(comment.body as AdfNode | undefined) === observed.hash,
+        ).length,
+        0,
+        "no current-evidence comment exists",
+      );
+      const claims = await world.rawDb.listEvidenceClaims(SITE, failure.issueId!);
+      const foreign = claims.find((claim) => claim.hash === observed.hash);
+      assert(foreign, "the foreign claim is still recorded");
+      assert.equal(foreign!.owner, "another-writer", "the foreign claim owner is untouched");
+      assert.equal(foreign!.commentId, undefined, "the foreign claim stays unacknowledged");
+    });
+
+    test("an interrupted claim write restores the previous ready record", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      const world = emptyWorld(rngFor(424243));
+      await prepareEmptyLab(world);
+      const first = sampleRecords(SAMPLE)[0];
+      assert.equal(first.kind, "instrument");
+      // A ready instrument without a work item is next again; the create path
+      // keeps it as the previous record and restores it if its new claim write
+      // is interrupted.
+      await world.rawDb.putRecord(SITE, first, undefined, undefined, true);
+      await world.rawDb.setSampleChoice(SITE, "mass-v3", "00000000-0000-4000-8000-000000000001");
+      world.faults.rate = 0;
+      // The claim write commits then loses its acknowledgement; the first
+      // compensating restore fails before executing, the second succeeds.
+      world.faults.plan({
+        call: "sql",
+        target: "INSERT INTO asfound_records",
+        mode: "after",
+      });
+      world.faults.plan({
+        call: "sql",
+        target: "INSERT INTO asfound_records",
+        mode: "before",
+      });
+      world.faults.arm();
+      await assert.rejects(
+        world.service.createSample(SITE, SAMPLE, { projectId: PROJECT_ID }),
+        /Simulated SQL timeout after INSERT INTO asfound_records/,
+      );
+      assert.equal(world.state.issues.size, 0, "no Jira issue was created");
+      const restored = (await world.rawDb.listRecords(SITE)).find(
+        (entry) => identityOf(entry.record) === identityOf(first),
+      );
+      assert(restored, "the previous record is still mapped");
+      assert.equal(restored!.ready, true, "the previous ready record was restored");
+      assert.equal(restored!.issueId, undefined, "the restored record keeps no work item");
+      assert(canonical(restored!.record) === canonical(first), "the restored record is unchanged");
+      assert.equal(
+        world.faults.fired.filter(
+          (fault) => fault.call === "sql" && fault.target === "INSERT INTO asfound_records",
+        ).length,
+        2,
+        "the claim fault and the first failing restore attempt fired",
+      );
+      world.faults.disarm();
+      let done = false;
+      for (let step = 0; step < 90 && !done; step++) {
+        const chunk = await world.service.createSample(SITE, SAMPLE, {
+          projectId: PROJECT_ID,
+        });
+        if (chunk.done) done = true;
+      }
+      assert.equal(done, true, "sample creation did not finish after the restored record");
+      const records = await world.rawDb.listRecords(SITE);
+      assert.equal(records.length, sampleRecords(SAMPLE).length);
+      assert(records.every((entry) => entry.ready), "every sample record is ready");
+    });
+
+    test("a create refusal whose cleanup fails three times still reports the Jira refusal on the last attempt", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      const world = emptyWorld(rngFor(424244));
+      await prepareEmptyLab(world);
+      world.faults.rate = 0;
+      world.faults.plan({
+        call: "jira",
+        target: "POST /rest/api/3/issue",
+        mode: "before",
+        status: 403,
+      });
+      for (let attempt = 0; attempt < 3; attempt++)
+        world.faults.plan({
+          call: "sql",
+          target: "DELETE FROM asfound_records",
+          mode: "before",
+        });
+      world.faults.arm();
+      await assert.rejects(
+        world.service.createSample(SITE, SAMPLE, { projectId: PROJECT_ID }),
+        /Simulated Jira refusal before POST \/rest\/api\/3\/issue/,
+        "the original Jira refusal is reported after the fourth attempt succeeds",
+      );
+      assert.equal(
+        world.faults.fired.filter(
+          (fault) => fault.call === "sql" && fault.target === "DELETE FROM asfound_records",
+        ).length,
+        3,
+        "three cleanup attempts failed before the fourth succeeded",
+      );
+      assert.equal(
+        (await world.rawDb.listRecords(SITE)).length,
+        0,
+        "the pending claim was released by the fourth attempt",
+      );
+      world.faults.disarm();
+      let done = false;
+      for (let step = 0; step < 90 && !done; step++) {
+        const chunk = await world.service.createSample(SITE, SAMPLE, {
+          projectId: PROJECT_ID,
+        });
+        if (chunk.done) done = true;
+      }
+      assert.equal(done, true, "sample creation did not finish after the refused create");
+    });
+
+    test("a create refusal whose cleanup fails four times reports the cleanup SQL error", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      const world = emptyWorld(rngFor(424245));
+      await prepareEmptyLab(world);
+      world.faults.rate = 0;
+      world.faults.plan({
+        call: "jira",
+        target: "POST /rest/api/3/issue",
+        mode: "before",
+        status: 403,
+      });
+      for (let attempt = 0; attempt < 4; attempt++)
+        world.faults.plan({
+          call: "sql",
+          target: "DELETE FROM asfound_records",
+          mode: "before",
+        });
+      world.faults.arm();
+      await assert.rejects(
+        world.service.createSample(SITE, SAMPLE, { projectId: PROJECT_ID }),
+        /Simulated SQL timeout before DELETE FROM asfound_records/,
+        "after four failed cleanup attempts the cleanup SQL error is thrown",
+      );
+      assert.equal(
+        world.faults.fired.filter(
+          (fault) => fault.call === "sql" && fault.target === "DELETE FROM asfound_records",
+        ).length,
+        4,
+        "all four cleanup attempts were made",
+      );
+      assert.equal(
+        (await world.rawDb.listRecords(SITE)).length,
+        1,
+        "the pending claim remains after the exhausted cleanup",
       );
     });
   });
