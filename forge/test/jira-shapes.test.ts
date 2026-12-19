@@ -1547,7 +1547,11 @@ const consumerSettings: SiteSettings = {
 
 test("an absent issue status makes the release revert guard refuse instead of skipping the release check", async () => {
   let completed = 0;
-  const jira = jiraWith(() => ({ id: "50002", key: "OPS-8", fields: { project: { id: "10000" } } }));
+  const jira = jiraWith(() => ({
+    id: "50002",
+    key: "OPS-8",
+    fields: { project: { id: "10000" }, labels: [], issuelinks: [] },
+  }));
   const db = {
     async acquireLease() { return true; },
     async releaseLease() {},
@@ -1561,6 +1565,10 @@ test("an absent issue status makes the release revert guard refuse instead of sk
   );
   await assert.rejects(
     containment.revertRelease("site-a", "50002", { id: "9001", from: "41" }, () => "/lab"),
+    {
+      name: "TypeError",
+      message: "Cannot read properties of undefined (reading 'name')",
+    },
   );
   assert.equal(completed, 0);
 });
@@ -1652,7 +1660,14 @@ test("an absent calibration status is not read as a clean failed-calibration che
       return [{ record: calibration, issueId: "50003", issueKey: "LAB-3", ready: true }];
     },
   };
-  const jira = jiraWith(() => ({ id: "50003", key: "LAB-3", fields: { project: { id: "10000" } } }));
+  const jira = jiraWith(() => ({
+    id: "50003",
+    key: "LAB-3",
+    fields: { project: { id: "10000" }, labels: [], issuelinks: [] },
+  }));
   const lab = new LabService(db as never, jira);
-  await assert.rejects(lab.run("site-a", "50003"));
+  await assert.rejects(lab.run("site-a", "50003"), {
+    name: "TypeError",
+    message: "Cannot read properties of undefined (reading 'name')",
+  });
 });
