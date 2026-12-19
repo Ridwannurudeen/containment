@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
 import type { OnsetView } from "../../src/containment.ts";
@@ -33,6 +34,12 @@ const OUTCOME_ORDER = [
   "not made worse",
   "not accepted at release",
 ] as const;
+
+/** The storage or setup lease is held by another operation; a fresh panel read can race it. */
+const PANEL_BUSY_RETRY_MESSAGE =
+  "Lab setup or another operation is running; retry shortly.";
+/** Delays before each automatic panel retry, for four attempts in total. */
+const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;
 
 /** The saved look-back change in words, matching the correction preview and panel summary. */
 function correctionDelta(before: LabView, after: LabView): string | undefined {
@@ -82,6 +89,7 @@ export function App({
 }) {
   const [data, setData] = useState<LabView | PanelData>();
   const [loading, setLoading] = useState(true);
+  const [autoRetrying, setAutoRetrying] = useState(false);
   const [pendingAction, setPendingAction] = useState("");
   const [error, setError] = useState("");
   const [containment, setContainment] = useState<{
@@ -145,6 +153,12 @@ export function App({
   const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>();
+  const retryOrigin = useRef(false);
+  const retryAttempt = useRef(0);
+  const pendingScroll = useRef<{ lotId: string; sourceId?: string } | null>(null);
+  const pendingFocus = useRef(false);
+  const [scrollRequest, setScrollRequest] = useState(0);
   const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
   const sequence = requestId.current;
   const currentHistory = history?.sequence === sequence ? history : undefined;
@@ -161,7 +175,7 @@ export function App({
     status?.savedRevision === data.revision
       ? (data.failures[0].issueKey ?? data.failures[0].issueId)
       : undefined;
-  const busy = loading || Boolean(pendingAction || opening);
+  const busy = loading || autoRetrying || Boolean(pendingAction || opening);
   const loadMessage =
     mode === "panel"
       ? data
@@ -175,7 +189,14 @@ export function App({
   const navigationProblem = currentNavigation ? navigationError : undefined;
   const progress =
     (currentNavigation && opening) ||
-    (reconcilingMeasurements ? status.message : pendingAction || (loading ? loadMessage : status?.message));
+    (reconcilingMeasurements
+      ? status.message
+      : pendingAction ||
+        (autoRetrying
+          ? "Updating evidence…"
+          : loading
+            ? loadMessage
+            : status?.message));
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -200,6 +221,13 @@ export function App({
       retryNavigation.current?.focus();
   }, [navigationProblem, opening]);
 
+  useEffect(() => {
+    if (!retryOrigin.current) return;
+    retryOrigin.current = false;
+    if (document.activeElement === document.body || document.activeElement === null)
+      activity.current?.focus({ preventScroll: true });
+  }, [error]);
+
   useLayoutEffect(() => {
     // A rejected write is reported beside its lot. If the keyboard is still on the
     // control that started it (or focus was lost), move it to that report.
@@ -214,9 +242,61 @@ export function App({
       containmentProblem.current?.focus();
   }, [containment, error]);
 
+  useLayoutEffect(() => {
+    const target = pendingScroll.current;
+    pendingScroll.current = null;
+    if (target) {
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>("[data-lot-id]"),
+      ];
+      const row =
+        (target.sourceId
+          ? rows.find(
+              (node) =>
+                node.dataset.lotId === target.lotId &&
+                node.dataset.sourceId === target.sourceId,
+            )
+          : undefined) ??
+        rows.find((node) => node.dataset.lotId === target.lotId);
+      row?.scrollIntoView?.({ block: "nearest" });
+    }
+    if (pendingFocus.current) {
+      pendingFocus.current = false;
+      if (document.activeElement === document.body || document.activeElement === null)
+        activity.current?.focus({ preventScroll: true });
+    }
+  }, [scrollRequest]);
+
   function markDirty(value: boolean) {
     dirtyRef.current = value;
     setDirty(value);
+  }
+
+  function clearRetryTimer() {
+    if (retryTimer.current !== undefined) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+    }
+  }
+
+  function keepRowInView(lotId: string, sourceId?: string) {
+    pendingScroll.current = { lotId, ...(sourceId ? { sourceId } : {}) };
+    pendingFocus.current = true;
+    setScrollRequest((value) => value + 1);
+  }
+
+  function keepPanelFocus() {
+    pendingFocus.current = true;
+    setScrollRequest((value) => value + 1);
+  }
+
+  function jumpToSection(event: ReactMouseEvent<HTMLAnchorElement>, id: string) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "start" });
+    window.history.replaceState(null, "", `#${id}`);
   }
 
   function clearContainment() {
@@ -282,18 +362,28 @@ export function App({
     onLoaded,
     explicitRefresh = false,
     useCurrentReadings = false,
+    keepContainment = false,
+    automatic = false,
   }: {
     preserveStatus?: boolean;
-    onLoaded?: () => void;
+    onLoaded?: (next: LabView | PanelView) => void;
     explicitRefresh?: boolean;
     useCurrentReadings?: boolean;
+    keepContainment?: boolean;
+    automatic?: boolean;
   } = {}) {
+    if (!automatic) {
+      clearRetryTimer();
+      retryAttempt.current = 0;
+      setAutoRetrying(false);
+    }
     const sequence = ++requestId.current;
     historyRequest.current = undefined;
     setHistory(undefined);
     // Lot evidence and containment decisions require a fresh authorized snapshot.
-    if (mode === "panel") clearContainment();
-    else setExchangeRefreshVersion((value) => value + 1);
+    if (mode === "panel") {
+      if (!keepContainment) clearContainment();
+    } else setExchangeRefreshVersion((value) => value + 1);
     setLoading(true);
     if (!containment.unresolved) setError("");
     try {
@@ -301,6 +391,8 @@ export function App({
         mode === "panel" ? "panelSnapshot" : "labSnapshot",
       );
       if (!active.current || sequence !== requestId.current) return;
+      setAutoRetrying(false);
+      retryAttempt.current = 0;
       const savedMeasurements = pendingMeasurementSave.current;
       if (savedMeasurements) {
         const byId = new Map(next.lab.measurements.map((row) => [row.id, row]));
@@ -337,7 +429,7 @@ export function App({
         setStatus((previous) =>
           previous?.savedRevision === next.revision ? previous : undefined,
         );
-      onLoaded?.();
+      onLoaded?.(next);
       setData(next);
       setError("");
       const expectedOnset = onsetToConfirm.current;
@@ -386,14 +478,41 @@ export function App({
       return next;
     } catch (problem: unknown) {
       if (active.current && sequence === requestId.current) {
-        if (mode === "panel") setStatus(undefined);
-        setError(
+        const message =
           problem instanceof Error
             ? problem.message
             : mode === "panel"
               ? "Look-back could not be loaded. Retry the request."
-              : "The lab could not be loaded. Retry the request.",
-        );
+              : "The lab could not be loaded. Retry the request.";
+        const delay =
+          mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE
+            ? PANEL_RETRY_DELAYS[retryAttempt.current]
+            : undefined;
+        if (delay !== undefined) {
+          retryAttempt.current += 1;
+          setAutoRetrying(true);
+          setError("");
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = undefined;
+            if (active.current)
+              void load({
+                preserveStatus,
+                onLoaded,
+                explicitRefresh,
+                useCurrentReadings,
+                keepContainment,
+                automatic: true,
+              });
+          }, delay);
+        } else {
+          setAutoRetrying(false);
+          retryAttempt.current = 0;
+          if (mode === "panel") {
+            clearContainment();
+            setStatus(undefined);
+          }
+          setError(message);
+        }
       }
     } finally {
       if (active.current && sequence === requestId.current) setLoading(false);
@@ -418,11 +537,6 @@ export function App({
   function invalidate(preserveStatus = false) {
     if (!active.current) return;
     if (saving.current) {
-      if (mode === "panel") {
-        requestId.current++;
-        clearContainment();
-        setStatus(undefined);
-      }
       pendingInvalidation.current = true;
       return;
     }
@@ -454,6 +568,8 @@ export function App({
     return () => {
       active.current = false;
       requestId.current++;
+      clearRetryTimer();
+      retryAttempt.current = 0;
       if (stop) void stop().catch(unavailable);
     };
   }, [client, mode]);
@@ -597,34 +713,9 @@ export function App({
               ? `Withdrawing draft for ${lotId}…`
               : `Drafting notice for ${lotId}…`,
     );
-    setError("");
-    setStatus(undefined);
-    try {
-      await client.request(action, {
-        lotId,
-        ...(!recovering ? { hash: report!.hash } : {}),
-        ...(noticeIssueId ? { noticeIssueId } : {}),
-        ...(resumeRevision ? { resumeRevision } : {}),
-        revision,
-      });
-      await publish();
-      pendingInvalidation.current = false;
-      const next = (await load({ preserveStatus: true })) as PanelData | undefined;
-      if (!next) {
-        // A newer read already replaced this one and is about to start; it reports for itself.
-        if (pendingInvalidation.current) return;
-        // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
-        setStatus({
-          message:
-            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
-        });
-        return;
-      }
-      if (
-        pendingInvalidation.current ||
-        next?.revision !== revision ||
-        next.report?.hash !== report?.hash
-      )
+    const announce = (next: PanelData) => {
+      keepRowInView(lotId);
+      if (next.revision !== revision || next.report?.hash !== report?.hash)
         return;
       const lot = next.containment?.holds.find((entry) => entry.lotId === lotId);
       if (action === "holdLot" && lot?.held)
@@ -646,6 +737,37 @@ export function App({
         !next.containment.historicalNoticeLots?.includes(lotId)
       )
         setStatus({ message: "Historical notice completed." });
+    };
+    setError("");
+    setStatus(undefined);
+    let confirmed = false;
+    try {
+      await client.request(action, {
+        lotId,
+        ...(!recovering ? { hash: report!.hash } : {}),
+        ...(noticeIssueId ? { noticeIssueId } : {}),
+        ...(resumeRevision ? { resumeRevision } : {}),
+        revision,
+      });
+      confirmed = true;
+      await publish();
+      pendingInvalidation.current = false;
+      const next = (await load({
+        preserveStatus: true,
+        keepContainment: true,
+        onLoaded: (loaded) => {
+          // A pending invalidation reloads straight after; that read restores the row instead.
+          if (!pendingInvalidation.current) announce(loaded as PanelData);
+        },
+      })) as PanelData | undefined;
+      if (next || pendingInvalidation.current) return;
+      // An automatic lease retry announces through onLoaded when it lands.
+      if (retryTimer.current === undefined)
+        // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
+        setStatus({
+          message:
+            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
+        });
     } catch (problem: unknown) {
       clearContainment();
       setContainment(({ generation }) => ({
@@ -664,7 +786,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepRowInView(lotId);
+        });
       }
     }
   }
@@ -685,26 +810,8 @@ export function App({
           ? `Recording approval for ${lot.lotId}…`
           : `Clearing stale hold on ${lot.lotId}…`,
     );
-    setError("");
-    setStatus(undefined);
-    try {
-      await client.request(action, {
-        lotId: lot.lotId,
-        calibrationIssueId,
-        ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
-        revision: lot.revision,
-      });
-      await publish();
-      pendingInvalidation.current = false;
-      const next = (await load({ preserveStatus: true })) as PanelData | undefined;
-      if (!next) {
-        if (pendingInvalidation.current) return;
-        setStatus({
-          message:
-            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
-        });
-        return;
-      }
+    const announce = (next: PanelData) => {
+      keepRowInView(lot.lotId, calibrationIssueId);
       const after = next.lotContext?.sources.find(({ issueId }) => issueId === calibrationIssueId);
       setStatus({ message: "Saved. The refreshed lot shows the current state of this source." });
       if (action === "holdLot" && after?.heldSource)
@@ -720,6 +827,33 @@ export function App({
             ? "Stale hold cleared. Another cause still holds this lot."
             : "Stale hold cleared. No hold remains on this lot.",
         });
+    };
+    setError("");
+    setStatus(undefined);
+    let confirmed = false;
+    try {
+      await client.request(action, {
+        lotId: lot.lotId,
+        calibrationIssueId,
+        ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
+        revision: lot.revision,
+      });
+      confirmed = true;
+      await publish();
+      pendingInvalidation.current = false;
+      const next = (await load({
+        preserveStatus: true,
+        keepContainment: true,
+        onLoaded: (loaded) => {
+          if (!pendingInvalidation.current) announce(loaded as PanelData);
+        },
+      })) as PanelData | undefined;
+      if (next || pendingInvalidation.current) return;
+      if (retryTimer.current === undefined)
+        setStatus({
+          message:
+            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
+        });
     } catch (problem: unknown) {
       clearContainment();
       setError(
@@ -730,7 +864,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepRowInView(lot.lotId, calibrationIssueId);
+        });
       }
     }
   }
@@ -777,15 +914,20 @@ export function App({
     );
     setError("");
     setStatus(undefined);
+    let confirmed = false;
     try {
       let result: OnsetView;
       do {
         result = await client.request(action, { ...input, revision: data.revision });
       } while (result.pending);
+      confirmed = true;
       await publish();
       // This panel reloads below; the update it just announced is not pending.
       pendingInvalidation.current = false;
-      const reloaded = await load({ preserveStatus: true });
+      const reloaded = await load({
+        preserveStatus: true,
+        keepContainment: true,
+      });
       if (!reloaded) return;
       if (expected && onsetToConfirm.current) return;
       if (action === "proposeOnset") {
@@ -808,6 +950,7 @@ export function App({
               ? "Unpinned assessment restored. Holds and approvals made on the earlier evidence need renewing."
               : "Onset saved. Holds and approvals made on the earlier evidence need renewing.",
       });
+      keepPanelFocus();
     } catch (problem: unknown) {
       if (expected) onsetToConfirm.current = { ...expected, interrupted: true };
       clearContainment();
@@ -821,7 +964,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepPanelFocus();
+        });
       }
     }
   }
@@ -834,8 +980,11 @@ export function App({
       return;
     saving.current = true;
     setPendingAction("Accepting check and rerunning the saved policy…");
+    const accepted =
+      "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.";
     setError("");
     setStatus(undefined);
+    let confirmed = false;
     try {
       await client.request("acceptCheckProposal", {
         ...(issueId ? { issueId } : {}),
@@ -844,18 +993,25 @@ export function App({
         proposalHash: proposal.hash,
         ...(checkStability ? { checkStability } : {}),
       });
-      setStatus({
-        message:
-          "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
-      });
-      await load({ preserveStatus: true });
-      await publish();
+      confirmed = true;
+      if (mode === "lab") {
+        setStatus({ message: accepted });
+        await load({ preserveStatus: true });
+        await publish();
+      } else {
+        await publish();
+        pendingInvalidation.current = false;
+        setStatus({ message: accepted });
+        await load({ preserveStatus: true, keepContainment: true });
+      }
     } finally {
       saving.current = false;
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate(true);
+        if (confirmed && mode === "panel")
+          void load({ preserveStatus: true, keepContainment: true });
+        else invalidate(true);
       }
     }
   }
@@ -915,8 +1071,18 @@ export function App({
             )}
             {panel?.report && (
               <>
-                <a href="#containment">Review containment</a>
-                <a href="#impact-record">Impact record</a>
+                <a
+                  href="#containment"
+                  onClick={(event) => jumpToSection(event, "containment")}
+                >
+                  Review containment
+                </a>
+                <a
+                  href="#impact-record"
+                  onClick={(event) => jumpToSection(event, "impact-record")}
+                >
+                  Impact record
+                </a>
               </>
             )}
             <button
@@ -960,7 +1126,14 @@ export function App({
           <div className="problem" role="alert">
             <p>{error}</p>
             {!dirty && !reconcilingMeasurements && (
-              <button type="button" disabled={busy} onClick={() => void load({ explicitRefresh: true })}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  retryOrigin.current = true;
+                  void load({ explicitRefresh: true });
+                }}
+              >
                 Retry
               </button>
             )}

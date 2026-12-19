@@ -173,17 +173,26 @@ function Chain({ report }: { report: LookBackReport }) {
   );
 }
 
-function OnsetReason({ label, submit }: { label: string; submit(rationale: string): void }) {
+function OnsetReason({
+  label,
+  submit,
+  disabled = false,
+}: {
+  label: string;
+  submit(rationale: string): void;
+  disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const formId = useId();
   return (
     <>
-      <button type="button" className="text-button" aria-expanded={open} aria-controls={open ? formId : undefined} onClick={() => setOpen(!open)}>
+      <button type="button" className="text-button" aria-expanded={open} aria-controls={open ? formId : undefined} disabled={disabled} onClick={() => setOpen(!open)}>
         {label}
       </button>
       {open && (
         <form id={formId} onSubmit={(event) => {
           event.preventDefault();
+          if (disabled) return;
           const field = event.currentTarget.elements.namedItem("rationale") as HTMLTextAreaElement;
           const rationale = field.value.trim();
           if (!rationale) {
@@ -198,7 +207,7 @@ function OnsetReason({ label, submit }: { label: string; submit(rationale: strin
             Reason for the onset change{" "}
             <textarea name="rationale" required maxLength={500} onInput={(event) => event.currentTarget.setCustomValidity("")} />
           </label>
-          <button type="submit">Send onset proposal</button>
+          <button type="submit" disabled={disabled}>Send onset proposal</button>
         </form>
       )}
     </>
@@ -220,6 +229,7 @@ function Timeline({
   saved,
   proposed,
   onPropose,
+  proposeDisabled = false,
   openIssue,
 }: {
   report: LookBackReport;
@@ -238,6 +248,8 @@ function Timeline({
   saved?: { issueKey: string; date: string };
   proposed?: Pick<NonNullable<OnsetView["proposal"]>, "issueKey" | "date" | "summary">;
   onPropose?(candidate: OnsetCandidate, rationale: string): void;
+  /** True while linked context is refreshing, so stale proposals cannot be sent. */
+  proposeDisabled?: boolean;
   openIssue(key: string): void;
 }) {
   const headingId = useId();
@@ -379,6 +391,7 @@ function Timeline({
                         key={candidate.fingerprint}
                         label={`Propose ${candidate.issueKey} as the saved onset`}
                         submit={(rationale) => onPropose(candidate, rationale)}
+                        disabled={proposeDisabled}
                       />
                     )
                   )}
@@ -1196,7 +1209,7 @@ export function LookBack({
               : undefined
           }
           onPin={
-            investigation && !investigation.busy
+            investigation && !investigation.busy && !investigationState.refreshing
               ? (candidate) =>
                   void investigationState.run(
                     { pinnedOnset: candidate.date },
@@ -1204,6 +1217,7 @@ export function LookBack({
                   )
               : undefined
           }
+          proposeDisabled={investigationState.refreshing}
           openIssue={openIssue}
         />
       </div>
@@ -1246,7 +1260,7 @@ export function LookBack({
                   entry.record.data.id === lot.lot,
               );
               return (
-                <tr key={lot.lot}>
+                <tr key={lot.lot} data-lot-id={lot.lot}>
                   <th scope="row">
                     {mapped?.issueKey ? (
                       <button
@@ -1300,6 +1314,7 @@ export function LookBack({
             <OnsetReason
               label="Propose restoring the unpinned assessment"
               submit={onset.restore}
+              disabled={investigationState.refreshing}
             />
           )}
         </>
@@ -1534,6 +1549,8 @@ export function Panel({
         {lot.sources.map((entry) => (
           <section
             key={entry.issueId}
+            data-lot-id={lot.lotId}
+            data-source-id={entry.issueId}
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             <h2>{entry.calibrationId}</h2>
