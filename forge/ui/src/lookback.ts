@@ -1,4 +1,5 @@
-import type { LookBackReport, MeasurementResult, Model } from "../../../shared/engine.ts";
+import type { LookBackReport, MeasurementResult, Model, Verdict } from "../../../shared/engine.ts";
+import { MODELS, summariseAgreement } from "./model-agreement.ts";
 
 export const ONSETS: Record<Model, string> = {
   step: "Step change",
@@ -6,18 +7,24 @@ export const ONSETS: Record<Model, string> = {
   bounded: "Unknown timing",
 };
 
+const numberFormat = new Intl.NumberFormat("en-GB", {
+  maximumSignificantDigits: 12,
+});
+const dateFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 /** Numbers as the Lab Panel shows them; shared with the Configure preview. */
-export const number = (value: number) =>
-  value.toLocaleString("en-GB", { maximumSignificantDigits: 12 });
+export const number = (value: number) => numberFormat.format(value);
 
 /** Reading dates as the Lab Panel shows them; shared with the Configure preview. */
-export const date = (value: string) =>
-  new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+export const date = (value: string) => {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "Invalid Date" : dateFormat.format(parsed);
+};
 
 /** "A", "A and B", "A, B and C". */
 function list(items: string[]) {
@@ -93,6 +100,85 @@ export function consequence(report: LookBackReport) {
           return `lot ${lot}, ${count} ${count === 1 ? "result" : "results"}`;
         }),
       )}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * How the drift models read the results, beside the saved-policy headline.
+ * Reads MeasurementResult.models (and the release record for robust
+ * failures) only; the saved-policy overall verdicts stay as the engine set
+ * them, so the line holds under every saved policy.
+ */
+export function modelAgreement(report: LookBackReport) {
+  const summary = summariseAgreement(report.results);
+  if (summary.results === 0) return "No result to compare across drift models.";
+  const { failures, robustFailures, boundedOnFailures: bounded } = summary;
+  const unanimous =
+    robustFailures + summary.unanimousConform + summary.unanimousIndeterminate;
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const unknown = ONSETS.bounded;
+  const cleared =
+    bounded.conforms > 0
+      ? `; under ${unknown} ${count(bounded.conforms, "conforms", "conform")} and would be cleared.`
+      : `, and no saved model clears ${
+          failures === 1 ? "it" : failures === 2 ? "either" : "any of them"
+        }: under ${unknown} ${
+          failures === 1
+            ? bounded.indeterminate === 1
+              ? "it is indeterminate, not conforming."
+              : "it fails, not conforming."
+            : `${
+                bounded.fails === 0
+                  ? `${failures === 2 ? "both" : `all ${failures}`} are indeterminate`
+                  : bounded.indeterminate === 0
+                    ? `${failures === 2 ? "both" : `all ${failures}`} fail`
+                    : `${bounded.indeterminate} ${bounded.indeterminate === 1 ? "is" : "are"} indeterminate and ${count(bounded.fails, "fails", "fail")}`
+              }, none conforms.`
+        }`;
+  const robust =
+    robustFailures > 0
+      ? `${count(robustFailures, "fails", "fail")} under every model${
+          summary.robustNotAccepted === robustFailures
+            ? " (not accepted at release)"
+            : summary.robustNotAccepted > 0
+              ? ` (${summary.robustNotAccepted} not accepted at release)`
+              : ""
+        }`
+      : "";
+  const groups = summary.failingUnder.map(
+    (group) =>
+      `${count(group.count, "fails", "fail")} only under ${list(group.models.map((model) => ONSETS[model]))}`,
+  );
+  const largest = summary.largest;
+  const under = (verdict: Verdict, phrase: string) => {
+    const models = MODELS.filter((model) => largest?.verdicts[model] === verdict);
+    return models.length > 0
+      ? [`${phrase} under ${list(models.map((model) => ONSETS[model]))}`]
+      : [];
+  };
+  return [
+    failures > 0 &&
+      `${count(failures, "result fails", "results fail")} under at least one drift model${cleared}`,
+    failures > 0 &&
+      (groups.length > 0
+        ? `Whether ${failures === 1 ? "it fails" : "they fail"} outright depends on when the drift began: ${[
+            ...groups,
+            ...(robust ? [robust] : []),
+          ].join("; ")}.`
+        : `${robust}.`),
+    `All three models agree on ${unanimous} of ${count(summary.results, "result", "results")}.`,
+    largest &&
+      `Most onset-sensitive result: ${largest.measurementId} in lot ${largest.lot} (${
+        largest.shipped
+          ? largest.customer ? `shipped to ${largest.customer}` : "shipped"
+          : "not shipped"
+      }), which ${list([
+        ...under("fails", "fails"),
+        ...under("conforms", "conforms"),
+        ...under("indeterminate", "is indeterminate"),
+      ])}.`,
   ]
     .filter(Boolean)
     .join(" ");

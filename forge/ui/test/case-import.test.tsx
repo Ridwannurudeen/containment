@@ -425,7 +425,7 @@ test("native and imported arithmetic preserve the same exact failing endpoint", 
 
 test("the customer notice preserves an engine-generated failing endpoint beyond binary64 spacing", () => {
   const report = fixture({ upper: 100, asFound: 1e-17 }).saved.report!;
-  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL", "kPa");
   assert.match(text, /corrected \[100\.00000000000000001, 100\.00000000000000001\]/);
   assert.match(text, /; fails;/);
 });
@@ -453,7 +453,7 @@ test("the customer notice marks a rounded engine ratio", () => {
     failure,
   );
   assert.equal(report.results[0].models.step.arithmetic, "approximate");
-  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL");
+  const text = draftNoticeText(report, "P-LOT", "/browse/P-FAIL", "kPa");
   assert.match(text, /correction ≈\[/);
   assert.match(text, /corrected ≈\[/);
 });

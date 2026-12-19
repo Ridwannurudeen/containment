@@ -7,9 +7,11 @@ import {
   NO_CUSTOMER,
   PinnedOnsetError,
   type LookBackReport,
+  type MeasurementResult,
 } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, massV3Correction, SAMPLES } from "../../shared/sample-lab.ts";
 import type { Database, MappedRecord } from "./database.ts";
+import { JIRA_COMMENT_LIMIT } from "./evidence-comment.ts";
 import {
   Jira,
   JiraError,
@@ -666,21 +668,146 @@ async function verifyDecisionSources(
     if (id && id !== currentSource) await access.readIssue(id);
 }
 
+const NOTICE_BRIEF_SHORTENED =
+  "Note: the investigation brief was shortened to fit Jira's size limit.";
+
+function noticeIds(rows: readonly MeasurementResult[]): string {
+  return rows.map(({ measurementId }) => measurementId).join(", ");
+}
+
+type NoticeBriefDetail = "ids" | "list" | "summary" | "plain" | "counts" | "prompt";
+
+/**
+ * The brief's lines at a given detail. "list" names at most `listed` of the
+ * measurements needing attention, failures first, and says how many more there are.
+ */
+function noticeBriefLines(
+  report: LookBackReport,
+  rows: readonly MeasurementResult[],
+  unit: string,
+  detail: NoticeBriefDetail,
+  shortened: boolean,
+  listed = Infinity,
+): string[] {
+  const attention = rows.filter(flagged);
+  const fails = attention.filter(({ overall }) => overall === "now fails");
+  const indeterminate = attention.filter(
+    ({ overall }) => overall === "indeterminate",
+  );
+  const worse = attention.filter(
+    ({ overall }) => overall === "not accepted at release",
+  );
+  const prompt =
+    `Investigation brief: calibration of ${report.failure.instrumentId} failed at ${report.failure.at}; ` +
+    `the as-found deviation was ${report.failure.asFound} ${unit} (U ${report.failure.asFoundU} ${unit}, k ${report.failure.k ?? 2}). ` +
+    "Measurements in this lot exposed to it were reassessed on the current evidence.";
+  if (detail === "prompt")
+    return [prompt, ...(shortened ? [NOTICE_BRIEF_SHORTENED] : [])];
+  const counts = [
+    `now fails: ${fails.length}`,
+    `indeterminate: ${indeterminate.length}`,
+    ...(worse.length
+      ? [`already not accepted at release and made worse: ${worse.length}`]
+      : []),
+  ];
+  const countLine =
+    attention.length === 0
+      ? `Measurements needing attention in this lot: 0 of ${rows.length}; no measurement now fails or is now indeterminate.`
+      : `Measurements needing attention in this lot: ${attention.length} of ${rows.length} (${counts.join("; ")}).`;
+  const listedFails = fails.slice(0, listed);
+  const listedIndeterminate = indeterminate.slice(0, Math.max(0, listed - fails.length));
+  const listedWorse = worse.slice(
+    0,
+    Math.max(0, listed - fails.length - indeterminate.length),
+  );
+  const unlisted =
+    attention.length -
+    listedFails.length -
+    listedIndeterminate.length -
+    listedWorse.length;
+  const clauses = [
+    ...(listedFails.length
+      ? [`${noticeIds(listedFails)} ${listedFails.length === 1 ? "now fails" : "now fail"}`]
+      : []),
+    ...(listedIndeterminate.length
+      ? [`${noticeIds(listedIndeterminate)} ${listedIndeterminate.length === 1 ? "is" : "are"} now indeterminate`]
+      : []),
+    ...(listedWorse.length
+      ? [`${noticeIds(listedWorse)} ${listedWorse.length === 1 ? "was" : "were"} already not accepted at release and the fault made the result worse`]
+      : []),
+    ...(unlisted
+      ? [`${unlisted} more ${unlisted === 1 ? "measurement needs" : "measurements need"} attention and ${unlisted === 1 ? "is" : "are"} listed in Look-back`]
+      : []),
+  ];
+  if (detail === "list")
+    return [
+      countLine,
+      ...(attention.length ? [`${clauses.join("; ")}.`] : []),
+      NOTICE_BRIEF_SHORTENED,
+    ];
+  const lines = [prompt, countLine];
+  if (attention.length > 0) {
+    if (detail === "ids") {
+      lines.push(`${clauses.join("; ")}.`);
+    } else if (detail === "summary") {
+      lines.push("Measurement IDs and arithmetic are in the evidence lines below.");
+    }
+    const shipped = attention.filter(({ shipped }) => shipped).length;
+    if (detail !== "counts") {
+      lines.push(
+        `Shipment status of the measurements needing attention: ${shipped} recorded as shipped, ${attention.length - shipped} recorded as not shipped.`,
+      );
+    }
+  }
+  if (detail === "ids" || detail === "summary") {
+    lines.push(
+      "Before deciding disposition, establish whether the failed calibration's error reached each measurement needing attention, how each corrected result compares with its acceptance limits, and which affected measurements were shipped. A qualified person decides disposition.",
+    );
+  }
+  if (shortened) lines.push(NOTICE_BRIEF_SHORTENED);
+  return lines;
+}
+
+function noticeBriefCandidates(
+  report: LookBackReport,
+  rows: readonly MeasurementResult[],
+  unit: string,
+): string[][] {
+  return [
+    noticeBriefLines(report, rows, unit, "ids", false),
+    noticeBriefLines(report, rows, unit, "summary", true),
+    noticeBriefLines(report, rows, unit, "plain", true),
+    noticeBriefLines(report, rows, unit, "counts", true),
+    noticeBriefLines(report, rows, unit, "prompt", true),
+    [NOTICE_BRIEF_SHORTENED],
+    [],
+  ];
+}
+
+const noticeTextSize = (text: string) =>
+  JSON.stringify(commentBody(text)).length;
+
+/** `unit` is the failed reference or instrument's unit, which the report does not carry. */
 export function draftNoticeText(
   report: LookBackReport,
   lotId: string,
   evidenceLink: string,
+  unit: string,
 ): string {
   const lot = report.lots.find((entry) => entry.lot === lotId);
   const rows = report.results.filter((entry) => entry.lot === lotId);
   if (!lot || !rows.length)
     throw new Error("This lot is not in the current engine evidence.");
-  return [
+  const header = [
     "DRAFT CUSTOMER NOTICE — human review and sending required.",
     "Computed evidence; disposition by a qualified person.",
     `Customer: ${REDACTED_CUSTOMER}. Lot: ${lot.lot}.`,
+  ];
+  const opening = [
     `Policy: ${report.policy}. Lot verdict: ${lot.verdict}. Measurements: ${lot.measurements}.`,
-    `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound}, U ${report.failure.asFoundU}, k ${report.failure.k ?? 2}.`,
+    `Failed reference or instrument: ${report.failure.instrumentId}. Failure at ${report.failure.at}. As-found ${report.failure.asFound} ${unit}, U ${report.failure.asFoundU} ${unit}, k ${report.failure.k ?? 2}.`,
+  ];
+  const evidence = [
     ...rows.map((row) => {
       const model = row.models[report.policy];
       const approximate = model.arithmetic === "approximate" ? "≈" : "";
@@ -693,9 +820,68 @@ export function draftNoticeText(
       return `${row.measurementId}: ${row.value} ${row.unit}; limits [${row.lower}, ${row.upper}]; original U ${row.U}, k ${row.k}; rule ${row.decisionRule.kind}${row.decisionRule.kind === "guarded" ? `, guard band ${row.decisionRule.guardBand}` : ""}; correction ${approximate}[${-model.bias[1]}, ${-model.bias[0]}]; corrected ${approximate}[${corrected.join(", ")}]; U′ [${model.U.join(", ")}]; interval [${model.interval.join(", ")}]; ${model.verdict}; ${row.overall}.`;
     }),
     ...jiraEvidenceAssumptions(report),
+  ];
+  const closing = [
     `Evidence: ${evidenceLink}. Look-back ${report.hash}.`,
     "Review the evidence and agree disposition before sending this draft to the customer.",
-  ].join("\n");
+  ];
+  for (const brief of noticeBriefCandidates(report, rows, unit)) {
+    const text = [...header, ...brief, ...opening, ...evidence, ...closing].join(
+      "\n",
+    );
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) return text;
+  }
+  // The arithmetic alone exceeds Jira's size limit. Keep the identity header,
+  // a brief that names the measurements needing attention (all of them if it
+  // fits, else as many as fit, failures first), the policy and failure lines
+  // and the closing evidence reference, and omit later evidence lines until
+  // the draft fits.
+  const shortened = (brief: readonly string[], kept: number) => {
+    const omitted = evidence.length - kept;
+    return [
+      ...header,
+      ...brief,
+      ...opening,
+      ...evidence.slice(0, kept),
+      ...(omitted > 0
+        ? [
+            `Draft shortened to fit Jira's size limit: ${omitted} later evidence ${omitted === 1 ? "line was" : "lines were"} omitted.`,
+          ]
+        : []),
+      ...closing,
+    ].join("\n");
+  };
+  const fits = (brief: readonly string[], kept: number) =>
+    noticeTextSize(shortened(brief, kept)) <= JIRA_COMMENT_LIMIT;
+  let brief = noticeBriefLines(report, rows, unit, "ids", false);
+  if (!fits(brief, 0)) {
+    brief = [];
+    let low = 1;
+    let high = rows.filter(flagged).length;
+    while (low <= high) {
+      const listed = Math.floor((low + high) / 2);
+      const candidate = noticeBriefLines(report, rows, unit, "list", true, listed);
+      if (fits(candidate, 0)) {
+        brief = candidate;
+        low = listed + 1;
+      } else high = listed - 1;
+    }
+  }
+  let low = 0;
+  let high = evidence.length;
+  let fitted: string | undefined;
+  while (low <= high) {
+    const kept = Math.floor((low + high) / 2);
+    const text = shortened(brief, kept);
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) {
+      fitted = text;
+      low = kept + 1;
+    } else high = kept - 1;
+  }
+  if (fitted !== undefined) return fitted;
+  for (const text of [[...header, ...closing].join("\n"), header.join("\n")])
+    if (noticeTextSize(text) <= JIRA_COMMENT_LIMIT) return text;
+  return header.join("\n");
 }
 
 export function mirror(state: ContainmentRecord, evidenceLink: string) {
@@ -1746,7 +1932,14 @@ export class ContainmentService {
           hash: expectedHash,
           revision: snapshot.revision,
           label,
-          text: draftNoticeText(report, lotId, evidenceLink),
+          text: draftNoticeText(
+            report,
+            lotId,
+            evidenceLink,
+            snapshot.lab.instruments.find(
+              ({ id }) => id === report.failure.instrumentId,
+            )!.unit,
+          ),
           pending: false,
           ready: false,
           ...(flaggedCustomer === undefined ? {} : { flaggedCustomer }),
