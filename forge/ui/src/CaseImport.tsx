@@ -787,7 +787,7 @@ export function CaseImport({
         value.existingCase === "same-source"
           ? `This fictional example is already saved. Open saved ${value.title} to review it.`
           : value.existingCase === "different-source"
-            ? `A saved case with this case id has different data from this fictional example. Nothing new is saved.`
+            ? `A saved case with this case ID has different data from this fictional example. Nothing new is saved.`
             : `Fictional example previewed. Nothing is saved until you choose Import ${value.title}.`,
       );
     });
@@ -970,8 +970,8 @@ export function CaseImport({
               </>
             ) : preview.existingCase === "different-source" ? (
               <p>
-                This caseId already exists with different source data. Give the
-                file a new caseId to import it separately.
+                This case ID already exists with different source data. Give the
+                file a new case ID to import it separately.
               </p>
             ) : (
               <button

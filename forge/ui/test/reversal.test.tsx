@@ -1328,6 +1328,116 @@ test("R2-1: a failed staged rewrite and correction row write reconcile to one re
   assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
 });
 
+test("LO-1: a policy change during a save past the deadline reconciles to the saved policy and revision", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const beforeReport = snapshotReport(initial);
+  const putMeasurements = f.db.putMeasurements.bind(f.db);
+  let switched = false;
+  f.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!switched) {
+      switched = true;
+      f.settings.policy = "linear";
+    }
+    await putMeasurements(site, rows);
+  };
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    undefined,
+    Date.now() - 23_000,
+  );
+  assert.deepEqual(saved, { measurementSave: "reconciling" });
+  assert.equal(switched, true);
+  const stored = await f.service.readSnapshot(SITE);
+  assert.equal(stored.settings.policy, "linear");
+  assert.notEqual(stored.revision, initial.revision);
+  const afterReport = snapshotReport(stored);
+  const outboxKey = correctionOutboxKey();
+  const correctionRow = correctionKey(f.failureIssueId);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections?.length, 1);
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const records = f.states.get(correctionRow)?.corrections ?? [];
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].policy, "linear");
+  assert.equal(records[0].before.hash, beforeReport.hash);
+  assert.equal(records[0].after.revision, stored.revision);
+  assert.equal(records[0].after.hash, afterReport.hash);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
+});
+
+test("LO-2: a failed rewrite, failed retry and failed row write reconcile to the rebuilt record", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const beforeReport = snapshotReport(initial);
+  const putMeasurements = f.db.putMeasurements.bind(f.db);
+  let switched = false;
+  f.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!switched) {
+      switched = true;
+      f.settings.policy = "linear";
+    }
+    await putMeasurements(site, rows);
+  };
+  const outboxKey = correctionOutboxKey();
+  const correctionRow = correctionKey(f.failureIssueId);
+  const putContainment = f.db.putContainment.bind(f.db);
+  let outboxStages = 0;
+  f.db.putContainment = async (site: string, state: ContainmentRecord) => {
+    if (state.lotIssueId === outboxKey && state.pendingCorrections?.length) {
+      outboxStages++;
+      if (outboxStages === 2 || outboxStages === 3)
+        throw new Error("outbox rewrite unavailable");
+    }
+    if (state.lotIssueId === correctionRow && state.corrections?.length)
+      throw new Error("correction row unavailable");
+    await putContainment(site, state);
+  };
+  const { result: saved, messages } = await captureConsoleError(() =>
+    f.service.saveMeasurements(
+      SITE,
+      initial.revision,
+      exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    ),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const savedSnapshot = saved as LabSnapshot;
+  assert.equal(switched, true);
+  assert.equal(outboxStages, 3);
+  assert.equal(
+    messages.filter((message) =>
+      message.includes("outbox rewrite unavailable"),
+    ).length,
+    2,
+  );
+  assert.ok(
+    messages.some((message) => message.includes("correction row unavailable")),
+  );
+  assert.equal(f.states.get(correctionRow)?.corrections, undefined);
+  const pending = f.states.get(outboxKey)?.pendingCorrections ?? [];
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].record.policy, "step");
+  assert.notEqual(pending[0].afterRevision, savedSnapshot.revision);
+  f.db.putContainment = putContainment;
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const records = f.states.get(correctionRow)?.corrections ?? [];
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].policy, "linear");
+  assert.equal(records[0].before.hash, beforeReport.hash);
+  assert.equal(records[0].after.revision, savedSnapshot.revision);
+  assert.equal(records[0].after.hash, snapshotReport(savedSnapshot).hash);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
+});
+
 test("N3: a failed panel-load correction reconcile is logged and keeps the outbox for the next attempt", async () => {
   const f = heroFixture();
   const initial = await f.service.readSnapshot(SITE);

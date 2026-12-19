@@ -33,6 +33,7 @@ import {
   CHALLENGE_SWAP,
   Challenge,
   challengeApplies,
+  customerAnswer,
   onsetAnswer,
   totalsAnswer,
 } from "../src/Challenge.tsx";
@@ -309,6 +310,7 @@ function syntheticComparison(rows: ComparisonRow[]): AmendmentComparison {
         alsoChanged: [],
         savedHash: "saved",
         proposedHash: "proposed",
+        customers: { saved: [], proposed: [] },
       },
     ],
     unmatchedApprovals: [],
@@ -650,6 +652,63 @@ test("answers follow the current evidence after the corrected values are loaded"
   );
 });
 
+test("a customer name with a comma stays one name in the customer answer", () => {
+  const failure: Extract<FailureComparison, { rows: ComparisonRow[] }> = {
+    failureId: FAILURE_ID,
+    rows: [
+      {
+        kind: "outcome",
+        label: "Shipped customers needing review",
+        saved: "Acme, Inc., Fictional Customer C",
+        proposed: "Fictional Customer C",
+        changed: true,
+      },
+      {
+        kind: "outcome",
+        label: "GP-26Q2 flagged (shipped)",
+        saved: "1",
+        proposed: "0",
+        changed: true,
+      },
+    ],
+    consequence: true,
+    renewal: false,
+    unchanged: 0,
+    alsoChanged: [],
+    savedHash: "saved",
+    proposedHash: "proposed",
+    customers: {
+      saved: ["Acme, Inc.", "Fictional Customer C"],
+      proposed: ["Fictional Customer C"],
+    },
+  };
+  const comparison: AmendmentComparison = {
+    revision: "a".repeat(64),
+    policy: "step",
+    changed: [],
+    exchanged: [],
+    identical: 0,
+    failures: [failure],
+    unmatchedApprovals: [],
+  };
+  const saved = {
+    customers: [
+      { customer: "Acme, Inc.", lots: ["GP-26Q2"] },
+      { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+    ],
+    results: [],
+  } as unknown as LookBackReport;
+  const answer = customerAnswer(comparison, saved, FAILURE_ID);
+  assert.ok(answer);
+  assert.deepEqual(answer.leaving, ["Acme, Inc."]);
+  assert.deepEqual(answer.entering, []);
+  assert.deepEqual(answer.staying, ["Fictional Customer C"]);
+  assert.equal(
+    answer.answer,
+    "Acme, Inc. leaves review. Fictional Customer C stays in review.",
+  );
+});
+
 test("reset restores the start state with no request, and a late reply after reset is ignored", async () => {
   const app = fixture();
   const { view: firstView, region } = await openChallenge(app);
@@ -859,6 +918,7 @@ test("totalsAnswer reports changed counts from a comparison whose rows move", ()
         alsoChanged: [],
         savedHash: "saved",
         proposedHash: "proposed",
+        customers: { saved: [], proposed: [] },
       },
     ],
     unmatchedApprovals: [],

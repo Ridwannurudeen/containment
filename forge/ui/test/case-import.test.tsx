@@ -1078,7 +1078,7 @@ for (const existingCase of ["same-source", "different-source"] as const) {
     assert(view.queryByText(/will be created/) === null);
     if (existingCase === "same-source")
       assert(view.getByRole("button", { name: "Open saved Pressure review" }));
-    else assert(view.getByText(/Give the file a new caseId/));
+    else assert(view.getByText(/Give the file a new case ID/));
   });
 }
 
@@ -2057,7 +2057,7 @@ test("loading a pressure example that is already saved says so and offers no sec
   );
 });
 
-test("loading an example whose saved case id has different data reports that nothing new is saved", async () => {
+test("loading an example whose saved case ID has different data reports that nothing new is saved", async () => {
   const { app, view, plan } = await loadExample("torque");
   const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
   const edited = JSON.parse(json.value) as {
@@ -2088,7 +2088,7 @@ test("loading an example whose saved case id has different data reports that not
   await waitFor(() =>
     assert.equal(
       view.getByRole("status").textContent,
-      "A saved case with this case id has different data from this fictional example. Nothing new is saved.",
+      "A saved case with this case ID has different data from this fictional example. Nothing new is saved.",
     ),
   );
   assert.equal(

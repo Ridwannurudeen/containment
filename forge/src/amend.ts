@@ -102,6 +102,8 @@ export type FailureComparison =
       comparatorProposed?: MeasurementResult;
       savedHash: string;
       proposedHash: string;
+      /** Shipped customers needing review, as names, in the order the row lists them. */
+      customers: { saved: string[]; proposed: string[] };
       review?: { saved: string[]; proposed: string[] };
     };
 
@@ -440,14 +442,14 @@ export function compareAmendment(
             return lot?.shipped ? [lot.customer] : [];
           }),
         ),
-      ]
-        .sort()
-        .join(", ") || "None";
+      ].sort();
+    const savedShipped = shipped(savedReview);
+    const proposedShipped = shipped(proposedReview);
     add(
       "outcome",
       "Shipped customers needing review",
-      shipped(savedReview),
-      shipped(proposedReview),
+      savedShipped.join(", ") || "None",
+      proposedShipped.join(", ") || "None",
     );
     const lotIds = [
       ...new Set([...before.results, ...after.results].map((row) => row.lot)),
@@ -576,6 +578,7 @@ export function compareAmendment(
           : {}),
         savedHash: before.hash,
         proposedHash: after.hash,
+        customers: { saved: savedShipped, proposed: proposedShipped },
         ...(mode === "exchange"
           ? {
               review: {

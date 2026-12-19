@@ -512,7 +512,7 @@ function OutcomeColumn({
     if (!row) throw new Error(`The comparison did not report "${label}".`);
     return row;
   };
-  const change = reviewChange(rowFor("Shipped customers needing review"));
+  const change = reviewChange(failure.customers);
   const approvals = rows.filter(
     (row) =>
       row.kind === "approval" &&
