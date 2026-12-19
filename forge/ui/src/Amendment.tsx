@@ -1,19 +1,17 @@
 import { useId, useRef, useState } from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
-  Lab,
   MeasurementResult,
   Model,
   Overall,
 } from "../../../shared/engine.ts";
-import { SAMPLES } from "../../../shared/sample-lab.ts";
+import { MASS_V3_ORIGINAL_HASH, SAMPLES } from "../../../shared/sample-lab.ts";
 import type {
   AmendmentComparison,
   ChangedMeasurement,
   ComparisonRow,
   SideResult,
 } from "../../src/amend.ts";
-import type { OnsetCalibration } from "../../src/records.ts";
 import type { Client } from "./client.ts";
 import { reviewChange } from "./lookback.ts";
 import { correctedValue, number, ONSETS } from "./Panel.tsx";
@@ -880,36 +878,6 @@ const SWAP_FILTERS: {
   },
 ];
 
-/**
- * Whether the saved evidence still matches the original mass-v3 sample the
- * census describes: every original reading unchanged (compared as
- * correctedExport does), no extra readings, the Step policy and no saved onset.
- */
-function matchesOriginalSample(lab: Lab, policy: Model) {
-  const sample = SAMPLES["mass-v3"];
-  const savedOnset = (
-    lab.calibrations.find((row) => row.id === sample.failureId) as
-      | OnsetCalibration
-      | undefined
-  )?.savedOnset;
-  const original = sample.lab().measurements;
-  return (
-    policy === "step" &&
-    !savedOnset &&
-    lab.measurements.length === original.length &&
-    original.every((reading) => {
-      const row = lab.measurements.find((entry) => entry.id === reading.id);
-      return (
-        row !== undefined &&
-        row.instrumentId === reading.instrumentId &&
-        row.value === reading.value &&
-        row.at === reading.at &&
-        row.lot === reading.lot
-      );
-    })
-  );
-}
-
 const atlasKey = (pair: { left: string; right: string }) =>
   `${pair.left} ↔ ${pair.right}`;
 
@@ -922,19 +890,19 @@ type AtlasState =
  * A collapsed, read-only census of every cross-lot exchange between in-scope
  * BAL-01 readings of the original mass-v3 sample; each keeps the verdict
  * totals. Choosing a pair reuses the engine-backed exchange preview on the
- * saved evidence; nothing is saved, held or released.
+ * saved evidence; nothing is saved, held or released. The look-back evidence
+ * hash covers the whole lab and the policy, so any saved edit shows the note.
  */
 export function SwapAtlas({
   client,
   revision,
-  lab,
-  policy,
+  hash,
   busy,
 }: {
   client: Client;
   revision: string;
-  lab: Lab;
-  policy: Model;
+  /** The saved mass-v3 look-back's evidence hash. */
+  hash: string;
   busy: boolean;
 }) {
   const id = useId();
@@ -998,21 +966,21 @@ export function SwapAtlas({
     >
       <summary>
         <h3>How often do totals hide the wrong decision?</h3> Of all{" "}
-        {SWAP_TOTAL} cross-lot exchanges between in-scope BAL-01 readings,
-        every one keeps the verdict totals; {SWAP_FLAGGED_CHANGED} change which
-        readings need review and {SWAP_CUSTOMERS_CHANGED} change which shipped
-        customers need review.
+        {SWAP_TOTAL} cross-lot exchanges between in-scope BAL-01 readings in
+        the original sample, every one keeps the verdict totals;{" "}
+        {SWAP_FLAGGED_CHANGED} change which readings need review and{" "}
+        {SWAP_CUSTOMERS_CHANGED} change which shipped customers need review.
       </summary>
       {open && (
         <div className="swap-atlas-body">
-          {!matchesOriginalSample(lab, policy) && (
+          {hash !== MASS_V3_ORIGINAL_HASH && (
             <p className="swap-atlas-note">
               Your saved evidence differs from the original sample. The
               consequence column and filters describe the original sample; each
               preview runs on your saved evidence, so the two can disagree. To
               see the original consequences, open this explorer on a freshly
-              created sample before any correction, onset or policy change is
-              saved.
+              created sample before any record, correction, onset or policy
+              change is saved.
             </p>
           )}
           <p className="muted">

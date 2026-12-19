@@ -6,6 +6,7 @@ import type { Measurement } from "../../../shared/engine.ts";
 import {
   MASS_V3_CORRECTIONS,
   MASS_V3_JULY_ONSET,
+  MASS_V3_ORIGINAL_HASH,
   SAMPLES,
 } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
@@ -14,6 +15,7 @@ import type { MappedRecord } from "../../src/database.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
 import {
   labView,
+  orderForCalculation,
   sampleRecords,
   type LabSnapshot,
   type LabView,
@@ -49,14 +51,47 @@ afterEach(cleanup);
 
 const V3 = SAMPLES["mass-v3"];
 const SUMMARY =
-  "How often do totals hide the wrong decision? Of all 151 cross-lot exchanges between in-scope BAL-01 readings, every one keeps the verdict totals; 52 change which readings need review and 16 change which shipped customers need review.";
+  "How often do totals hide the wrong decision? Of all 151 cross-lot exchanges between in-scope BAL-01 readings in the original sample, every one keeps the verdict totals; 52 change which readings need review and 16 change which shipped customers need review.";
 const NOTE = /^Your saved evidence differs from the original sample\./;
 
+/** The walkthrough's saved GP-BAL01-03 and GP-BAL01-20 correction. */
+function corrected(snapshot: LabSnapshot) {
+  snapshot.lab.measurements = snapshot.lab.measurements.map((row) => {
+    const correction = MASS_V3_CORRECTIONS.find(([id]) => id === row.id);
+    return correction ? { ...row, value: correction[1] } : row;
+  });
+}
+
+/** A saved calibration record edit: the failed calibration's as-found 80 to 40 mg. */
+function asFoundHalved(snapshot: LabSnapshot) {
+  snapshot.lab.calibrations = snapshot.lab.calibrations.map((row) =>
+    row.id === V3.failureId ? { ...row, asFound: 40 } : row,
+  );
+}
+
+/** The approved 14 July onset saved on the failed calibration. */
+function julyOnset(snapshot: LabSnapshot) {
+  snapshot.lab.calibrations = snapshot.lab.calibrations.map((row) =>
+    row.id === V3.failureId
+      ? ({
+          ...row,
+          savedOnset: {
+            date: MASS_V3_JULY_ONSET,
+            issueId: "30000",
+            issueKey: "LAB-900",
+            proposedBy: "person-a",
+            approvedBy: "person-b",
+          },
+        } satisfies OnsetCalibration)
+      : row,
+  );
+}
+
 /**
- * The mass-v3 notebook with a current second-person approval on GP-26Q4; with
- * `corrected`, the walkthrough's saved GP-BAL01-03 and GP-BAL01-20 correction.
+ * The mass-v3 notebook with a current second-person approval on GP-26Q4,
+ * ordered as the saved Lab orders it, after an optional saved evidence edit.
  */
-function fixture(corrected = false) {
+function fixture(edit?: (snapshot: LabSnapshot) => void) {
   const records: MappedRecord[] = sampleRecords(V3).map((record, index) => ({
     record,
     ready: true,
@@ -82,15 +117,8 @@ function fixture(corrected = false) {
       calibrations: records.flatMap(({ record }) =>
         record.kind === "calibration" ? [record.data] : [],
       ),
-      measurements: corrected
-        ? base.measurements.map((row) => {
-            const correction = MASS_V3_CORRECTIONS.find(
-              ([id]) => id === row.id,
-            );
-            return correction ? { ...row, value: correction[1] } : row;
-          })
-        : base.measurements,
-      checks: base.checks,
+      measurements: [...base.measurements],
+      checks: base.checks && [...base.checks],
     },
     failures: [
       {
@@ -100,6 +128,8 @@ function fixture(corrected = false) {
       },
     ],
   };
+  edit?.(snapshot);
+  orderForCalculation(snapshot.lab);
   const data = labView(snapshot);
   const assessment = data.lookBacks[0];
   assert(assessment && "report" in assessment);
@@ -166,7 +196,16 @@ function fixture(corrected = false) {
     client,
     ...overrides,
   });
-  return { snapshot, data, calls, saved, props, holds, writes: () => writes };
+  return {
+    snapshot,
+    data,
+    hash: report.hash,
+    calls,
+    saved,
+    props,
+    holds,
+    writes: () => writes,
+  };
 }
 
 function openAtlas(
@@ -519,8 +558,9 @@ test("only the latest swap atlas selection shows its preview", async () => {
   assert.equal(app.calls.length, 2);
 });
 
-test("the original sample shows the census labels with no drift note", () => {
+test("the original sample hashes to the saved original and shows no drift note", () => {
   const app = fixture();
+  assert.equal(app.hash, MASS_V3_ORIGINAL_HASH, "the fixture matches the saved Lab");
   const { details } = openAtlas(app);
   assert.equal(rowCount(details), 151, "the explorer is open");
   assert.ok(note(details) === undefined, "no drift note on the original");
@@ -532,7 +572,8 @@ test("the original sample shows the census labels with no drift note", () => {
 });
 
 test("after the saved 03 and 20 correction the explorer says the labels describe the original sample", async () => {
-  const app = fixture(true);
+  const app = fixture(corrected);
+  assert.ok(app.hash.startsWith("5598c915"), app.hash);
   const { view, details } = openAtlas(app);
   const shown = note(details);
   assert.ok(shown !== undefined, "the drift note appears");
@@ -547,7 +588,7 @@ test("after the saved 03 and 20 correction the explorer says the labels describe
   );
   assert.match(
     shown.textContent ?? "",
-    /each preview runs on your saved evidence, so the two can disagree\. To see the original consequences, open this explorer on a freshly created sample before any correction, onset or policy change is saved\./,
+    /each preview runs on your saved evidence, so the two can disagree\. To see the original consequences, open this explorer on a freshly created sample before any record, correction, onset or policy change is saved\./,
   );
   fireEvent.click(view.getByLabelText("No change (negative controls)"));
   fireEvent.click(
@@ -562,48 +603,35 @@ test("after the saved 03 and 20 correction the explorer says the labels describe
   );
 });
 
-test("a saved onset or another policy also shows the drift note", () => {
-  const app = fixture();
+test("a saved calibration record edit shows the drift note", async () => {
+  const app = fixture(asFoundHalved);
+  assert.ok(app.hash.startsWith("c31b4711"), app.hash);
   const { view, details } = openAtlas(app);
-  assert.ok(note(details) === undefined);
-  view.rerender(
-    <Lab
-      {...app.props({
-        data: {
-          ...app.data,
-          settings: { ...app.data.settings, policy: "linear" },
-        },
-      })}
-    />,
+  assert.ok(note(details) !== undefined, "an as-found edit");
+  fireEvent.click(view.getByLabelText("Changes shipped customers"));
+  fireEvent.click(
+    view.getByRole("button", { name: "GP-BAL01-03 ↔ GP-BAL01-20" }),
   );
-  assert.ok(note(details) !== undefined, "a non-Step policy");
-  view.rerender(
-    <Lab
-      {...app.props({
-        data: {
-          ...app.data,
-          lab: {
-            ...app.data.lab,
-            calibrations: app.data.lab.calibrations.map((row) =>
-              row.id === V3.failureId
-                ? ({
-                    ...row,
-                    savedOnset: {
-                      date: MASS_V3_JULY_ONSET,
-                      issueId: "30000",
-                      issueKey: "LAB-900",
-                      proposedBy: "person-a",
-                      approvedBy: "person-b",
-                    },
-                  } satisfies OnsetCalibration)
-                : row,
-            ),
-          },
-        },
-      })}
-    />,
+  await within(details).findByRole("heading", {
+    name: "Saved evidence vs Proposed evidence",
+  });
+  assert.ok(
+    within(details).getByText("Customer review list unchanged") !== null,
+    "the preview on edited evidence disagrees with the original label",
   );
-  assert.ok(note(details) !== undefined, "a saved onset");
-  view.rerender(<Lab {...app.props()} />);
-  assert.ok(note(details) === undefined, "back to the original sample");
+});
+
+test("a saved onset or another policy also shows the drift note", () => {
+  for (const edit of [
+    julyOnset,
+    (snapshot: LabSnapshot) => {
+      snapshot.settings = { ...snapshot.settings, policy: "linear" };
+    },
+  ]) {
+    const app = fixture(edit);
+    assert.notEqual(app.hash, MASS_V3_ORIGINAL_HASH);
+    const { details } = openAtlas(app);
+    assert.ok(note(details) !== undefined, edit.name || "a non-Step policy");
+    cleanup();
+  }
 });

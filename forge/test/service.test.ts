@@ -10,6 +10,7 @@ import type {
 import { CALCULATION_SEMANTICS_VERSION, canonical, flagged, lookBack } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
+  MASS_V3_ORIGINAL_HASH,
   SAMPLE_FAILURE,
   SAMPLE_THERMAL_EVENTS,
   SAMPLE_V3_EVENTS,
@@ -6581,7 +6582,7 @@ test("the Configure preview matches a real mass-v3 createSample and look-back re
   assert.deepEqual(preview.report.customers, saved.report!.customers);
   assert.deepEqual(preview.report.held, saved.report!.held);
   assert.equal(preview.report.hash, saved.report!.hash);
-  assert.equal(preview.report.hash, "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f");
+  assert.equal(preview.report.hash, MASS_V3_ORIGINAL_HASH);
   assert.deepEqual(
     JSON.parse(JSON.stringify(preview.report)),
     JSON.parse(JSON.stringify(saved.report)),
