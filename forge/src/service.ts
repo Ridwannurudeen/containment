@@ -102,6 +102,31 @@ export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
  * within 25 s, so a crashed holder frees the lab within a minute.
  */
 export const WRITE_LEASE_SECONDS = 60;
+/**
+ * How long a user-initiated action waits for a held sample write lease
+ * before returning its existing busy message.
+ */
+export const LEASE_WAIT_MS = 8_000;
+const SAMPLE_LEASE_POLL_MS = 250;
+
+/** Acquires the site-wide sample lease, polling up to waitMs while another holder finishes. */
+export async function acquireSampleLease(
+  db: Pick<Database, "acquireLease">,
+  site: string,
+  owner: string,
+  ttlSeconds: number,
+  waitMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (await db.acquireLease(site, "sample", owner, ttlSeconds)) return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.min(SAMPLE_LEASE_POLL_MS, remaining)),
+    );
+  }
+}
 
 function errorSummary(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : typeof error;
@@ -750,7 +775,15 @@ export class LabService {
     expectedVersion: string | null,
   ): Promise<void> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        LEASE_WAIT_MS,
+      ))
+    )
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -2286,7 +2319,15 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<{ report: LookBackReport; revision: string }> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        LEASE_WAIT_MS,
+      ))
+    )
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       if (await this.db.isSampleCreating(site))
@@ -3393,7 +3434,15 @@ export class LabService {
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        LEASE_WAIT_MS,
+      ))
+    )
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -3552,7 +3601,15 @@ export class LabService {
     resolution?: { use: "jira" | "sql"; version: string },
   ) {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        LEASE_WAIT_MS,
+      ))
+    )
       throw new Error("Another lab operation is running. Retry shortly.");
     try {
       const settings = await this.settings(site);
@@ -3604,7 +3661,15 @@ export class LabService {
     started = Date.now(),
   ): Promise<LabSnapshot | MeasurementSavePending> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        LEASE_WAIT_MS,
+      ))
+    )
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -3761,12 +3826,36 @@ export class LabService {
     site: string,
     issueId: string,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    waitMs = LEASE_WAIT_MS,
   ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+    // Background triggers pass waitMs 0: they give up quietly and a later reconcile converges.
+    if (waitMs <= 0) {
+      const mappings = await this.db.listRecords(site);
+      if (
+        !mappings.some(
+          (entry) =>
+            entry.issueId === issueId &&
+            entry.record.kind === "calibration" &&
+            entry.ready,
+        )
+      )
+        return undefined;
+    }
+    if (
+      !(await acquireSampleLease(
+        this.db,
+        site,
+        owner,
+        WRITE_LEASE_SECONDS,
+        waitMs,
+      ))
+    ) {
+      if (waitMs <= 0) return undefined;
       throw new Error(
         "Lab setup or another look-back is running; retry shortly.",
       );
+    }
     try {
       return await this.runUnderLease(site, issueId, verifySnapshot);
     } finally {
@@ -4021,7 +4110,7 @@ export class LabService {
     for (const entry of records) {
       if (entry.record.kind === "calibration" && entry.issueId) {
         try {
-          await this.run(site, entry.issueId);
+          await this.run(site, entry.issueId, undefined, 0);
         } catch (error) {
           failures.push(error);
         }

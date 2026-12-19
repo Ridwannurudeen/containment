@@ -1491,6 +1491,17 @@ export const releaseValidator = createReleaseValidator({
  * changelog may be an object with `items` or a bare list. The app's own events
  * are skipped; the guard's state checks also stop a loop without this.
  */
+function changelogItems(input: Context): unknown[] {
+  const changelog = input.changelog;
+  return Array.isArray(changelog)
+    ? changelog
+    : changelog &&
+        typeof changelog === "object" &&
+        Array.isArray((changelog as Context).items)
+      ? ((changelog as Context).items as unknown[])
+      : [];
+}
+
 function statusChange(
   event: unknown,
 ): { id?: string; from: string; to: string } | undefined {
@@ -1498,13 +1509,7 @@ function statusChange(
   const input = event as Context;
   if (input.selfGenerated === true) return undefined;
   const changelog = input.changelog;
-  const items = Array.isArray(changelog)
-    ? changelog
-    : changelog &&
-        typeof changelog === "object" &&
-        Array.isArray((changelog as Context).items)
-      ? ((changelog as Context).items as unknown[])
-      : [];
+  const items = changelogItems(input);
   const id =
     changelog && typeof changelog === "object" && !Array.isArray(changelog)
       ? (changelog as Context).id
@@ -1534,6 +1539,32 @@ function statusChange(
     from: item.from,
     to,
   };
+}
+
+/**
+ * Whether an issue update can change what the look-back reads. The app's own
+ * writes and updates to fields the look-back never reads take no lease.
+ */
+function lookBackUpdate(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  const input = event as Context;
+  if (input.selfGenerated === true) return false;
+  return changelogItems(input).some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const item = entry as Context;
+    return [item.field, item.fieldId].some((value) => {
+      if (typeof value !== "string") return false;
+      const field = value.trim().toLowerCase();
+      return (
+        field === "status" ||
+        field === "project" ||
+        field === "issuelink" ||
+        field === "issuelinks" ||
+        field === "link" ||
+        field.startsWith("asfound")
+      );
+    });
+  });
 }
 
 function eventProjectId(event: unknown): string | undefined {
@@ -1600,8 +1631,9 @@ export function createIssueUpdated(dependencies: {
           }
         }
     }
+    if (!lookBackUpdate(event)) return;
     try {
-      await dependencies.service.run(site, issueId);
+      await dependencies.service.run(site, issueId, undefined, 0);
     } catch (error: unknown) {
       if (!(error instanceof StoragePendingError)) throw error;
     }

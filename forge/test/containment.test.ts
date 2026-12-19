@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
@@ -522,6 +522,33 @@ function swap(
   ];
 }
 
+async function refuseAfterWait(
+  context: TestContext,
+  operation: Promise<unknown>,
+  pattern: RegExp,
+) {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let settled = false;
+  let error: unknown;
+  const running = operation.then(
+    () => {
+      settled = true;
+    },
+    (cause: unknown) => {
+      settled = true;
+      error = cause;
+    },
+  );
+  for (let i = 0; i < 80 && !settled; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!settled) context.mock.timers.tick(250);
+  }
+  await running;
+  context.mock.timers.reset();
+  assert.equal(settled, true, "the busy wait must end");
+  assert.match(String((error as Error).message), pattern);
+}
+
 function outcomes(report: LookBackReport) {
   const rows = report.results.filter(flagged);
   return {
@@ -823,7 +850,7 @@ for (const outcome of [
   "changed workflow", "failed reinspection", "partial coverage", "stale tab",
   "ambiguous POST", "HTTP 503", "legacy calculation", "no available release",
 ] as const)
-  test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async () => {
+  test(`the release check records proof only with complete coverage and an unchanged Jira refusal (${outcome})`, async (context) => {
     const f = massV3();
     const start = await f.panelNow();
     const { settings } = start;
@@ -889,11 +916,13 @@ for (const outcome of [
         };
       }
       if (outcome === "refused" && path.endsWith("/transitions") && options.method === "GET") {
-        await assert.rejects(
+        await refuseAfterWait(
+          context,
           f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER),
           /another operation is running/i,
         );
-        await assert.rejects(
+        await refuseAfterWait(
+          context,
           f.lab.configure(
             SITE, { ...settings, releaseStatus: "Another status" }, settings.recordsMode,
             settingsVersion(settings),
@@ -940,7 +969,8 @@ for (const outcome of [
     if (outcome === "ambiguous POST" || outcome === "HTTP 503") {
       assert.match(result.message, /did not confirm the check outcome/);
       assert.equal((await f.release()).result, false);
-      await assert.rejects(
+      await refuseAfterWait(
+        context,
         f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER),
         /another operation is running/i,
       );
@@ -1660,7 +1690,7 @@ test("draft numbers and text are deterministic engine output and an uncertain cr
   );
 });
 
-test("rejects stale clients, missing holds, denied target permission, and concurrent mutations before writes", async () => {
+test("rejects stale clients, missing holds, denied target permission, and concurrent mutations before writes", async (context) => {
   const f = fixture();
   await assert.rejects(
     f.service.hold(SITE, f.failure.issueId, f.lot.id, "0".repeat(64), HOLDER),
@@ -1685,10 +1715,32 @@ test("rejects stale clients, missing holds, denied target permission, and concur
   );
   assert.equal(f.calls.filter((call) => call.method !== "GET").length, 0);
   await f.db.acquireLease(SITE, "sample", "another-operation");
-  await assert.rejects(
+  await refuseAfterWait(
+    context,
     f.service.hold(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER),
     /running|retry/i,
   );
+});
+
+test("a user action waits for a background holder that finishes within the wait window", async () => {
+  const f = fixture();
+  assert.equal(
+    await f.db.acquireLease(SITE, "sample", "background-trigger"),
+    true,
+  );
+  setTimeout(() => {
+    void f.db.releaseLease(SITE, "sample", "background-trigger");
+  }, 100);
+  const held = await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  assert.equal(held.held, true);
+  assert.equal(await f.db.acquireLease(SITE, "sample", "after-action"), true);
+  await f.db.releaseLease(SITE, "sample", "after-action");
 });
 
 test("a new hold generation invalidates the old signer after the notebook changes", async () => {

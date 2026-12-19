@@ -45,6 +45,8 @@ import {
 import { EvidenceUnavailable, unavailableOnsets } from "./read-auth.ts";
 import type { ReleaseObservation, WorkflowSetupResult } from "./workflow.ts";
 import {
+  acquireSampleLease,
+  LEASE_WAIT_MS,
   legacyResetGeneration,
   sampleRecords,
   snapshotRevision,
@@ -1314,9 +1316,14 @@ export class ContainmentService {
     > = db,
   ) {}
 
-  private async locked<T>(site: string, action: () => Promise<T>, ttlSeconds = 300): Promise<T> {
+  private async locked<T>(
+    site: string,
+    action: () => Promise<T>,
+    ttlSeconds = 300,
+    waitMs = LEASE_WAIT_MS,
+  ): Promise<T> {
     const owner = randomUUID();
-    if (!(await this.db.acquireLease(site, "sample", owner, ttlSeconds)))
+    if (!(await acquireSampleLease(this.db, site, owner, ttlSeconds, waitMs)))
       throw new Error(
         "Lab setup or another operation is running; retry shortly.",
       );
@@ -2501,7 +2508,7 @@ export class ContainmentService {
     await this.locked(site, async () => {
       await this.settleRelease(site, lotIssueId, change, labPath);
       await this.db.completeReleaseGuard(site, lotIssueId, change.id ?? "");
-    });
+    }, 300, 0);
   }
 
   /** Re-runs every pending revert guard; the first failure is rethrown. */

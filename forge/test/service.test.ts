@@ -34,7 +34,7 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createLabResolver, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
+import { createAdminResolver, createIssueUpdated, createLabResolver, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
@@ -1894,11 +1894,34 @@ test("settings saves refuse stale tabs, including changes before acquiring the w
   assert.deepEqual(await db.getSettings(SITE), { ...guarded, writeBack: "none" });
 });
 
-test("configuration and look-back share the setup/reset lease", async () => {
+test("configuration and look-back share the setup/reset lease", async (context) => {
   const { service, db, issueId } = await fixture();
   await db.acquireLease(SITE, "sample", "setup", 300);
-  await assert.rejects(service.configure(SITE, SETTINGS, "jira", settingsVersion(SETTINGS)), /running/);
-  await assert.rejects(service.run(SITE, issueId), /running/);
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const rejected = async (operation: Promise<unknown>) => {
+    let settled = false;
+    let error: unknown;
+    const running = operation.then(
+      () => {
+        settled = true;
+      },
+      (cause: unknown) => {
+        settled = true;
+        error = cause;
+      },
+    );
+    for (let i = 0; i < 80 && !settled; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!settled) context.mock.timers.tick(250);
+    }
+    await running;
+    assert.equal(settled, true, "the busy wait must end");
+    context.mock.timers.reset();
+    assert.match(String((error as Error).message), /running/);
+  };
+  await rejected(service.configure(SITE, SETTINGS, "jira", settingsVersion(SETTINGS)));
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await rejected(service.run(SITE, issueId));
   assert.deepEqual(await db.getSettings(SITE), SETTINGS);
 });
 
@@ -2565,20 +2588,134 @@ test("fallback retains instrument edits in SQL and mirrors instrument and failed
   );
 });
 
-test("editor writes share the setup/reset/look-back lease", async () => {
+test("editor writes share the setup/reset/look-back lease", async (context) => {
   const { db, service } = await fixture();
   const snapshot = await service.snapshot(SITE);
   await db.acquireLease(SITE, "sample", "other-operation", 300);
-  await assert.rejects(
-    service.saveRecord(SITE, snapshot.revision, snapshot.records[0].record),
-    /running/,
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const errors = Array<unknown>(2);
+  let settled = 0;
+  const saveRecord = service
+    .saveRecord(SITE, snapshot.revision, snapshot.records[0].record)
+    .catch((error: unknown) => {
+      errors[0] = error;
+      settled++;
+    });
+  const saveMeasurements = service
+    .saveMeasurements(SITE, snapshot.revision, [snapshot.lab.measurements[0]])
+    .catch((error: unknown) => {
+      errors[1] = error;
+      settled++;
+    });
+  for (let i = 0; i < 80 && settled < 2; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (settled < 2) context.mock.timers.tick(250);
+  }
+  await Promise.all([saveRecord, saveMeasurements]);
+  context.mock.timers.reset();
+  assert.equal(settled, 2);
+  assert.match(String((errors[0] as Error).message), /running/);
+  assert.match(String((errors[1] as Error).message), /running/);
+});
+
+test("a user look-back waits for a background holder that finishes within the wait window", async () => {
+  const { db, service, issueId } = await fixture();
+  assert.equal(
+    await db.acquireLease(SITE, "sample", "background-trigger", WRITE_LEASE_SECONDS),
+    true,
+  );
+  setTimeout(() => {
+    void db.releaseLease(SITE, "sample", "background-trigger");
+  }, 100);
+  const report = await service.run(SITE, issueId);
+  assert.ok(report);
+  assert.equal(db.leases.has(`${SITE}:sample`), false);
+});
+
+test("the look-back releases the write lease after an error inside the leased work", async () => {
+  const { db, fake, issueId } = await fixture();
+  const failing = new LabService(
+    db,
+    new Jira(async (path, options) => {
+      if (
+        options.method === "GET" &&
+        path.startsWith(`/rest/api/3/issue/${issueId}/comment`)
+      )
+        return { status: 503, ok: false, text: async () => "" };
+      return fake.transport(path, options);
+    }),
   );
   await assert.rejects(
-    service.saveMeasurements(SITE, snapshot.revision, [
-      snapshot.lab.measurements[0],
-    ]),
-    /running/,
+    failing.run(SITE, issueId),
+    (error: unknown) => error instanceof JiraError && error.status === 503,
   );
+  assert.equal(db.leases.has(`${SITE}:sample`), false);
+});
+
+test("issueUpdated takes no lease for a self-write or an update the look-back ignores", async () => {
+  const { db, service, issueId } = await fixture();
+  let leases = 0;
+  const acquire = db.acquireLease.bind(db);
+  db.acquireLease = async (...args) => {
+    leases++;
+    return acquire(...args);
+  };
+  const issueUpdated = createIssueUpdated({
+    appContext: () => ({}),
+    releaseIntake: { getSettings: (site) => db.getSettings(site) },
+    prepareStorage: async () => {},
+    service,
+    containment: {
+      queueReleaseGuard: async () => false,
+      revertRelease: async () => {},
+    },
+    labPath: (key) => `/lab/${key}`,
+    pause: async () => {},
+  });
+  const envelope = {
+    issue: { id: issueId, fields: { project: { id: SETTINGS.projectId } } },
+  };
+  await issueUpdated(
+    {
+      ...envelope,
+      selfGenerated: true,
+      changelog: {
+        id: "1",
+        items: [
+          {
+            field: "status",
+            fieldId: "status",
+            from: "1",
+            fromString: "To Do",
+            to: "2",
+            toString: "Failed",
+          },
+        ],
+      },
+    },
+    { cloudId: SITE },
+  );
+  await issueUpdated(
+    {
+      ...envelope,
+      changelog: {
+        id: "2",
+        items: [
+          {
+            field: "labels",
+            fieldId: "labels",
+            from: null,
+            fromString: "",
+            to: null,
+            toString: "asfound-held",
+          },
+        ],
+      },
+    },
+    { cloudId: SITE },
+  );
+  await issueUpdated(envelope, { cloudId: SITE });
+  assert.equal(leases, 0);
 });
 
 test("authorizeLabRead caps concurrent Jira issue fetches at 6 and read-only snapshot does not block on or hold a 300 s write lease", async () => {
