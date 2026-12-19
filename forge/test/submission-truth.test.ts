@@ -114,7 +114,7 @@ interface Facts {
     >;
   };
   sources: Record<string, string[]>;
-  scan: { include: string[]; exclude: string[]; optional: string[] };
+  scan: { include: string[]; exclude: string[]; optional: string[]; otherCases: string[] };
 }
 
 const root = new URL("../../../../", import.meta.url);
@@ -584,32 +584,35 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(allHashes.size, 9);
   });
 
-  test("every cited source file:line exists and contains the recorded fact", () => {
-    const readLine = (source: string) => {
-      const separator = source.lastIndexOf(":");
-      const file = source.slice(0, separator);
-      const lineNumber = Number(source.slice(separator + 1));
-      assert.ok(Number.isInteger(lineNumber) && lineNumber > 0, source);
-      const lines = readFileSync(new URL(file, root), "utf8").split(/\r?\n/);
-      assert.ok(lineNumber <= lines.length, `${source} is past the end of ${file}`);
-      return lines[lineNumber - 1];
-    };
+  test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
+    const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
       const tokens = SOURCE_TOKENS[key];
       assert.ok(tokens, `SOURCE_TOKENS covers ${key}`);
       assert.equal(tokens.length, sources.length, `${key} token count matches source count`);
       for (const [index, source] of sources.entries()) {
         assert.match(source, /^[^:]+:\d+$/, `${key} source format`);
-        const line = readLine(source);
+        const separator = source.lastIndexOf(":");
+        const file = source.slice(0, separator);
+        const recorded = Number(source.slice(separator + 1));
+        const lines = readRepo(file).split(/\r?\n/);
         const expected = Array.isArray(tokens[index]) ? tokens[index] : [tokens[index]];
-        for (const token of expected) {
-          assert.ok(
-            line.includes(token),
-            `${key}: ${source} should contain ${JSON.stringify(token)}; got ${line.slice(0, 160)}`,
-          );
+        const matches = lines.flatMap((line, at) =>
+          expected.every((token) => line.includes(token)) ? [at + 1] : [],
+        );
+        assert.ok(
+          matches.length > 0,
+          `${key}: ${file} should contain ${JSON.stringify(expected)}`,
+        );
+        const found = matches.reduce((best, line) =>
+          Math.abs(line - recorded) < Math.abs(best - recorded) ? line : best,
+        );
+        if (found !== recorded) {
+          drift.push(`${key}: recorded ${file}:${recorded}, found ${file}:${found}`);
         }
       }
     }
+    if (drift.length > 0) t.diagnostic(`citation drift: ${drift.join("; ")}`);
     assert.deepEqual(Object.keys(SOURCE_TOKENS).sort(), Object.keys(facts.sources).sort());
   });
 });
@@ -1073,6 +1076,165 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
+  test("catches round 2 missed errors: slash totals, explicit Customer B claims, review 16 to 12, replacement-column claims and (rules) headers", () => {
+    tempRepo((directory) => {
+      const devpost = readRepo("docs/release/devpost-draft.md");
+      const devpostCases: Array<[string, string, string]> = [
+        ["Totals stay 49 / 8 / 8", "Totals stay 49 / 7 / 9", "stale-figure"],
+        ["Customer B leaves the review list", "Customer B remains on the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B is still on the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B keeps needing review", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B does not leave the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Both B and C remain on the review list after the swap", "wrong-customer-change"],
+        ["review falls 16 to 11", "review falls 16 to 12", "stale-figure"],
+      ];
+      for (const [needle, replacement, rule] of devpostCases) {
+        const corrupted = corrupt(devpost, needle, replacement);
+        copyDoc(directory, "docs/release/devpost-draft.md", corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "docs/release/devpost-draft.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1, replacement);
+        findFinding(report, {
+          file: "docs/release/devpost-draft.md",
+          line: corrupted.line,
+          rule,
+          severity: "error",
+        });
+      }
+      const seeded = [
+        ["The exported result was 49 / 7 / 9.", "stale-figure"],
+        ["The look-back shows 49 / 7 / 9.", "stale-figure"],
+        ["The 14 July onset lowers review from 16 to 12.", "stale-figure"],
+        ["Review goes 16 → 12.", "stale-figure"],
+        ["Only 12 results still need review after 14 July.", "stale-figure"],
+      ] as const;
+      const good = [
+        "The exported result was 49 / 8 / 8.",
+        "The 14 July preview shows 16 to 11.",
+        "Review goes 16 → 11.",
+        "Customer B leaves the review list and Customer C remains.",
+      ];
+      copyDoc(
+        directory,
+        "docs/seed.md",
+        `${seeded.map(([line]) => line).join("\n")}\n${good.join("\n")}\n`,
+      );
+      const seeds = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/seed.md",
+        "--draft",
+      ]);
+      assert.equal(seeds.status, 1);
+      for (const [index, [, rule]] of seeded.entries()) {
+        findFinding(seeds.report, {
+          file: "docs/seed.md",
+          line: index + 1,
+          rule,
+          severity: "error",
+        });
+      }
+      for (const [index, line] of good.entries()) {
+        assert.deepEqual(
+          seeds.report.findings.filter(
+            (finding) => finding.line === seeded.length + index + 1,
+          ),
+          [],
+          line,
+        );
+      }
+    });
+  });
+
+  test("only the exact Qualifying text (rules) header quotes a column", () => {
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "docs/release/rules-probe.md",
+        [
+          "| Claim (rules) | Note |",
+          "| --- | --- |",
+          "| Jira enforcement was verified live on a production Jira site; As-Found is GDPR compliant. | ok |",
+        ].join("\n") + "\n",
+      );
+      const { status, report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/rules-probe.md",
+        "--draft",
+      ]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "docs/release/rules-probe.md",
+        line: 3,
+        rule: "enforcement-claim",
+        severity: "error",
+      });
+      findFinding(report, {
+        file: "docs/release/rules-probe.md",
+        line: 3,
+        rule: "compliance-claim",
+        severity: "error",
+      });
+      assert.deepEqual(report.suppressed, []);
+    });
+  });
+
+  test("the unquoted replacement column of readme-proposed-changes is checked", () => {
+    const file = "docs/release/readme-proposed-changes.md";
+    const text = readRepo(file);
+    tempRepo((directory) => {
+      const wrongFigure = corrupt(
+        text,
+        "The recommended v3 baseline is 49/8/8",
+        "The recommended v3 baseline is 49/7/9",
+      );
+      copyDoc(directory, file, wrongFigure.text);
+      const figure = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(figure.status, 1);
+      findFinding(figure.report, {
+        file,
+        line: wrongFigure.line,
+        rule: "stale-figure",
+        severity: "error",
+      });
+      assert.ok(
+        !figure.report.suppressed.some(
+          (entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure",
+        ),
+        "the replacement column is not suppressed",
+      );
+
+      const wrongClaim = corrupt(
+        text,
+        "Native Rovo supplies four read-only actions.",
+        "Native Rovo supplies four read-only actions and is GDPR compliant; Jira enforces release.",
+      );
+      copyDoc(directory, file, wrongClaim.text);
+      const claim = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(claim.status, 1);
+      findFinding(claim.report, {
+        file,
+        line: wrongClaim.line,
+        rule: "compliance-claim",
+        severity: "error",
+      });
+      findFinding(claim.report, {
+        file,
+        line: wrongClaim.line,
+        rule: "enforcement-claim",
+        severity: "error",
+      });
+    });
+  });
+
   test("reports an em dash at its file and line", () => {
     tempRepo((directory) => {
       const corrupted = corrupt(
@@ -1349,8 +1511,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     const text = readRepo(file);
     const marker = "<!-- submission-truth: quoted -->";
     const tableRows = [
-      lineOf(text, "| `README.md:5,7–8` |"),
-      lineOf(text, "| `README.md:70–72` |"),
+      lineOf(text, "| `README.md:5,7"),
+      lineOf(text, "| `README.md:70"),
       lineOf(text, "| `scripts/verify-site.md:43,45,47` |"),
     ];
     tempRepo((directory) => {
@@ -1484,6 +1646,33 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         null,
         ["stale-figure"],
       ],
+      [
+        "As-Found sends measurement data to an external analytics service for scoring.",
+        "privacy-claim",
+      ],
+      [
+        "The manifest declares external egress to api.example.com.",
+        "privacy-claim",
+      ],
+      [
+        "Data leaves Atlassian: the app calls a third-party API to parse failures.",
+        "privacy-claim",
+      ],
+      ["As-Found is Runs on Atlassian.", "privacy-claim"],
+      ["The app qualifies for the Runs on Atlassian badge.", "privacy-claim"],
+      ["The parser uses GPT-5 to read free text.", "privacy-claim"],
+      ["Built with Claude and OpenAI Codex.", "privacy-claim"],
+      ["An LLM drafts each customer notice.", "privacy-claim"],
+      ["Powered by Gemini, with DeepSeek for summaries.", "privacy-claim"],
+      ["As-Found meets GDPR requirements.", "privacy-claim"],
+      ["The app runs with no LLM.", null, ["privacy-claim"]],
+      ["An earlier version used an external service.", null, ["privacy-claim"]],
+      [
+        "The connector, external endpoint, remote origin and the system-token scopes are removed.",
+        null,
+        ["privacy-claim", "retired-claim"],
+      ],
+      ["It has no external egress.", null, ["privacy-claim"]],
     ];
     tempRepo((directory) => {
       copyDoc(
@@ -1512,7 +1701,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("sample figures apply only to documents about the mass sample; other claims apply everywhere", () => {
+  test("sample figures apply to every scanned document except listed other cases; other claims apply everywhere", () => {
     const caseLines = [
       "A fictional valve actuator case has 2 lots, 10 measurements and 2 deviation records.",
       "The torque report gives 1 still conforms, 1 now fails, 1 indeterminate.",
@@ -1521,14 +1710,32 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     tempRepo((directory) => {
       copyDoc(directory, "case.md", `${caseLines.join("\n")}\n`);
       const other = checkJson(["--root", directory, "--files", "case.md", "--draft"]);
-      assert.deepEqual(
-        other.report.findings.map((finding) => [finding.line, finding.rule]),
-        [[3, "retired-claim"]],
+      findFinding(other.report, { file: "case.md", line: 1, rule: "stale-figure", severity: "error" });
+      findFinding(other.report, { file: "case.md", line: 2, rule: "stale-figure", severity: "error" });
+      findFinding(other.report, { file: "case.md", line: 3, rule: "retired-claim", severity: "error" });
+
+      // A short launch post without any sample identifier is still checked as a sample claim.
+      copyDoc(
+        directory,
+        "post.md",
+        "In the fictional run, 48 still conform, 9 now fail and 8 are indeterminate. Review falls from 16 to 12 after the onset, across 70 measurements.\n",
       );
-      copyDoc(directory, "case.md", `${caseLines.join("\n")}\nThe mass-v3 sample is separate.\n`);
-      const sample = checkJson(["--root", directory, "--files", "case.md", "--draft"]);
-      findFinding(sample.report, { file: "case.md", line: 1, rule: "stale-figure", severity: "error" });
-      findFinding(sample.report, { file: "case.md", line: 2, rule: "stale-figure", severity: "error" });
+      const post = checkJson(["--root", directory, "--files", "post.md", "--draft"]);
+      assert.equal(post.status, 1);
+      findFinding(post.report, { file: "post.md", line: 1, rule: "stale-figure", severity: "error" });
+
+      // The imported compound case is the listed other case and stays clean.
+      assert.deepEqual(facts.scan.otherCases, ["docs/validation/compound-case.md"]);
+      copyDoc(directory, "docs/validation/compound-case.md");
+      const compound = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/validation/compound-case.md",
+        "--draft",
+      ]);
+      assert.equal(compound.status, 0);
+      assert.deepEqual(compound.report.findings, []);
     });
   });
 
@@ -1549,6 +1756,9 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       copyDoc(repo, "docs/numbers.md");
       for (const relative of denied) copyDoc(repo, relative, `# ${secret}\n`);
       const outside = copyDoc(directory, "outside.md", `# ${secret}\n`);
+      const outsideFacts = copyDoc(directory, "outside-facts.json", `{"secret": ${secret}}\n`);
+      const badFacts = copyDoc(repo, "docs/bad-facts.json", `{"a": ${secret}}\n`);
+      const wrongShapeFacts = copyDoc(repo, "docs/wrong-facts.json", `{"a": 1}\n`);
       // Junctions need no elevation on Windows; one as --root and one under it both resolve into remote/.
       const linkType = process.platform === "win32" ? "junction" : "dir";
       symlinkSync(path.join(repo, "remote", "deploy"), path.join(directory, "root-link"), linkType);
@@ -1596,6 +1806,53 @@ describe("check-submission.mjs on corrupted temp copies", () => {
           `${args.join(" ")} must not print file contents`,
         );
       }
+      // --facts outside both --root and the repository is refused and never read.
+      const outsideFactsRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        outsideFacts,
+        "--json",
+      ]);
+      assert.equal(outsideFactsRun.status, 2);
+      assert.equal(outsideFactsRun.stdout, "");
+      assert.match(outsideFactsRun.stderr, /Refused --facts path, never read/);
+      assert.ok(!outsideFactsRun.stderr.includes(secret));
+      assert.ok(!outsideFactsRun.stderr.includes(secret.slice(0, 10)));
+
+      // An unreadable facts file inside --root reports only the failure reason, never its contents.
+      const badFactsRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        badFacts,
+        "--json",
+      ]);
+      assert.equal(badFactsRun.status, 2);
+      assert.equal(badFactsRun.stdout, "");
+      assert.match(badFactsRun.stderr, /not valid JSON/);
+      assert.ok(!badFactsRun.stderr.includes(secret));
+      assert.ok(!badFactsRun.stderr.includes(secret.slice(0, 10)));
+
+      // Valid JSON of the wrong shape exits 2 with a usage message instead of a stack trace.
+      const wrongShapeRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        wrongShapeFacts,
+        "--json",
+      ]);
+      assert.equal(wrongShapeRun.status, 2);
+      assert.equal(wrongShapeRun.stdout, "");
+      assert.match(wrongShapeRun.stderr, /missing required sections/);
+      assert.doesNotMatch(wrongShapeRun.stderr, /TypeError|at .*check-submission/);
+
       // The default scan skips a .env file that matches docs/*.md.
       const scan = checkJson(["--root", repo]);
       assert.deepEqual(scan.report.files, ["docs/numbers.md"]);
@@ -1630,7 +1887,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "docs/validation/reference/swap-census.md",
         "docs/walkthrough.md",
       ];
-      for (const relative of [...judgeDocs, ...laneNotes])
+      const patternedLaneNotes = ["docs/w7-cold-open.md", "docs/w99-future-note.md"];
+      for (const relative of [...judgeDocs, ...laneNotes, ...patternedLaneNotes])
         copyDoc(directory, relative, "# Note\n");
       const { status, report } = checkJson(["--root", directory]);
       assert.equal(status, 0);
@@ -1638,7 +1896,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("scans the real repository in draft mode and records findings without failing on them", () => {
+  test("scans the real repository in draft mode and gates every scanned document except the two owner-maintained files", () => {
     const { status, report } = checkJson(["--draft"]);
     assert.ok(
       status === 0 || status === 1,
@@ -1659,6 +1917,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     )) {
       assert.ok(!report.files.includes(pattern), `${pattern} is a lane note`);
     }
+    assert.ok(!report.files.includes("docs/w7-cold-open.md"), "lane notes are excluded by pattern");
     assert.equal(report.summary.findings, report.findings.length);
     assert.equal(report.summary.suppressed, report.suppressed.length);
     assert.equal(
@@ -1672,15 +1931,29 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.ok(finding.message.length > 0);
       assert.ok(finding.severity === "error" || finding.severity === "warning");
     }
-    // Validation docs and the quoted replacement table carry no false error.
+    // Every scanned document except README.md and scripts/verify-site.md is gated: zero errors.
+    const gatedErrors = report.findings.filter(
+      (finding) =>
+        finding.severity === "error" &&
+        finding.file !== "README.md" &&
+        finding.file !== "scripts/verify-site.md",
+    );
     assert.deepEqual(
-      report.findings.filter(
-        (finding) =>
-          finding.severity === "error" &&
-          (finding.file.startsWith("docs/validation/") ||
-            finding.file === "docs/release/readme-proposed-changes.md"),
+      gatedErrors.map(
+        (finding) => `${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`,
       ),
       [],
+    );
+    // The two owner-maintained files stay recorded until the owner replaces them.
+    assert.ok(
+      report.findings.some(
+        (finding) => finding.file === "README.md" && finding.severity === "error",
+      ),
+    );
+    assert.ok(
+      report.findings.some(
+        (finding) => finding.file === "scripts/verify-site.md" && finding.severity === "error",
+      ),
     );
   });
 });

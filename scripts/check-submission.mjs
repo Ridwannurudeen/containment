@@ -29,7 +29,7 @@ node_modules, and any .env* file. They are never read, whether named by --files,
 
 Quoted text: put <!-- submission-truth: quoted --> in a table header cell to mark that
 column as quoted (statements the document cites but does not assert), or anywhere else
-to mark its paragraph or table. Columns headed "Qualifying text" or "(rules)" are quoted
+to mark its paragraph or table. A column headed "Qualifying text (rules)" is quoted
 too. Quoted text is still checked for em dashes and placeholders; --json lists every
 finding it suppressed.
 
@@ -239,7 +239,7 @@ function buildRules(facts) {
 const PLACEHOLDER = /\[(?:OWNER:[^\]\n]*|DEPENDS:[^\]\n]*|VERIFY LIVE|TIME AFTER INSTALL TEST|(?:TODO|TBD|FIXME|PLACEHOLDER|INSERT)(?::[^\]\n]*)?)\]|(?<!\w)\[(?:N|[a-wyz]|list|link to [^\]\n]*)\](?![(\[:])/g;
 const DRAFT_STATUS = /\b(?:owner review draft|draft for owner review)\b/i;
 const QUOTED_MARKER = /<!--\s*submission-truth:\s*quoted\s*-->/i;
-const QUOTED_COLUMN = /\bqualifying text\b|\(rules\)/i;
+const QUOTED_COLUMN = /^\s*\**\s*Qualifying text \(rules\)\s*\**\s*$/i;
 const RETIRED = /\b(?:retired?|retires|retiring|former(?:ly)?|historical(?:ly)?|archived?|excluded|outside (?:the|this|judged)|not part of|no longer|removed|removes|removing|withdrawn|withdraw(?:s|al)?|prior[- ]version|earlier external|legacy|decommission\w*|not revived|native-only|remains outside|claimed (?:withdrawn|open)|superseded)\b/i;
 const ABSENT_REMOTE = /\b(?:no|without|zero|never|rejects?|refuses|forbids?|prohibits?)\b[^.;\n]{0,45}\b(?:connector|external endpoint|remote host|remote transport|remote declaration|remote service|remote agent|A2A|VPS|system[\s-]tokens?)\b/i;
 const NEGATED_PROOF = /\b(?:not|never|no longer|without|isn't|aren't|cannot be|can't be|un)\s*$/i;
@@ -343,9 +343,6 @@ function scanHygiene(line, mode, add) {
   }
 }
 
-/** Names that tie a document to the fictional mass sample (v3, or the stale v2 it replaced). */
-const SAMPLE_IDENTIFIERS = /\bmass-v[23]\b|\bGP-26Q[1-4]\b|\bREF-100G\b|\bBAL-0\d\b|\bGP-BAL0\d|\bCustomers? [BC]\b|\bsample lab\b|\bAcme Medical\b|\bNimbus Diagnostics\b|\b229[0-2]\b/;
-
 /** Sample figures, customers, lots and hashes, checked against the facts file. */
 function scanSampleFigures(line, rules, add) {
   // Stale sample figures: verdict triples in words and in slash form.
@@ -361,7 +358,7 @@ function scanSampleFigures(line, rules, add) {
       );
     }
   }
-  const slashContext = /conform|fail|indeterminate|verdict|mass-v3|mass v3|sample/i.test(line);
+  const slashContext = /conform|fail|indeterminate|verdict|totals?|look-back|mass-v3|mass v3|sample/i.test(line);
   // Exactly three numbers: a per-lot "0 / 1 / 8 / 7" breakdown is never cut into a triple.
   for (const match of line.matchAll(/(?<![\w./-])(?<!\/\s*)(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})(?![\w/-])(?!\s*\/)/g)) {
     const tuple = `${match[1]}/${match[2]}/${match[3]}`;
@@ -369,7 +366,7 @@ function scanSampleFigures(line, rules, add) {
     if (rules.allowedSlashSets.has([...values].sort((a, b) => a - b).join(","))) continue;
     // Verdict totals cover the whole sample; small per-lot breakdowns are not totals.
     const total = values.reduce((sum, value) => sum + value, 0);
-    if (rules.staleTriples.has(tuple) || (slashContext && total >= 40)) {
+    if (rules.staleTriples.has(tuple) || total === rules.inScopeCount || (slashContext && total >= 40)) {
       add(
         "stale-figure",
         "error",
@@ -407,7 +404,7 @@ function scanSampleFigures(line, rules, add) {
     }
   }
   for (const match of line.matchAll(
-    /\b(\d{1,3})\s+(?:(?:flagged\s+)?(?:results?|measurements?|readings?|rows?)\s+)?(?:requiring|needing|needs?|requires?|required\s+for|to)\s+review\b/gi,
+    /\b(\d{1,3})\s+(?:(?:flagged\s+)?(?:results?|measurements?|readings?|rows?)\s+)?(?:still\s+)?(?:requiring|needing|needs?|requires?|required\s+for|to)\s+review\b/gi,
   )) {
     if (!rules.allowedReviewCounts.has(Number(match[1]))) {
       add(
@@ -425,6 +422,16 @@ function scanSampleFigures(line, rules, add) {
         "stale-figure",
         "error",
         `review change ${from} to ${to} contradicts the ${rules.reviewBefore} to ${rules.reviewAfter} change from the 14 July onset`,
+      );
+    }
+  }
+  for (const match of line.matchAll(new RegExp(`(?<![\\d:.])${rules.reviewBefore}\\s*(?:to|→|->)\\s*(\\d{1,3})(?![\\d:])`, "g"))) {
+    const to = Number(match[1]);
+    if (to !== rules.reviewAfter && to !== rules.reviewBefore) {
+      add(
+        "stale-figure",
+        "error",
+        `review change ${rules.reviewBefore} to ${to} contradicts the ${rules.reviewBefore} to ${rules.reviewAfter} change from the 14 July onset`,
       );
     }
   }
@@ -467,11 +474,23 @@ function scanSampleFigures(line, rules, add) {
   ) {
     add("wrong-customer-change", "error", `Customer ${rules.customerRemaining} never leaves the review list; Customer ${rules.customerLeaving} leaves and Customer ${rules.customerRemaining} remains`);
   }
+  if (
+    new RegExp(
+      `\\bCustomer\\s+${rules.customerLeaving}\\b(?:(?!\\bCustomer\\s+[A-Z]\\b|\\bleaves\\b)[^.;\\n]){0,40}?\\b(?:remains?|stays?|is still|still (?:on|in)|keeps? needing|does not leave|doesn't leave)\\b[^.;\\n]{0,40}?\\b(?:review|list)\\b`,
+      "i",
+    ).test(line)
+  ) {
+    add(
+      "wrong-customer-change",
+      "error",
+      `Customer ${rules.customerLeaving} leaves the review list after the correction and the 14 July onset; Customer ${rules.customerRemaining} remains`,
+    );
+  }
   const changeContext = /\b(?:swap|swaps|swapped|exchange|exchanged|correct|corrected|correction|amended|amendment|july|onset|preview|saved|after the|becomes)\b/i.test(line);
   if (changeContext) {
     if (
       new RegExp(
-        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b(?:(?!\\bCustomer\\s+[A-Z]\\b|\\bleaves\\b)[^.;\\n]){0,60}?\\b(?:remains|stays)\\b[^.;\\n]{0,40}?\\b(?:review|list|flagged|held|under review)\\b`,
+        `\\b(?:Customer\\s+)?${rules.customerLeaving}\\b(?:(?!\\bCustomer\\s+[A-Z]\\b|\\bleaves\\b)[^.;\\n]){0,60}?\\b(?:remains?|stays?|is still|still (?:on|in)|keeps? needing|does not leave|doesn't leave)\\b[^.;\\n]{0,40}?\\b(?:review|list|flagged|held|under review)\\b`,
         "i",
       ).test(line) ||
       new RegExp(
@@ -607,6 +626,25 @@ function scanAssertions(line, rules, add, sampleDocument) {
     add("compliance-claim", "error", `unsupported compliance or certification claim: ${[...new Set(complianceReasons)].join("; ")}`);
   }
 
+  // External egress, Runs on Atlassian, AI model/tool names and claimed security-framework compliance.
+  const privacyReasons = [];
+  const privacyPatterns = [
+    /\b(?:external|third[- ]party|outbound)\s+(?:egress|APIs?|services?|servers?|analytics|endpoints?|calls?)\b|\bdata leaves Atlassian\b|\bsends?\b[^.;\n]{0,60}\b(?:external|third[- ]party|outside Atlassian)\b/gi,
+    /\bRuns on Atlassian\b/gi,
+    /\b(?:GPT[- ]?\d[\w.]*|ChatGPT|OpenAI|Claude|Anthropic|Gemini|DeepSeek|Codex|Llama|Mistral|Copilot)\b|\bLLMs?\b|\blarge language model\b/g,
+    /\b(?:meets|satisfies|complies with|conforms to|in line with|aligned with)\s+(?:the\s+)?(?:SOC ?2|ISO(?:\/IEC)? ?\d{4,5}|HIPAA|GDPR|CCPA|FedRAMP|PCI[- ]DSS|21 CFR Part 11)\b/gi,
+  ];
+  for (const pattern of privacyPatterns) {
+    for (const match of line.matchAll(pattern)) {
+      const clause = spanAt(line, match.index, CLAUSE_END).text;
+      if (negatedInSentence(line, match.index) || RETIRED.test(clause) || /\bearlier version\b/i.test(clause)) continue;
+      privacyReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
+    }
+  }
+  if (privacyReasons.length > 0) {
+    add("privacy-claim", "error", `unsupported external-egress, Runs on Atlassian, AI-tool or framework claim: ${[...new Set(privacyReasons)].join("; ")}`);
+  }
+
   // "First" and "only" superiority claims.
   const firstReasons = [];
   for (const pattern of FIRST_PATTERNS) {
@@ -691,20 +729,6 @@ function run(argv) {
     console.log(USAGE);
     return 0;
   }
-  const factsRefusal =
-    deniedSegments(segmentsOf(options.facts)) ??
-    (existsSync(options.facts) ? deniedSegments(segmentsOf(realpathSync(options.facts))) : null);
-  if (factsRefusal) {
-    console.error(`Refused --facts path, never read: ${options.facts} (${factsRefusal})`);
-    return 2;
-  }
-  let facts;
-  try {
-    facts = JSON.parse(readFileSync(options.facts, "utf8"));
-  } catch (error) {
-    console.error(`Cannot read facts file ${options.facts}: ${error.message}`);
-    return 2;
-  }
   const rootRefusal =
     deniedSegments([...segmentsOf(options.root), "."]) ??
     (existsSync(options.root) ? deniedSegments([...segmentsOf(realpathSync(options.root)), "."]) : null);
@@ -714,6 +738,40 @@ function run(argv) {
   }
   if (!existsSync(options.root) || !statSync(options.root).isDirectory()) {
     console.error(`--root is not a directory: ${options.root}`);
+    return 2;
+  }
+  const rootReal = realpathSync(options.root);
+  const repositoryReal = realpathSync(repositoryRoot);
+  const factsPath = options.facts;
+  const factsReal = existsSync(factsPath) ? realpathSync(factsPath) : path.resolve(factsPath);
+  const factsDenied =
+    deniedSegments(segmentsOf(factsPath)) ??
+    deniedSegments(segmentsOf(factsReal));
+  if (
+    factsDenied ||
+    (outside(path.relative(rootReal, factsReal)) && outside(path.relative(repositoryReal, factsReal)))
+  ) {
+    console.error(`Refused --facts path, never read: ${factsPath}${factsDenied ? ` (${factsDenied})` : ""}`);
+    return 2;
+  }
+  let facts;
+  try {
+    facts = JSON.parse(readFileSync(factsPath, "utf8"));
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? "not valid JSON" : error.code ?? error.name;
+    console.error(`Cannot read facts file ${factsPath}: ${reason}`);
+    return 2;
+  }
+  if (
+    facts === null ||
+    typeof facts !== "object" ||
+    !facts.scenarios ||
+    !facts.sample ||
+    !facts.amendments ||
+    !facts.julyOnset ||
+    !facts.evidenceHashes
+  ) {
+    console.error(`Cannot read facts file ${factsPath}: missing required sections (sample, scenarios, amendments, julyOnset, evidenceHashes)`);
     return 2;
   }
   let files;
@@ -737,7 +795,7 @@ function run(argv) {
     const contents = readFileSync(path.join(options.root, file), "utf8");
     const lines = contents.split(/\r?\n/);
     const assertions = assertionText(lines);
-    const sampleDocument = SAMPLE_IDENTIFIERS.test(contents);
+    const sampleDocument = !facts.scan.otherCases.includes(file);
     const byKey = new Map();
     for (const [index, line] of lines.entries()) {
       const lineNumber = index + 1;

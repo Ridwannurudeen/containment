@@ -241,6 +241,7 @@
     "exclude": [
       "docs/GOAL-*.md",
       "docs/SKILL.md",
+      "docs/w*-*.md",
       "docs/access-contract.md",
       "docs/cp*.md",
       "docs/m1-*.md",
@@ -322,6 +323,9 @@
       "*demo*.md",
       "docs/*demo*.md",
       "docs/release/*demo*.md"
+    ],
+    "otherCases": [
+      "docs/validation/compound-case.md"
     ]
   }
 }
