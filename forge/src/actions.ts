@@ -1430,14 +1430,14 @@ export function createAgentActions(dependencies: ActionDependencies) {
       }
       const unique = (values: string[]) => [...new Set(values)];
       const openPanel = `Open the Look-back panel on lot ${item.key} (or on the failed Calibration ${calibrationItem.key}).`;
-      const transitionStep = `Complete the actual Jira release transition on lot ${item.key} to ${destination}; Jira and the As-Found release gate still apply.`;
+      const transitionStep = `Complete the actual Jira release transition on lot ${item.key} to ${destination}; Jira and the Containment release gate still apply.`;
       const conflictDetails = unique(conflicts.map(({ detail }) => detail)).join(" ");
       let requiredAction: ReleaseRequiredAction;
       if (approvalState === "current") {
         requiredAction = {
           code: "none-outstanding",
           outstanding: false,
-          summary: `The recorded second-person approval matches the current evidence (report hash ${evidence.hash}, Lab revision ${snapshot.revision}). No As-Found approval step is outstanding; the As-Found release gate and Jira's other workflow rules still decide the release transition to ${destination}.`,
+          summary: `The recorded second-person approval matches the current evidence (report hash ${evidence.hash}, Lab revision ${snapshot.revision}). No Containment approval step is outstanding; the Containment release gate and Jira's other workflow rules still decide the release transition to ${destination}.`,
           steps: [
             "No hold repair or new approval is required by this source.",
             transitionStep,
@@ -1466,12 +1466,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
           requiredAction = {
             code: "not-flagged-by-source",
             outstanding: false,
-            summary: `No failed Calibration flags lot ${lotId} on the current evidence: ${calibrationItem.key} does not flag it and no other failed Calibration flags it. No As-Found hold or second-person approval applies on the current evidence; Jira's workflow gate decides the release transition to ${destination}.`,
+            summary: `No failed Calibration flags lot ${lotId} on the current evidence: ${calibrationItem.key} does not flag it and no other failed Calibration flags it. No Containment hold or second-person approval applies on the current evidence; Jira's workflow gate decides the release transition to ${destination}.`,
             steps: [
-              `No As-Found approval action is required for lot ${lotId}: no failed Calibration flags it on the current evidence.`,
+              `No Containment approval action is required for lot ${lotId}: no failed Calibration flags it on the current evidence.`,
             ],
             whoMayApprove: null,
-            where: `No As-Found approval action is required on lot ${item.key}: no failed Calibration flags it on the current evidence.`,
+            where: `No Containment approval action is required on lot ${item.key}: no failed Calibration flags it on the current evidence.`,
             releaseTransition: destination,
           };
         } else {

@@ -1787,6 +1787,54 @@ test("repairing a self-approved hold clears the signer so a different person can
   );
 });
 
+test("repairing a self-signed interrupted hold clears the signer so a different person can approve", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  const state = f.states.get(f.lot.issueId!)!;
+  state.hold!.signer = HOLDER;
+  state.hold!.signedAt = "2026-01-01T00:00:00.000Z";
+  state.hold!.ready = false;
+  const selfApproved = state.hold!.generation;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+  const repaired = await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  const renewed = f.states.get(f.lot.issueId!)!.hold!;
+  assert.notEqual(renewed.generation, selfApproved);
+  assert.equal(renewed.by, SIGNER);
+  assert.equal(renewed.signer, undefined);
+  assert.equal(renewed.ready, true);
+  assert.equal(repaired.gate, "awaiting-approval");
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    false,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    JUDGE,
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Released"),
+    true,
+  );
+});
+
 test("an earlier panel cannot approve a renewed hold with the same report hash", async () => {
   const f = fixture();
   const hash = f.report.hash;
@@ -4863,7 +4911,7 @@ test("the gate guards every configured release status and keeps legacy protectio
   issue.fields.status = { name: "Shipped" };
   await f.service.revertRelease(SITE, f.lot.issueId!, { id: "c1", from: "41" }, labPath);
   assert.equal(issue.fields.status.name, "Held");
-  assert.match(JSON.stringify(f.comments.get(f.lot.issueId!)), /moved back to Held by As-Found/);
+  assert.match(JSON.stringify(f.comments.get(f.lot.issueId!)), /moved back to Held by Containment/);
   // The issueUpdated trigger queues and runs that guard for a direct move into the additional status.
   const issueUpdated = createIssueUpdated({
     appContext: () => ({}),
@@ -4886,7 +4934,7 @@ test("the gate guards every configured release status and keeps legacy protectio
     { cloudId: SITE },
   );
   assert.equal(issue.fields.status.name, "Held");
-  assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by As-Found").length - 1, 2);
+  assert.equal(JSON.stringify(f.comments.get(f.lot.issueId!)).split("moved back to Held by Containment").length - 1, 2);
 });
 
 test("the lot panel acts on each cause with its own evidence binding and release waits for every cause", async () => {

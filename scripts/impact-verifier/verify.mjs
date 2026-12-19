@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Offline verifier for As-Found impact assessment records (HTML downloads).
+// Offline verifier for Containment impact assessment records (HTML downloads).
 // Reads the file as text only: nothing in it is executed, rendered or fetched.
 // Uses Node built-ins only, so a judge needs nothing but Node.js.
 import { createHash } from "node:crypto";
@@ -397,7 +397,7 @@ function holdText(hold) {
 }
 
 export const MEANS = [
-  "What PASS means: the canonical JSON in this file is internally consistent. Its SHA-256 equals the record evidence hash written in the file, and it has the shape of an As-Found impact record. Every finding above is read from that JSON.",
+  "What PASS means: the canonical JSON in this file is internally consistent. Its SHA-256 equals the record evidence hash written in the file, and it has the shape of a Containment impact record. Every finding above is read from that JSON.",
   "What PASS does not mean: it does not prove who produced the file or when. Anyone who edits the JSON can also recompute and replace the written hash, and the file would still pass. To rely on a record, obtain its record evidence hash through a channel you trust (for example, read it in the app yourself) and compare it with the hash this verifier prints on the SHA-256 line, not with the hash shown on the page or in the file name. The page markup, including its tables, is not checked here; do not open a downloaded file in a browser until you trust its source.",
 ];
 

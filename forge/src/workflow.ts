@@ -340,7 +340,7 @@ export class WorkflowSetup {
     if (response.ok)
       return "Jira accepted the fictional release transition. Inspect the work item's history and repair the release workflow before retrying.";
     if (response.status !== 400)
-      return `Jira returned HTTP ${response.status}. The status is unchanged, but Jira did not confirm an As-Found validator refusal.`;
+      return `Jira returned HTTP ${response.status}. The status is unchanged, but Jira did not confirm a Containment validator refusal.`;
     const content = await response.text();
     let failure: JsonObject;
     try {
@@ -349,7 +349,7 @@ export class WorkflowSetup {
       return "The status is unchanged, but Jira did not return a readable validator refusal.";
     }
     if (!Array.isArray(failure.errorMessages) || !failure.errorMessages.includes(expectedRefusal))
-      return "The status is unchanged, but Jira did not confirm an As-Found validator refusal.";
+      return "The status is unchanged, but Jira did not confirm a Containment validator refusal.";
     return {
       transitionId,
       transition: transitionName,

@@ -171,19 +171,19 @@ export const selectors = {
       { role: "tab", name: "Look-back", exact: true },
       { role: "button", name: /^Open Look-back/ },
     ],
-    // Tried only if the lot panel frame does not appear by itself on the lot issue (the As-Found context lozenge).
+    // Tried only if the lot panel frame does not appear by itself on the lot issue (the Containment context lozenge).
     revealLotContext: [
-      { role: "button", name: /^As-Found/ },
-      { role: "button", name: "As-Found", exact: true },
-      { role: "tab", name: /^As-Found/ },
-      { role: "link", name: /^As-Found/ },
+      { role: "button", name: /^Containment/ },
+      { role: "button", name: "Containment", exact: true },
+      { role: "tab", name: /^Containment/ },
+      { role: "link", name: /^Containment/ },
     ],
   },
 };
 
 export const routes = {
   // Optional: paste the path of the app's Configure page if you prefer not to set REHEARSAL_CONFIGURE_URL.
-  // Example: the URL Jira shows after Manage apps > As-Found > Configure (Jira Settings, Apps, Manage apps).
+  // Example: the URL Jira shows after Manage apps > Containment > Configure (Jira Settings, Apps, Manage apps).
   configurePath: "",
 };
 

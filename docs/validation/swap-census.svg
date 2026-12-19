@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-label="151-swap census breakdown">
 <rect width="1200" height="760" fill="#F4F5F7"/>
 <rect x="28" y="24" width="1144" height="712" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>
-<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BAL-01 CROSS-LOT SWAP CENSUS</text>
+<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BAL-01 CROSS-LOT SWAP CENSUS</text>
 <text x="64" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="800" fill="#172B4D">151 cross-lot value exchanges preserve 49 / 8 / 8</text>
 <text x="64" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F">151 of 151 in-scope BAL-01 pairs keep identical totals, while 52 alter flagged IDs and 16 change customer review</text>
 <text x="64" y="166" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#626F86">CONSEQUENCE DISTRIBUTION ACROSS 151 EXCHANGES</text>

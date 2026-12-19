@@ -1,4 +1,4 @@
-# As-Found demo script (draft for owner review)
+# Containment demo script (draft for owner review)
 
 Recording-ready script for the Codegeist 2026 video. Draft only: nothing here is approved for recording, upload or submission until the owner says so. The shot-by-shot breakdown, capture settings and pre-flight checklist are in [shot-list.md](shot-list.md).
 
@@ -36,7 +36,7 @@ The v3 film (`DRAFT-story-v3-reviewed.md`, Part 2, in the workspace's run notes)
 | D5 | New hero frame | none | The merged **Decision summary** in "What the correction changed" | It prints the film's thesis in the app's own words: "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence." (`forge/ui/src/DecisionDelta.tsx:102`, `:133`, `:221`). Use it as the thumbnail. |
 | D6 | Proof beat | Rovo beat 2:02 and review-slot fallback 2:32 | Separate beats: three outcomes (3:12), Rovo (3:40) | Both now fit. The review slot (`[PENDING RESULT]` in v3) is not in the core cut; a signed result can replace the three-outcome beat under the same v3 rule. |
 | D7 | 14 July onset | Devpost only | 14 s beat at 4:02 with the Teamwork Graph clue | Shows the onset reasoning and the Graph bonus's required proof. Graph consent is now a pre-flight requirement. |
-| D8 | Closing line | "Same totals. Different customer. As-Found." | Adds "Caught in Jira." | Matches the v3 Devpost tagline (`DRAFT-story-v3-reviewed.md:11`). |
+| D8 | Closing line | "Same totals. Different customer. Containment." | Adds "Caught in Jira." | Matches the v3 Devpost tagline (`DRAFT-story-v3-reviewed.md:11`). |
 | D9 | Count narration | "Seventy-one measurements. Sixty-five in scope." | "Sixty-five measurements fall in the look-back. Those are the totals..." | The Look-back panel shows 65 (the REF-100G root node in Traceability chain counts every in-scope result routed through it, `forge/ui/src/Panel.tsx:150-159`, `:170`; confirm on first take) and the three verdict counts, which sum to 65, but never 71. 71 appears only on the Configure preview (`forge/static/admin.ts:1231`). The optional insert O3 can show it. |
 | D10 | Walkthrough rail | v3 film note: decide keep or dismiss | Dismiss in every take | The rail is merged (`forge/ui/src/Walkthrough.tsx:182`). Its step 5 has no fact (`:99`), so it can never show Done (confirm on first take what it shows instead). Choose **Dismiss walkthrough** (`:185`) before each take. Owner question 3. |
 | D11 | Two-person wording | "A second person approves" | "We approve as the second person"; the fictional technician holds | One recording account approves a hold the app's fictional technician placed. The narration says who is who. |
@@ -66,7 +66,7 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 
 ### B1. Cold open: the refusal (0:00 to 0:14, 14 s)
 
-- **Screen.** Jira work item `Lot: GP-26Q4` (summary format at `forge/src/jira.ts:794`). Status lozenge visible. Cursor opens the configured release transition (normally to **Done**). Jira shows the As-Found validator refusal. Punch in on its first sentence, "Release requirements are outstanding.", and the unchanged status.
+- **Screen.** Jira work item `Lot: GP-26Q4` (summary format at `forge/src/jira.ts:794`). Status lozenge visible. Cursor opens the configured release transition (normally to **Done**). Jira shows the Containment validator refusal. Punch in on its first sentence, "Release requirements are outstanding.", and the unchanged status.
 - **Refusal text.** "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person." (`forge/src/containment.ts:67-68`, returned at `forge/src/index.ts:1409`). Jira's own dialog wraps it; record whatever Jira actually shows (confirm on first take).
 - **0:08.** Cut to the question card: line 1 "The totals didn't change: 49, 8, 8." (numbers in Cascadia Mono), line 2 "So why did Jira stop the shipment?" The numbers give "totals" a referent; B4 names them in the app's words.
 - **Narration.** "A second person approved this lot's release. Jira refused it anyway." [11] ... (card) "The totals didn't change. So why did Jira stop the shipment?" [11]
@@ -84,7 +84,7 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 
 - **Clicks.** Open the Jira work item `Failed calibration: CAL-REF100G-NOV-FAILED` (`forge/src/jira.ts:794`; ID at `shared/sample-lab.ts:636`). Open the **Look-back** issue panel (`forge/manifest.yml:133`). If the rail shows, choose **Dismiss walkthrough** first (`forge/ui/src/Walkthrough.tsx:185`).
 - **Screen.** Heading "Look-back: REF-100G" (`forge/ui/src/Panel.tsx:1102`) and the consequence sentence under it (`forge/ui/src/lookback.ts:83-101`). The plain-English opener (`forge/ui/src/Panel.tsx:1704`) stays in frame but is not a reading target. Hold the header static while it is read.
-- **Narration.** "When a reference fails calibration, every measurement it touched is in question. As-Found runs the look-back inside Jira, on the failed calibration itself." [23]
+- **Narration.** "When a reference fails calibration, every measurement it touched is in question. Containment runs the look-back inside Jira, on the failed calibration itself." [23]
 
 ### B4. Who is affected, and B's draft (0:36 to 1:06, 30 s)
 
@@ -105,7 +105,7 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 ### B6. The corrected export (1:24 to 1:48, 24 s)
 
 - **Clicks.** Back on the failed calibration, choose **Edit lab** (`forge/ui/src/App.tsx:857`). Open the **CSV import** tab (`forge/ui/src/Lab.tsx:24`). Choose **Load corrected export** (`forge/ui/src/Lab.tsx:926`), then **Preview import** (`:935`). The heading reads "2 measurements ready to import" (template at `forge/ui/src/Lab.tsx:962`). Hold on **Saved evidence vs Proposed evidence** (`forge/ui/src/Amendment.tsx:353`): GP-BAL01-03 100034 to 100015 mg, GP-BAL01-20 100015 to 100034 mg, IDs, times and lots unchanged. Choose **Import 2 measurements** (template `Import {preview.length} measurements` at `forge/ui/src/Lab.tsx:994`). Choose **Return to failed calibration** (`forge/ui/src/App.tsx:971`).
-- **Narration.** "Then the lab sends a corrected export. Two readings were swapped between lots. As-Found previews the change before anything is saved. Then we import the two rows." [27]
+- **Narration.** "Then the lab sends a corrected export. Two readings were swapped between lots. Containment previews the change before anything is saved. Then we import the two rows." [27]
 - **Sources.** Values at `docs/numbers.md:96-97`. On screen only; not spoken.
 
 ### B7. Same totals, decision changed (1:48 to 2:18, 30 s)
@@ -120,7 +120,7 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 ### B8. The answer (2:18 to 2:37, 19 s)
 
 - **Clicks.** From R10, punch in on the Decision summary's renew line: "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release." (`forge/ui/src/DecisionDelta.tsx:155`). Then the wide take R12b: the take starts on the failed calibration's **Lots and customers** row for GP-26Q4 for provenance, but the edit uses it from GP-26Q4's own **Look-back** onward, one continuous shot: "The evidence changed since the hold or approval was recorded." (`forge/ui/src/Panel.tsx:1459`), "Release requirements are outstanding." (`:1502`), the Jira release transition, the refusal held 3 s, the unchanged status.
-- **Narration.** "That's the answer. The approval covered the old evidence. A dashboard comparing counts would say nothing changed. As-Found knows the evidence did, so Jira refuses the release, and the status stays put." [32]
+- **Narration.** "That's the answer. The approval covered the old evidence. A dashboard comparing counts would say nothing changed. Containment knows the evidence did, so Jira refuses the release, and the status stays put." [32]
 - **Proof.** **[LIVE]** L1. Same state as B1, from the wide take R12b; B1 uses the tight take R12a.
 
 ### B9. Withdraw, re-hold, approve, release (2:37 to 3:12, 35 s)
@@ -141,9 +141,9 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 ### B11. The Rovo agent, three states (3:40 to 4:02, 22 s)
 
 - **Recorded live in one conversation**, at three moments (v3 rule): state 1 after B5's approval (capture R7), state 2 after the import and before **Repair hold** (R11), state 3 after the new approval and before the release (R15). Do not merge separate conversations.
-- **Clicks.** Rovo chat, agent **As-Found look-back** (`forge/manifest.yml:24`). Prompt each time: "For this failed calibration, is a lot held and what does release need?" (conversation starter at `forge/manifest.yml:29`), with the failed calibration's Jira key appended if Rovo needs it.
-- **Screen.** Lower thirds "Rovo agent: As-Found look-back. State 1: original evidence", then "State 2: corrected evidence", then "State 3: renewed approval". Hold each reply long enough to read at 0.3 s per word plus 0.5 s, cropped to the key sentence. Show what the reply actually says.
-- **Narration.** "Ask As-Found's Rovo agent at each step. Before the correction: approval current. After it: same totals, but the approval no longer covers the evidence. After the new approval: current again. The agent explains. People decide, and Jira enforces." [38]
+- **Clicks.** Rovo chat, agent **Containment look-back** (`forge/manifest.yml:24`). Prompt each time: "For this failed calibration, is a lot held and what does release need?" (conversation starter at `forge/manifest.yml:29`), with the failed calibration's Jira key appended if Rovo needs it.
+- **Screen.** Lower thirds "Rovo agent: Containment look-back. State 1: original evidence", then "State 2: corrected evidence", then "State 3: renewed approval". Hold each reply long enough to read at 0.3 s per word plus 0.5 s, cropped to the key sentence. Show what the reply actually says.
+- **Narration.** "Ask Containment's Rovo agent at each step. Before the correction: approval current. After it: same totals, but the approval no longer covers the evidence. After the new approval: current again. The agent explains. People decide, and Jira enforces." [38]
 - **Proof.** **[LIVE]** L7, and `app.rovo` accepted at deploy (v3 owner check 2). If the replies say something different, rewrite the narration to match them or use fallback F3. This beat is the video proof for Best Agents' inclusion gate 6.
 
 ### B12. When did it start? Onset and Teamwork Graph (4:02 to 4:16, 14 s)
@@ -157,8 +157,8 @@ Narration is written for at most 2.3 words a second (most beats run 1.4 to 2.0),
 
 ### B13. Close (4:16 to 4:30, 14 s)
 
-- **Screen.** One line across both columns: "49 still conform, 8 now fail, 8 indeterminate". Left column: "Before: Customers B and C in review. Approval current." Right column: "After: Customer C in review. Approval renewed." At 4:24 the columns fold into one line: **Same totals. Different customer.** Then "As-Found". End on a still frame with music resolving. No link, no logo wall. The corner tag carries the fictional label.
-- **Narration.** "Same totals. Different customer. Caught in Jira. As-Found." [8]
+- **Screen.** One line across both columns: "49 still conform, 8 now fail, 8 indeterminate". Left column: "Before: Customers B and C in review. Approval current." Right column: "After: Customer C in review. Approval renewed." At 4:24 the columns fold into one line: **Same totals. Different customer.** Then "Containment". End on a still frame with music resolving. No link, no logo wall. The corner tag carries the fictional label.
+- **Narration.** "Same totals. Different customer. Caught in Jira. Containment." [8]
 - **Sources.** `docs/numbers.md:35-44`.
 
 ## Optional inserts
@@ -182,7 +182,7 @@ Never show a "pending" or "not verified" card. A beat that cannot be captured li
 
 | ID | If this fails live | Do this | Seconds go to |
 |---|---|---|---|
-| F1 | Jira refusal after the correction (L1) | **Plan B for the whole film.** B1 opens on **What the correction changed**: the Decision summary headline, then **Approvals made stale** listing GP-26Q4. Question card becomes "The totals didn't change: 49, 8, 8. So why doesn't the approval count any more?" B8 holds on the renew line (`forge/ui/src/DecisionDelta.tsx:155`) and "Renew the hold before release." (`forge/ui/src/Panel.tsx:88`); narration drops "so Jira refuses the release, and the status stays put" and ends "...As-Found knows the evidence did, and asks for a new hold and approval." B9 drops "This time, Jira lets it through" unless L5 is captured. No Jira refusal is shown anywhere. | Same beat lengths; B8 holds longer on the renew line. |
+| F1 | Jira refusal after the correction (L1) | **Plan B for the whole film.** B1 opens on **What the correction changed**: the Decision summary headline, then **Approvals made stale** listing GP-26Q4. Question card becomes "The totals didn't change: 49, 8, 8. So why doesn't the approval count any more?" B8 holds on the renew line (`forge/ui/src/DecisionDelta.tsx:155`) and "Renew the hold before release." (`forge/ui/src/Panel.tsx:88`); narration drops "so Jira refuses the release, and the status stays put" and ends "...Containment knows the evidence did, and asks for a new hold and approval." B9 drops "This time, Jira lets it through" unless L5 is captured. No Jira refusal is shown anywhere. | Same beat lengths; B8 holds longer on the renew line. |
 | F2 | Release after renewed approval (L5) | End B9 on "Current approval covers this source." after the new approval. Last sentence becomes "We approve the corrected evidence as the second person." Retake first: a failure here is usually another workflow rule, not the gate. | B9 keeps 35 s with a longer hold on the Impact record. |
 | F3 | Rovo agent (L7), or `app.rovo` rejected at deploy | Cut B11. Use O4 **Test yourself** extended to 22 s: all three cards, each **Reveal answer**, then **Reset challenge**. Narration: "Judges can test themselves. Predict where the fault started, what the swap does to the totals, and who leaves the review list. Then reveal what the engine computes. Nothing is saved." [31] F3 also removes the video proof that Best Agents' inclusion gate 6 asks for ("The video shows the agent answering on the judged build.", bonus write-ups `:59`). Re-check that gate before selecting Best Agents. | B11's 22 s. |
 | F4 | Three outcomes side by side (L6) | Use the three individual buttons **Preview 03 ↔ 18**, **Preview 03 ↔ 14**, **Preview 03 ↔ 20** (`forge/ui/src/Amendment.tsx:739`), 8 s each, same narration. If those fail too, show the hero graphic cropped below its headline and subtitle (y 140 down; the headline at y 102 contains an em dash) for 10 s, with the O8 corner tag, and give the rest to B7. The reading targets are the VERDICT TOTALS card and the SHIPPED CUSTOMERS REQUIRING REVIEW card (about 15 words, 5 s). B10 comes after B7, so this does not pre-empt the Decision summary. | B10's 28 s. |
@@ -197,7 +197,7 @@ Each claim shown must be filmed live on the judged build. Simulated enforcement 
 
 | ID | Claim on screen | What the take must show | Checklist item |
 |---|---|---|---|
-| L1 | Jira refuses release because the approval covers older evidence | Take R12: after **Import 2 measurements**, the failed calibration's row for GP-26Q4 shows "Held · older evidence, a new hold is needed" and GP-26Q4's own Look-back shows "Release requirements are outstanding."; the actual configured release transition is attempted from Jira; Jira shows the As-Found refusal; the status is the same before and after, in one continuous take. | `docs/release/checklist.md:88` (item 19) [VERIFY LIVE] |
+| L1 | Jira refuses release because the approval covers older evidence | Take R12: after **Import 2 measurements**, the failed calibration's row for GP-26Q4 shows "Held · older evidence, a new hold is needed" and GP-26Q4's own Look-back shows "Release requirements are outstanding."; the actual configured release transition is attempted from Jira; Jira shows the Containment refusal; the status is the same before and after, in one continuous take. | `docs/release/checklist.md:88` (item 19) [VERIFY LIVE] |
 | L2 | GP-26Q4's hold is approved by a different person than the holder | The fictional technician's hold and the approval by the recording account; the lot panel reads "Current approval covers this source." (or, on the calibration route, "Held · second-person approval recorded"). | judge guide step 3, `docs/release/judge-guide.md:17` |
 | L3 | The obsolete draft is withdrawn, text kept, labelled | **Withdraw draft**, then the Jira work item with the `asfound-notice-withdrawn` label and the original text. | judge guide step 5, `docs/release/judge-guide.md:19` |
 | L4 | The impact record keeps both evidence versions | **Withdrawn customer drafts** with original and superseding Lab revisions. | judge guide step 5, `docs/release/judge-guide.md:19` |

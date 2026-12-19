@@ -231,7 +231,7 @@ function renderHeroLedgerSvg(data) {
     `<rect width="1200" height="760" fill="#F4F5F7"/>`,
     `<rect x="28" y="24" width="1144" height="712" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>`,
 
-    `<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BEFORE / AFTER CONSEQUENCE LEDGER</text>`,
+    `<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BEFORE / AFTER CONSEQUENCE LEDGER</text>`,
     `<text x="64" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="800" fill="#172B4D">Totals stay ${escapeXml(totalsStr)} — customer notification changes</text>`,
     `<text x="64" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F">Look-back ${escapeXml(data.failureId)} · Unpinned Step · Exchange ${escapeXml(data.swapLabel)} (${baseline.inScope} in scope, ${baseline.counts["out of scope"]} out of scope)</text>`,
 
@@ -321,7 +321,7 @@ function renderHeroLedgerSquareSvg(data) {
     `<rect width="1080" height="1080" fill="#F4F5F7"/>`,
     `<rect x="24" y="24" width="1032" height="1032" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>`,
 
-    `<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BEFORE / AFTER CONSEQUENCE LEDGER</text>`,
+    `<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BEFORE / AFTER CONSEQUENCE LEDGER</text>`,
     `<text x="56" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="27" font-weight="800" fill="#172B4D">Totals stay ${escapeXml(totalsStr)} — customer notification changes</text>`,
     `<text x="56" y="132" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F"><tspan x="56" y="132">Look-back ${escapeXml(data.failureId)} · Unpinned Step</tspan><tspan x="56" dy="22">Exchange ${escapeXml(data.swapLabel)} (${baseline.inScope} in scope, ${baseline.counts["out of scope"]} out of scope)</tspan></text>`,
 
@@ -427,7 +427,7 @@ function renderSwapCensusSvg(data) {
     `<rect width="1200" height="760" fill="#F4F5F7"/>`,
     `<rect x="28" y="24" width="1144" height="712" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>`,
 
-    `<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BAL-01 CROSS-LOT SWAP CENSUS</text>`,
+    `<text x="64" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BAL-01 CROSS-LOT SWAP CENSUS</text>`,
     `<text x="64" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="800" fill="#172B4D">${total} cross-lot value exchanges preserve ${escapeXml(totalsStr)}</text>`,
     `<text x="64" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F">${totalsPreserved} of ${total} in-scope BAL-01 pairs keep identical totals, while ${data.census.flaggedIdsChanged} alter flagged IDs and ${data.census.shippedCustomersChanged} change customer review</text>`,
 
@@ -526,7 +526,7 @@ function renderSwapCensusSquareSvg(data) {
     `<rect width="1080" height="1080" fill="#F4F5F7"/>`,
     `<rect x="24" y="24" width="1032" height="1032" rx="16" fill="#FFFFFF" stroke="#DFE1E6" stroke-width="1.5"/>`,
 
-    `<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">AS-FOUND · BAL-01 CROSS-LOT SWAP CENSUS</text>`,
+    `<text x="56" y="64" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#0C66E4">CONTAINMENT · BAL-01 CROSS-LOT SWAP CENSUS</text>`,
     `<text x="56" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="27" font-weight="800" fill="#172B4D">${total} cross-lot value exchanges preserve ${escapeXml(totalsStr)}</text>`,
     `<text x="56" y="132" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#44546F"><tspan x="56" y="132">${totalsPreserved} of ${total} in-scope BAL-01 pairs keep identical totals,</tspan><tspan x="56" dy="22">while ${data.census.flaggedIdsChanged} alter flagged IDs and ${data.census.shippedCustomersChanged} change customer review</tspan></text>`,
 

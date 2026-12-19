@@ -25,17 +25,17 @@ The rules list these items. The form itself has not been opened, so its exact fi
 
 ## Name and elevator pitch
 
-**Name:** As-Found [OWNER: confirm final product name]
+**Name:** Containment [OWNER: confirm final product name]
 
-**Elevator pitch (one line, 183 characters):** Totals unchanged, decision changed. When calibration evidence moves, As-Found shows which lots and customers moved with it and has Jira refuse any release approved on the old numbers.
+**Elevator pitch (one line, 186 characters):** Totals unchanged, decision changed. When calibration evidence moves, Containment shows which lots and customers moved with it and has Jira refuse any release approved on the old numbers.
 
-[VERIFY LIVE: "refuse" stays gated until the validator refusal is recorded on the judged build.] [OWNER: check the form's real tagline limit.] Alternative: "A correction can leave every total the same and still change which customers need review and which approvals still count. As-Found re-checks it in Jira and refuses stale releases."
+[VERIFY LIVE: "refuse" stays gated until the validator refusal is recorded on the judged build.] [OWNER: check the form's real tagline limit.] Alternative: "A correction can leave every total the same and still change which customers need review and which approvals still count. Containment re-checks it in Jira and refuses stale releases."
 
-**Short version (two lines):** When a calibration fails, As-Found finds every past measurement, lot and customer it touches, inside Jira. When that evidence later changes, even with every total unchanged, a Jira workflow validator refuses any release whose second-person approval was given on the old numbers.
+**Short version (two lines):** When a calibration fails, Containment finds every past measurement, lot and customer it touches, inside Jira. When that evidence later changes, even with every total unchanged, a Jira workflow validator refuses any release whose second-person approval was given on the old numbers.
 
 ## Category
 
-Apps for Specialized Industries. The category asks for apps that give experts in fields such as manufacturing the context to do their best work [R4]. As-Found is built for calibration and manufacturing quality teams.
+Apps for Specialized Industries. The category asks for apps that give experts in fields such as manufacturing the context to do their best work [R4]. Containment is built for calibration and manufacturing quality teams.
 
 ## Bonus prize
 
@@ -55,7 +55,7 @@ Recommended selection: **Best Agents**, subject to the inclusion gate in `docs/r
 
 ## Inspiration and the problem
 
-Two readings in a lab get corrected. Before and after, the totals are identical: 49 results still conform, 8 now fail, 8 are indeterminate. A dashboard would show nothing. Yet one shipped customer no longer needs review, an unshipped lot now has one more result to check, and the release approval someone gave that lot was given on numbers that no longer exist. As-Found is built for that moment. (Every lab, lot and customer here comes from a fictional sample.) [3][4]
+Two readings in a lab get corrected. Before and after, the totals are identical: 49 results still conform, 8 now fail, 8 are indeterminate. A dashboard would show nothing. Yet one shipped customer no longer needs review, an unshipped lot now has one more result to check, and the release approval someone gave that lot was given on numbers that no longer exist. Containment is built for that moment. (Every lab, lot and customer here comes from a fictional sample.) [3][4]
 
 A calibration lab measures things for other people: parts, batches, products that get released and shipped. Every one of those measurements leans on an instrument, and every instrument leans on a reference standard further up the chain.
 
@@ -63,11 +63,11 @@ Every so often a standard comes back from its own calibration out of tolerance. 
 
 Without a tool, that look-back means tracing the chain by hand or in a spreadsheet, after the decisions it questions were made. [OWNER: add what practitioners have told you about how long this takes, only if you can attribute it.] The harder part comes later. When a reading is corrected, or the likely onset of the fault is narrowed, the answer moves again. A release approval given last week was given on evidence that no longer exists, and nothing in the workflow notices.
 
-That last gap is what As-Found is about. The interesting failure is not "a calibration failed". It is "a decision we already made is now resting on evidence that changed underneath it".
+That last gap is what Containment is about. The interesting failure is not "a calibration failed". It is "a decision we already made is now resting on evidence that changed underneath it".
 
 ## The core idea: correcting decisions already made
 
-As-Found is not a calibration tracker. It keeps every downstream decision attached to the evidence it was made on, and reacts when that evidence changes.
+Containment is not a calibration tracker. It keeps every downstream decision attached to the evidence it was made on, and reacts when that evidence changes.
 
 The fictional sample shows why that matters. The lab corrects two readings by swapping their recorded values, GP-BAL01-03 (lot GP-26Q2) and GP-BAL01-20 (lot GP-26Q4) [6]. Afterwards the totals are exactly the same: 49 still conform, 8 now fail, 8 indeterminate [4]. A summary dashboard would show no change.
 
@@ -88,7 +88,7 @@ The question the app is built to answer is: "The totals didn't change. Why did J
 
 ## What it does
 
-As-Found is a Forge app for Jira. Instruments, calibrations and lots are Jira work items, and the calculation runs on Forge.
+Containment is a Forge app for Jira. Instruments, calibrations and lots are Jira work items, and the calculation runs on Forge.
 
 1. **Re-checks every affected measurement.** On a failed calibration, the **Look-back** panel follows the recorded calibration chain, applies the as-found error to each measurement made since the last good check, and sorts them into still conform, now fail and indeterminate, using the recorded tolerances, guard band and uncertainty. In the fictional sample, REF-100G fails at +80 mg [1]. Of 71 recorded measurements, 65 are in scope: 49 still conform, 8 now fail and 8 are indeterminate, so 16 need review [2].
 2. **Shows the consequence, not just the count.** The panel groups results by lot and separates shipped customers who may need notice from unshipped lots that should be held. In the sample, shipped customers B and C and unshipped lot GP-26Q4 need review [3][5].
@@ -98,7 +98,7 @@ As-Found is a Forge app for Jira. Instruments, calibrations and lots are Jira wo
 6. **Lets a team agree when the fault began.** A person can propose an onset date from a linked Jira work item, such as an asset-tag ticket, and a different person approves it. Once saved, the look-back, holds, notices and gate all use that date, and any hold or approval made before it needs renewing [11]. Where Teamwork Graph is active on the site, it widens that search. In the sample it surfaces a fictional maintenance follow-up dated 14 July that is linked to the asset-tag ticket, not to the standard, so direct links never show it. It is labelled `Teamwork Graph: two links away` and gives the same 16 to 11 preview. Graph finds are clues to weigh; only a directly linked event can be proposed as the saved onset [35]. Without Graph, the direct-link candidates show and nothing else changes. [VERIFY LIVE]
 7. **Answers questions through Rovo and MCP.** A native Rovo agent and skill, and the same four tools exposed over Atlassian MCP, read the current evidence for the person asking: run a look-back, list suspect results, explain one verdict or lot, and check an instrument's recorded refusal conditions. They are read-only by design [12][13][14][19]. [VERIFY LIVE]
 
-Customer notices are Jira drafts for a person to review and send. The draft names the lot but keeps the customer name in protected Forge SQL [30]. As-Found computes evidence; a qualified person decides what to do with it.
+Customer notices are Jira drafts for a person to review and send. The draft names the lot but keeps the customer name in protected Forge SQL [30]. Containment computes evidence; a qualified person decides what to do with it.
 
 After a fixed three-line header that names the lot with the customer placeholder, each draft carries a short plain-language brief: which calibration failed and by how much, how many of the lot's measurements need attention, and what the recipient must establish before deciding what to do. The customer name still stays in protected Forge SQL.
 
@@ -106,7 +106,7 @@ After a fixed three-line header that names the lot with the customer placeholder
 
 The judged release runs only on Forge and Jira. An earlier version used an external service; it is not part of this release [26]. [VERIFY LIVE: rows marked below are source capability until checked on the installed build.]
 
-| Forge module or service | What As-Found uses it for | Why this module |
+| Forge module or service | What Containment uses it for | Why this module |
 | --- | --- | --- |
 | `jira:issuePanel` (Look-back) [16] | The investigation on a failed Calibration: results, lots, customers, holds, approvals, notices, onset preview and impact record | The decision belongs on the work item where the failure is recorded |
 | `jira:issueContext` (Instrument, Lot) [16] | Status and look-back context on instrument and lot work items | Shows a lot's hold and approval state where people release it |
@@ -114,7 +114,7 @@ The judged release runs only on Forge and Jira. An earlier version used an exter
 | `jira:adminPage` with `useAsConfig` [16] | Configure, sample setup, release-gate install, Self-test | One place for an admin to set the space up and check it works |
 | `jira:workflowValidator` [15] | Refuses release of a held lot without a current second-person approval | Enforcement lives in the Jira workflow people already use, not in a chat window |
 | `rovo:agent`, `rovo:skill`, four `action` modules [12][13] | Read-only look-back, suspect results, verdict explanation and fitness refusal reasons | Lets people ask about the evidence in Rovo without giving the agent write power [VERIFY LIVE] |
-| `rovo:mcp` [14] | The same four tools for authorized external MCP clients | Other agents can ask As-Found before they act on a measurement [VERIFY LIVE] |
+| `rovo:mcp` [14] | The same four tools for authorized external MCP clients | Other agents can ask Containment before they act on a measurement [VERIFY LIVE] |
 | Forge SQL [17] | Settings, records, results, holds, approvals, onset state, privacy ledger | Keeps customer names and approver identities out of broadly readable Jira properties |
 | `trigger` and `scheduledTrigger` [17] | Reacts to Jira updates; reconciles every five minutes; hourly personal-data reporting | Keeps saved evidence and privacy duties current without anyone pressing a button |
 | Forge Realtime [19] | A project-scoped change flag so open panels reload | Two people looking at the same lot see the same state [VERIFY LIVE] |
@@ -126,9 +126,9 @@ The calculation engine is deterministic TypeScript shared between the panel, the
 
 ## How it meets the technology requirement
 
-As-Found turns context that already sits in Jira, the calibration chain, lots, shipments, linked work and the Teamwork Graph around them, into a release decision that Jira itself enforces [R12]. [VERIFY LIVE] [OWNER: if the Graph live gate fails, use instead: "As-Found turns context that already sits in Jira, the calibration chain, lots, shipments and linked work, into a release decision that Jira itself enforces."]
+Containment turns context that already sits in Jira, the calibration chain, lots, shipments, linked work and the Teamwork Graph around them, into a release decision that Jira itself enforces [R12]. [VERIFY LIVE] [OWNER: if the Graph live gate fails, use instead: "Containment turns context that already sits in Jira, the calibration chain, lots, shipments and linked work, into a release decision that Jira itself enforces."]
 
-The rules ask for an app built on Atlassian's Forge platform that integrates with at least one Atlassian product or platform capability [R3]. As-Found:
+The rules ask for an app built on Atlassian's Forge platform that integrates with at least one Atlassian product or platform capability [R3]. Containment:
 
 - is a Forge app with a Forge manifest, running on the Forge Node.js runtime with Forge SQL storage [16][17];
 - is built into Jira: panels, project and admin pages, a Jira workflow validator, Jira event triggers and Jira work items as the system of record [15][16][17];
@@ -148,7 +148,7 @@ What changes for them:
 
 [DEPENDS: impact-baseline merged] In the fictional sample, a blanket review would cover 65 measurements across 4 lots and 3 shipped customers. The evidence-directed review covers 16 results in 3 lots and 2 shipped customers. After the two-reading correction the 16 stays 16, but the lots fall to 2 and the shipped customers to 1. The app says plainly that this counts review work only and does not show that anything outside the review is unaffected. [OWNER: cite the merged impact view and review-scope source at the final head; do not turn this into time or money.]
 
-What this draft does not claim: no time saved, cost avoided, adoption figure or customer result. A pre-registered practitioner challenge exists to measure accuracy and time with and without As-Found [25]. [OWNER: if sessions run before submission, report them in the protocol's section 9 wording only. If not, use this sentence verbatim:] "A practitioner challenge protocol was written and committed before any session; no session was run." [25]
+What this draft does not claim: no time saved, cost avoided, adoption figure or customer result. A pre-registered practitioner challenge exists to measure accuracy and time with and without Containment [25]. [OWNER: if sessions run before submission, report them in the protocol's section 9 wording only. If not, use this sentence verbatim:] "A practitioner challenge protocol was written and committed before any session; no session was run." [25]
 
 ## How the results were checked
 
@@ -209,12 +209,12 @@ Atlassian Forge (Node.js 24 runtime [32]), Jira, Forge SQL, Forge Realtime, Rovo
 [OWNER: paste the final version of `docs/release/judge-guide.md` after the staging rehearsal. Short form:]
 
 1. Install from the private link as the site's **organization administrator** (the creator of a free Jira site has that role; the Teamwork Graph scope needs it). Configuration needs **Administer Jira** [20][35]. Use an isolated Jira software space.
-2. In Manage apps, open **As-Found → Configure**. Pick the space and types, keep **Step change**, choose **Post as the app** and the real release status (normally **Done**), then click **Run guided setup**. It saves settings, creates the fictional sample with a fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal [20]. Run **Self-test** and check 71 of 71 reference rows match. [VERIFY LIVE] [OWNER: setup time from the install test]
+2. In Manage apps, open **Containment → Configure**. Pick the space and types, keep **Step change**, choose **Post as the app** and the real release status (normally **Done**), then click **Run guided setup**. It saves settings, creates the fictional sample with a fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal [20]. Run **Self-test** and check 71 of 71 reference rows match. [VERIFY LIVE] [OWNER: setup time from the install test]
 3. Open the failed calibration's **Look-back**: 71 measurements, 65 in scope, 49 / 8 / 8, 16 needing review, customers B and C [2][3].
 3a. If Teamwork Graph is active on the site, **Linked onset candidates** also shows a 14 July item labelled `Teamwork Graph: two links away`, under the line `Teamwork Graph found 1 candidate that direct links did not.` Selecting it previews review falling from 16 to 11. If Graph is not active, the direct-link candidates show and the walkthrough is unchanged [35]. [VERIFY LIVE]
 4. Approve GP-26Q4 as the second person, leave it unreleased, then import the corrected export in **Lab → CSV import**. Totals stay 49 / 8 / 8; Customer B leaves; GP-26Q4 goes from 7 to 8 [3][4].
 5. Try the release transition on GP-26Q4: Jira refuses because the approval covers the earlier evidence. Repair the hold, approve again, and release [15]. [VERIFY LIVE]
-6. Optional: ask the **As-Found look-back** Rovo agent about the failed calibration; enable MCP tools in Connected apps. [VERIFY LIVE]
+6. Optional: ask the **Containment look-back** Rovo agent about the failed calibration; enable MCP tools in Connected apps. [VERIFY LIVE]
 
 One judge can complete the walkthrough alone: the fictional technician places the sample hold, so the judge is the second person [34].
 

@@ -900,7 +900,7 @@ test("the Lab page reports setup instead of missing evidence before settings are
   assert.deepEqual(await app.invoke("labSnapshot"), {
     ok: false,
     error:
-      "As-Found is not set up yet. A Jira admin can finish setup in Apps > Manage apps > As-Found > Configure.",
+      "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.",
   });
   assert.equal(app.calls.some((call) => call.name === "BROWSE_PROJECTS"), false);
   assert.equal(app.calls.some((call) => call.name === "records"), false);
