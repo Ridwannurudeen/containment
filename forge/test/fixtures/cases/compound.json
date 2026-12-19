@@ -1,0 +1,313 @@
+{
+  "version": 1,
+  "caseId": "compound-valve-2026",
+  "title": "Two reference failures on one valve lot",
+  "instruments": [
+    {
+      "id": "PRS-REF-01",
+      "kind": "standard",
+      "nominal": 100,
+      "unit": "kPa",
+      "resolution": 0.001
+    },
+    {
+      "id": "PRS-XFER-02",
+      "kind": "instrument",
+      "unit": "kPa",
+      "resolution": 0.01
+    },
+    {
+      "id": "PRS-GAUGE-03",
+      "kind": "instrument",
+      "unit": "kPa",
+      "resolution": 0.1
+    },
+    {
+      "id": "TRQ-REF-01",
+      "kind": "standard",
+      "nominal": 100,
+      "unit": "Nm",
+      "resolution": 0.001
+    },
+    {
+      "id": "TRQ-XFER-02",
+      "kind": "instrument",
+      "unit": "Nm",
+      "resolution": 0.01
+    },
+    {
+      "id": "TRQ-WRENCH-03",
+      "kind": "instrument",
+      "unit": "Nm",
+      "resolution": 0.1
+    }
+  ],
+  "calibrations": [
+    {
+      "id": "PRS-REF-CERT",
+      "instrumentId": "PRS-REF-01",
+      "at": "2026-01-05T08:00:00.000Z",
+      "unit": "kPa",
+      "link": "offset",
+      "result": "pass",
+      "asFound": 0,
+      "asFoundU": 0.01,
+      "k": 2,
+      "adjusted": false,
+      "validUntil": "2027-01-05T08:00:00.000Z"
+    },
+    {
+      "id": "PRS-XFER-MAR",
+      "instrumentId": "PRS-XFER-02",
+      "standardId": "PRS-REF-01",
+      "at": "2026-03-02T08:00:00.000Z",
+      "unit": "kPa",
+      "link": "offset",
+      "point": 100,
+      "result": "pass",
+      "asFound": 0.2,
+      "asFoundU": 0.02,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.01
+    },
+    {
+      "id": "PRS-GAUGE-APR",
+      "instrumentId": "PRS-GAUGE-03",
+      "standardId": "PRS-XFER-02",
+      "at": "2026-04-06T08:00:00.000Z",
+      "unit": "kPa",
+      "link": "offset",
+      "point": 100,
+      "result": "pass",
+      "asFound": -0.1,
+      "asFoundU": 0.03,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.02
+    },
+    {
+      "id": "PRS-REF-FAIL",
+      "instrumentId": "PRS-REF-01",
+      "at": "2026-10-19T08:00:00.000Z",
+      "unit": "kPa",
+      "link": "offset",
+      "result": "fail",
+      "asFound": 2,
+      "asFoundU": 0.02,
+      "k": 2,
+      "adjusted": false
+    },
+    {
+      "id": "TRQ-REF-CERT",
+      "instrumentId": "TRQ-REF-01",
+      "at": "2026-02-02T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "offset",
+      "result": "pass",
+      "asFound": 0,
+      "asFoundU": 0.01,
+      "k": 2,
+      "adjusted": false,
+      "validUntil": "2027-02-02T08:00:00.000Z"
+    },
+    {
+      "id": "TRQ-XFER-MAR",
+      "instrumentId": "TRQ-XFER-02",
+      "standardId": "TRQ-REF-01",
+      "at": "2026-03-09T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "relative",
+      "point": 100,
+      "result": "pass",
+      "asFound": 0.15,
+      "asFoundU": 0.03,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.02
+    },
+    {
+      "id": "TRQ-WRENCH-APR",
+      "instrumentId": "TRQ-WRENCH-03",
+      "standardId": "TRQ-XFER-02",
+      "at": "2026-04-13T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "relative",
+      "point": 50,
+      "result": "pass",
+      "asFound": -0.2,
+      "asFoundU": 0.04,
+      "k": 2,
+      "adjusted": true,
+      "asLeft": 0,
+      "asLeftU": 0.02
+    },
+    {
+      "id": "TRQ-REF-FAIL",
+      "instrumentId": "TRQ-REF-01",
+      "at": "2026-11-09T08:00:00.000Z",
+      "unit": "Nm",
+      "link": "offset",
+      "result": "fail",
+      "asFound": 0.5,
+      "asFoundU": 0.02,
+      "k": 2,
+      "adjusted": false
+    }
+  ],
+  "lots": [
+    {
+      "id": "VALVE-2605-A",
+      "customer": "Kestrel Hydraulics",
+      "shipped": true,
+      "specifications": [
+        {
+          "instrumentId": "PRS-GAUGE-03",
+          "unit": "kPa",
+          "lower": 97,
+          "upper": 101,
+          "U": 0.05,
+          "k": 2,
+          "decisionRule": { "kind": "simple" }
+        },
+        {
+          "instrumentId": "TRQ-WRENCH-03",
+          "unit": "Nm",
+          "lower": 48,
+          "upper": 50.5,
+          "U": 0.08,
+          "k": 2,
+          "decisionRule": { "kind": "guarded", "guardBand": 0.1 }
+        }
+      ]
+    },
+    {
+      "id": "VALVE-2603-B",
+      "customer": "Bramwell Assemblies",
+      "shipped": true,
+      "specifications": [
+        {
+          "instrumentId": "PRS-GAUGE-03",
+          "unit": "kPa",
+          "lower": 97,
+          "upper": 101,
+          "U": 0.05,
+          "k": 2,
+          "decisionRule": { "kind": "simple" }
+        },
+        {
+          "instrumentId": "TRQ-WRENCH-03",
+          "unit": "Nm",
+          "lower": 48,
+          "upper": 50.5,
+          "U": 0.08,
+          "k": 2,
+          "decisionRule": { "kind": "guarded", "guardBand": 0.1 }
+        }
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "id": "PRS-CTRL-01",
+      "instrumentId": "PRS-GAUGE-03",
+      "at": "2026-03-25T10:00:00.000Z",
+      "unit": "kPa",
+      "value": 98.0,
+      "lot": "VALVE-2603-B"
+    },
+    {
+      "id": "PRS-CTRL-02",
+      "instrumentId": "PRS-GAUGE-03",
+      "at": "2026-03-25T10:10:00.000Z",
+      "unit": "kPa",
+      "value": 98.6,
+      "lot": "VALVE-2603-B"
+    },
+    {
+      "id": "TRQ-CTRL-01",
+      "instrumentId": "TRQ-WRENCH-03",
+      "at": "2026-03-27T10:00:00.000Z",
+      "unit": "Nm",
+      "value": 49.5,
+      "lot": "VALVE-2603-B"
+    },
+    {
+      "id": "TRQ-CTRL-02",
+      "instrumentId": "TRQ-WRENCH-03",
+      "at": "2026-03-27T10:10:00.000Z",
+      "unit": "Nm",
+      "value": 49.8,
+      "lot": "VALVE-2603-B"
+    },
+    {
+      "id": "PRS-READ-01",
+      "instrumentId": "PRS-GAUGE-03",
+      "at": "2026-05-04T10:00:00.000Z",
+      "unit": "kPa",
+      "value": 100,
+      "lot": "VALVE-2605-A"
+    },
+    {
+      "id": "PRS-READ-02",
+      "instrumentId": "PRS-GAUGE-03",
+      "at": "2026-05-04T10:10:00.000Z",
+      "unit": "kPa",
+      "value": 98,
+      "lot": "VALVE-2605-A"
+    },
+    {
+      "id": "PRS-READ-03",
+      "instrumentId": "PRS-GAUGE-03",
+      "at": "2026-05-04T10:20:00.000Z",
+      "unit": "kPa",
+      "value": 97.5,
+      "lot": "VALVE-2605-A"
+    },
+    {
+      "id": "TRQ-READ-01",
+      "instrumentId": "TRQ-WRENCH-03",
+      "at": "2026-05-05T10:00:00.000Z",
+      "unit": "Nm",
+      "value": 50.38,
+      "lot": "VALVE-2605-A"
+    },
+    {
+      "id": "TRQ-READ-02",
+      "instrumentId": "TRQ-WRENCH-03",
+      "at": "2026-05-05T10:10:00.000Z",
+      "unit": "Nm",
+      "value": 50.3,
+      "lot": "VALVE-2605-A"
+    },
+    {
+      "id": "TRQ-READ-03",
+      "instrumentId": "TRQ-WRENCH-03",
+      "at": "2026-05-05T10:20:00.000Z",
+      "unit": "Nm",
+      "value": 50,
+      "lot": "VALVE-2605-A"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "PRS-DEV-1019",
+      "instrumentId": "PRS-REF-01",
+      "at": "2026-10-19T11:00:00.000Z",
+      "kind": "deviation",
+      "reference": "QMS/DEV-410",
+      "summary": "Primary pressure standard failed its October verification. The review window opens at its January certificate and runs to any later recalibration."
+    },
+    {
+      "id": "TRQ-DEV-1109",
+      "instrumentId": "TRQ-REF-01",
+      "at": "2026-11-09T11:00:00.000Z",
+      "kind": "deviation",
+      "reference": "QMS/DEV-412",
+      "summary": "Torque reference standard failed its November verification. The review window opens at its February certificate and runs to any later recalibration."
+    }
+  ]
+}
