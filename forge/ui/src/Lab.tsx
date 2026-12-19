@@ -9,7 +9,7 @@ import {
 } from "../../src/records.ts";
 import type { AmendmentComparison } from "../../src/amend.ts";
 import type { CheckProposalView, LabView } from "../../src/service.ts";
-import { Amendment, ExchangeChallenge } from "./Amendment.tsx";
+import { Amendment, ExchangeChallenge, SwapAtlas } from "./Amendment.tsx";
 import { CaseImport, Glossary, UncertaintyNotes } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
@@ -840,13 +840,21 @@ function SampleLab({
           !readingFile &&
           exchangeLookBack &&
           "report" in exchangeLookBack && (
-            <ExchangeChallenge
-              key={`${data.revision}:${epoch}:${exchangeRefreshVersion}`}
-              client={client}
-              revision={data.revision}
-              results={exchangeLookBack.report.results}
-              busy={busy}
-            />
+            <>
+              <ExchangeChallenge
+                key={`${data.revision}:${epoch}:${exchangeRefreshVersion}`}
+                client={client}
+                revision={data.revision}
+                results={exchangeLookBack.report.results}
+                busy={busy}
+              />
+              <SwapAtlas
+                key={`swap-atlas:${data.revision}:${epoch}:${exchangeRefreshVersion}`}
+                client={client}
+                revision={data.revision}
+                busy={busy}
+              />
+            </>
           )}
         <h2>Import measurements</h2>
         <p>

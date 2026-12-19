@@ -34,6 +34,8 @@ For a separate multi-cause lot exercise, use each source calibration's **Hold**,
 
 In **Lab** → **CSV import** → **Preview a reading exchange**, start from the original unpinned evidence and compare the three presets for GP-BAL01-03. Exchange with 18 to see Fail, with 14 to see Indeterminate and with 20 to see Conform. The presets preview the evidence. Save the canonical 03 ↔ 20 correction through the explicit import in the main walkthrough. [Full exchange census](../validation/swap-experiment.md)
 
+In **Lab** → **CSV import**, the collapsed **How often do totals hide the wrong decision?** explorer lists all 151 total-preserving BAL-01 reading exchanges: 52 change which readings need review and 16 change which shipped customers need review. Filter by consequence, then pick any pair to run the read-only engine preview against the saved evidence; nothing is saved, held or released. [Exchange census table](../validation/reference/swap-census.md)
+
 Use a fresh sample for the separate saved-onset exercise. Choose **Approve onset** on the fictional technician's 14 July proposal and verify the saved assessment shows 11 results needing review. If the sample hold needs repair after an interruption, choose **Resume onset approval** as the original approver. **Load corrected export** now offers GP-BAL03-03 and GP-BAL03-06. Preview the exchange and verify that the total stays 11 and one flagged result moves from GP-26Q3 to GP-26Q4. [Sample numbers](../numbers.md)
 
 ## What the app sends out

@@ -15,6 +15,7 @@ import type {
 import type { Client } from "./client.ts";
 import { reviewChange } from "./lookback.ts";
 import { correctedValue, number, ONSETS } from "./Panel.tsx";
+import census from "./swap-census.json" with { type: "json" };
 
 /** Mirrors MATERIALITY in forge/src/amend.ts; a test keeps the two identical. */
 export const MATERIALITY =
@@ -809,5 +810,244 @@ export function ExchangeChallenge({
         <Amendment key={sequence.current} comparison={state.comparison} />
       )}
     </section>
+  );
+}
+
+type SwapCensusPair = {
+  left: string;
+  right: string;
+  lots: string;
+  category: string;
+  sameTotals: boolean;
+  verdictsChanged: boolean;
+  reviewChanged: boolean;
+  customersChanged: boolean;
+  removedFlagged: string[];
+  addedFlagged: string[];
+  removedCustomers: string[];
+  addedCustomers: string[];
+};
+
+type SwapFilter = "all" | "flagged" | "customers" | "none";
+
+const SWAP_CENSUS = census.pairs as SwapCensusPair[];
+const SWAP_TOTAL = SWAP_CENSUS.length;
+const SWAP_FLAGGED_CHANGED = SWAP_CENSUS.filter(
+  (pair) => pair.reviewChanged,
+).length;
+const SWAP_CUSTOMERS_CHANGED = SWAP_CENSUS.filter(
+  (pair) => pair.customersChanged,
+).length;
+
+const SWAP_FILTERS: {
+  value: SwapFilter;
+  label: string;
+  keep: (pair: SwapCensusPair) => boolean;
+}[] = [
+  { value: "all", label: "All", keep: () => true },
+  {
+    value: "flagged",
+    label: "Changes flagged readings",
+    keep: (pair) => pair.reviewChanged,
+  },
+  {
+    value: "customers",
+    label: "Changes shipped customers",
+    keep: (pair) => pair.customersChanged,
+  },
+  {
+    value: "none",
+    label: "No change (negative controls)",
+    keep: (pair) =>
+      !pair.verdictsChanged && !pair.reviewChanged && !pair.customersChanged,
+  },
+];
+
+const atlasKey = (pair: { left: string; right: string }) =>
+  `${pair.left} ↔ ${pair.right}`;
+
+type AtlasState =
+  | { kind: "pending"; key: string }
+  | { kind: "error"; key: string; message: string }
+  | { kind: "ready"; key: string; comparison: AmendmentComparison };
+
+/**
+ * A collapsed, read-only census of every cross-lot BAL-01 exchange that keeps
+ * the verdict totals. Choosing a pair reuses the engine-backed exchange
+ * preview; nothing is saved, held or released.
+ */
+export function SwapAtlas({
+  client,
+  revision,
+  busy,
+}: {
+  client: Client;
+  revision: string;
+  busy: boolean;
+}) {
+  const id = useId();
+  const [filter, setFilter] = useState<SwapFilter>("all");
+  const [selected, setSelected] = useState<string>();
+  const [state, setState] = useState<AtlasState>();
+  const sequence = useRef(0);
+  const visible = SWAP_CENSUS.filter(
+    (pair) => SWAP_FILTERS.find((entry) => entry.value === filter)!.keep(pair),
+  );
+
+  async function preview(pair: SwapCensusPair) {
+    const key = atlasKey(pair);
+    const request = ++sequence.current;
+    setSelected(key);
+    setState({ kind: "pending", key });
+    try {
+      const comparison = await client.request<AmendmentComparison>(
+        "previewAmendment",
+        { revision, exchange: [pair.left, pair.right] },
+      );
+      if (request !== sequence.current) return;
+      if (comparison.revision !== revision)
+        throw new Error(
+          "The lab changed. Reload before previewing the exchange.",
+        );
+      setState({ kind: "ready", key, comparison });
+    } catch (problem: unknown) {
+      if (request === sequence.current)
+        setState({
+          kind: "error",
+          key,
+          message:
+            problem instanceof Error
+              ? problem.message
+              : "The exchange could not be previewed. Try again.",
+        });
+    }
+  }
+
+  const failure =
+    state?.kind === "ready"
+      ? (state.comparison.failures.find(
+          (entry) =>
+            entry.failureId === SAMPLES["mass-v3"].failureId && "rows" in entry,
+        ) ?? state.comparison.failures.find((entry) => "rows" in entry))
+      : undefined;
+  const customerRow =
+    failure && "rows" in failure
+      ? failure.rows.find(
+          (row) => row.label === "Shipped customers needing review",
+        )
+      : undefined;
+  const change = customerRow ? reviewChange(customerRow) : undefined;
+
+  return (
+    <details className="swap-atlas">
+      <summary>
+        <h3>How often do totals hide the wrong decision?</h3> Of all{" "}
+        {SWAP_TOTAL} total-preserving reading exchanges, {SWAP_FLAGGED_CHANGED}{" "}
+        change which readings need review and {SWAP_CUSTOMERS_CHANGED} change
+        which shipped customers need review.
+      </summary>
+      <div className="swap-atlas-body">
+        <p className="muted">
+          Census of the original fictional mass-v3 sample under the Step
+          policy. Each exchange swaps two recorded BAL-01 readings from
+          different lots and keeps the verdict totals at 49 conforming, 8
+          failing and 8 indeterminate. Pick a pair to preview it against the
+          current saved evidence. Read-only: nothing is saved, held or
+          released.
+        </p>
+        <fieldset className="swap-atlas-filter">
+          <legend>Filter exchanges</legend>
+          {SWAP_FILTERS.map(({ value, label }) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name={`${id}-filter`}
+                value={value}
+                checked={filter === value}
+                disabled={busy}
+                onChange={() => setFilter(value)}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        <p className="muted" role="status">
+          Showing {visible.length} of {SWAP_TOTAL} exchanges.
+        </p>
+        <div className="table-scroll">
+          <table className="swap-atlas-table">
+            <caption>
+              Fictional cross-lot BAL-01 reading exchanges that keep the
+              verdict totals
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Exchange</th>
+                <th scope="col">Lots</th>
+                <th scope="col">Consequence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((pair) => {
+                const key = atlasKey(pair);
+                const active = selected === key;
+                return (
+                  <tr
+                    key={key}
+                    className={active ? "swap-atlas-active" : undefined}
+                  >
+                    <th scope="row">
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        aria-controls={`${id}-preview`}
+                        disabled={busy}
+                        onClick={() => void preview(pair)}
+                      >
+                        {key}
+                      </button>
+                    </th>
+                    <td>{pair.lots}</td>
+                    <td>{pair.category}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div id={`${id}-preview`} className="swap-atlas-preview">
+          <div role="status">
+            {state?.kind === "pending" && (
+              <p className="muted">Comparing with the saved evidence…</p>
+            )}
+            {state?.kind === "ready" && (
+              <p className="sr-only">Exchange preview ready.</p>
+            )}
+          </div>
+          {state?.kind === "error" && (
+            <p className="problem" role="alert">
+              {state.message}
+            </p>
+          )}
+          {state?.kind === "ready" && (
+            <>
+              {change && (
+                <div
+                  className={`three-outcome-customers${change.changed ? " three-outcome-customers-changed" : ""}`}
+                >
+                  <p className="three-outcome-customers-label">
+                    {change.changed
+                      ? "Customer review list changes"
+                      : "Customer review list unchanged"}
+                  </p>
+                  <p className="three-outcome-customers-line">{change.line}</p>
+                </div>
+              )}
+              <Amendment key={state.key} comparison={state.comparison} />
+            </>
+          )}
+        </div>
+      </div>
+    </details>
   );
 }
