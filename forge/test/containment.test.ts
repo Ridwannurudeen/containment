@@ -3274,12 +3274,36 @@ test("a held lot view reports release only from the lot's Jira status, never fro
   f.jira.issue = async (id) => {
     if (id === lotIssue.id && failLotRead) {
       failLotRead = false;
-      throw new Error("Jira is unavailable.");
+      throw new JiraError(404, "Issue does not exist or you do not have permission to see it.");
     }
     return read(id);
   };
-  assert.equal((await calibrationHold()).released, undefined, "a failed lot read leaves release unknown");
+  const unread = await calibrationHold();
+  assert.equal(unread.gate, "repair", "a missing lot work item needs repair");
+  assert.equal(unread.released, undefined, "a failed lot read leaves release unknown");
   assert.equal((await calibrationHold()).released, true);
+});
+
+test("a released lot whose work item fails the lot check stays in repair and is not reported as released", async () => {
+  const f = massV3();
+  const start = await f.panelNow();
+  const { id: lotId, issueId: lotIssueId } = f.lot;
+  await f.containment.hold(SITE, f.failure.issueId, lotId, start.report!.hash, HOLDER);
+  await f.containment.sign(SITE, f.failure.issueId, lotId, start.report!.hash, SIGNER);
+  const calibrationHold = async () =>
+    (await f.containment.snapshot(SITE, f.failure.issueId, SIGNER)).holds.find(
+      ({ lotId: id }) => id === lotId,
+    )!;
+  const lotIssue = f.issues.get(lotIssueId!)!;
+  lotIssue.fields.status = { name: "Done" };
+  const released = await calibrationHold();
+  assert.equal(released.gate, "approved");
+  assert.equal(released.released, true);
+  lotIssue.fields.labels = lotIssue.fields.labels.filter((label) => label !== SAMPLE_LABEL);
+  const mismatch = await calibrationHold();
+  assert.equal(mismatch.gate, "repair");
+  assert.equal(mismatch.approved, false);
+  assert.equal(mismatch.released, undefined, "a lot that fails the lot check is not reported as released");
 });
 
 test("the release status filter runs before the lease", async () => {

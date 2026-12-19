@@ -984,15 +984,6 @@ async function view(
               : "This hold already has second-person approval from someone else.";
     }
   }
-  if (hold && state?.lotIssueId) {
-    try {
-      const lotIssue = await jira.issue(state.lotIssueId);
-      if (isReleaseStatus(snapshot.settings, lotIssue.fields.status.name))
-        value.released = true;
-    } catch {
-      // An unreadable lot leaves release unknown; approval never implies release.
-    }
-  }
   const notice = state?.notice;
   const withdrawals = (await Promise.all(
     (state?.withdrawals ?? []).map(async (entry) => {
@@ -1480,6 +1471,8 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
+            if (isReleaseStatus(snapshot.settings, issue.fields.status.name))
+              value.released = true;
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
             const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (!holdMarkerMatches(state, issue, snapshot)) {

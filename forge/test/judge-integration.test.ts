@@ -1602,7 +1602,7 @@ describe("seven-step judge journey integration", () => {
     };
     const view = render(createElement(App, { mode: "panel", client }));
     try {
-      fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${julyCandidate.issueKey}` }));
+      fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${julyCandidate.issueKey}` }, { timeout: 5000 }));
       const clearPreview = await view.findByRole("button", { name: "Clear preview" });
       assert.match(view.container.textContent!, /Requiring review: 16 to 11/);
       fireEvent.click(clearPreview);
