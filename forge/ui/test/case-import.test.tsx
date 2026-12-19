@@ -5,9 +5,19 @@ import {
   lookBack,
   type DecisionRule,
   type Lab as Laboratory,
+  type Model,
 } from "../../../shared/engine.ts";
 import { draftNoticeText } from "../../src/containment.ts";
-import type { CasePage, CasePreview, CaseView } from "../../src/case-import.ts";
+import {
+  createCaseHandlers,
+  evaluateImportedCase,
+  parseCase,
+  type CasePage,
+  type CasePreview,
+  type CaseView,
+} from "../../src/case-import.ts";
+import pressureFixture from "../../test/fixtures/cases/pressure.json" with { type: "json" };
+import torqueFixture from "../../test/fixtures/cases/torque.json" with { type: "json" };
 import { App } from "../src/App.tsx";
 import { CaseImport } from "../src/CaseImport.tsx";
 import type { Client } from "../src/client.ts";
@@ -35,7 +45,7 @@ Object.defineProperties(globalThis, {
   HTMLElement: { value: dom.window.HTMLElement, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { act, cleanup, fireEvent, render, waitFor } =
+const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
@@ -1453,4 +1463,743 @@ test("loading another case page retains previous cases and passes the exact curs
   await view.findByRole("button", { name: "Open Torque review" });
   assert.equal(view.getAllByRole("button", { name: "Open Pressure review" }).length, 1);
   assert.equal(view.queryByRole("button", { name: "Load more cases" }) === null, true);
+});
+
+type Verdict = "conforms" | "fails" | "indeterminate";
+type Overall =
+  | "still conforms"
+  | "not made worse"
+  | "not accepted at release"
+  | "indeterminate"
+  | "now fails";
+
+interface LotRule {
+  customer: string;
+  shipped: boolean;
+  lower: number;
+  upper: number;
+  guardBand: number;
+}
+
+interface ExamplePlan {
+  title: string;
+  calibrationId: string;
+  /** Reporting error of the measured instrument under the step policy, in the unit. */
+  stepBias: (value: number) => number;
+  rows: { id: string; value: number; lot: string }[];
+  lots: Record<string, LotRule>;
+}
+
+// Independent first-principles inputs for the fictional pressure fixture.
+// PRS-PRIMARY-100 failed as a standard with as-found +2 kPa. A standard is
+// heavy by its as-found amount, so its reporting error is -2 kPa. Both links
+// (PRS-TRANSFER-MAR and PRS-GAUGE-APR) are adjusted offset calibrations with
+// as-left 0, so the -2 kPa error carries unchanged to PRS-GAUGE-42.
+const PRESSURE_PLAN: ExamplePlan = {
+  title: "Pressure seal bench investigation",
+  calibrationId: "PRS-FAILED-OCT",
+  stepBias: () => -2,
+  rows: [
+    { id: "PRS-READ-001", value: 100, lot: "SEAL-2605-A" },
+    { id: "PRS-READ-002", value: 98, lot: "SEAL-2605-A" },
+    { id: "PRS-READ-003", value: 100, lot: "SEAL-2606-B" },
+  ],
+  lots: {
+    "SEAL-2605-A": {
+      customer: "Harbor Components",
+      shipped: true,
+      lower: 97,
+      upper: 101,
+      guardBand: 0,
+    },
+    "SEAL-2606-B": {
+      customer: "Valley Assemblies",
+      shipped: false,
+      lower: 97,
+      upper: 101,
+      guardBand: 0.1,
+    },
+  },
+};
+
+// Independent first-principles inputs for the fictional torque fixture.
+// TRQ-REFERENCE-100 failed as a standard with as-found +2 Nm, so its reporting
+// error is -2 Nm. TRQ-TRANSDUCER-MAR is an adjusted relative calibration at
+// 100 Nm, which turns -2 Nm into a span error of -2 / 100 = -0.02 per Nm.
+// TRQ-WRENCH-APR is another adjusted relative calibration, so it carries the
+// same -0.02 span error and a reading v is reported low by 0.02 v.
+const TORQUE_PLAN: ExamplePlan = {
+  title: "Torque fastener bench investigation",
+  calibrationId: "TRQ-FAILED-NOV",
+  stepBias: (value) => -0.02 * value,
+  rows: [
+    { id: "TRQ-READ-001", value: 50, lot: "BOLT-2608-C" },
+    { id: "TRQ-READ-002", value: 49, lot: "BOLT-2609-D" },
+  ],
+  lots: {
+    "BOLT-2608-C": {
+      customer: "Northline Drives",
+      shipped: true,
+      lower: 48,
+      upper: 50.5,
+      guardBand: 0.1,
+    },
+    "BOLT-2609-D": {
+      customer: "Southbank Motors",
+      shipped: false,
+      lower: 48,
+      upper: 50.5,
+      guardBand: 0,
+    },
+  },
+};
+
+function judgeFromFirstPrinciples(
+  [low, high]: [number, number],
+  rule: { lower: number; upper: number; guardBand: number },
+): Verdict {
+  const innerLower = rule.lower + rule.guardBand;
+  const innerUpper = rule.upper - rule.guardBand;
+  const outerLower = rule.lower - rule.guardBand;
+  const outerUpper = rule.upper + rule.guardBand;
+  if (low >= innerLower && high <= innerUpper) return "conforms";
+  if (low > outerUpper || high < outerLower) return "fails";
+  return "indeterminate";
+}
+
+function expectedRows(plan: ExamplePlan) {
+  return plan.rows.map((row) => {
+    const lot = plan.lots[row.lot];
+    const rule = {
+      lower: lot.lower,
+      upper: lot.upper,
+      guardBand: lot.guardBand,
+    };
+    const bias = plan.stepBias(row.value);
+    const stepCorrected: [number, number] = [
+      row.value - bias,
+      row.value - bias,
+    ];
+    const biasLow = Math.min(bias, 0);
+    const biasHigh = Math.max(bias, 0);
+    const boundedCorrected: [number, number] = [
+      row.value - biasHigh,
+      row.value - biasLow,
+    ];
+    const stepVerdict = judgeFromFirstPrinciples(stepCorrected, rule);
+    const boundedVerdict = judgeFromFirstPrinciples(boundedCorrected, rule);
+    const originalVerdict = judgeFromFirstPrinciples(
+      [row.value, row.value],
+      rule,
+    );
+    const innerLower = rule.lower + rule.guardBand;
+    const innerUpper = rule.upper - rule.guardBand;
+    const madeWorse =
+      (biasHigh > 0 && boundedCorrected[0] < innerLower) ||
+      (biasLow < 0 && boundedCorrected[1] > innerUpper);
+    const overall: Overall =
+      originalVerdict !== "conforms"
+        ? "not accepted at release"
+        : boundedVerdict === "conforms"
+          ? "still conforms"
+          : !madeWorse
+            ? "not made worse"
+            : stepVerdict === "fails"
+              ? "now fails"
+              : "indeterminate";
+    return {
+      id: row.id,
+      lot: row.lot,
+      customer: lot.customer,
+      shipped: lot.shipped,
+      bias,
+      biasLow,
+      biasHigh,
+      stepCorrected,
+      boundedCorrected,
+      stepVerdict,
+      boundedVerdict,
+      overall,
+      madeWorse,
+    };
+  });
+}
+
+function expectedSummary(rows: ReturnType<typeof expectedRows>) {
+  const counts: Record<Overall, number> = {
+    "still conforms": 0,
+    "not made worse": 0,
+    "not accepted at release": 0,
+    indeterminate: 0,
+    "now fails": 0,
+  };
+  const customers = new Map<string, Set<string>>();
+  const held = new Set<string>();
+  for (const row of rows) {
+    counts[row.overall]++;
+    const flagged =
+      row.overall === "now fails" ||
+      row.overall === "indeterminate" ||
+      (row.overall === "not accepted at release" && row.madeWorse);
+    if (!flagged) continue;
+    if (row.shipped) {
+      const lots = customers.get(row.customer) ?? new Set<string>();
+      lots.add(row.lot);
+      customers.set(row.customer, lots);
+    } else {
+      held.add(row.lot);
+    }
+  }
+  return {
+    counts,
+    customers: [...customers.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([customer, lots]) => ({ customer, lots: [...lots].sort() })),
+    held: [...held].sort(),
+  };
+}
+
+function assertEngineMatchesFirstPrinciples(
+  json: string,
+  expected: ReturnType<typeof expectedRows>,
+) {
+  const evaluated = evaluateImportedCase(parseCase(json), "step");
+  const results = evaluated.report!.results;
+  assert.deepEqual(
+    results.map((row) => row.measurementId).sort(),
+    expected.map((row) => row.id).sort(),
+  );
+  const close = (actual: number, wanted: number, label: string) =>
+    assert.ok(
+      Math.abs(actual - wanted) < 1e-9,
+      `${label}: engine ${actual} vs expected ${wanted}`,
+    );
+  for (const row of expected) {
+    const actual = results.find(
+      (entry) => entry.measurementId === row.id,
+    )!;
+    assert.equal(actual.overall, row.overall, `${row.id} overall`);
+    assert.equal(
+      actual.models.step.verdict,
+      row.stepVerdict,
+      `${row.id} step verdict`,
+    );
+    assert.equal(
+      actual.models.bounded.verdict,
+      row.boundedVerdict,
+      `${row.id} bounded verdict`,
+    );
+    for (const model of ["step", "bounded"] as const) {
+      const result = actual.models[model];
+      const bias =
+        model === "step"
+          ? [row.bias, row.bias]
+          : [row.biasLow, row.biasHigh];
+      const corrected =
+        model === "step" ? row.stepCorrected : row.boundedCorrected;
+      close(result.bias[0], bias[0], `${row.id} ${model} bias low`);
+      close(result.bias[1], bias[1], `${row.id} ${model} bias high`);
+      close(
+        result.corrected[0],
+        corrected[0],
+        `${row.id} ${model} corrected low`,
+      );
+      close(
+        result.corrected[1],
+        corrected[1],
+        `${row.id} ${model} corrected high`,
+      );
+    }
+  }
+}
+
+function displayedConsequences(
+  view: ReturnType<typeof render>,
+  calibrationId: string,
+) {
+  const table = view.getByRole("table", {
+    name: /Calculated consequences under the saved step policy/,
+  });
+  const labels = [...table.querySelectorAll("thead th")].map(
+    (cell) => cell.textContent ?? "",
+  );
+  const row = [...table.querySelectorAll("tbody tr")].find(
+    (entry) => entry.querySelector("th")?.textContent === calibrationId,
+  );
+  assert.ok(row, `missing consequences row ${calibrationId}`);
+  const values = [...row.querySelectorAll("td")].map(
+    (cell) => cell.textContent ?? "",
+  );
+  return Object.fromEntries(
+    labels.slice(1).map((label, index) => [label, values[index]]),
+  );
+}
+
+function expectedDisplay(summary: ReturnType<typeof expectedSummary>) {
+  const { counts, customers, held } = summary;
+  return {
+    "Still conforms": String(counts["still conforms"]),
+    "Now fails": String(counts["now fails"]),
+    Indeterminate: String(counts.indeterminate),
+    ...(counts["not made worse"] > 0
+      ? { "Not made worse": String(counts["not made worse"]) }
+      : {}),
+    ...(counts["not accepted at release"] > 0
+      ? {
+          "Not accepted at release": String(
+            counts["not accepted at release"],
+          ),
+        }
+      : {}),
+    "Shipped customers requiring review":
+      customers
+        .map(({ customer, lots }) => `${customer} (${lots.join(", ")})`)
+        .join(", ") || "None",
+    ...(held.length
+      ? { "Unshipped lots requiring review": held.join(", ") }
+      : {}),
+  };
+}
+
+const WRITE_RESOLVERS = new Set([
+  "importCase",
+  "amendCaseMeasurements",
+  "createCaseReview",
+  "checkCaseReview",
+  "syncStaleCaseReview",
+]);
+
+function realImportClient() {
+  const settings = {
+    projectId: "100",
+    issueTypeId: "101",
+    linkTypeId: "102",
+    policy: "step" as const,
+    writeBack: "none" as const,
+    recordsMode: "forge-storage" as const,
+  };
+  const settingsJson = JSON.stringify(settings);
+  type SavedCaseRow = {
+    json: string;
+    storageJson: string;
+    reviews: never[];
+    policy: Model;
+    sourceDigest: string;
+    revision: string;
+  };
+  const stored = new Map<string, SavedCaseRow>();
+  const writes: string[] = [];
+  const read = async (_site: string, _project: string, caseId: string) =>
+    stored.get(caseId);
+  const handlers = createCaseHandlers({
+    readDb: {
+      getSettingsSnapshot: async () => ({ settings, json: settingsJson }),
+      listImportedCases: async () => ({ cases: [] }),
+      getImportedCase: read,
+    },
+    db: {
+      getImportedCase: read,
+      insertImportedCase: async (
+        _site,
+        _project,
+        document,
+        policy,
+        sourceDigest,
+        revision,
+        savedSettings,
+      ) => {
+        writes.push("insertImportedCase");
+        stored.set(document.caseId, {
+          json: JSON.stringify(document),
+          storageJson: JSON.stringify({
+            document,
+            reviews: [],
+            settings: savedSettings,
+          }),
+          reviews: [],
+          policy,
+          sourceDigest,
+          revision,
+        });
+      },
+      updateImportedCase: async () => {
+        writes.push("updateImportedCase");
+        return false;
+      },
+    },
+    user: { requirePermission: async () => {} },
+    reviewJira: {
+      caseLabUrl: async () => {
+        throw new Error("Unexpected review Jira call");
+      },
+      createCaseReview: async () => {
+        throw new Error("Unexpected review Jira call");
+      },
+      findCaseReview: async () => {
+        throw new Error("Unexpected review Jira call");
+      },
+      issue: async () => {
+        throw new Error("Unexpected review Jira call");
+      },
+      addLabel: async () => {
+        throw new Error("Unexpected review Jira call");
+      },
+    },
+    labPath: () => "/lab",
+    appContext: () => ({}),
+  });
+  const context = {
+    cloudId: "example-site",
+    accountId: "test-reviewer",
+    extension: { project: { id: settings.projectId } },
+  };
+  const calls: { name: string; payload?: Record<string, unknown> }[] = [];
+  const client: Client = {
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      calls.push({ name, payload });
+      if (name === "listCases") {
+        return {
+          cases: [...stored.values()].map((entry) => {
+            const document = JSON.parse(entry.json) as {
+              caseId: string;
+              title: string;
+            };
+            return {
+              caseId: document.caseId,
+              title: document.title,
+              source: "imported",
+            };
+          }),
+        } as T;
+      }
+      const handler = handlers[name as keyof typeof handlers];
+      if (!handler) throw new Error(`No resolver handler for ${name}`);
+      const result = await handler({ context, payload } as never);
+      if (!result.ok) throw new Error(result.error);
+      return result.value as T;
+    },
+    async watch() {
+      return async () => {};
+    },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  return { client, calls, writes, stored };
+}
+
+async function openFresh(
+  view: ReturnType<typeof render>,
+  calls: { name: string }[],
+) {
+  fireEvent.click(view.getByRole("button", { name: "Import case" }));
+  await waitFor(() =>
+    assert.equal(
+      calls.filter((call) => call.name === "listCases").length,
+      1,
+    ),
+  );
+}
+
+async function loadExample(name: "pressure" | "torque") {
+  const app = realImportClient();
+  const view = render(<CaseImport client={app.client} />);
+  await openFresh(view, app.calls);
+  const group = view.getByRole("group", { name: "Fictional examples" });
+  assert.match(group.textContent!, /fictional laboratory case/);
+  assert.match(group.textContent!, /read-only preview/);
+  assert.match(group.textContent!, /Nothing is saved until you choose Import/);
+  const button = within(group).getByRole("button", {
+    name: `Load ${name} example`,
+  });
+  assert.equal(button.tagName, "BUTTON");
+  assert.equal(button.getAttribute("type"), "button");
+  assert.equal(button.getAttribute("tabindex"), null);
+  assert.equal((button as HTMLButtonElement).disabled, false);
+  button.focus();
+  assert.equal(document.activeElement === button, true);
+  fireEvent.click(button);
+  const plan = name === "pressure" ? PRESSURE_PLAN : TORQUE_PLAN;
+  const heading = await view.findByRole("heading", {
+    name: `Preview ${plan.title}`,
+  });
+  assert.equal(heading.getAttribute("tabindex"), "-1");
+  await waitFor(() => assert.equal(document.activeElement === heading, true));
+  assert.equal(document.activeElement === document.body, false);
+  return { app, view, plan };
+}
+
+const FIXTURE_EXPECTATIONS: Record<
+  "pressure" | "torque",
+  {
+    counts: Record<Overall, number>;
+    customers: { customer: string; lots: string[] }[];
+    held: string[];
+  }
+> = {
+  pressure: {
+    counts: {
+      "still conforms": 1,
+      "now fails": 2,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 0,
+    },
+    customers: [{ customer: "Harbor Components", lots: ["SEAL-2605-A"] }],
+    held: ["SEAL-2606-B"],
+  },
+  torque: {
+    counts: {
+      "still conforms": 1,
+      "now fails": 1,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 0,
+    },
+    customers: [{ customer: "Northline Drives", lots: ["BOLT-2608-C"] }],
+    held: [],
+  },
+};
+
+for (const example of [
+  { name: "pressure", plan: PRESSURE_PLAN, fixture: pressureFixture },
+  { name: "torque", plan: TORQUE_PLAN, fixture: torqueFixture },
+] as const) {
+  test(`one-click ${example.name} example fills Case JSON and previews real engine verdicts without writing`, async () => {
+    const { app, view, plan } = await loadExample(example.name);
+    const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+    assert.deepEqual(JSON.parse(json.value), example.fixture);
+    assert.deepEqual(
+      app.calls.filter((call) => call.name === "previewCase"),
+      [{ name: "previewCase", payload: { json: json.value } }],
+    );
+    const oracle = expectedRows(plan);
+    const summary = expectedSummary(oracle);
+    assert.deepEqual(summary, FIXTURE_EXPECTATIONS[example.name]);
+    assertEngineMatchesFirstPrinciples(json.value, oracle);
+    assert.deepEqual(
+      displayedConsequences(view, plan.calibrationId),
+      expectedDisplay(expectedSummary(oracle)),
+    );
+    assert.equal(
+      view.getByRole("status").textContent,
+      `Fictional example previewed. Nothing is saved until you choose Import ${plan.title}.`,
+    );
+    assert.equal(
+      app.calls.filter((call) => WRITE_RESOLVERS.has(call.name)).length,
+      0,
+    );
+    assert.deepEqual(app.writes, []);
+    const loadedJson = json.value;
+    fireEvent.click(
+      view.getByRole("button", { name: `Import ${plan.title}` }),
+    );
+    await view.findByRole("heading", {
+      name: `Imported case: ${plan.title}`,
+    });
+    const fictionalNote = view.getByText(
+      "Fictional example data. This saved case was imported from a built-in example.",
+    );
+    assert.equal(fictionalNote.tagName, "P");
+    assert.equal(fictionalNote.closest(".case-saved") !== null, true);
+    const imports = app.calls.filter((call) => call.name === "importCase");
+    assert.equal(imports.length, 1);
+    assert.equal(imports[0].payload?.json, loadedJson);
+    assert.match(String(imports[0].payload?.digest), /^[0-9a-f]{64}$/);
+    assert.deepEqual(app.writes, ["insertImportedCase"]);
+    assert.equal(app.stored.size, 1);
+  });
+}
+
+test("loading a pressure example that is already saved says so and offers no second import", async () => {
+  const { app, view, plan } = await loadExample("pressure");
+  fireEvent.click(
+    view.getByRole("button", { name: `Import ${plan.title}` }),
+  );
+  await view.findByRole("heading", {
+    name: `Imported case: ${plan.title}`,
+  });
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  const group = view.getByRole("group", { name: "Fictional examples" });
+  const loadAgain = within(group).getByRole("button", {
+    name: "Load pressure example",
+  });
+  await waitFor(() =>
+    assert.equal((loadAgain as HTMLButtonElement).disabled, false),
+  );
+  fireEvent.click(loadAgain);
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  await waitFor(() =>
+    assert.equal(
+      view.getByRole("status").textContent,
+      `This fictional example is already saved. Open saved ${plan.title} to review it.`,
+    ),
+  );
+  assert.equal(
+    view.queryByRole("button", { name: `Import ${plan.title}` }) === null,
+    true,
+  );
+  assert.equal(
+    view.getByRole("button", { name: `Open saved ${plan.title}` }).tagName,
+    "BUTTON",
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    1,
+  );
+});
+
+test("loading an example whose saved case differs reports that nothing new is saved", async () => {
+  const { app, view, plan } = await loadExample("torque");
+  const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const edited = JSON.parse(json.value) as {
+    measurements: { value: number }[];
+  };
+  edited.measurements[1].value = 49.5;
+  fireEvent.change(json, {
+    target: { value: JSON.stringify(edited, null, 2) },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  fireEvent.click(
+    view.getByRole("button", { name: `Import ${plan.title}` }),
+  );
+  await view.findByRole("heading", {
+    name: `Imported case: ${plan.title}`,
+  });
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  const group = view.getByRole("group", { name: "Fictional examples" });
+  const loadAgain = within(group).getByRole("button", {
+    name: "Load torque example",
+  });
+  await waitFor(() =>
+    assert.equal((loadAgain as HTMLButtonElement).disabled, false),
+  );
+  fireEvent.click(loadAgain);
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  await waitFor(() =>
+    assert.equal(
+      view.getByRole("status").textContent,
+      "A saved case with this title differs from this fictional example. Nothing new is saved.",
+    ),
+  );
+  assert.equal(
+    view.queryByRole("button", { name: `Import ${plan.title}` }) === null,
+    true,
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    1,
+  );
+});
+
+test("a saved case that is not a built-in example has no fictional example note", async () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("heading", { name: "Imported case: Pressure review" });
+  assert.equal(view.queryByText(/Fictional example data/) === null, true);
+});
+
+test("editing the loaded pressure reading invalidates the old preview and the real preview shows changed verdicts", async () => {
+  const { app, view, plan } = await loadExample("pressure");
+  const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const loaded = expectedRows(plan);
+  assert.deepEqual(
+    displayedConsequences(view, plan.calibrationId),
+    expectedDisplay(expectedSummary(loaded)),
+  );
+  const edited = JSON.parse(json.value) as {
+    measurements: { id: string; value: number }[];
+  };
+  edited.measurements[0].value = 98;
+  fireEvent.change(json, {
+    target: { value: JSON.stringify(edited, null, 2) },
+  });
+  assert.equal(
+    view.queryByRole("heading", { name: `Preview ${plan.title}` }) === null,
+    true,
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "previewCase").length,
+    1,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  const editedPlan: ExamplePlan = {
+    ...plan,
+    rows: plan.rows.map((row, index) =>
+      index === 0 ? { ...row, value: 98 } : row,
+    ),
+  };
+  const oracle = expectedRows(editedPlan);
+  const summary = expectedSummary(oracle);
+  assert.equal(summary.counts["still conforms"], 2);
+  assert.equal(summary.counts["now fails"], 1);
+  assert.deepEqual(summary.customers, []);
+  assert.deepEqual(summary.held, ["SEAL-2606-B"]);
+  assertEngineMatchesFirstPrinciples(json.value, oracle);
+  assert.deepEqual(
+    displayedConsequences(view, plan.calibrationId),
+    expectedDisplay(summary),
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    0,
+  );
+  assert.deepEqual(app.writes, []);
+});
+
+test("adding a third torque reading through the editor previews its independently computed verdict", async () => {
+  const { app, view, plan } = await loadExample("torque");
+  const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const edited = JSON.parse(json.value) as {
+    measurements: Record<string, unknown>[];
+  };
+  edited.measurements.push({
+    id: "TRQ-READ-003",
+    instrumentId: "TRQ-WRENCH-88",
+    at: "2026-10-05T10:00:00.000Z",
+    unit: "Nm",
+    value: 50,
+    lot: "BOLT-2609-D",
+  });
+  fireEvent.change(json, {
+    target: { value: JSON.stringify(edited, null, 2) },
+  });
+  assert.equal(
+    view.queryByRole("heading", { name: `Preview ${plan.title}` }) === null,
+    true,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  const editedPlan: ExamplePlan = {
+    ...plan,
+    rows: [
+      ...plan.rows,
+      { id: "TRQ-READ-003", value: 50, lot: "BOLT-2609-D" },
+    ],
+  };
+  const oracle = expectedRows(editedPlan);
+  const summary = expectedSummary(oracle);
+  assert.equal(oracle.length, 3);
+  assert.equal(summary.counts["still conforms"], 1);
+  assert.equal(summary.counts["now fails"], 2);
+  assert.deepEqual(summary.customers, [
+    { customer: "Northline Drives", lots: ["BOLT-2608-C"] },
+  ]);
+  assert.deepEqual(summary.held, ["BOLT-2609-D"]);
+  assertEngineMatchesFirstPrinciples(json.value, oracle);
+  assert.deepEqual(
+    displayedConsequences(view, plan.calibrationId),
+    expectedDisplay(summary),
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    0,
+  );
+  assert.deepEqual(app.writes, []);
 });

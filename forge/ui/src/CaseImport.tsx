@@ -11,9 +11,16 @@ import type {
   CaseView,
 } from "../../src/case-import.ts";
 import { CASE_MAX_BYTES } from "../../src/records.ts";
+import pressureExample from "../../test/fixtures/cases/pressure.json" with { type: "json" };
+import torqueExample from "../../test/fixtures/cases/torque.json" with { type: "json" };
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
 import { LookBack } from "./Panel.tsx";
+
+const EXAMPLES = [
+  { name: "pressure", label: "Load pressure example", data: pressureExample },
+  { name: "torque", label: "Load torque example", data: torqueExample },
+] as const;
 
 type AmendmentRow = Pick<
   Measurement,
@@ -520,6 +527,8 @@ export function CaseImport({
   const [status, setStatus] = useState("");
   const sequence = useRef(0);
   const listing = useRef(0);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const focusPreview = useRef(false);
   const lastRefresh = useRef(refreshVersion);
   useLayoutEffect(() => {
     setExpanded(false);
@@ -537,11 +546,18 @@ export function CaseImport({
     setRefreshError("");
     setAmendmentError("");
     setStatus("");
+    focusPreview.current = false;
     return () => {
       sequence.current++;
       listing.current++;
     };
   }, [client]);
+
+  useEffect(() => {
+    if (!preview || !focusPreview.current) return;
+    focusPreview.current = false;
+    previewHeading.current?.focus();
+  }, [preview]);
 
   useEffect(() => {
     let active = true;
@@ -727,6 +743,54 @@ export function CaseImport({
     else setPreview(undefined);
   }, [refreshVersion, busy]);
 
+  function previewJson(
+    source: string,
+    onPreview?: (value: CasePreview) => void,
+  ) {
+    setPreview(undefined);
+    if (new TextEncoder().encode(source).length > CASE_MAX_BYTES) {
+      setError("Case JSON must be no larger than 256 KiB (UTF-8).");
+      return;
+    }
+    if (
+      new TextEncoder().encode(JSON.stringify({ json: source })).length >
+      480_000
+    ) {
+      setError(
+        "The case request is too large after JSON escaping. Reduce the file and preview again.",
+      );
+      return;
+    }
+    void request<CasePreview>(
+      "previewCase",
+      { json: source },
+      "Previewing case…",
+      (value) => {
+        setPreview(value);
+        onPreview?.(value);
+      },
+    );
+  }
+
+  function loadExample(example: (typeof EXAMPLES)[number]) {
+    const source = JSON.stringify(example.data, null, 2);
+    sequence.current++;
+    setBusy("");
+    setJson(source);
+    setPreview(undefined);
+    setError("");
+    previewJson(source, (value) => {
+      focusPreview.current = true;
+      setStatus(
+        value.existingCase === "same-source"
+          ? `This fictional example is already saved. Open saved ${value.title} to review it.`
+          : value.existingCase === "different-source"
+            ? `A saved case with this title differs from this fictional example. Nothing new is saved.`
+            : `Fictional example previewed. Nothing is saved until you choose Import ${value.title}.`,
+      );
+    });
+  }
+
   function previewMeasurements() {
     if (!saved) return;
     setAmendment(undefined);
@@ -819,6 +883,30 @@ export function CaseImport({
           </p>
         )}
         <div className="case-inputs">
+          <div
+            className="case-examples"
+            role="group"
+            aria-labelledby={`${ids}-examples-heading`}
+          >
+            <h3 id={`${ids}-examples-heading`}>Fictional examples</h3>
+            <p className="field-note" id={`${ids}-examples-note`}>
+              Load a fictional laboratory case into Case JSON and run a
+              read-only preview. Nothing is saved until you choose Import.
+            </p>
+            <div className="actions">
+              {EXAMPLES.map((example) => (
+                <button
+                  key={example.name}
+                  type="button"
+                  disabled={!!busy}
+                  aria-describedby={`${ids}-examples-note`}
+                  onClick={() => loadExample(example)}
+                >
+                  {example.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <label>
             Case file
             <input
@@ -845,28 +933,7 @@ export function CaseImport({
             <button
               type="button"
               disabled={!!busy || !json.trim()}
-              onClick={() => {
-                setPreview(undefined);
-                if (new TextEncoder().encode(json).length > CASE_MAX_BYTES) {
-                  setError("Case JSON must be no larger than 256 KiB (UTF-8).");
-                  return;
-                }
-                if (
-                  new TextEncoder().encode(JSON.stringify({ json })).length >
-                  480_000
-                ) {
-                  setError(
-                    "The case request is too large after JSON escaping. Reduce the file and preview again.",
-                  );
-                  return;
-                }
-                void request<CasePreview>(
-                  "previewCase",
-                  { json },
-                  "Previewing case…",
-                  setPreview,
-                );
-              }}
+              onClick={() => previewJson(json)}
             >
               Preview case
             </button>
@@ -874,7 +941,7 @@ export function CaseImport({
         </div>
         {preview && (
           <div className="case-preview">
-            <h3>Preview {preview.title}</h3>
+            <h3 tabIndex={-1} ref={previewHeading}>Preview {preview.title}</h3>
             <p>
               <code>{preview.caseId}</code>
             </p>
@@ -1003,6 +1070,14 @@ export function CaseImport({
         {saved && (
           <div className="case-saved">
             <h2>Imported case: {saved.title}</h2>
+            {EXAMPLES.some(
+              (example) => example.data.caseId === saved.caseId,
+            ) && (
+              <p className="field-note">
+                Fictional example data. This saved case was imported from a
+                built-in example.
+              </p>
+            )}
             <p className="muted">
               {saved.caseId}. Sample reset preserves imported cases. Jira
               release checks use the sample workflow.

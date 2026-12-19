@@ -1351,6 +1351,19 @@ footer {
   gap: 16px;
   max-width: 760px;
 }
+.case-examples {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--sunken);
+}
+.case-examples h3,
+.case-examples p {
+  margin: 0;
+}
 .case-inputs input[type="file"] {
   min-width: 0;
   max-width: 100%;
