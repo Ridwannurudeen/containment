@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.backend.json && tsc --noEmit && node scripts/build.mjs",
     "test": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc && node --test \"dist/forge/test/*.test.js\" \"dist/forge/ui/test/*.test.js\"",
     "test:ui": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc && node --test \"dist/forge/ui/test/*.test.js\"",
+    "check:ui-budget": "node scripts/check-ui-budget.mjs",
     "check:manifest": "node scripts/check-manifest.mjs"
   },
   "dependencies": {
