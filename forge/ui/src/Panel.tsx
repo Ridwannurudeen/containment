@@ -27,6 +27,7 @@ import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
+import { Challenge, challengeApplies } from "./Challenge.tsx";
 import {
   WhatIf,
   useInvestigation,
@@ -1138,6 +1139,16 @@ export function LookBack({
           )}
         </p>
       </header>
+      {investigation && challengeApplies(report, calibrationId) && (
+        <Challenge
+          key={investigation.revision}
+          client={investigation.client}
+          revision={investigation.revision}
+          issueId={investigation.issueId}
+          busy={investigation.busy}
+          report={report}
+        />
+      )}
       <fieldset className="onset">
         <legend>Explore onset</legend>
         {MODELS.map((entry) => (
