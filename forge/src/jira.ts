@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { SampleEvent } from "../../shared/sample-lab.ts";
 import type { LabRecord, LookBackSummary } from "./records.ts";
 import { parseRecord } from "./records.ts";
+import { ShapeReader } from "./jira-shapes.ts";
 import {
   type AdfNode,
   type EvidenceCommentRef,
@@ -77,6 +78,13 @@ export const CHECK_PROPOSAL_LABEL = "asfound-check-proposal";
 export const PRIVATE_LOT_CUSTOMER = "asfound-private-customer";
 export const CASE_REVIEW_STALE_LABEL = "asfound-case-review-stale";
 const segment = (id: string) => encodeURIComponent(id);
+
+function jiraReader(step: string, action: string): ShapeReader {
+  return new ShapeReader(
+    (path, problem) =>
+      new Error(`Jira returned an invalid ${step} response: ${path} ${problem}. ${action}`),
+  );
+}
 
 function recordProperty(record: LabRecord): LabRecord {
   return record.kind === "lot"
@@ -389,10 +397,17 @@ export class Jira {
   }
 
   async requireAdmin(): Promise<void> {
-    const value = await this.json<{
-      permissions: { ADMINISTER?: { havePermission: boolean } };
-    }>("/rest/api/3/mypermissions?permissions=ADMINISTER");
-    if (value.permissions.ADMINISTER?.havePermission !== true)
+    const read = jiraReader("permission", "Reload Configure and retry.");
+    const value = read.object(
+      await this.json<unknown>("/rest/api/3/mypermissions?permissions=ADMINISTER"),
+      "mypermissions",
+    );
+    const permissions = read.optionalObject(value.permissions, "mypermissions.permissions") ?? {};
+    const admin = read.optionalObject(
+      permissions.ADMINISTER,
+      "mypermissions.permissions.ADMINISTER",
+    );
+    if (admin?.havePermission !== true)
       throw new Error("Jira administrator permission is required.");
   }
 
@@ -433,10 +448,17 @@ export class Jira {
   ): Promise<void> {
     const query = new URLSearchParams({ permissions: permission, projectId });
     if (issueId) query.set("issueId", issueId);
-    const value = await this.json<{
-      permissions: Record<string, { havePermission: boolean } | undefined>;
-    }>(`/rest/api/3/mypermissions?${query}`);
-    if (value.permissions[permission]?.havePermission !== true)
+    const read = jiraReader("permission", "Reload Configure and retry.");
+    const value = read.object(
+      await this.json<unknown>(`/rest/api/3/mypermissions?${query}`),
+      "mypermissions",
+    );
+    const permissions = read.object(value.permissions, "mypermissions.permissions");
+    const entry = read.optionalObject(
+      permissions[permission],
+      `mypermissions.permissions.${permission}`,
+    );
+    if (entry?.havePermission !== true)
       throw new Error(
         permission === "EDIT_ISSUES"
           ? "Edit work items permission is required for this lab."
@@ -453,77 +475,206 @@ export class Jira {
   }
 
   async projects(): Promise<Project[]> {
+    const read = jiraReader("project search", "Reload Configure and retry.");
     const projects: Project[] = [];
     let startAt = 0;
     for (;;) {
-      const page = await this.json<{ values: Project[]; isLast: boolean }>(
-        `/rest/api/3/project/search?typeKey=software&maxResults=50&startAt=${startAt}`,
+      const page = read.object(
+        await this.json<unknown>(
+          `/rest/api/3/project/search?typeKey=software&maxResults=50&startAt=${startAt}`,
+        ),
+        "projectSearch",
       );
-      projects.push(
-        ...page.values.filter((p) => p.projectTypeKey === "software"),
-      );
-      if (page.isLast || page.values.length === 0) return projects;
-      startAt += page.values.length;
+      const values = read.objects(page.values, "projectSearch.values");
+      values.forEach((entry, index) => {
+        const path = `projectSearch.values[${index}]`;
+        const id = read.identifier(entry.id, `${path}.id`);
+        const key = read.optionalText(entry.key, `${path}.key`) ?? "";
+        const name = read.optionalText(entry.name, `${path}.name`) ?? "";
+        const projectTypeKey =
+          read.optionalText(entry.projectTypeKey, `${path}.projectTypeKey`) ?? "";
+        if (projectTypeKey === "software")
+          projects.push({ ...entry, id, key, name, projectTypeKey });
+      });
+      const isLast = read.optionalBoolean(page.isLast, "projectSearch.isLast");
+      const total = page.total;
+      if (
+        isLast === true ||
+        values.length === 0 ||
+        (typeof total === "number" && Number.isFinite(total) && startAt + values.length >= total)
+      )
+        return projects;
+      startAt += values.length;
     }
   }
 
   async project(id: string): Promise<Project> {
-    const project = await this.json<Project>(
-      `/rest/api/3/project/${segment(id)}`,
+    const read = jiraReader("project", "Reload Configure and retry.");
+    const raw = read.object(
+      await this.json<unknown>(`/rest/api/3/project/${segment(id)}`),
+      "project",
     );
+    const project: Project = {
+      ...raw,
+      id: read.identifier(raw.id, "project.id"),
+      key: read.optionalText(raw.key, "project.key") ?? "",
+      name: read.optionalText(raw.name, "project.name") ?? "",
+      projectTypeKey: read.optionalText(raw.projectTypeKey, "project.projectTypeKey") ?? "",
+    };
     const issueTypes: NonNullable<Project["issueTypes"]> = [];
     let startAt = 0;
     for (;;) {
-      const page = await this.json<{
-        issueTypes: NonNullable<Project["issueTypes"]>;
-        total: number;
-      }>(
-        `/rest/api/3/issue/createmeta/${segment(id)}/issuetypes?startAt=${startAt}&maxResults=50`,
+      const page = read.object(
+        await this.json<unknown>(
+          `/rest/api/3/issue/createmeta/${segment(id)}/issuetypes?startAt=${startAt}&maxResults=50`,
+        ),
+        "createmeta",
       );
-      issueTypes.push(...page.issueTypes.filter((type) => !type.subtask));
-      startAt += page.issueTypes.length;
-      if (startAt >= page.total || page.issueTypes.length === 0) break;
+      const pageTypes = read.optionalObjects(page.issueTypes, "createmeta.issueTypes");
+      pageTypes.forEach((entry, index) => {
+        const path = `createmeta.issueTypes[${index}]`;
+        const issueType = {
+          id: read.identifier(entry.id, `${path}.id`),
+          name: read.optionalText(entry.name, `${path}.name`) ?? "",
+          subtask: read.optionalBoolean(entry.subtask, `${path}.subtask`) ?? false,
+        };
+        if (!issueType.subtask) issueTypes.push(issueType);
+      });
+      startAt += pageTypes.length;
+      if (pageTypes.length === 0) break;
+      const total = page.total;
+      if (typeof total === "number" && Number.isFinite(total)) {
+        if (startAt >= total) break;
+      } else if (pageTypes.length < 50) break;
     }
     return { ...project, issueTypes };
   }
 
   async linkTypes(): Promise<{ id: string; name: string }[]> {
-    const result = await this.json<{
-      issueLinkTypes: { id: string; name: string }[];
-    }>("/rest/api/3/issueLinkType");
-    return result.issueLinkTypes;
+    const read = jiraReader("link type", "Open Configure and retry.");
+    const result = read.object(
+      await this.json<unknown>("/rest/api/3/issueLinkType"),
+      "issueLinkType",
+    );
+    return read.objects(result.issueLinkTypes, "issueLinkTypes").map((entry, index) => ({
+      id: read.identifier(entry.id, `issueLinkTypes[${index}].id`),
+      name: read.text(entry.name, `issueLinkTypes[${index}].name`),
+    }));
   }
 
-  issue(id: string): Promise<JiraIssue> {
-    return this.json(
-      `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal`,
+  async issue(id: string): Promise<JiraIssue> {
+    const read = jiraReader("issue", "Reload the work item and retry.");
+    const raw = read.object(
+      await this.json<unknown>(
+        `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal`,
+      ),
+      "issue",
     );
+    const fields = read.object(raw.fields, "issue.fields");
+    const project = read.optionalObject(fields.project, "issue.fields.project");
+    const status = read.optionalObject(fields.status, "issue.fields.status");
+    const statusName =
+      status === undefined
+        ? undefined
+        : read.optionalText(status.name, "issue.fields.status.name");
+    const labels =
+      fields.labels === undefined || fields.labels === null
+        ? undefined
+        : read
+            .array(fields.labels, "issue.fields.labels")
+            .map((label, index) => read.text(label, `issue.fields.labels[${index}]`));
+    const issuelinks =
+      fields.issuelinks === undefined || fields.issuelinks === null
+        ? undefined
+        : read
+            .array(fields.issuelinks, "issue.fields.issuelinks")
+            .map((value, index) => {
+              const path = `issue.fields.issuelinks[${index}]`;
+              const link = read.object(value, path);
+              const type = read.optionalObject(link.type, `${path}.type`);
+              const outward = read.optionalObject(link.outwardIssue, `${path}.outwardIssue`);
+              const inward = read.optionalObject(link.inwardIssue, `${path}.inwardIssue`);
+              return {
+                ...(type === undefined
+                  ? {}
+                  : { type: { id: read.identifier(type.id, `${path}.type.id`) } }),
+                ...(outward === undefined
+                  ? {}
+                  : { outwardIssue: { id: read.identifier(outward.id, `${path}.outwardIssue.id`) } }),
+                ...(inward === undefined
+                  ? {}
+                  : { inwardIssue: { id: read.identifier(inward.id, `${path}.inwardIssue.id`) } }),
+              };
+            });
+    const properties = read.optionalObject(raw.properties, "issue.properties");
+    const issueId = raw.id === undefined ? undefined : read.identifier(raw.id, "issue.id");
+    const remainingFields: Record<string, unknown> = { ...fields };
+    delete remainingFields.status;
+    delete remainingFields.labels;
+    delete remainingFields.issuelinks;
+    const normalized = {
+      ...raw,
+      ...(issueId === undefined ? {} : { id: issueId }),
+      key: read.optionalText(raw.key, "issue.key") ?? "",
+      fields: {
+        ...remainingFields,
+        ...(project === undefined
+          ? {}
+          : {
+              project: {
+                ...project,
+                id: read.identifier(project.id, "issue.fields.project.id"),
+              },
+            }),
+        ...(status === undefined
+          ? {}
+          : {
+              status: {
+                ...status,
+                ...(statusName === undefined ? {} : { name: statusName }),
+              },
+            }),
+        ...(labels === undefined ? {} : { labels }),
+        ...(issuelinks === undefined ? {} : { issuelinks }),
+      },
+      ...(properties === undefined ? {} : { properties }),
+    };
+    return normalized as unknown as JiraIssue;
   }
 
   async findSample(
     projectId: string,
     identityLabel: string,
   ): Promise<JiraIssue | undefined> {
-    const result = await this.json<{ issues: JiraIssue[] }>(
-      "/rest/api/3/search/jql",
-      "POST",
-      {
-        jql: `project = ${Number(projectId)} AND labels = "${identityLabel}"`,
-        fields: ["project", "status", "labels", "issuelinks"],
-        properties: [
-          "asfound",
-          "asfound-notice",
-          "asfound-event",
-          "asfound-event-setup",
-        ],
-        maxResults: 2,
-      },
+    const read = jiraReader("search", "Reload the sample and retry.");
+    const result = read.object(
+      await this.json<unknown>(
+        "/rest/api/3/search/jql",
+        "POST",
+        {
+          jql: `project = ${Number(projectId)} AND labels = "${identityLabel}"`,
+          fields: ["project", "status", "labels", "issuelinks"],
+          properties: [
+            "asfound",
+            "asfound-notice",
+            "asfound-event",
+            "asfound-event-setup",
+          ],
+          maxResults: 2,
+        },
+      ),
+      "search",
     );
-    if (result.issues.length > 1)
+    const issues = read.objects(result.issues, "search.issues");
+    if (issues.length > 1)
       throw new Error(
         "Duplicate sample records were found. Resolve the duplicate before retrying setup.",
       );
-    return result.issues[0];
+    if (!issues[0]) return undefined;
+    return {
+      ...issues[0],
+      id: read.identifier(issues[0].id, "search.issues[0].id"),
+    } as unknown as JiraIssue;
   }
 
   private async setEventSetup(
@@ -830,18 +981,27 @@ export class Jira {
   async findCaseReview(projectId: string, claimLabel: string) {
     if (!/^\d+$/.test(projectId) || !/^asfound-case-review-[0-9a-f-]{36}$/.test(claimLabel))
       throw new Error("The Jira review claim could not be verified.");
-    const { issues } = await this.json<{ issues: Pick<JiraIssue, "id">[] }>(
-      "/rest/api/3/search/jql",
-      "POST",
-      {
-        jql: `project = ${projectId} AND labels = "${claimLabel}"`,
-        fields: ["project"],
-        maxResults: 2,
-      },
+    const read = jiraReader("search", "Reload the review claim and retry.");
+    const result = read.object(
+      await this.json<unknown>(
+        "/rest/api/3/search/jql",
+        "POST",
+        {
+          jql: `project = ${projectId} AND labels = "${claimLabel}"`,
+          fields: ["project"],
+          maxResults: 2,
+        },
+      ),
+      "search",
     );
+    const issues = read.objects(result.issues, "search.issues");
     if (issues.length > 1)
       throw new Error("Multiple Jira work items match this review claim.");
-    return issues[0];
+    if (!issues[0]) return undefined;
+    return {
+      ...issues[0],
+      id: read.identifier(issues[0].id, "search.issues[0].id"),
+    } as unknown as Pick<JiraIssue, "id">;
   }
 
   async link(from: JiraIssue, to: string, typeId: string): Promise<boolean> {
@@ -1041,18 +1201,39 @@ export class Jira {
   async transitions(
     issueId: string,
   ): Promise<{ id: string; name: string; to: { id: string; name: string } }[]> {
-    const result = await this.json<{
-      transitions: {
-        id: string;
-        name: string;
-        to: { id: string; name: string };
-      }[];
-    }>(`/rest/api/3/issue/${segment(issueId)}/transitions`);
-    return result.transitions;
+    const read = jiraReader("issue transitions", "Reload the work item and retry.");
+    const result = read.object(
+      await this.json<unknown>(`/rest/api/3/issue/${segment(issueId)}/transitions`),
+      "transitions",
+    );
+    return read
+      .objects(result.transitions, "transitions.transitions")
+      .map((entry, index) => {
+        const path = `transitions.transitions[${index}]`;
+        const to = read.object(entry.to, `${path}.to`);
+        return {
+          id: read.identifier(entry.id, `${path}.id`),
+          name: read.text(entry.name, `${path}.name`),
+          to: {
+            id: read.identifier(to.id, `${path}.to.id`),
+            name: read.text(to.name, `${path}.to.name`),
+          },
+        };
+      });
   }
 
-  status(id: string): Promise<{ name: string }> {
-    return this.json(`/rest/api/3/status/${segment(id)}`);
+  async status(id: string): Promise<{ name: string }> {
+    const read = jiraReader("status", "Retry the release check.");
+    const value = read.object(
+      await this.json<unknown>(`/rest/api/3/status/${segment(id)}`),
+      "status",
+    );
+    if (value.id !== undefined && value.id !== null)
+      read.identifier(value.id, "status.id");
+    return {
+      ...value,
+      name: read.text(value.name, "status.name"),
+    } as { name: string };
   }
 
   async transition(issueId: string, transitionId: string): Promise<void> {

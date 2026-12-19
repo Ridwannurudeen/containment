@@ -1,0 +1,40 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Software project with numeric ids whose work-item types include Bug and Story (no Task) and a subtask type.",
+  "payload": {
+    "project": {
+      "id": 10000,
+      "key": "OPS",
+      "name": "Operations",
+      "projectTypeKey": "software",
+      "self": "https://fictional.invalid/rest/api/3/project/10000"
+    },
+    "issueTypePages": {
+      "0": {
+        "total": 3,
+        "issueTypes": [
+          {
+            "id": 101,
+            "name": "Bug",
+            "subtask": false,
+            "self": "https://fictional.invalid/rest/api/3/issuetype/101"
+          },
+          {
+            "id": 102,
+            "name": "Story",
+            "subtask": false,
+            "self": "https://fictional.invalid/rest/api/3/issuetype/102"
+          },
+          {
+            "id": 103,
+            "name": "Sub-task",
+            "subtask": true,
+            "self": "https://fictional.invalid/rest/api/3/issuetype/103"
+          }
+        ]
+      }
+    }
+  }
+}

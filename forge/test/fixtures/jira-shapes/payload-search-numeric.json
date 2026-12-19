@@ -1,0 +1,14 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Search response with a numeric issue id.",
+  "payload": {
+    "issues": [
+      {
+        "id": 50001,
+        "key": "OPS-7"
+      }
+    ]
+  }
+}

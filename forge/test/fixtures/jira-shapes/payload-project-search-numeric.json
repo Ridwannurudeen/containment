@@ -1,0 +1,28 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Project search with numeric ids, a null isLast and one business project.",
+  "payload": {
+    "pages": {
+      "0": {
+        "isLast": null,
+        "total": 2,
+        "values": [
+          {
+            "id": 20000,
+            "key": "OPS",
+            "name": "Operations",
+            "projectTypeKey": "software"
+          },
+          {
+            "id": 20001,
+            "key": "BUS",
+            "name": "Business",
+            "projectTypeKey": "business"
+          }
+        ]
+      }
+    }
+  }
+}

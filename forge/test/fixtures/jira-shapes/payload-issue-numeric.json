@@ -1,0 +1,43 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Issue read with numeric project, status and link ids and null labels, properties and duedate.",
+  "payload": {
+    "id": 50001,
+    "key": "OPS-7",
+    "fields": {
+      "project": {
+        "id": 10000,
+        "key": "OPS",
+        "name": "Operations"
+      },
+      "issuetype": {
+        "id": 10001,
+        "name": "Story"
+      },
+      "status": {
+        "id": 11,
+        "name": "Held"
+      },
+      "labels": null,
+      "issuelinks": [
+        {
+          "type": {
+            "id": 10004,
+            "name": "Relacionado"
+          },
+          "outwardIssue": {
+            "id": 50000,
+            "key": "OPS-1"
+          }
+        }
+      ],
+      "description": null,
+      "summary": "Lot GP-26Q4",
+      "duedate": null,
+      "created": "2026-01-01T00:00:00.000Z"
+    },
+    "properties": null
+  }
+}

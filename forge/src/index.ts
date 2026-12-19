@@ -27,6 +27,7 @@ import {
 } from "./containment.ts";
 import { onsetKey } from "./onset-key.ts";
 import { WorkflowSetup, type WorkflowPreflight, type WorkflowSetupInput } from "./workflow.ts";
+import { ReleaseValidatorPayloadError, releaseValidatorIds } from "./jira-shapes.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
   LEGACY_RELEASE_STATUS,
@@ -583,16 +584,6 @@ function contextId(value: unknown): string | undefined {
     : undefined;
 }
 
-/** The numeric issue or destination ID from the release validator payload. */
-function validatorId(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || !("id" in value)) return undefined;
-  const id = value.id;
-  if (typeof id === "string" && /^\d{1,32}$/.test(id)) return id;
-  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
-    ? String(id)
-    : undefined;
-}
-
 const validatorMessages = new Set([
   "Invalid request.",
   "Invalid workflow invocation",
@@ -607,6 +598,7 @@ const storagePendingMessage =
 function validatorErrorDetail(error: unknown): string {
   if (error instanceof JiraError) return `HTTP ${error.status}`;
   if (error instanceof Error) {
+    if (error instanceof ReleaseValidatorPayloadError) return error.message;
     if (validatorMessages.has(error.message)) return error.message;
     if (
       error instanceof StoragePendingError &&
@@ -1466,9 +1458,7 @@ export function createReleaseValidator(dependencies: {
       step = "site";
       const site = trustedSite(input.context, dependencies.appContext());
       step = "ids";
-      const issueId = validatorId(input.issue);
-      const targetId = validatorId(payloadObject(input.transition).to);
-      if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
+      const { issueId, targetId } = releaseValidatorIds(input);
       step = "status";
       const target = await dependencies.jira.status(targetId);
       step = "validate";
