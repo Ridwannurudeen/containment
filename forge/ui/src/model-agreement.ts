@@ -24,6 +24,10 @@ export interface AgreementSummary {
   mixed: number;
   /** Results that fail under at least one model. */
   failures: number;
+  /** The Unknown timing (bounded) verdicts over those failures. */
+  boundedOnFailures: Record<Verdict, number>;
+  /** Robust failures whose recorded value did not pass at release. */
+  robustNotAccepted: number;
   /** Failures that do not hold under every model, grouped by the models that fail them. */
   failingUnder: { models: Model[]; count: number }[];
   /** The mixed result ranked first by compareDisagreements; undefined when none is mixed. */
@@ -82,9 +86,18 @@ export function summariseAgreement(
   };
   const groups = new Map<string, { models: Model[]; count: number }>();
   const mixed: MeasurementResult[] = [];
+  const boundedOnFailures: Record<Verdict, number> = {
+    conforms: 0,
+    fails: 0,
+    indeterminate: 0,
+  };
+  let robustNotAccepted = 0;
   for (const row of results) {
     const kind = agreement(row);
     counts[kind]++;
+    if (MODELS.some((model) => row.models[model].verdict === "fails"))
+      boundedOnFailures[row.models.bounded.verdict]++;
+    if (kind === "fails" && !row.originallyConforming) robustNotAccepted++;
     if (kind !== "mixed") continue;
     mixed.push(row);
     const failing = MODELS.filter((model) => row.models[model].verdict === "fails");
@@ -110,6 +123,8 @@ export function summariseAgreement(
     failures:
       counts.fails + failingUnder.reduce((total, group) => total + group.count, 0),
     failingUnder,
+    boundedOnFailures,
+    robustNotAccepted,
     ...(top
       ? {
           largest: {

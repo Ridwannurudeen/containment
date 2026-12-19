@@ -103,15 +103,51 @@ export function consequence(report: LookBackReport) {
 }
 
 /**
- * Which failures hold under every drift model, beside the saved-policy
- * headline. Reads MeasurementResult.models only; the saved-policy overall
- * verdicts stay as the engine set them.
+ * How the drift models read the results, beside the saved-policy headline.
+ * Reads MeasurementResult.models (and the release record for robust
+ * failures) only; the saved-policy overall verdicts stay as the engine set
+ * them, so the line holds under every saved policy.
  */
 export function modelAgreement(report: LookBackReport) {
   const summary = summariseAgreement(report.results);
   if (summary.results === 0) return "No result to compare across drift models.";
+  const { failures, robustFailures, boundedOnFailures: bounded } = summary;
   const unanimous =
-    summary.robustFailures + summary.unanimousConform + summary.unanimousIndeterminate;
+    robustFailures + summary.unanimousConform + summary.unanimousIndeterminate;
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const unknown = ONSETS.bounded;
+  const cleared =
+    bounded.conforms > 0
+      ? `; under ${unknown} ${count(bounded.conforms, "conforms", "conform")} and would be cleared.`
+      : `, and no saved model clears ${
+          failures === 1 ? "it" : failures === 2 ? "either" : "any of them"
+        }: under ${unknown} ${
+          failures === 1
+            ? bounded.indeterminate === 1
+              ? "it is indeterminate, not conforming."
+              : "it fails, not conforming."
+            : `${
+                bounded.fails === 0
+                  ? `${failures === 2 ? "both" : `all ${failures}`} are indeterminate`
+                  : bounded.indeterminate === 0
+                    ? `${failures === 2 ? "both" : `all ${failures}`} fail`
+                    : `${bounded.indeterminate} ${bounded.indeterminate === 1 ? "is" : "are"} indeterminate and ${count(bounded.fails, "fails", "fail")}`
+              }, none conforms.`
+        }`;
+  const robust =
+    robustFailures > 0
+      ? `${count(robustFailures, "fails", "fail")} under every model${
+          summary.robustNotAccepted === robustFailures
+            ? " (not accepted at release)"
+            : summary.robustNotAccepted > 0
+              ? ` (${summary.robustNotAccepted} not accepted at release)`
+              : ""
+        }`
+      : "";
+  const groups = summary.failingUnder.map(
+    (group) =>
+      `${count(group.count, "fails", "fail")} only under ${list(group.models.map((model) => ONSETS[model]))}`,
+  );
   const largest = summary.largest;
   const under = (verdict: Verdict, phrase: string) => {
     const models = MODELS.filter((model) => largest?.verdicts[model] === verdict);
@@ -120,17 +156,18 @@ export function modelAgreement(report: LookBackReport) {
       : [];
   };
   return [
-    summary.failures > 0 &&
-      [
-        `${summary.robustFailures} of ${summary.failures} ${summary.failures === 1 ? "failure" : "failures"} ${summary.robustFailures === 1 ? "holds" : "hold"} under every drift model`,
-        ...summary.failingUnder.map(
-          (group) =>
-            `${group.count} ${group.count === 1 ? "fails" : "fail"} only under ${list(group.models.map((model) => ONSETS[model]))}`,
-        ),
-      ].join("; ") + ".",
-    `All three models agree on ${unanimous} of ${summary.results} ${summary.results === 1 ? "result" : "results"}.`,
+    failures > 0 &&
+      `${count(failures, "result fails", "results fail")} under at least one drift model${cleared}`,
+    failures > 0 &&
+      (groups.length > 0
+        ? `Whether ${failures === 1 ? "it fails" : "they fail"} outright depends on when the drift began: ${[
+            ...groups,
+            ...(robust ? [robust] : []),
+          ].join("; ")}.`
+        : `${robust}.`),
+    `All three models agree on ${unanimous} of ${count(summary.results, "result", "results")}.`,
     largest &&
-      `Largest disagreement: ${largest.measurementId} in lot ${largest.lot} (${
+      `Most onset-sensitive result: ${largest.measurementId} in lot ${largest.lot} (${
         largest.shipped
           ? largest.customer ? `shipped to ${largest.customer}` : "shipped"
           : "not shipped"
