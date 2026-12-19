@@ -460,7 +460,6 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
     after?: (explained: Awaited<ReturnType<typeof explainLot>>) => void,
   ) => {
     const explained = await explainLot(world, issueId, lotId);
-    after?.(explained);
     const allowed = await world.containment.validateRelease(
       SITE,
       lotIssueIdOf(world.records, lotId),
@@ -470,6 +469,12 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
     assert.equal(allowed, expected.allowed, `${name}: validator verdict`);
     assert.equal(release.approvalState, expected.state, `${name}: approvalState`);
     assert.equal(release.requiredAction.code, expected.code, `${name}: action code`);
+    assert.equal(
+      release.requiredAction.outstanding,
+      !allowed,
+      `${name}: explain_verdict outstanding ${release.requiredAction.outstanding} disagrees with validateRelease allowed=${allowed}`,
+    );
+    after?.(explained);
     rows.push({
       name,
       state: release.approvalState,
