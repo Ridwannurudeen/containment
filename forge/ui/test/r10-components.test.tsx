@@ -22,7 +22,12 @@ import {
 } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
-import type { TeamworkGraph } from "../src/graph.ts";
+import {
+  CHILD_WORK_ITEMS,
+  LINKED_WORK_ITEMS,
+  PARENT_WORK_ITEMS,
+  type TeamworkGraph,
+} from "../src/graph.ts";
 import { number, type PanelData } from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -71,7 +76,9 @@ function fixture(corrected = false) {
   const instrument = records.find(
     (entry) => entry.record.data.id === "BAL-01",
   )!;
-  const candidates: OnsetCandidate[] = SAMPLE_V3_EVENTS.map((event, index) => ({
+  const candidates: OnsetCandidate[] = SAMPLE_V3_EVENTS.filter(
+    (event) => event.linkedTo === undefined,
+  ).map((event, index) => ({
     issueKey: `LAB-${90 + index}`,
     date: event.at,
     dateSource: "asfound-event",
@@ -1219,10 +1226,50 @@ test("R10-C late context cannot replace a refreshed context with an unchanged re
   assert(view.getByText(/Fictional newest unchanged-revision event/));
 });
 
+function graphPage(ids: string[], next?: string) {
+  return {
+    data: {
+      jiraWorkItemHierarchy: {
+        edges: ids.map((issueId) => ({ node: { issueId } })),
+        pageInfo: { hasNextPage: next !== undefined, endCursor: next ?? null },
+      },
+    },
+  };
+}
+
+function testGraph(handlers: {
+  linked?: (id: string) => string[];
+  parent?: (id: string) => string[] | "error";
+  child?: (id: string) => string[];
+}) {
+  const queries: { query: string; variables: Record<string, unknown> }[] = [];
+  const graph: TeamworkGraph = {
+    async cloudId() {
+      return "fictional-cloud";
+    },
+    async query(query, variables = {}) {
+      queries.push({ query, variables });
+      const id = String(variables.id).split(":issue/")[1];
+      if (query === LINKED_WORK_ITEMS)
+        return graphPage(handlers.linked?.(id) ?? []);
+      if (query === PARENT_WORK_ITEMS) {
+        const values = handlers.parent?.(id) ?? [];
+        return values === "error"
+          ? { errors: [{ message: "Fictional hierarchy error" }] }
+          : graphPage(values);
+      }
+      if (query === CHILD_WORK_ITEMS)
+        return graphPage(handlers.child?.(id) ?? []);
+      throw new Error("Unexpected graph query");
+    },
+  };
+  return { graph, queries };
+}
+
 function graphClient(
   app: ReturnType<typeof fixture>,
   graph: TeamworkGraph,
-  extra?: OnsetCandidate,
+  extra?: OnsetCandidate | OnsetCandidate[],
   graphSkipped?: number,
 ): Client {
   return {
@@ -1235,13 +1282,15 @@ function graphClient(
         name: "graphContext",
         payload: structuredClone(payload),
       });
-      if (!extra) throw new Error("Fictional merged context failure");
+      const extras =
+        extra === undefined ? [] : Array.isArray(extra) ? extra : [extra];
+      if (!extras.length) throw new Error("Fictional merged context failure");
       const context = await app.client.request<{
         onsetCandidates: OnsetCandidate[];
       }>(name);
       return {
         ...context,
-        onsetCandidates: [...context.onsetCandidates, extra],
+        onsetCandidates: [...context.onsetCandidates, ...extras],
         ...(graphSkipped === undefined ? {} : { graphSkipped }),
       } as T;
     },
@@ -1259,34 +1308,19 @@ function standardIssueId(app: ReturnType<typeof fixture>) {
 
 test("R12 graph-only candidates join the Jira links, are marked, and the graph is never called complete", async () => {
   const app = fixture();
-  const variables: Record<string, unknown>[] = [];
+  const standard = standardIssueId(app);
+  const { graph, queries } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : []),
+  });
   const extra: OnsetCandidate = {
     issueKey: "LAB-950",
     date: app.tag.date,
     dateSource: "created",
     summary: "Fictional graph-only maintenance",
     source: "teamwork-graph",
+    graphSource: "linked",
   };
-  const client = graphClient(
-    app,
-    {
-      async cloudId() {
-        return "fictional-cloud";
-      },
-      async query(_query, value) {
-        variables.push(value!);
-        return {
-          data: {
-            jiraWorkItemHierarchy: {
-              edges: [{ node: { issueId: "30950" } }],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          },
-        };
-      },
-    },
-    extra,
-  );
+  const client = graphClient(app, graph, extra);
   const view = render(<App mode="panel" client={client} />);
   await view.findByText(/Fictional graph-only maintenance/);
   assert(
@@ -1294,44 +1328,133 @@ test("R12 graph-only candidates join the Jira links, are marked, and the graph i
   );
   assert(
     view.getByText(
-      "Jira links read. Teamwork Graph added 1; it can omit items without saying so.",
+      "Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.",
     ),
   );
-  assert.equal(view.getAllByText(/· Teamwork Graph/).length, 1);
+  assert.equal(view.getAllByText(/· Direct Jira link/).length, 3);
+  assert.equal(view.getAllByText(/· Teamwork Graph: linked/).length, 1);
   const onset = view
     .getByRole("heading", { name: "Linked onset candidates" })
     .closest(".onset-events");
   assert(onset);
-  assert.match(onset.textContent!, /Teamwork Graph added 1/);
+  assert.match(
+    onset.textContent!,
+    /Teamwork Graph found 1 candidate that direct links did not\./,
+  );
   assert.doesNotMatch(onset.textContent!, /complete|all linked/i);
-  assert.deepEqual(variables, [
-    { id: `ari:cloud:jira:fictional-cloud:issue/${standardIssueId(app)}` },
-  ]);
+  assert.deepEqual(queries[0], {
+    query: LINKED_WORK_ITEMS,
+    variables: {
+      id: `ari:cloud:jira:fictional-cloud:issue/${standard}`,
+    },
+  });
+  assert.ok(queries.some((call) => call.query === PARENT_WORK_ITEMS));
   assert.deepEqual(
     app.calls.find((call) => call.name === "graphContext")!.payload,
-    { graphIssueIds: ["30950"] },
+    {
+      graphIssueIds: ["30950"],
+      graphIssueSources: { "30950": "linked" },
+    },
+  );
+});
+
+test("R12 onset candidates label direct, linked, same-parent and two-link Graph sources", async () => {
+  const app = fixture();
+  const standard = standardIssueId(app);
+  const { graph } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : []),
+  });
+  const extras: OnsetCandidate[] = [
+    {
+      issueKey: "LAB-951",
+      date: app.tag.date,
+      dateSource: "created",
+      summary: "Fictional linked graph clue",
+      source: "teamwork-graph",
+      graphSource: "linked",
+    },
+    {
+      issueKey: "LAB-952",
+      date: app.tag.date,
+      dateSource: "created",
+      summary: "Fictional same-parent graph clue",
+      source: "teamwork-graph",
+      graphSource: "same-parent",
+    },
+    {
+      issueKey: "LAB-953",
+      date: app.tag.date,
+      dateSource: "created",
+      summary: "Fictional two-links-away graph clue",
+      source: "teamwork-graph",
+      graphSource: "two-hops",
+    },
+  ];
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph, extras)} />,
+  );
+  await view.findByText(/Fictional two-links-away graph clue/);
+  assert.equal(view.getAllByText(/· Direct Jira link/).length, 3);
+  assert.equal(view.getAllByText(/· Teamwork Graph: linked/).length, 1);
+  assert.equal(view.getAllByText(/· Teamwork Graph: same parent/).length, 1);
+  assert.equal(view.getAllByText(/· Teamwork Graph: two links away/).length, 1);
+  assert(
+    view.getByText(
+      "Jira links read. Teamwork Graph found 3 candidates that direct links did not. It can omit items without saying so.",
+    ),
+  );
+});
+
+test("R12 a hierarchy GraphQL error still shows linked candidates and reports Graph hierarchy not available", async () => {
+  const app = fixture();
+  const standard = standardIssueId(app);
+  const { graph } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : []),
+    parent: () => "error",
+  });
+  const extra: OnsetCandidate = {
+    issueKey: "LAB-954",
+    date: app.tag.date,
+    dateSource: "created",
+    summary: "Fictional linked clue despite hierarchy error",
+    source: "teamwork-graph",
+    graphSource: "linked",
+  };
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph, extra)} />,
+  );
+  await view.findByText(/Fictional linked clue despite hierarchy error/);
+  await view.findByText("Graph hierarchy not available.");
+  assert(
+    view.getByText(
+      "Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.",
+    ),
+  );
+  assert(
+    view.getByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }),
   );
 });
 
 for (const failure of ["graph", "merged"] as const)
   test(`R12 a ${failure} failure keeps the Jira-link candidates and says the graph is unavailable`, async () => {
     const app = fixture();
-    const client = graphClient(app, {
-      async cloudId() {
-        return "fictional-cloud";
-      },
-      async query() {
-        if (failure === "graph") throw new Error("Fictional graph outage");
-        return {
-          data: {
-            jiraWorkItemHierarchy: {
-              edges: [{ node: { issueId: "30950" } }],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          },
-        };
-      },
+    const standard = standardIssueId(app);
+    const { graph } = testGraph({
+      linked: (id) => (id === standard ? ["30950"] : []),
     });
+    const client = graphClient(
+      app,
+      failure === "graph"
+        ? {
+            async cloudId() {
+              return "fictional-cloud";
+            },
+            async query() {
+              throw new Error("Fictional graph outage");
+            },
+          }
+        : graph,
+    );
     const view = render(<App mode="panel" client={client} />);
     await view.findByText(
       failure === "graph"
@@ -1356,65 +1479,50 @@ test("R12 without the graph capability the Jira links show alone and nothing men
   assert.ok(view.queryByText(/Teamwork Graph/) === null);
 });
 
-test("R12 the graph status shows with zero candidates and reports graph items not checked", async () => {
+test("R12 an empty Graph success reports that consent may be missing and keeps direct-link candidates", async () => {
   const app = fixture();
-  const empty = {
-    ...app.client,
-    async request<T>(name: string, payload?: Record<string, unknown>) {
-      if (name === "onsetCandidates")
-        return { onsetCandidates: [], checkProposals: [] } as T;
-      return app.client.request<T>(name, payload);
-    },
-    graph: {
-      async cloudId() {
-        return "fictional-cloud";
-      },
-      async query() {
-        return {
-          data: {
-            jiraWorkItemHierarchy: {
-              edges: [],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          },
-        };
-      },
-    },
-  } satisfies Client;
-  const view = render(<App mode="panel" client={empty} />);
-  await view.findByText(
-    "Jira links read. Teamwork Graph added 0; it can omit items without saying so.",
+  const { graph, queries } = testGraph({});
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph)} />,
   );
-  cleanup();
-  const skipped = fixture();
+  await view.findByText(
+    "Teamwork Graph returned nothing, possibly because consent is missing. Direct Jira links still show.",
+  );
+  assert(
+    view.getByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }),
+  );
+  assert.equal(view.getAllByText(/· Direct Jira link/).length, 3);
+  assert.deepEqual(
+    queries.map((call) => call.query),
+    [LINKED_WORK_ITEMS, PARENT_WORK_ITEMS],
+  );
+  assert.equal(
+    app.calls.filter((call) => call.name === "graphContext").length,
+    0,
+  );
+});
+
+test("R12 the graph status reports graph items not checked after a linked result", async () => {
+  const app = fixture();
+  const standard = standardIssueId(app);
+  const { graph } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : []),
+  });
   const client = graphClient(
-    skipped,
-    {
-      async cloudId() {
-        return "fictional-cloud";
-      },
-      async query() {
-        return {
-          data: {
-            jiraWorkItemHierarchy: {
-              edges: [{ node: { issueId: "30950" } }],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          },
-        };
-      },
-    },
+    app,
+    graph,
     {
       issueKey: "LAB-950",
-      date: skipped.tag.date,
+      date: app.tag.date,
       dateSource: "created",
       summary: "Fictional graph-only maintenance",
       source: "teamwork-graph",
+      graphSource: "linked",
     },
     2,
   );
-  const second = render(<App mode="panel" client={client} />);
-  await second.findByText(
-    "Jira links read. Teamwork Graph added 1; 2 graph items not checked; it can omit items without saying so.",
+  const view = render(<App mode="panel" client={client} />);
+  await view.findByText(
+    "Jira links read. Teamwork Graph found 1 candidate that direct links did not. 2 graph items not checked. It can omit items without saying so.",
   );
 });

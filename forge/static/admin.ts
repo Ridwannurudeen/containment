@@ -4,7 +4,7 @@ import type { LookBackReport } from "../../shared/engine.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
 import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
-import { linkedIssueIds } from "../ui/src/graph.ts";
+import { discoverIssueIds } from "../ui/src/graph.ts";
 import { consequence, date, needsReview, number, ONSETS, reviewChange } from "../ui/src/lookback.ts";
 
 interface Bootstrap {
@@ -429,8 +429,8 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
   const target = failure.key ?? "the failed sample calibration";
   let timer: number | undefined;
   try {
-    const linked = await Promise.race([
-      linkedIssueIds(
+    const discovery = await Promise.race([
+      discoverIssueIds(
         {
           async cloudId() {
             const { cloudId } = await view.getContext();
@@ -448,11 +448,20 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
         );
       }),
     ]);
-    return linked.length
+    const linked = discovery.candidates.filter(
+      (candidate) => candidate.relation === "linked",
+    );
+    if (discovery.hierarchyUnavailable)
+      return {
+        name: check.name,
+        ok: false,
+        message: `Live browser probe: the Teamwork Graph answered as you with ${discovery.candidates.length} related work item${discovery.candidates.length === 1 ? "" : "s"} for ${target}, but Graph hierarchy not available. ${GRAPH_PREVIEW}`,
+      };
+    return discovery.candidates.length
       ? {
           name: check.name,
           ok: true,
-          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length} work item${linked.length === 1 ? "" : "s"} linked to ${target}. ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length || discovery.candidates.length} work item${(linked.length || discovery.candidates.length) === 1 ? "" : "s"} ${linked.length ? "linked to" : "related to"} ${target}. ${GRAPH_PREVIEW}`,
         }
       : {
           name: check.name,

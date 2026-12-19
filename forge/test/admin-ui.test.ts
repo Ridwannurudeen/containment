@@ -2310,7 +2310,7 @@ test("Self-test runs browser Teamwork Graph probe and reports honest empty/error
   assert.match(row, /^Teamwork Graph: ready/);
   assert.match(row, /answered as you with 2 work items linked to DEMO-4/);
   assert.match(row, /Preview/);
-  assert.deepEqual({ ...f.graph.calls.at(-1)!.variables }, { id: "ari:cloud:jira:fictional-cloud:issue/4" });
+  assert.deepEqual({ ...f.graph.calls[0].variables }, { id: "ari:cloud:jira:fictional-cloud:issue/4" });
   assert.match(f.status.textContent!, /Investigation ready/);
   assert.match(f.document.getElementById("optional-results")!.textContent!, /MCP: not checked/);
 

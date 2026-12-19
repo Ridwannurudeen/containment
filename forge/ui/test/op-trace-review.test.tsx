@@ -29,6 +29,7 @@ function comparison(lab: Lab, policy: Model, pin: string) {
   const markup = renderToStaticMarkup(<WhatIf lab={lab} report={saved} config={config}
     openIssue={() => {}}
     state={{ context: { onsetCandidates: [], checkProposals: [] }, contextError: "", graph: undefined,
+      graphHierarchyUnavailable: false,
       preview: { input: { pinnedOnset: pin }, saved: false, report, ranking: [] },
       comparison: undefined, error: "", loading: false, async run() {}, clear() {}, retry() {} }} />);
   return { report, document: new JSDOM(markup).window.document };
