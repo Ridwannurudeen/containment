@@ -1,6 +1,6 @@
 # Devpost submission draft (for owner review)
 
-**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Written against commit `025e5b4`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every `[VERIFY LIVE]` item on the exact installed build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
+**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Written against commit `025e5b4` and re-pinned to `52f74eb`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every `[VERIFY LIVE]` item on the exact installed build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
 
 All lab, instrument, lot and customer names in this draft come from the fictional `mass-v3` sample. None of them is a real organisation or real data.
 
@@ -95,7 +95,7 @@ As-Found is a Forge app for Jira. Instruments, calibrations and lots are Jira wo
 3. **Holds lots and needs a second person.** An authorized user holds a lot. A different authorized person approves release, and that approval is tied to the evidence revision it was given on [34][15].
 4. **Refuses stale releases in Jira itself.** A Jira workflow validator, installed on the release transitions, refuses to release a held lot unless the current evidence has a current second-person approval [15]. If the evidence changes after approval, the approval stops counting. [VERIFY LIVE]
 5. **Treats corrections as events in their own right.** Lab accepts a CSV of corrected readings and shows saved against proposed evidence side by side before anything is saved [20]. Notice drafts that no longer match the evidence can be withdrawn; the Jira draft keeps its text and gains a withdrawal label, and the impact record keeps both evidence revisions. [VERIFY LIVE] [DEPENDS: decision-delta merged] Each saved correction opens with a one-line Decision summary. [VERIFY LIVE]
-6. **Lets a team agree when the fault began.** A person can propose an onset date from a linked Jira work item, such as an asset-tag ticket, and a different person approves it. Once saved, the look-back, holds, notices and gate all use that date, and any hold or approval made before it needs renewing [11]. [DEPENDS: graph-value merged] Where Teamwork Graph is active on the site, it widens that search. In the sample it surfaces a fictional maintenance follow-up dated 14 July that is linked to the asset-tag ticket, not to the standard, so direct links never show it. It is labelled `Teamwork Graph: two links away` and gives the same 16 to 11 preview. Graph finds are clues to weigh; only a directly linked event can be proposed as the saved onset [35]. Without Graph, the direct-link candidates show and nothing else changes. [VERIFY LIVE]
+6. **Lets a team agree when the fault began.** A person can propose an onset date from a linked Jira work item, such as an asset-tag ticket, and a different person approves it. Once saved, the look-back, holds, notices and gate all use that date, and any hold or approval made before it needs renewing [11]. Where Teamwork Graph is active on the site, it widens that search. In the sample it surfaces a fictional maintenance follow-up dated 14 July that is linked to the asset-tag ticket, not to the standard, so direct links never show it. It is labelled `Teamwork Graph: two links away` and gives the same 16 to 11 preview. Graph finds are clues to weigh; only a directly linked event can be proposed as the saved onset [35]. Without Graph, the direct-link candidates show and nothing else changes. [VERIFY LIVE]
 7. **Answers questions through Rovo and MCP.** A native Rovo agent and skill, and the same four tools exposed over Atlassian MCP, read the current evidence for the person asking: run a look-back, list suspect results, explain one verdict or lot, and check an instrument's recorded refusal conditions. They are read-only by design [12][13][14][19]. [VERIFY LIVE]
 
 Customer notices are Jira drafts for a person to review and send. The draft names the lot but keeps the customer name in protected Forge SQL [30]. As-Found computes evidence; a qualified person decides what to do with it.
@@ -118,7 +118,7 @@ The judged release runs only on Forge and Jira. An earlier version used an exter
 | Forge SQL [17] | Settings, records, results, holds, approvals, onset state, privacy ledger | Keeps customer names and approver identities out of broadly readable Jira properties |
 | `trigger` and `scheduledTrigger` [17] | Reacts to Jira updates; reconciles every five minutes; hourly personal-data reporting | Keeps saved evidence and privacy duties current without anyone pressing a button |
 | Forge Realtime [19] | A project-scoped change flag so open panels reload | Two people looking at the same lot see the same state [VERIFY LIVE] |
-| Teamwork Graph (`read:graph:issue:jira`) [18][35] [DEPENDS: graph-value merged] | Looks past the failed standard's own links for clues to when the fault began: items linked to it, its parent and that parent's other children, and items two links away, all queried as the current user. Each candidate is labelled with where it came from, and Forge re-reads it under that user's Jira access before showing it | Direct links show only what someone linked to the standard. In the sample, the graph finds a fictional maintenance follow-up two links away that direct links miss [VERIFY LIVE] |
+| Teamwork Graph (`read:graph:issue:jira`) [18][35] | Looks past the failed standard's own links for clues to when the fault began: items linked to it, its parent and that parent's other children, and items two links away, all queried as the current user. Each candidate is labelled with where it came from, and Forge re-reads it under that user's Jira access before showing it | Direct links show only what someone linked to the standard. In the sample, the graph finds a fictional maintenance follow-up two links away that direct links miss [VERIFY LIVE] |
 
 [OWNER: delete "its parent and that parent's other children," from the Teamwork Graph row unless the live parent and child checks pass.]
 
@@ -133,7 +133,7 @@ The rules ask for an app built on Atlassian's Forge platform that integrates wit
 - is a Forge app with a Forge manifest, running on the Forge Node.js runtime with Forge SQL storage [16][17];
 - is built into Jira: panels, project and admin pages, a Jira workflow validator, Jira event triggers and Jira work items as the system of record [15][16][17];
 - adds a native Rovo agent, a Rovo skill and four Rovo actions, and exposes those tools through Atlassian MCP [12][13][14] [VERIFY LIVE];
-- reads Teamwork Graph as the current user to find onset clues that the failed standard's direct Jira links miss, each labelled with its source and re-checked against that user's Jira access [18][35] [VERIFY LIVE]. [DEPENDS: graph-value merged]
+- reads Teamwork Graph as the current user to find onset clues that the failed standard's direct Jira links miss, each labelled with its source and re-checked against that user's Jira access [18][35] [VERIFY LIVE].
 
 ## Business impact
 
@@ -165,7 +165,7 @@ Three separate kinds of evidence, kept apart on purpose.
 - The practitioner challenge has not run (see above) [25].
 
 **Verified live on the judged build.**
-- [OWNER: fill from staging and production receipts. As of `025e5b4`, the release checklist ticks only offline items [21]; the Jira refusal, stale-approval refusal, Rovo chat, MCP and Teamwork Graph checks are open.] [VERIFY LIVE]
+- [OWNER: fill from staging and production receipts. As of `52f74eb`, the release checklist ticks only offline items [21]; the Jira refusal, stale-approval refusal, Rovo chat, MCP and Teamwork Graph checks are open.] [VERIFY LIVE]
 
 ## Challenges
 
@@ -211,7 +211,7 @@ Atlassian Forge (Node.js 24 runtime [32]), Jira, Forge SQL, Forge Realtime, Rovo
 1. Install from the private link as the site's **organization administrator** (the creator of a free Jira site has that role; the Teamwork Graph scope needs it). Configuration needs **Administer Jira** [20][35]. Use an isolated Jira software space.
 2. In Manage apps, open **As-Found → Configure**. Pick the space and types, keep **Step change**, choose **Post as the app** and the real release status (normally **Done**), then click **Prepare hero walkthrough**. It saves settings, creates the fictional sample with a fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal [20]. Run **Self-test** and check 71 of 71 reference rows match. [VERIFY LIVE] [OWNER: setup time from the install test]
 3. Open the failed calibration's **Look-back**: 71 measurements, 65 in scope, 49 / 8 / 8, 16 needing review, customers B and C [2][3].
-3a. [DEPENDS: graph-value merged] If Teamwork Graph is active on the site, **Linked onset candidates** also shows a 14 July item labelled `Teamwork Graph: two links away`, under the line `Teamwork Graph found 1 candidate that direct links did not.` Selecting it previews review falling from 16 to 11. If Graph is not active, the direct-link candidates show and the walkthrough is unchanged [35]. [VERIFY LIVE]
+3a. If Teamwork Graph is active on the site, **Linked onset candidates** also shows a 14 July item labelled `Teamwork Graph: two links away`, under the line `Teamwork Graph found 1 candidate that direct links did not.` Selecting it previews review falling from 16 to 11. If Graph is not active, the direct-link candidates show and the walkthrough is unchanged [35]. [VERIFY LIVE]
 4. Approve GP-26Q4 as the second person, leave it unreleased, then import the corrected export in **Lab → CSV import**. Totals stay 49 / 8 / 8; Customer B leaves; GP-26Q4 goes from 7 to 8 [3][4].
 5. Try the release transition on GP-26Q4: Jira refuses because the approval covers the earlier evidence. Repair the hold, approve again, and release [15]. [VERIFY LIVE]
 6. Optional: ask the **As-Found look-back** Rovo agent about the failed calibration; enable MCP tools in Connected apps. [VERIFY LIVE]
@@ -232,9 +232,9 @@ One judge can complete the walkthrough alone: the fictional technician places th
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `025e5b4`, except source 35, which is pinned to the unmerged Teamwork Graph change. Several pending changes will move line numbers. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `52f74eb`, which includes the merged Teamwork Graph change. Changes still marked `[DEPENDS: ...]` will move line numbers when they merge. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `025e5b4`:
+App repository, at commit `52f74eb`:
 
 1. `docs/numbers.md:21-23`: failed standard REF-100G, failed calibration 2026-11-18T09:00Z, as-found error 80 mg.
 2. `docs/numbers.md:33-39`: 71 measurements, 65 in scope, baseline 49 / 8 / 8 with 16 requiring review; saved 14 July onset 54 / 4 / 7 with 11.
@@ -263,14 +263,14 @@ App repository, at commit `025e5b4`:
 25. `docs/validation/practitioner-challenge.md:9`, `:113`, `:140`: 8 to 10 practitioners planned; no-session wording.
 26. `docs/release/remote-keep-or-remove.md:3` and `:18`: native-only decision of 15 December 2026; physical acquisition out of release claims.
 27. `docs/release/checklist.md:11-12`: linear unit conversion across mass, pressure, torque, length, force and electrical; live non-mass import still open.
-28. `docs/release/judge-guide.md:31`: fictional pressure and torque case examples.
+28. `docs/release/judge-guide.md:33`: fictional pressure and torque case examples.
 29. `shared/engine.ts:250`: `CALCULATION_SEMANTICS_VERSION = 2`.
 30. `docs/release/judge-guide.md:16`: the notice draft names the lot; the customer name stays in protected Forge SQL.
 31. `docs/release/checklist.md:51`: judge build stays link-shared and unlicensed; Marketplace uses a separate identity.
 32. `forge/manifest.yml:3`: `nodejs24.x` runtime.
 33. `forge/package.json:23`: `react` 18.3.1.
 34. `docs/release/judge-guide.md:15` and `:17`: fictional hold on GP-26Q4 placed by the fictional technician; the judge approves as the second person.
-35. Teamwork Graph change, unmerged commit `64b121d` (re-pin to the merge commit): `docs/release/judge-guide.md:8`, `:21` and `:27` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:15` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:114-121` (source labels) and `:373-376` (proposal offered only for direct Jira-link events).
+35. Teamwork Graph change: `docs/release/judge-guide.md:8`, `:21` and `:27` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:15` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:114-121` (source labels) and `:373-376` (proposal offered only for direct Jira-link events).
 
 Rules (planning folder beside the app repository, `research/`):
 
