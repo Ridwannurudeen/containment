@@ -342,11 +342,6 @@ test("Review containment scrolls the Lots and customers heading into view every 
     scrollIntoView?: (options?: unknown) => void;
   };
   const originalScroll = proto.scrollIntoView;
-  const innerDescriptor = Object.getOwnPropertyDescriptor(dom.window, "innerHeight");
-  const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
-    dom.window.document.documentElement,
-    "scrollHeight",
-  );
   const scrolled: { node: Element; options?: unknown }[] = [];
   proto.scrollIntoView = function (this: Element, options?: unknown) {
     scrolled.push({ node: this, options });
@@ -356,44 +351,213 @@ test("Review containment scrolls the Lots and customers heading into view every 
     const link = await view.findByRole("link", { name: "Review containment" });
     const lots = view.getByRole("heading", { name: "Lots and customers" });
     const checkHeading = view.getByRole("heading", { name: "Control chart" });
-    const space = view.container.querySelector<HTMLElement>(".anchor-space");
-    assert.ok(space, "the scroll anchor spacer is rendered");
-    const rect = lots.getBoundingClientRect.bind(lots);
-    Object.defineProperty(lots, "getBoundingClientRect", {
-      configurable: true,
-      value: () => ({ ...rect(), top: 1200, y: 1200, bottom: 1220, height: 20 }),
-    });
-    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 800 });
-    Object.defineProperty(dom.window.document.documentElement, "scrollHeight", {
-      configurable: true,
-      value: 1700,
-    });
+    assert.ok(view.container.querySelector(".anchor-space") === null, "no spacer is rendered");
+    const focusCalls: (FocusOptions | undefined)[] = [];
+    const focus = lots.focus.bind(lots);
+    lots.focus = (options?: FocusOptions) => {
+      focusCalls.push(options);
+      focus(options);
+    };
     fireEvent.click(link);
     assert.equal(scrolled.length, 1);
     assert.ok(scrolled[0].node === lots);
     assert.equal(scrolled[0].node === checkHeading, false);
     assert.deepEqual(scrolled[0].options, { block: "start" });
+    assert.deepEqual(focusCalls, [{ preventScroll: true }]);
     assert.ok(document.activeElement === lots);
     assert.equal(dom.window.location.hash, "#containment");
-    assert.equal(space.style.height, "300px", "short pages gain room so the heading reaches the top");
     fireEvent.click(link);
     assert.equal(scrolled.length, 2);
     assert.ok(scrolled[1].node === lots);
     assert.deepEqual(scrolled[1].options, { block: "start" });
-    assert.equal(space.style.height, "300px");
+    assert.ok(view.container.querySelector(".anchor-space") === null, "no spacer returns");
   } finally {
     if (originalScroll) proto.scrollIntoView = originalScroll;
     else delete proto.scrollIntoView;
-    if (innerDescriptor)
-      Object.defineProperty(dom.window, "innerHeight", innerDescriptor);
-    if (scrollHeightDescriptor)
-      Object.defineProperty(
-        dom.window.document.documentElement,
-        "scrollHeight",
-        scrollHeightDescriptor,
+    dom.window.history.replaceState(null, "", "/");
+  }
+});
+
+const CHECK_PROPOSAL = {
+  issueId: "19991",
+  issueKey: "LAB-CHK1",
+  hash: "a".repeat(64),
+  accepted: false,
+  proposal: {
+    instrumentId: "BAL-01",
+    referenceId: "REF-B",
+    at: "2026-11-18T10:00:00.000Z",
+    value: 0.2,
+    U: 0.1,
+    k: 2,
+    lower: -1,
+    upper: 1,
+    point: 100000,
+    source: "Fictional virtual bench reading",
+  },
+};
+const ONSET_CANDIDATE = {
+  issueKey: "LAB-EVT1",
+  date: "2026-07-14T09:00:00.000Z",
+  summary: "An adhesive asset label was applied to REF-100G.",
+  dateSource: "asfound-event",
+  source: "jira-link",
+};
+function linkedContext(source: string) {
+  return {
+    onsetCandidates: [ONSET_CANDIDATE],
+    checkProposals: [
+      { ...CHECK_PROPOSAL, proposal: { ...CHECK_PROPOSAL.proposal, source } },
+    ],
+  };
+}
+
+test("a panel refresh keeps the proposed checks rendered and disables stale actions until the context reply lands", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let deferContext = false;
+  let contextReads = 0;
+  const pendingContexts: (() => void)[] = [];
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "onsetCandidates") {
+      contextReads += 1;
+      if (deferContext) {
+        deferContext = false;
+        await new Promise<void>((resolve) => pendingContexts.push(resolve));
+      }
+      return linkedContext(
+        contextReads > 1 ? "Refreshed bench reading" : "Fictional virtual bench reading",
+      ) as T;
+    }
+    return request<T>(name, payload);
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const accept = await view.findByRole("button", { name: "Accept check LAB-CHK1" }) as HTMLButtonElement;
+  const pin = await view.findByRole("button", { name: "Pin onset to LAB-EVT1" }) as HTMLButtonElement;
+  const article = accept.closest("article")!;
+  const text = article.textContent!;
+  assert.match(text, /reference REF-B · source: Fictional virtual bench reading/);
+  const proposals = accept.closest("section")!;
+  assert.equal(proposals.getAttribute("aria-busy"), "false");
+  assert.equal(accept.disabled, false);
+  assert.equal(pin.disabled, false);
+  assert.ok(view.queryByText("Loading linked context and proposed checks…") === null);
+  assert.equal(contextReads, 1);
+
+  deferContext = true;
+  fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+  await view.findByText("Held · awaiting second-person approval");
+  await waitFor(() => {
+    assert.equal(pendingContexts.length, 1);
+    assert.equal(
+      view.getByRole("heading", { name: "Proposed checks" }).closest("section")!.getAttribute("aria-busy"),
+      "true",
+    );
+  });
+
+  // Before the context reply lands, nothing above Lots and customers collapses.
+  assert.ok(view.queryByText("Loading linked context and proposed checks…") === null);
+  assert.ok(article.isConnected, "the proposed checks article stays mounted");
+  assert.equal(article.textContent, text, "the proposed checks content is unchanged");
+  assert.ok(view.getByRole("button", { name: "Accept check LAB-CHK1" }) === accept);
+  assert.equal(accept.disabled, true, "Accept waits for fresh context");
+  assert.equal(pin.disabled, true, "Pin waits for fresh context");
+  const propose = view.getByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }) as HTMLButtonElement;
+  assert.equal(propose.disabled, true, "Propose waits for fresh context");
+
+  await act(async () => {
+    for (const resolve of pendingContexts.splice(0)) resolve();
+  });
+  await waitFor(() => assert.match(article.textContent!, /source: Refreshed bench reading/));
+  assert.equal(proposals.getAttribute("aria-busy"), "false");
+  assert.ok(view.queryByText("Loading linked context and proposed checks…") === null);
+  assert.equal((view.getByRole("button", { name: "Accept check LAB-CHK1" }) as HTMLButtonElement).disabled, false);
+  assert.equal((view.getByRole("button", { name: "Pin onset to LAB-EVT1" }) as HTMLButtonElement).disabled, false);
+  assert.equal((view.getByRole("button", { name: "Propose LAB-EVT1 as the saved onset" }) as HTMLButtonElement).disabled, false);
+});
+
+test("Review containment keeps the Lots and customers heading as its target while the linked context refreshes", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let deferContext = false;
+  let contextReads = 0;
+  const pendingContexts: (() => void)[] = [];
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "onsetCandidates") {
+      contextReads += 1;
+      if (deferContext) {
+        deferContext = false;
+        await new Promise<void>((resolve) => pendingContexts.push(resolve));
+      }
+      return linkedContext(
+        contextReads > 1 ? "Refreshed bench reading" : "Fictional virtual bench reading",
+      ) as T;
+    }
+    return request<T>(name, payload);
+  };
+  const proto = dom.window.HTMLElement.prototype as unknown as {
+    scrollIntoView?: (options?: unknown) => void;
+  };
+  const originalScroll = proto.scrollIntoView;
+  const scrolled: { node: Element; options?: unknown }[] = [];
+  proto.scrollIntoView = function (this: Element, options?: unknown) {
+    scrolled.push({ node: this, options });
+  };
+  try {
+    const view = render(<App mode="panel" client={app.client} />);
+    const heading = await view.findByRole("heading", { name: "Lots and customers" });
+    const accept = await view.findByRole("button", { name: "Accept check LAB-CHK1" });
+    const article = accept.closest("article")!;
+    const aboveHeading = () => {
+      const all = [...view.container.querySelectorAll("*")];
+      return all.slice(0, all.indexOf(heading)).length;
+    };
+    deferContext = true;
+    fireEvent.click(view.getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await view.findByText("Held · awaiting second-person approval");
+    await waitFor(() => {
+      assert.equal(pendingContexts.length, 1);
+      assert.equal(
+        view.getByRole("heading", { name: "Proposed checks" }).closest("section")!.getAttribute("aria-busy"),
+        "true",
       );
-    else
-      delete (dom.window.document.documentElement as unknown as Record<string, unknown>).scrollHeight;
+    });
+    const pendingCount = aboveHeading();
+    fireEvent.click(view.getByRole("link", { name: "Review containment" }));
+    assert.ok(scrolled.length > 0);
+    assert.ok(scrolled.at(-1)!.node === heading, "Review containment targets the Lots and customers heading");
+    assert.deepEqual(scrolled.at(-1)!.options, { block: "start" });
+    assert.ok(document.activeElement === heading);
+    assert.equal(dom.window.location.hash, "#containment");
+    assert.ok(article.isConnected);
+    assert.ok(view.queryByText("Loading linked context and proposed checks…") === null);
+    assert.equal(aboveHeading(), pendingCount, "nothing above the heading changes while the context is pending");
+    const scrollsAtClick = scrolled.length;
+    await act(async () => {
+      for (const resolve of pendingContexts.splice(0)) resolve();
+    });
+    await waitFor(() => assert.match(article.textContent!, /source: Refreshed bench reading/));
+    assert.equal(
+      view.getByRole("heading", { name: "Proposed checks" }).closest("section")!.getAttribute("aria-busy"),
+      "false",
+    );
+    assert.ok(view.queryByText("Loading linked context and proposed checks…") === null);
+    assert.ok(heading.isConnected);
+    assert.ok(article.isConnected, "the landed context replaces content in place");
+    assert.equal(aboveHeading(), pendingCount, "the landed context leaves the elements above the heading in place");
+    assert.equal(scrolled.length, scrollsAtClick);
+    assert.ok(scrolled.at(-1)!.node === heading, "the heading is still the scroll target after the context lands");
+    assert.ok(document.activeElement === heading);
+  } finally {
+    if (originalScroll) proto.scrollIntoView = originalScroll;
+    else delete proto.scrollIntoView;
     dom.window.history.replaceState(null, "", "/");
   }
 });
@@ -829,6 +993,69 @@ test("a panel action keeps the acted lot row, disposition text and controls moun
       view.getByRole("region", { name: "Look-back content" }).getAttribute("aria-busy"),
       "false",
     );
+  } finally {
+    if (originalScroll) proto.scrollIntoView = originalScroll;
+    else delete proto.scrollIntoView;
+  }
+});
+
+test("a realtime invalidation during the post-write refresh keeps the disposition text and row until the follow-up read lands", async () => {
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  const deferred: (() => void)[] = [];
+  let deferSnapshots = false;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "panelSnapshot" && deferSnapshots)
+      await new Promise<void>((resolve) => deferred.push(resolve));
+    return request<T>(name, payload);
+  };
+  const proto = dom.window.HTMLElement.prototype as unknown as {
+    scrollIntoView?: (options?: unknown) => void;
+  };
+  const originalScroll = proto.scrollIntoView;
+  const scrolled: { node: Element; options?: unknown }[] = [];
+  proto.scrollIntoView = function (this: Element, options?: unknown) {
+    scrolled.push({ node: this, options });
+  };
+  try {
+    const view = render(<App mode="panel" client={app.client} />);
+    const row = (await view.findByRole("rowheader", { name: "GP-26Q4" })).closest("tr")!;
+    const disposition = () =>
+      row.querySelector<HTMLTableCellElement>('td[data-label="Disposition"]')!.textContent!;
+    const before = disposition();
+    deferSnapshots = true;
+    fireEvent.click(within(row).getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await waitFor(() => assert.equal(deferred.length, 1));
+    // A realtime update arrives while the post-write snapshot is still pending.
+    await act(async () => app.watchers.forEach((onChange) => onChange()));
+    assert.equal(disposition(), before);
+    await act(async () => deferred.shift()!());
+    await waitFor(() => assert.equal(deferred.length, 1));
+    // The follow-up read is now pending: the row must not collapse.
+    assert.ok(view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr") === row);
+    assert.match(
+      disposition(),
+      /Held · awaiting second-person approval/,
+      "the disposition text stays while the follow-up read is pending",
+    );
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+    await act(async () => deferred.shift()!());
+    await waitFor(() => assert.equal(deferred.length, 0));
+    assert.match(disposition(), /Held · awaiting second-person approval/);
+    await waitFor(() =>
+      assert.ok(
+        scrolled.some(
+          ({ node, options }) =>
+            node === row &&
+            (options as { block?: string } | undefined)?.block === "nearest",
+        ),
+        "the acted row is kept in view after the follow-up read lands",
+      ),
+    );
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
   } finally {
     if (originalScroll) proto.scrollIntoView = originalScroll;
     else delete proto.scrollIntoView;
@@ -2460,6 +2687,10 @@ test("the panel retries the setup lease reason automatically with bounded backof
   try {
     await flush();
     assert.equal(reads, 1);
+    assert.ok(
+      document.activeElement === document.body,
+      "an automatic lease retry does not move focus on its own",
+    );
     assert.equal(view.getByRole("status").textContent, "Updating evidence…");
     assert.ok(view.queryByRole("alert") === null);
     assert.ok(view.queryByRole("button", { name: "Retry" }) === null);
@@ -2540,8 +2771,182 @@ test("the panel stops after four setup lease attempts and offers a manual Retry"
     assert.equal(reads, 5, "manual Retry starts a fresh attempt");
     assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
     assert.ok(view.queryByRole("alert") === null);
+    assert.ok(
+      document.activeElement === view.getByRole("status"),
+      "focus recovers to the status region after a manual Retry",
+    );
   } finally {
     view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a hold whose post-write read hits the setup lease reports success after the automatic retry without a stale warning", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let leaseReads = 0;
+  let failNext = false;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "holdLot") {
+      const value = await request<T>(name, payload);
+      failNext = true;
+      return value;
+    }
+    if (name === "panelSnapshot" && failNext) {
+      failNext = false;
+      leaseReads += 1;
+      throw new Error("Lab setup or another operation is running; retry shortly.");
+    }
+    return request<T>(name, payload);
+  };
+  const proto = dom.window.HTMLElement.prototype as unknown as {
+    scrollIntoView?: (options?: unknown) => void;
+  };
+  const originalScroll = proto.scrollIntoView;
+  const scrolled: { node: Element; options?: unknown }[] = [];
+  proto.scrollIntoView = function (this: Element, options?: unknown) {
+    scrolled.push({ node: this, options });
+  };
+  const flush = async () => {
+    await act(async () => {
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+  };
+  const view = render(<App mode="panel" client={app.client} />);
+  try {
+    await flush();
+    const row = view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await flush();
+    assert.equal(leaseReads, 1, "the post-write read hit the setup lease once");
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    assert.doesNotMatch(view.container.textContent!, /could not be read/);
+    assert.ok(view.queryByRole("alert") === null);
+    await act(async () => {
+      t.mock.timers.tick(2000);
+      for (let index = 0; index < 32; index++) await Promise.resolve();
+    });
+    assert.equal(
+      view.getByRole("status").textContent,
+      "Lot held. Release needs second-person approval.",
+    );
+    assert.doesNotMatch(view.container.textContent!, /could not be read/);
+    assert.ok(view.queryByRole("alert") === null);
+    assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1, "the write is never repeated");
+    assert.match(
+      row.querySelector<HTMLTableCellElement>('td[data-label="Disposition"]')!.textContent!,
+      /Held · awaiting second-person approval/,
+    );
+    assert.ok(
+      scrolled.some(
+        ({ node, options }) =>
+          node === row &&
+          (options as { block?: string } | undefined)?.block === "nearest",
+      ),
+      "the acted row is kept in view after the retry lands",
+    );
+  } finally {
+    view.unmount();
+    if (originalScroll) proto.scrollIntoView = originalScroll;
+    else delete proto.scrollIntoView;
+    t.mock.timers.reset();
+  }
+});
+
+test("a Lab load that hits the setup lease shows the alert at once and is not retried automatically", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let reads = 0;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "labSnapshot") {
+      reads += 1;
+      throw new Error("Lab setup or another operation is running; retry shortly.");
+    }
+    return request<T>(name, payload);
+  };
+  const view = render(<App mode="lab" client={app.client} />);
+  try {
+    await act(async () => {
+      for (let index = 0; index < 16; index++) await Promise.resolve();
+    });
+    assert.match(
+      view.getByRole("alert").textContent!,
+      /Lab setup or another operation is running; retry shortly\./,
+    );
+    assert.equal(reads, 1);
+    assert.ok(view.queryByText("Updating evidence…") === null);
+    await act(async () => {
+      t.mock.timers.tick(20000);
+      for (let index = 0; index < 16; index++) await Promise.resolve();
+    });
+    assert.equal(reads, 1, "Lab loads never retry the setup lease automatically");
+    assert.match(
+      view.getByRole("alert").textContent!,
+      /Lab setup or another operation is running; retry shortly\./,
+    );
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("unmounting the panel during the setup lease wait clears the pending retry timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const request = app.client.request.bind(app.client);
+  let reads = 0;
+  app.client.request = async <T,>(
+    name: string,
+    payload?: Record<string, unknown>,
+  ) => {
+    if (name === "panelSnapshot") {
+      reads += 1;
+      throw new Error("Lab setup or another operation is running; retry shortly.");
+    }
+    return request<T>(name, payload);
+  };
+  type TimerHandle = ReturnType<typeof setTimeout>;
+  const mockSetTimeout = globalThis.setTimeout as (handler: () => void, delay?: number) => TimerHandle;
+  const mockClearTimeout = globalThis.clearTimeout as (handle?: TimerHandle) => void;
+  const armed = new Map<TimerHandle, number | undefined>();
+  globalThis.setTimeout = ((handler: () => void, delay?: number) => {
+    const handle = mockSetTimeout(() => {
+      armed.delete(handle);
+      handler();
+    }, delay);
+    armed.set(handle, delay);
+    return handle;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((handle?: TimerHandle) => {
+    if (handle !== undefined) armed.delete(handle);
+    mockClearTimeout(handle);
+  }) as unknown as typeof clearTimeout;
+  const view = render(<App mode="panel" client={app.client} />);
+  try {
+    await act(async () => {
+      for (let index = 0; index < 16; index++) await Promise.resolve();
+    });
+    assert.equal(reads, 1);
+    assert.deepEqual([...armed.values()], [2000], "the two second lease retry is waiting");
+    view.unmount();
+    assert.deepEqual([...armed.values()], [], "unmount clears the pending retry timer");
+    await act(async () => {
+      t.mock.timers.tick(20000);
+      for (let index = 0; index < 16; index++) await Promise.resolve();
+    });
+    assert.equal(reads, 1, "no retry runs after unmount");
+  } finally {
+    globalThis.setTimeout = mockSetTimeout as unknown as typeof setTimeout;
+    globalThis.clearTimeout = mockClearTimeout as unknown as typeof clearTimeout;
     t.mock.timers.reset();
   }
 });

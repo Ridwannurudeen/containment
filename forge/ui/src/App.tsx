@@ -152,8 +152,8 @@ export function App({
   const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
-  const anchorSpace = useRef<HTMLDivElement>(null);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>();
+  const retryOrigin = useRef(false);
   const retryAttempt = useRef(0);
   const pendingScroll = useRef<{ lotId: string; sourceId?: string } | null>(null);
   const pendingFocus = useRef(false);
@@ -221,12 +221,11 @@ export function App({
   }, [navigationProblem, opening]);
 
   useEffect(() => {
-    if (
-      autoRetrying &&
-      (document.activeElement === document.body || document.activeElement === null)
-    )
-      activity.current?.focus();
-  }, [autoRetrying]);
+    if (!retryOrigin.current) return;
+    retryOrigin.current = false;
+    if (document.activeElement === document.body || document.activeElement === null)
+      activity.current?.focus({ preventScroll: true });
+  }, [error]);
 
   useLayoutEffect(() => {
     // A rejected write is reported beside its lot. If the keyboard is still on the
@@ -294,13 +293,6 @@ export function App({
     const target = document.getElementById(id);
     if (!target) return;
     event.preventDefault();
-    const space = anchorSpace.current;
-    if (space) space.style.height = "0px";
-    const top = target.getBoundingClientRect().top + window.scrollY;
-    const overflow = Math.ceil(
-      top + window.innerHeight - document.documentElement.scrollHeight,
-    );
-    if (space && overflow > 0) space.style.height = `${overflow}px`;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "start" });
     window.history.replaceState(null, "", `#${id}`);
@@ -373,7 +365,7 @@ export function App({
     automatic = false,
   }: {
     preserveStatus?: boolean;
-    onLoaded?: () => void;
+    onLoaded?: (next: LabView | PanelView) => void;
     explicitRefresh?: boolean;
     useCurrentReadings?: boolean;
     keepContainment?: boolean;
@@ -436,7 +428,7 @@ export function App({
         setStatus((previous) =>
           previous?.savedRevision === next.revision ? previous : undefined,
         );
-      onLoaded?.();
+      onLoaded?.(next);
       setData(next);
       setError("");
       const expectedOnset = onsetToConfirm.current;
@@ -720,33 +712,7 @@ export function App({
               ? `Withdrawing draft for ${lotId}…`
               : `Drafting notice for ${lotId}…`,
     );
-    setError("");
-    setStatus(undefined);
-    try {
-      await client.request(action, {
-        lotId,
-        ...(!recovering ? { hash: report!.hash } : {}),
-        ...(noticeIssueId ? { noticeIssueId } : {}),
-        ...(resumeRevision ? { resumeRevision } : {}),
-        revision,
-      });
-      await publish();
-      pendingInvalidation.current = false;
-      const next = (await load({
-        preserveStatus: true,
-        keepContainment: true,
-      })) as PanelData | undefined;
-      if (!next) {
-        // A newer read already replaced this one and is about to start; it reports for itself.
-        if (pendingInvalidation.current) return;
-        // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
-        setStatus({
-          message:
-            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
-        });
-        return;
-      }
-      if (pendingInvalidation.current) return;
+    const announce = (next: PanelData) => {
       keepRowInView(lotId);
       if (next.revision !== revision || next.report?.hash !== report?.hash)
         return;
@@ -770,6 +736,37 @@ export function App({
         !next.containment.historicalNoticeLots?.includes(lotId)
       )
         setStatus({ message: "Historical notice completed." });
+    };
+    setError("");
+    setStatus(undefined);
+    let confirmed = false;
+    try {
+      await client.request(action, {
+        lotId,
+        ...(!recovering ? { hash: report!.hash } : {}),
+        ...(noticeIssueId ? { noticeIssueId } : {}),
+        ...(resumeRevision ? { resumeRevision } : {}),
+        revision,
+      });
+      confirmed = true;
+      await publish();
+      pendingInvalidation.current = false;
+      const next = (await load({
+        preserveStatus: true,
+        keepContainment: true,
+        onLoaded: (loaded) => {
+          // A pending invalidation reloads straight after; that read restores the row instead.
+          if (!pendingInvalidation.current) announce(loaded as PanelData);
+        },
+      })) as PanelData | undefined;
+      if (next || pendingInvalidation.current) return;
+      // An automatic lease retry announces through onLoaded when it lands.
+      if (retryTimer.current === undefined)
+        // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
+        setStatus({
+          message:
+            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
+        });
     } catch (problem: unknown) {
       clearContainment();
       setContainment(({ generation }) => ({
@@ -788,7 +785,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepRowInView(lotId);
+        });
       }
     }
   }
@@ -809,30 +809,7 @@ export function App({
           ? `Recording approval for ${lot.lotId}…`
           : `Clearing stale hold on ${lot.lotId}…`,
     );
-    setError("");
-    setStatus(undefined);
-    try {
-      await client.request(action, {
-        lotId: lot.lotId,
-        calibrationIssueId,
-        ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
-        revision: lot.revision,
-      });
-      await publish();
-      pendingInvalidation.current = false;
-      const next = (await load({
-        preserveStatus: true,
-        keepContainment: true,
-      })) as PanelData | undefined;
-      if (!next) {
-        if (pendingInvalidation.current) return;
-        setStatus({
-          message:
-            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
-        });
-        return;
-      }
-      if (pendingInvalidation.current) return;
+    const announce = (next: PanelData) => {
       keepRowInView(lot.lotId, calibrationIssueId);
       const after = next.lotContext?.sources.find(({ issueId }) => issueId === calibrationIssueId);
       setStatus({ message: "Saved. The refreshed lot shows the current state of this source." });
@@ -849,6 +826,33 @@ export function App({
             ? "Stale hold cleared. Another cause still holds this lot."
             : "Stale hold cleared. No hold remains on this lot.",
         });
+    };
+    setError("");
+    setStatus(undefined);
+    let confirmed = false;
+    try {
+      await client.request(action, {
+        lotId: lot.lotId,
+        calibrationIssueId,
+        ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
+        revision: lot.revision,
+      });
+      confirmed = true;
+      await publish();
+      pendingInvalidation.current = false;
+      const next = (await load({
+        preserveStatus: true,
+        keepContainment: true,
+        onLoaded: (loaded) => {
+          if (!pendingInvalidation.current) announce(loaded as PanelData);
+        },
+      })) as PanelData | undefined;
+      if (next || pendingInvalidation.current) return;
+      if (retryTimer.current === undefined)
+        setStatus({
+          message:
+            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
+        });
     } catch (problem: unknown) {
       clearContainment();
       setError(
@@ -859,7 +863,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepRowInView(lot.lotId, calibrationIssueId);
+        });
       }
     }
   }
@@ -897,6 +904,7 @@ export function App({
       setUnconfirmedOnset(expected);
       onsetToConfirm.current = expected;
       setContainment(({ generation }) => ({ generation: generation + 1 }));
+      clearContainment();
     }
     requestId.current++;
     setLoading(false);
@@ -905,11 +913,13 @@ export function App({
     );
     setError("");
     setStatus(undefined);
+    let confirmed = false;
     try {
       let result: OnsetView;
       do {
         result = await client.request(action, { ...input, revision: data.revision });
       } while (result.pending);
+      confirmed = true;
       await publish();
       // This panel reloads below; the update it just announced is not pending.
       pendingInvalidation.current = false;
@@ -953,7 +963,10 @@ export function App({
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate();
+        if (!confirmed) invalidate();
+        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
+          if (next) keepPanelFocus();
+        });
       }
     }
   }
@@ -966,8 +979,11 @@ export function App({
       return;
     saving.current = true;
     setPendingAction("Accepting check and rerunning the saved policy…");
+    const accepted =
+      "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.";
     setError("");
     setStatus(undefined);
+    let confirmed = false;
     try {
       await client.request("acceptCheckProposal", {
         ...(issueId ? { issueId } : {}),
@@ -976,19 +992,25 @@ export function App({
         proposalHash: proposal.hash,
         ...(checkStability ? { checkStability } : {}),
       });
-      await publish();
-      pendingInvalidation.current = false;
-      setStatus({
-        message:
-          "Check accepted. The saved policy was rerun; hypothetical errors and onset pins were not saved.",
-      });
-      await load({ preserveStatus: true, keepContainment: true });
+      confirmed = true;
+      if (mode === "lab") {
+        setStatus({ message: accepted });
+        await load({ preserveStatus: true });
+        await publish();
+      } else {
+        await publish();
+        pendingInvalidation.current = false;
+        setStatus({ message: accepted });
+        await load({ preserveStatus: true, keepContainment: true });
+      }
     } finally {
       saving.current = false;
       setPendingAction("");
       if (pendingInvalidation.current) {
         pendingInvalidation.current = false;
-        invalidate(true);
+        if (confirmed && mode === "panel")
+          void load({ preserveStatus: true, keepContainment: true });
+        else invalidate(true);
       }
     }
   }
@@ -1101,7 +1123,14 @@ export function App({
           <div className="problem" role="alert">
             <p>{error}</p>
             {!dirty && !reconcilingMeasurements && (
-              <button type="button" disabled={busy} onClick={() => void load({ explicitRefresh: true })}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  retryOrigin.current = true;
+                  void load({ explicitRefresh: true });
+                }}
+              >
                 Retry
               </button>
             )}
@@ -1280,7 +1309,6 @@ export function App({
         )}
       </div>
       <footer>Computed evidence; disposition by a qualified person.</footer>
-      <div ref={anchorSpace} className="anchor-space" aria-hidden="true" />
     </main>
   );
 }
