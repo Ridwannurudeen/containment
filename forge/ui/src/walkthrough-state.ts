@@ -264,8 +264,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       unknown: `Whether GP-26Q4 was approved before the correction, because no saved correction record is ${containment.correctionsTruncated ? "still stored" : "loaded"} for this calibration.`,
     });
   const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
+  const nextAction = savedOnsetRecovery?.next ?? current.action;
   const headline = savedOnsetRecovery
-    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. Next action: ${savedOnsetRecovery.next}`
+    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. Next action: ${nextAction}`
     : undefined;
   return {
     steps: steps.map((step) => ({
@@ -277,6 +278,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     active,
     current,
     headline,
+    nextAction,
     withdrawalState: (withdrawn ? "done" : mayWithdraw ? "current" :
       withdrawn === undefined ? "elsewhere" : "next") as State,
     recoveries,
