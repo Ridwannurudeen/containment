@@ -120,20 +120,20 @@ No recorded workflow, project usage, transition or validator payload from stagin
 | team-managed workflow | `team-managed-workflow.json` | synthesized | preflight compatible, install updates once (sends `description: null` unchanged), inspect installed |
 | company-managed workflow | `company-managed-workflow.json` | synthesized | preflight compatible, install updates once (sends `description: null` unchanged); uses `statusCategory: IN_PROGRESS` |
 | empty-string status descriptions | `team-managed-empty-description.json`, `company-managed-empty-description.json` | synthesized | preflight compatible, install updates once, payload keeps `description: ""` |
-| shared through a workflow scheme | `shared-scheme-usages.json` | synthesized | not gated: shared refusal, zero writes; gated: installed with only inventory read |
+| shared through a workflow scheme | `shared-scheme-workflow.json`, `shared-scheme-gated-workflow.json` | synthesized | not gated: shared refusal, zero writes; gated: installed with only inventory read |
 | read-only system workflow | `read-only-system-workflow.json` | synthesized | copy-and-associate guidance from preflight, install and inspect, zero writes |
 | several Done-category statuses | `several-done-statuses.json` | synthesized | configured names guarded; unlisted Done status untouched |
 | renamed or localized Done | `localized-done-workflow.json` | synthesized | passes when configured with that name; default Done refused with the named-status guidance |
 | global transitions | `global-transitions.json` | synthesized | incoming transition counts; install succeeds |
 | release status with no incoming transition | `no-incoming-transition.json` | synthesized | no-transition guidance, zero writes |
-| nextPageToken absent, null, empty | `usage-pages.json` | synthesized | all three end pagination; empty page with token still refused |
+| nextPageToken absent or empty | `usage-token-absent.json`, `usage-token-empty.json`, `usage-token-absent-second-page.json`, `invalid-usage-empty-page-token.json` | synthesized | absent or empty token ends pagination; absent second-page token accumulates both pages; empty page with token still refused |
 | numeric ids and string ids | `numeric-ids-workflow.json` | synthesized | preflight, install, inspect pass; coverage ids are strings |
 | statusReference absent | `absent-status-reference.json` | synthesized | defensive tolerance: inventory status entries without `statusReference` use their `id`; the workflow status entries carry neither, so preflight and install fail closed with `workflow.statuses[0].statusReference was missing` and zero writes |
 | unresolved transition destination | `unresolved-destinations.json` | synthesized | inspect returns the missing-or-conflicting destination message naming `workflow.transitions[].toStatusReference against statuses[].statusReference`; preflight and install name the same field path in the incomplete destination details message |
 | gated workflow without version id | `inspect-version-id-missing.json` | synthesized | inspect names `workflow.version.id, workflow.version.versionNumber, workflow.transitions[].id` in the transition inventory message |
 | missing release transition and status details | `incomplete-status-details.json` | synthesized | preflight and install name `statuses.name for workflow.statuses[2].statusReference` in the incomplete status details message |
-| missing or renamed Relates link type | `link-types-without-relates.json` | synthesized | Configure can save another existing link type; self-test uses the configured id |
-| work type not Task | `non-task-work-types.json` | synthesized | configure, preflight, install and self-test pass |
+| missing or renamed Relates link type | `payload-link-types-without-relates.json` | synthesized | Configure can save another existing link type; self-test uses the configured id |
+| work type not Task | `payload-project-non-task.json` | synthesized | configure, preflight, install and self-test pass |
 
 Invalid variants (each must return a field-named `WorkflowResponseError` message, never the bare catch-all): non-object inventory, non-array `workflows`, missing `workflow.id`, non-integer `workflow.version.versionNumber`, non-array `workflow.transitions`, non-object transition, non-array `workflow.statuses`, status entry with neither `statusReference` nor `id`, non-object `projectUsages`, missing `projects.values`, non-string non-null `nextPageToken`, numeric `nextPageToken`, non-array `capabilities.forgeRules`, non-array or missing `validation.errors`, non-object issue, missing `fields.project.id`, non-string non-null `statuses[].description`, non-numeric transition id, non-array transitions. HTTP 429 and 503 are simulated at every workflow step: inventory, projectUsages, capabilities, validation, update, verify read, issue read, transitions read and transition post.
 
