@@ -14,6 +14,7 @@ import { sampleLabV3, SAMPLE_V3_FAILURE } from "../../shared/sample-lab.ts";
 import { createCaseHandlers, type CaseDocument, type CaseView } from "../src/case-import.ts";
 import { reportForCalibration } from "../src/core.ts";
 import type { SiteSettings } from "../src/records.ts";
+import { SETUP_REQUIRED } from "../src/service.ts";
 
 function boundaryLab(overrides: Partial<Measurement> = {}): Lab {
   return {
@@ -168,6 +169,44 @@ async function throughBothPaths(lab: Lab, asFound: number) {
   const native = reportForCalibration(lab, failure, settings.policy);
   return { imported, native };
 }
+
+test("case operations report the shared setup message before settings are saved", async () => {
+  const handlers = createCaseHandlers({
+    readDb: {
+      getSettingsSnapshot: async () => undefined,
+      listImportedCases: async () => assert.fail("an unconfigured site cannot list cases"),
+      getImportedCase: async () => assert.fail("an unconfigured site cannot read a case"),
+    },
+    db: {
+      getImportedCase: async () => assert.fail("an unconfigured site cannot read a case"),
+      async insertImportedCase() {
+        assert.fail("an unconfigured site cannot insert a case");
+      },
+      async updateImportedCase() {
+        assert.fail("an unconfigured site cannot update a case");
+      },
+    },
+    user: { requirePermission: async () => assert.fail("an unconfigured site cannot check permissions") },
+    reviewJira: {
+      async caseLabUrl() { assert.fail("an unconfigured site cannot read the Lab URL"); },
+      async createCaseReview() { assert.fail("an unconfigured site cannot create a review"); },
+      async findCaseReview() { assert.fail("an unconfigured site cannot search for a review"); },
+      async issue() { assert.fail("an unconfigured site cannot read a Jira review"); },
+      async addLabel() { assert.fail("an unconfigured site cannot label a review"); },
+    },
+    labPath: () => assert.fail("an unconfigured site cannot compute the Lab path"),
+    appContext: () => ({}),
+  });
+  const result = await handlers.listCases({
+    context: {
+      cloudId: "boundary-site",
+      accountId: "test-reviewer",
+      extension: { project: { id: "100" } },
+    },
+    payload: {},
+  });
+  assert.deepEqual(result, { ok: false, error: SETUP_REQUIRED });
+});
 
 // Integer thousandths place each fixture input exactly.
 const boundaryFixtures = [
