@@ -2,7 +2,7 @@
 
 Lane D implementation notes. See [current data flows](data-flows.md) for the release inventory and [manifest status](release/manifest-truth.md) for applied egress declarations. A trusted notebook anchor is a raw numeric Jira ID stored in the hash table. The installation deletion endpoint has no Forge uninstall caller.
 
-This is what the As-Found remote agent (`remote/`) keeps, where, and for how long. Paths are relative to `remote/src`. The remote reads Jira only as the invoking person (see `docs/w2-d.md`). It never stores Jira content, lab records, task text, Space Instructions, citations, tokens or display names on disk.
+This is what the Containment remote agent (`remote/`) keeps, where, and for how long. Paths are relative to `remote/src`. The remote reads Jira only as the invoking person (see `docs/w2-d.md`). It never stores Jira content, lab records, task text, Space Instructions, citations, tokens or display names on disk.
 
 ## On disk
 

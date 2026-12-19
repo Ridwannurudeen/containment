@@ -972,7 +972,7 @@ export function createCaseHandlers({
           const settings = (await readDb.getSettingsSnapshot(site))?.settings;
           if (!settings)
             throw new Error(
-              "Choose a software space and save the lab settings first.",
+              "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.",
             );
           if (
             projectId !== settings.projectId ||
@@ -1268,7 +1268,7 @@ export function createCaseHandlers({
                 content: [...body.content, {
                   type: "paragraph",
                   content: [{
-                    type: "text", text: "Open As-Found Lab",
+                    type: "text", text: "Open Containment Lab",
                     marks: [{ type: "link", attrs: { href } }],
                   }],
                 }],

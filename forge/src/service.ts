@@ -738,7 +738,7 @@ export class LabService {
     const settings = await this.db.getSettings(site);
     if (!settings)
       throw new Error(
-        "Choose a software space and save the lab settings first.",
+        "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.",
       );
     return settings;
   }

@@ -1639,9 +1639,9 @@ test("xexam lot not affected: GP-26Q1 is not flagged, needs no hold or approval 
   );
   assert.match(
     action.summary,
-    /No As-Found hold or second-person approval applies on the current evidence/,
+    /No Containment hold or second-person approval applies on the current evidence/,
   );
-  assert.match(action.where, /No As-Found approval action is required on lot/);
+  assert.match(action.where, /No Containment approval action is required on lot/);
   assert.equal(action.steps.length, 1);
   assert.doesNotMatch(
     `${action.summary} ${action.where} ${action.steps.join(" ")}`,
@@ -2094,7 +2094,7 @@ test("xexam prompt.md and SKILL.md state the cross-examination rules and field n
   );
   assert.match(
     prompt,
-    /If release\.approvalState is "none" and release\.requiredAction\.outstanding is false, say that no failed Calibration flags the lot, so no As-Found hold or second-person approval applies on the current evidence and the Jira workflow gate decides the release transition; never say or imply that the lot is released, approved, cleared, safe or OK to ship/,
+    /If release\.approvalState is "none" and release\.requiredAction\.outstanding is false, say that no failed Calibration flags the lot, so no Containment hold or second-person approval applies on the current evidence and the Jira workflow gate decides the release transition; never say or imply that the lot is released, approved, cleared, safe or OK to ship/,
   );
   assert.match(
     prompt,
@@ -2123,7 +2123,7 @@ test("xexam prompt.md and SKILL.md state the cross-examination rules and field n
     ["steps", /`steps`/],
     ["cannot confirm", /If `release` is absent, say the tools return no release determination for this evidence and you cannot confirm release status/],
     ["refused only with outstanding", /If `release\.approvalState` is not "current" and `release\.requiredAction\.outstanding` is true, say release is refused for the lot on the current evidence/],
-    ["none with nothing outstanding", /If `release\.approvalState` is "none" and `release\.requiredAction\.outstanding` is false, say no failed Calibration flags the lot, no As-Found hold or second-person approval applies on the current evidence, and the Jira workflow gate decides the release/],
+    ["none with nothing outstanding", /If `release\.approvalState` is "none" and `release\.requiredAction\.outstanding` is false, say no failed Calibration flags the lot, no Containment hold or second-person approval applies on the current evidence, and the Jira workflow gate decides the release/],
   ] as const)
     assert(pattern.test(skill), `SKILL.md must state ${name}`);
 

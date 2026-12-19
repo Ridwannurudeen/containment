@@ -48,7 +48,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
   & "C:\Program Files\Google\Chrome\Application\chrome.exe" "--user-data-dir=$env:REHEARSAL_PROFILE_DIR" "https://your-test-site.example"
   ```
 
-  Sign in to your test site in that window, check the As-Found app is installed on a disposable isolated space, then close every Chrome window that uses that profile folder before running the rehearsal.
+  Sign in to your test site in that window, check Containment is installed on a disposable isolated space, then close every Chrome window that uses that profile folder before running the rehearsal.
 
 ## Environment variables
 
@@ -56,7 +56,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | --- | --- | --- |
 | `REHEARSAL_PROFILE_DIR` | yes | Path to the signed-in browser profile directory. Must exist. |
 | `REHEARSAL_SITE` | yes | Site URL, for example `https://your-test-site.example`. Only its origin and host are used; the full host is never logged. |
-| `REHEARSAL_CONFIGURE_URL` | yes (or `routes.configurePath` in `selectors.mjs`) | Full URL of the As-Found Configure page on that site. Open Jira Settings > Apps > Manage apps > As-Found > Configure and copy the address bar URL. Must be on the same host as `REHEARSAL_SITE`. |
+| `REHEARSAL_CONFIGURE_URL` | yes (or `routes.configurePath` in `selectors.mjs`) | Full URL of the Containment Configure page on that site. Open Jira Settings > Apps > Manage apps > Containment > Configure and copy the address bar URL. Must be on the same host as `REHEARSAL_SITE`. |
 | `REHEARSAL_PROJECT` | when the site lists more than one software space | Space key or name fragment to pick in Configure, for example `LAB` or `Quality`. |
 | `REHEARSAL_ISSUE_TYPE` | no | Work-item type name fragment. Left unset, the page keeps its preferred choice (normally Task). |
 | `REHEARSAL_RELEASE_STATUS` | no | Release status to use. Default `Done`. |
@@ -81,7 +81,7 @@ npm install --no-save playwright-core
 
 $env:REHEARSAL_PROFILE_DIR   = "$env:USERPROFILE\asfound-rehearsal-profile"
 $env:REHEARSAL_SITE         = "https://your-test-site.example"
-$env:REHEARSAL_CONFIGURE_URL = "https://your-test-site.example/<path to the As-Found Configure page>"
+$env:REHEARSAL_CONFIGURE_URL = "https://your-test-site.example/<path to the Containment Configure page>"
 $env:REHEARSAL_PROJECT      = "LAB"
 
 node rehearse.mjs
@@ -119,7 +119,7 @@ During a release attempt the script reads only Jira's own page text: every frame
 - `permission`: Jira permission wording, for example "You do not have permission...", "403 Forbidden", "Access denied".
 - `timeout`: timeout or network wording, for example "timed out", "Gateway Timeout", `net::ERR_...`.
 - `validator-setup-check`: the gate sentence followed by " Verification reference <ref>." (`forge/src/containment.ts:274-275`). This form comes from the Run guided setup probe on the sample lot, not from proof of the release gate, so it never passes a refusal check.
-- `validator`: the full release gate errorMessage, "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person." (`forge/src/containment.ts:69-70`, returned by `forge/src/index.ts:1409`), as the whole line or after a short Jira prefix of up to 80 characters followed by ": " or ". " (for example "Error: "). Trailing text, a longer quoted lead-in or a sentence that follows one of the earlier classes on the same line is not a validator refusal. The bare "Release requirements are outstanding." line in the lot panel (`forge/ui/src/Panel.tsx:1503`), the "Second-person approval recorded for lot ..." comment (`forge/src/containment.ts:1781-1785`), Rovo's "Release is refused for lot ..." summaries and the "As-Found release gate" module name are not refusals.
+- `validator`: the full release gate errorMessage, "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person." (`forge/src/containment.ts:69-70`, returned by `forge/src/index.ts:1409`), as the whole line or after a short Jira prefix of up to 80 characters followed by ": " or ". " (for example "Error: "). Trailing text, a longer quoted lead-in or a sentence that follows one of the earlier classes on the same line is not a validator refusal. The bare "Release requirements are outstanding." line in the lot panel (`forge/ui/src/Panel.tsx:1503`), the "Second-person approval recorded for lot ..." comment (`forge/src/containment.ts:1781-1785`), Rovo's "Release is refused for lot ..." summaries and the "Containment release gate" module name are not refusals.
 - `other` or `none`: not a recognised refusal; the step FAILs and the observed text is saved in the summary.
 
 A `validator-error`, permission, timeout or `validator-setup-check` line outranks a validator line, whether it is on its own line or on the same line, so a refusal check never passes while one of them is also on the page. After the first refusal signal appears, the script waits about 1.5 s and reads the page once more before taking its screenshot and reloading, so a second flag that renders a moment later is collected too. Every signal seen is listed in the check's `signals`. The script always reloads the lot page and reads the Jira status before deciding: a lot that reached the release status counts as released, and a refusal check passes only when both status reads are real, equal and not the release status.
@@ -133,7 +133,7 @@ All selectors live in `selectors.mjs`; each app entry has a comment naming the s
 - `selectors.jira.transitionTarget(status)`: the menu entry for the release status.
 - `selectors.jira.confirmTransition(status)`: the confirm button, searched only inside the transition dialog Jira opens (`selectors.jira.dialog`).
 - `selectors.jira.revealCalibrationPanel`: used only if the Look-back panel does not appear on the failed calibration issue by itself.
-- `selectors.jira.revealLotContext`: used only if the Lot panel does not appear on the lot issue by itself (the As-Found context lozenge).
+- `selectors.jira.revealLotContext`: used only if the Lot panel does not appear on the lot issue by itself (the Containment context lozenge).
 
 After changing a selector, re-run against a fresh sample or after Reset sample lab.
 

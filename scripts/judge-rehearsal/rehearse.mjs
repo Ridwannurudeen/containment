@@ -42,7 +42,7 @@ export function readConfig(env) {
   let configureUrl = env.REHEARSAL_CONFIGURE_URL?.trim() ?? "";
   if (!configureUrl && site && routes.configurePath) configureUrl = new URL(routes.configurePath, site.origin).href;
   if (!configureUrl) {
-    problems.push("REHEARSAL_CONFIGURE_URL is required: the full URL of the As-Found Configure page on your site (Manage apps > As-Found > Configure).");
+    problems.push("REHEARSAL_CONFIGURE_URL is required: the full URL of the Containment Configure page on your site (Manage apps > Containment > Configure).");
   } else if (site) {
     try {
       const url = new URL(configureUrl);
@@ -89,7 +89,7 @@ const USAGE = [
   "Required environment variables:",
   "  REHEARSAL_PROFILE_DIR    Browser profile directory already signed in to your test Jira site.",
   "  REHEARSAL_SITE           Site URL, for example https://your-test-site.example",
-  "  REHEARSAL_CONFIGURE_URL  URL of the As-Found Configure page on that site.",
+  "  REHEARSAL_CONFIGURE_URL  URL of the Containment Configure page on that site.",
   "",
   "Optional: REHEARSAL_PROJECT, REHEARSAL_ISSUE_TYPE, REHEARSAL_RELEASE_STATUS, REHEARSAL_CHANNEL,",
   "REHEARSAL_ACTION_TIMEOUT_MS, REHEARSAL_LOAD_TIMEOUT_MS, REHEARSAL_CONFIGURE_TIMEOUT_MS,",
@@ -464,7 +464,7 @@ async function openAdminFrame(page, config, log) {
       await ensureSignedIn(page, config, log);
       return openAdminFrame(page, config, log);
     }
-    throw new Error("The As-Found Configure page did not appear. Check REHEARSAL_CONFIGURE_URL points at the app's Configure page (Lab settings).");
+    throw new Error("The Containment Configure page did not appear. Check REHEARSAL_CONFIGURE_URL points at the app's Configure page (Lab settings).");
   }
   const loaded = await waitFor(
     page,

@@ -1,6 +1,6 @@
 # Impact record verifier
 
-Check an As-Found impact assessment record yourself, offline. You only need
+Check a Containment impact assessment record yourself, offline. You only need
 Node.js (tested on Node 24.22.3; it uses nothing newer than Node 18 offers,
 but Node 18 itself was not tested). The verifier uses no packages and makes no
 network requests. It reads the downloaded HTML file as text and never opens, renders
@@ -103,7 +103,7 @@ The printed hash should equal the record evidence hash in the file.
 ## What PASS means
 
 The file is internally consistent: the canonical JSON it carries hashes to the
-record evidence hash it states, and it has the shape of an As-Found impact
+record evidence hash it states, and it has the shape of a Containment impact
 record. Every finding the verifier prints, including the comparison, is read
 from that JSON.
 

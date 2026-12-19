@@ -3415,7 +3415,7 @@ test(title, async () => {
       {
         type: "paragraph",
         content: [{
-          type: "text", text: "Open As-Found Lab",
+          type: "text", text: "Open Containment Lab",
           marks: [{ type: "link", attrs: { href: "https://jira.example/jira/software/projects/LAB/apps/test/env" } }],
         }],
       },

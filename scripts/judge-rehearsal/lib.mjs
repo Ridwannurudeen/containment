@@ -712,7 +712,7 @@ export function formatCounts(counts) {
 /** Renders summary.md from the object buildSummary returned. */
 export function renderSummaryMarkdown(summary) {
   const lines = [];
-  lines.push("# As-Found judge rehearsal summary");
+  lines.push("# Containment judge rehearsal summary");
   lines.push("");
   lines.push(`Outcome: **${summary.outcome}**`);
   lines.push("");

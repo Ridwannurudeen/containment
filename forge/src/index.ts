@@ -64,7 +64,7 @@ export { trustedSite } from "./read-auth.ts";
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const setupRequired =
-  "As-Found is not set up yet. A Jira admin can finish setup in Apps > Manage apps > As-Found > Configure.";
+  "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.";
 /** The sample look-back after the canonical reading exchange, computed in memory. */
 export interface CorrectionTrial {
   /** The two readings whose recorded values are exchanged, in corrected-export order. */

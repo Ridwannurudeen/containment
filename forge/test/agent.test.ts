@@ -138,7 +138,7 @@ test("w2-a prompt carries the required refusals and scope limits", () => {
   const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
   const required: [string, RegExp][] = [
     ["no physical reading reaches Jira", /never (say|claim|imply)[^.]*physical reading[^.]*(Jira|flow)/i],
-    ["states As-Found takes no reading", /does not (take|record|measure)[^.]*reading/i],
+    ["states Containment takes no reading", /does not (take|record|measure)[^.]*reading/i],
     ["hypotheticals are not saved", /hypothetical[^.]*not saved/i],
     ["refuses on hidden evidence", /hidden[^.]*refuse|refuse[^.]*hidden/i],
     ["does not guess", /do not guess|never guess|rather than guess/i],
@@ -177,7 +177,7 @@ test("w2-a the reading guard catches both word orders and ignores prohibitions",
   ])
     assert(claimsReadingReachesJira(bad), bad);
   assert(!claimsReadingReachesJira("Never say that a physical reading flows into Jira."));
-  assert(!claimsReadingReachesJira("As-Found takes no reading; a reading does not flow into Jira."));
+  assert(!claimsReadingReachesJira("Containment takes no reading; a reading does not flow into Jira."));
 });
 
 test("w2-a skill repeats the refusals", () => {

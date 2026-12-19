@@ -13,7 +13,7 @@ app:
 modules:
   rovo:mcp:
     - key: asfound-tools
-      name: As-Found
+      name: Containment
       tools:
         - check_fit_for_use
         - run_lookback
@@ -21,7 +21,7 @@ modules:
         - explain_verdict
   rovo:agent:
     - key: asfound-agent
-      name: As-Found look-back
+      name: Containment look-back
       description: Reads current calibration evidence by Jira key and explains changed readings and lot approval state to the asking person. Saves and posts nothing.
       prompt: resource:asfound-agent-files;prompt.md
       conversationStarters:
@@ -122,7 +122,7 @@ modules:
           description: One lot identifier from current evidence. Supply this or measurementId, never both.
   jira:workflowValidator:
     - key: asfound-release-gate
-      name: As-Found release gate
+      name: Containment release gate
       description: Requires second-person approval of the current evidence, by someone other than the person who placed the hold, before a held lot can be released.
       function: lab-release-validator
       projectTypes:
@@ -143,8 +143,8 @@ modules:
           value: calibration
   jira:issueContext:
     - key: asfound-instrument-context
-      title: As-Found
-      label: As-Found
+      title: Containment
+      label: Containment
       status:
         type: lozenge
         value:
@@ -160,8 +160,8 @@ modules:
           objectName: kind
           value: instrument
     - key: asfound-lot-context
-      title: As-Found
-      label: As-Found
+      title: Containment
+      label: Containment
       status:
         type: lozenge
         value:
@@ -184,7 +184,7 @@ modules:
         function: lab-ui-resolver
   jira:adminPage:
     - key: asfound-lab-settings
-      title: As-Found
+      title: Containment
       resource: lab-admin
       resolver:
         function: lab-resolver

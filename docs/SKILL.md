@@ -1,9 +1,9 @@
 ---
 name: asfound-lookback
-description: Explain an As-Found look-back using authorized engine evidence and check structured numerical claims against that output before presenting them.
+description: Explain a Containment look-back using authorized engine evidence and check structured numerical claims against that output before presenting them.
 ---
 
-# As-Found look-back evidence
+# Containment look-back evidence
 
 Use the current notebook's computed report to explain a failed calibration's
 impact on past measurements. Preserve this wording:

@@ -42,7 +42,7 @@ async function openNotebook(retrying = false) {
   else
     root.render(
       <main className="notebook" style={theme}>
-        <h1>As-Found</h1>
+        <h1>Containment</h1>
         <p className="status" role="status">
           Connecting to Jira…
         </p>

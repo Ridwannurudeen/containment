@@ -1,8 +1,8 @@
-# Codex goal: As-Found M2 and M3, the judge-ready build (2 to 15 Dec 2026)
+# Codex goal: Containment M2 and M3, the judge-ready build (2 to 15 Dec 2026)
 
-**Goal:** turn As-Found from a remote agent that posts one text comment into a Jira-native product a Codegeist judge can see, touch and verify. Work through the nine checkpoints below in order. Each must be green before the next starts. The hard stop is **Tue 15 Dec 18:00 UTC** (19:00 Lagos), the manifest and scope freeze.
+**Goal:** turn Containment from a remote agent that posts one text comment into a Jira-native product a Codegeist judge can see, touch and verify. Work through the nine checkpoints below in order. Each must be green before the next starts. The hard stop is **Tue 15 Dec 18:00 UTC** (19:00 Lagos), the manifest and scope freeze.
 
-This build decides whether As-Found is a grand-prize entry for Atlassian Codegeist 2026 (Specialized Industries; deadline 22 Dec), so aim for the best result: real, complete, tested code with no stubs, no TODOs and no placeholder UI.
+This build decides whether Containment is a grand-prize entry for Atlassian Codegeist 2026 (Specialized Industries; deadline 22 Dec), so aim for the best result: real, complete, tested code with no stubs, no TODOs and no placeholder UI.
 
 Repo: `codegeist-2026/app/` (open this folder in the Codex app). Read these first, in this order:
 1. `../ROADMAP.md`: the whole plan. You own the code in Phases 2 and 3 and the code parts of Phases 0 and 1.
@@ -11,9 +11,9 @@ Repo: `codegeist-2026/app/` (open this folder in the Codex app). Read these firs
 4. `../research/08-raw/fable-redteam.md`, section 5: the metrology errors you fix in checkpoint 2.
 5. `../research/07-assignability-test-plan.md`: what is already proven live (assignment, question and resume, workflow-transition trigger, 55- and 65-minute tasks, posting as the app).
 
-## What As-Found is (one paragraph)
+## What Containment is (one paragraph)
 
-When a reference standard or instrument fails calibration, As-Found re-judges every past measurement down the traceability chain. It gives each result one of three verdicts: still conforms, now fails, or indeterminate. Verdicts are rolled up per lot and per customer. It uses three drift-onset models (step, linear, bounded) and the ILAC G8 decision rule. M1 runs the engine (`remote/src/engine.ts`, pure TypeScript) inside a Rovo `rovo:agentConnector` remote agent (A2A 1.0 JSON-RPC, FIT tokens) on a VPS. Today the lab lives in VPS SQLite and the output is one Jira comment. M2 and M3 make Jira the lab notebook, run the engine on Forge as well, draw the look-back, add the release gate, and give the remote agent the job only it can do: standing beside the instrument.
+When a reference standard or instrument fails calibration, Containment re-judges every past measurement down the traceability chain. It gives each result one of three verdicts: still conforms, now fails, or indeterminate. Verdicts are rolled up per lot and per customer. It uses three drift-onset models (step, linear, bounded) and the ILAC G8 decision rule. M1 runs the engine (`remote/src/engine.ts`, pure TypeScript) inside a Rovo `rovo:agentConnector` remote agent (A2A 1.0 JSON-RPC, FIT tokens) on a VPS. Today the lab lives in VPS SQLite and the output is one Jira comment. M2 and M3 make Jira the lab notebook, run the engine on Forge as well, draw the look-back, add the release gate, and give the remote agent the job only it can do: standing beside the instrument.
 
 ## Start condition
 

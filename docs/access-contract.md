@@ -1,4 +1,4 @@
-# As-Found evidence access
+# Containment evidence access
 
 Each Forge request uses the trusted installation and the invoking person’s Jira identity. A Rovo action or MCP call uses the person represented by the Forge runtime principal. Text, input fields and model-supplied context carry no identity or permission. Forge tool calls without a verified principal or Jira installation fail closed.
 

@@ -1,11 +1,11 @@
-AS-FOUND THIRD-PARTY NOTICES
+CONTAINMENT THIRD-PARTY NOTICES
 
 Generated from the checked-in lockfiles and installed package archives by scripts/check-notice.mjs --write.
 Verify without network access: node scripts/check-notice.mjs
 
 Scope: every non-development package entry in forge/package-lock.json (143) and the optional local bench-bridge/package-lock.json (9); 152 runtime installation entries, including nested versions and browser-bundled dependencies. 3 additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: 155.
 This is a conservative production dependency inventory: a package remains listed even if a particular bundle tree-shakes its code. Other development-only build/test tools, the system Node.js/SQLite distribution and Atlassian-hosted platform/runtime components are outside this npm inventory and retain their own supplied licences.
-This file does not license As-Found itself; the Forge and bench-bridge package manifests declare UNLICENSED.
+This file does not license Containment itself; the Forge and bench-bridge package manifests declare UNLICENSED.
 
 MIT, ISC, BSD, Blue Oak, Apache and Python licence grants/disclaimers are retained below. No listed SPDX licence imposes a non-commercial-use restriction. The 9 Forge SDK packages marked SEE LICENSE IN LICENSE.txt instead retain Atlassian's supplied permission notice and link to the Atlassian Developer Terms; those are contractual terms, not an open-source licence or a blanket permission for unrelated redistribution.
 8 published package archives omit a separate licence file. Their exact declared licence and published author are retained, with the standard declared grant/disclaimer; iframe-resizer's shipped copyright header is also retained. Statsig's shared ISC notice was matched against its exact published source commit. No missing year or unpublished copyright notice has been invented.
