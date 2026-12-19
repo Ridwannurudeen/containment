@@ -2064,6 +2064,11 @@ test("Configure disclosure toggles meet the 24 px target above 480 px and previe
   assert.ok(narrow && /summary\s*\{[^}]*min-height:\s*44px/.test(narrow[1]), "narrow screens keep the 44 px summary target");
   const scroll = css.match(/\.table-scroll\s*\{([^}]*)\}/);
   assert.ok(scroll && /overflow-x:\s*auto/.test(scroll[1]), "missing .table-scroll overflow wrapper");
+  const lotsCells = css.match(/\.lots-table th,\s*\n?\.lots-table td\s*\{([^}]*)\}/);
+  assert.ok(lotsCells && /overflow-wrap:\s*normal/.test(lotsCells[1]), "lots table cells must not inherit anywhere wrapping and break words mid-letter");
+  const lotsHash = css.match(/\.lots-table \.hash\s*\{([^}]*)\}/);
+  assert.ok(lotsHash && /overflow-wrap:\s*anywhere/.test(lotsHash[1]), "evidence hashes inside the lots table still wrap anywhere");
+  assert.ok(css.indexOf(".lots-table .hash") > css.indexOf(".lots-table td {", css.indexOf(".lots-table th,")), "the hash rule comes after the lots table cell rule");
   const f = await fixture(true);
   (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
   await f.settled();

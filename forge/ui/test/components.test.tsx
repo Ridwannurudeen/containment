@@ -428,6 +428,10 @@ test("narrow layouts keep the key wide containers inside the page and clear the 
   assert.ok(Number(padding[1]) >= Number(bar[1]), "left padding must clear the inset selection bar");
   const scroll = css.match(/\.table-scroll\s*\{([^}]*)\}/);
   assert.ok(scroll && /overflow-x:\s*auto/.test(scroll[1]), "missing the horizontal scroll wrapper");
+  const chart650 = css.match(/@media \(max-width: 650px\) \{([\s\S]*?)\n\}/);
+  assert.ok(chart650 && /\.control-chart text\s*\{[^}]*font-size:\s*16px/.test(chart650[1]), "control chart labels scale up to 16 px at or below 650 px");
+  const chart480 = css.match(/@media \(max-width: 480px\) \{([\s\S]*?)\n\}/);
+  assert.ok(chart480 && /\.control-chart text\s*\{[^}]*font-size:\s*20px/.test(chart480[1]), "control chart labels scale up to 20 px at or below 480 px");
   assert.match(css, /\.lots-table tbody,\s*\.lots-table tr,\s*\.lots-table th,\s*\.lots-table td,[\s\S]*?display: block;/);
   assert.match(css, /\.model-table tbody,\s*\.model-table tr,\s*\.model-table th,\s*\.model-table td \{\s*display: block;/);
   assert.match(css, /\.check-table tbody,[\s\S]*?\.ranking-table td \{\s*display: block;/);
