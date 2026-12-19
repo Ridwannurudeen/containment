@@ -104,7 +104,7 @@ Each run writes to `scripts/judge-rehearsal/out/<timestamp>/` (gitignored):
 
 The `out/` folder can identify you and your site. Review it before you share it, attach it to anything or copy it off this machine.
 
-- Screenshots are full-page captures of Jira and cannot be redacted by the script. They can show your avatar and display name, the site name, space names, work-item keys, reporter and assignee fields. Crop or blur them before sharing. A login page is never captured: a login error skips the error screenshot, because the page could show your account email.
+- Screenshots are full-page captures of Jira and cannot be redacted by the script. They can show your avatar and display name, the site name, space names, work-item keys, reporter and assignee fields. Crop or blur them before sharing. The error screenshot is skipped when the tab shows a login page or has left the site host, because it could show your account email.
 - `summary.json`, `summary.md` and `run.log` can contain space names (the Configure choices note and the `REHEARSAL_PROJECT` mismatch error list every space), panel text, work-item keys and Jira page lines.
 - The raw site host is removed from every string in `summary.json` and `summary.md` (refusal messages and every check's observed values included) and from every `run.log` line, and replaced with the masked label. Other identifying text is not removed.
 - The sample customer names are fictional, from the app's sample lab.

@@ -338,10 +338,7 @@ async function ensureSignedIn(page, config, log) {
       return;
     }
   }
-  const error = new Error("Login required. The browser profile is not signed in. Sign in manually in the open browser window once, close it, and run the rehearsal again.");
-  // No error screenshot for this one: the login page can show the account email.
-  error.login = true;
-  throw error;
+  throw new Error("Login required. The browser profile is not signed in. Sign in manually in the open browser window once, close it, and run the rehearsal again.");
 }
 
 async function gotoSite(page, url, config, log) {
@@ -1763,7 +1760,14 @@ async function main() {
       } catch (error) {
         ctx.error = log.scrub(compact(error?.message ?? error, 1200));
         log(`Step ${number} error: ${ctx.error}`);
-        if (!error?.login) await screenshot(state, ctx, "error").catch(() => {});
+        // No error screenshot on a login page (it can show the account email) or off the site host.
+        let offSite = false;
+        try {
+          assertOnSite(state.page.url(), config.site);
+        } catch {
+          offSite = true;
+        }
+        if (!offSite && !(await looksLikeLogin(state.page))) await screenshot(state, ctx, "error").catch(() => {});
       } finally {
         ctx.elapsedMs = Date.now() - stepStart;
         const record = ctx.toJSON();
