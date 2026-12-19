@@ -67,7 +67,7 @@ export function Walkthrough({
         {progress.recoveries.map((recovery) => (
           <div key={recovery.deviation} role="note" data-deviation={recovery.deviation}>
             <p><strong>{recovery.title}.</strong> Still possible: {recovery.possible}</p>
-            <p>Next: {recovery.next}</p>
+            {recovery.next === progress.nextAction ? null : <p>Next: {recovery.next}</p>}
             <p>Not established by this view: {recovery.unknown}</p>
           </div>
         ))}
