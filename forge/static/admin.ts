@@ -1,10 +1,11 @@
 import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
+import type { LookBackReport } from "../../shared/engine.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
 import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
 import { linkedIssueIds } from "../ui/src/graph.ts";
-import { consequence, date, needsReview, number, ONSETS } from "../ui/src/lookback.ts";
+import { consequence, date, needsReview, number, ONSETS, reviewChange } from "../ui/src/lookback.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -995,64 +996,132 @@ selfTest.addEventListener("click", () => {
   }, "Checking lab setup…");
 });
 
-function renderPreview(preview: InvestigationPreview): void {
-  const { report } = preview;
-  const review = report.results.filter(needsReview);
-  const notice = document.createElement("p");
-  notice.id = "preview-notice";
-  notice.className = "preview-notice";
-  notice.setAttribute("role", "note");
-  notice.textContent =
-    "Preview only: fictional sample data computed in memory. It is not held in Jira and does not enforce release.";
-  const heading = document.createElement("h3");
-  heading.id = "preview-heading";
-  heading.textContent = `Look-back: ${report.failure.instrumentId}`;
-  const failure = document.createElement("p");
-  failure.id = "preview-failure";
-  failure.textContent = `Failed ${date(report.failure.at)} · as-found ${number(report.failure.asFound)} ± ${number(report.failure.asFoundU)} ${preview.unit} · k = ${number(report.failure.k ?? 2)}`;
-  const figures = document.createElement("p");
-  figures.id = "preview-figures";
-  figures.className = "verdict-counts";
-  const summary = document.createElement("span");
-  summary.textContent = `${preview.measurements} measurements, ${report.results.length} in scope, ${review.length} requiring review. `;
-  const policy = document.createElement("span");
-  policy.className = "saved-policy";
-  policy.textContent = `${ONSETS[report.policy]} policy (sample default): `;
-  const counts = document.createElement("span");
-  const verdicts = [
-    "still conforms",
-    "now fails",
-    "indeterminate",
-    "not made worse",
-    "not accepted at release",
-  ] as const;
-  counts.textContent =
-    verdicts
-      .filter((verdict) => report.counts[verdict] > 0)
-      .map((verdict) => `${report.counts[verdict]} ${verdict}`)
-      .join(", ") + ".";
-  figures.append(summary, policy, counts);
-  const outcome = document.createElement("p");
-  outcome.id = "preview-consequence";
-  outcome.className = "consequence";
-  outcome.textContent = consequence(report);
+const PREVIEW_NOTICE =
+  "Preview only: fictional sample data computed in memory. It is not held in Jira and does not enforce release.";
+const CORRECTION_NOTICE =
+  "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.";
+
+const OUTCOME_LABELS: [keyof LookBackReport["counts"], string, boolean][] = [
+  ["still conforms", "Still conforms", true],
+  ["now fails", "Now fails", true],
+  ["indeterminate", "Indeterminate", true],
+  ["not made worse", "Not made worse", false],
+  ["not accepted at release", "Not accepted at release", false],
+];
+
+const customerList = (report: LookBackReport) =>
+  report.customers.map((group) => group.customer).join(", ") || "None";
+
+const reviewCount = (report: LookBackReport, lot?: string) =>
+  report.results.filter(
+    (row) => needsReview(row) && (lot === undefined || row.lot === lot),
+  ).length;
+
+const failCount = (report: LookBackReport, lot: string) =>
+  report.results.filter(
+    (row) => row.lot === lot && row.overall === "now fails",
+  ).length;
+
+const countsText = (report: LookBackReport) =>
+  OUTCOME_LABELS.filter(([verdict]) => report.counts[verdict] > 0)
+    .map(([verdict]) => `${report.counts[verdict]} ${verdict}`)
+    .join(", ");
+
+interface ComparisonLine {
+  label: string;
+  before: string;
+  after: string;
+}
+
+function comparisonLines(
+  before: LookBackReport,
+  after: LookBackReport,
+): ComparisonLine[] {
+  const lines: ComparisonLine[] = [];
+  const add = (label: string, left: string | number, right: string | number) =>
+    lines.push({ label, before: String(left), after: String(right) });
+  for (const [verdict, label, always] of OUTCOME_LABELS)
+    if (always || before.counts[verdict] || after.counts[verdict])
+      add(label, before.counts[verdict], after.counts[verdict]);
+  add("In scope", before.results.length, after.results.length);
+  add("Requiring review", reviewCount(before), reviewCount(after));
+  add(
+    "Shipped customers needing review",
+    customerList(before),
+    customerList(after),
+  );
+  for (const { lot } of before.lots) {
+    const recorded = before.results.find((row) => row.lot === lot);
+    add(`${lot} now fails`, failCount(before, lot), failCount(after, lot));
+    add(
+      `${lot} requiring review (${recorded?.shipped ? "shipped" : "unshipped"})`,
+      reviewCount(before, lot),
+      reviewCount(after, lot),
+    );
+  }
+  add("Evidence hash", before.hash, after.hash);
+  return lines;
+}
+
+function correctionLines(
+  before: LookBackReport,
+  after: LookBackReport,
+): string[] {
+  const lines: string[] = [];
+  const unchanged = OUTCOME_LABELS.every(
+    ([verdict]) => before.counts[verdict] === after.counts[verdict],
+  );
+  const totals = unchanged
+    ? `Verdict totals are unchanged: ${countsText(after)}`
+    : `Verdict totals change from ${countsText(before)} to ${countsText(after)}`;
+  const review = [reviewCount(before), reviewCount(after)] as const;
+  lines.push(
+    review[0] === review[1]
+      ? `${totals}; ${review[1]} ${review[1] === 1 ? "result needs" : "results need"} review.`
+      : `${totals}; results needing review ${review[0]} → ${review[1]}.`,
+  );
+  lines.push(
+    reviewChange({
+      saved: customerList(before),
+      proposed: customerList(after),
+    }).line,
+  );
+  for (const { lot } of before.lots) {
+    const fails = [failCount(before, lot), failCount(after, lot)] as const;
+    const flagged = [reviewCount(before, lot), reviewCount(after, lot)] as const;
+    if (fails[0] === fails[1] && flagged[0] === flagged[1]) continue;
+    const subject =
+      fails[1] === fails[0] + 1
+        ? `${lot} gains a failure`
+        : fails[1] === fails[0] - 1
+          ? `${lot} loses a failure`
+          : lot;
+    const parts = [
+      fails[0] !== fails[1] ? `now fails ${fails[0]} → ${fails[1]}` : undefined,
+      flagged[0] !== flagged[1]
+        ? `requiring review ${flagged[0]} → ${flagged[1]}`
+        : undefined,
+    ].filter((part): part is string => part !== undefined);
+    lines.push(`${subject}: ${parts.join(", ")}.`);
+  }
+  return lines;
+}
+
+function comparisonTable(
+  before: LookBackReport,
+  after: LookBackReport,
+  exchange: [string, string],
+): HTMLElement[] {
   const tableWrap = document.createElement("div");
   tableWrap.className = "table-scroll";
   const table = document.createElement("table");
-  table.id = "preview-lots";
-  table.className = "lots-table";
+  table.id = "preview-correction-table";
+  table.className = "lots-table comparison-table";
   const caption = document.createElement("caption");
-  caption.textContent = "Lots and customers";
+  caption.textContent = `Before and after the fictional exchange ${exchange.join(" ↔ ")}`;
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const label of [
-    "Lot",
-    "Customer",
-    "Shipment",
-    "Measurements",
-    "Verdict",
-    "Requiring review",
-  ]) {
+  for (const label of ["Consequence", "Before the exchange", "After the exchange"]) {
     const cell = document.createElement("th");
     cell.scope = "col";
     cell.textContent = label;
@@ -1060,28 +1129,172 @@ function renderPreview(preview: InvestigationPreview): void {
   }
   head.append(headRow);
   const body = document.createElement("tbody");
-  for (const lot of report.lots) {
-    const recorded = report.results.find((row) => row.lot === lot.lot);
+  for (const line of comparisonLines(before, after)) {
+    const changed = line.before !== line.after;
     const row = document.createElement("tr");
-    const lotCell = document.createElement("th");
-    lotCell.scope = "row";
-    lotCell.textContent = lot.lot;
-    row.append(lotCell);
-    for (const value of [
-      recorded?.customer ?? "Customer not recorded",
-      recorded?.shipped ? "Shipped" : "Unshipped",
-      String(lot.measurements),
-      lot.verdict,
-      String(review.filter((entry) => entry.lot === lot.lot).length),
-    ]) {
+    if (changed) row.className = "changed";
+    const term = document.createElement("th");
+    term.scope = "row";
+    term.textContent = line.label;
+    if (changed) {
+      const marker = document.createElement("span");
+      marker.className = "change-marker";
+      marker.textContent = " (changed)";
+      term.append(marker);
+    }
+    row.append(term);
+    for (const [label, value] of [
+      ["Before the exchange", line.before],
+      ["After the exchange", line.after],
+    ] as const) {
       const cell = document.createElement("td");
+      cell.dataset.label = label;
       cell.textContent = value;
+      if (line.label === "Evidence hash") cell.className = "hash";
       row.append(cell);
     }
     body.append(row);
   }
   table.append(caption, head, body);
   tableWrap.append(table);
+  const changesHeading = document.createElement("h4");
+  changesHeading.id = "preview-changes-heading";
+  changesHeading.textContent = "What changes";
+  const summary = document.createElement("ul");
+  summary.id = "preview-correction-summary";
+  summary.setAttribute("aria-labelledby", "preview-changes-heading");
+  for (const sentence of correctionLines(before, after)) {
+    const item = document.createElement("li");
+    item.textContent = sentence;
+    summary.append(item);
+  }
+  return [tableWrap, changesHeading, summary];
+}
+
+let shownPreview: InvestigationPreview | undefined;
+let previewCorrection = false;
+
+function renderPreview(
+  preview: InvestigationPreview,
+  correction: boolean,
+  refocus = false,
+): void {
+  shownPreview = preview;
+  previewCorrection = correction;
+  const { report } = preview;
+  const review = report.results.filter(needsReview);
+  const notice = document.createElement("p");
+  notice.id = "preview-notice";
+  notice.className = "preview-notice";
+  notice.setAttribute("role", "note");
+  notice.textContent = correction ? CORRECTION_NOTICE : PREVIEW_NOTICE;
+  const heading = document.createElement("h3");
+  heading.id = "preview-heading";
+  heading.textContent = `Look-back: ${report.failure.instrumentId}`;
+  const failure = document.createElement("p");
+  failure.id = "preview-failure";
+  failure.textContent = `Failed ${date(report.failure.at)} · as-found ${number(report.failure.asFound)} ± ${number(report.failure.asFoundU)} ${preview.unit} · k = ${number(report.failure.k ?? 2)}`;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.id = "preview-correction-toggle";
+  toggle.setAttribute("aria-pressed", String(correction));
+  toggle.setAttribute("aria-describedby", "preview-correction-help");
+  toggle.textContent = "Try the correction";
+  toggle.addEventListener("click", () => {
+    if (!shownPreview) return;
+    const next = !previewCorrection;
+    renderPreview(shownPreview, next, true);
+    status.textContent = next
+      ? "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira."
+      : "Correction preview off: showing the fictional sample look-back before the exchange. Nothing is held or released in Jira.";
+  });
+  const toggleActions = document.createElement("div");
+  toggleActions.className = "actions preview-actions";
+  toggleActions.append(toggle);
+  const help = document.createElement("p");
+  help.id = "preview-correction-help";
+  help.className = "subtle";
+  help.textContent = `Fictional preview: runs the ${preview.correction.exchange.join(" ↔ ")} reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.`;
+  const detail: HTMLElement[] = [];
+  if (correction) {
+    detail.push(
+      ...comparisonTable(report, preview.correction.report, preview.correction.exchange),
+    );
+  } else {
+    const figures = document.createElement("p");
+    figures.id = "preview-figures";
+    figures.className = "verdict-counts";
+    const summary = document.createElement("span");
+    summary.textContent = `${preview.measurements} measurements, ${report.results.length} in scope, ${review.length} requiring review. `;
+    const policy = document.createElement("span");
+    policy.className = "saved-policy";
+    policy.textContent = `${ONSETS[report.policy]} policy (sample default): `;
+    const counts = document.createElement("span");
+    const verdicts = [
+      "still conforms",
+      "now fails",
+      "indeterminate",
+      "not made worse",
+      "not accepted at release",
+    ] as const;
+    counts.textContent =
+      verdicts
+        .filter((verdict) => report.counts[verdict] > 0)
+        .map((verdict) => `${report.counts[verdict]} ${verdict}`)
+        .join(", ") + ".";
+    figures.append(summary, policy, counts);
+    const outcome = document.createElement("p");
+    outcome.id = "preview-consequence";
+    outcome.className = "consequence";
+    outcome.textContent = consequence(report);
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-scroll";
+    const table = document.createElement("table");
+    table.id = "preview-lots";
+    table.className = "lots-table";
+    const caption = document.createElement("caption");
+    caption.textContent = "Lots and customers";
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of [
+      "Lot",
+      "Customer",
+      "Shipment",
+      "Measurements",
+      "Verdict",
+      "Requiring review",
+    ]) {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = label;
+      headRow.append(cell);
+    }
+    head.append(headRow);
+    const body = document.createElement("tbody");
+    for (const lot of report.lots) {
+      const recorded = report.results.find((row) => row.lot === lot.lot);
+      const row = document.createElement("tr");
+      const lotCell = document.createElement("th");
+      lotCell.scope = "row";
+      lotCell.textContent = lot.lot;
+      row.append(lotCell);
+      for (const value of [
+        recorded?.customer ?? "Customer not recorded",
+        recorded?.shipped ? "Shipped" : "Unshipped",
+        String(lot.measurements),
+        lot.verdict,
+        String(review.filter((entry) => entry.lot === lot.lot).length),
+      ]) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.append(cell);
+      }
+      body.append(row);
+    }
+    table.append(caption, head, body);
+    tableWrap.append(table);
+    detail.push(figures, outcome, tableWrap);
+  }
   const nextStep = document.createElement("p");
   nextStep.id = "preview-next-step";
   const lead = document.createElement("strong");
@@ -1108,19 +1321,20 @@ function renderPreview(preview: InvestigationPreview): void {
     notice,
     heading,
     failure,
-    figures,
-    outcome,
-    tableWrap,
+    toggleActions,
+    help,
+    ...detail,
     nextStep,
     evidence,
   );
   previewReport.hidden = false;
+  if (refocus) toggle.focus();
 }
 
 previewButton.addEventListener("click", () => {
   void action(async () => {
     const preview = await request<InvestigationPreview>("previewInvestigation");
-    renderPreview(preview);
+    renderPreview(preview, false);
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
   }, "Computing the sample look-back in memory…", () => previewButton);

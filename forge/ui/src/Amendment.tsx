@@ -13,6 +13,7 @@ import type {
   SideResult,
 } from "../../src/amend.ts";
 import type { Client } from "./client.ts";
+import { reviewChange } from "./lookback.ts";
 import { correctedValue, number, ONSETS } from "./Panel.tsx";
 
 /** Mirrors MATERIALITY in forge/src/amend.ts; a test keeps the two identical. */
@@ -456,44 +457,6 @@ const TOTALS = [
   "Indeterminate",
   "Measurements needing review",
 ];
-
-const customerNames = (value: string) =>
-  value === "None" ? [] : value.split(", ").filter(Boolean);
-
-const listNames = (values: string[]) =>
-  values.length < 2
-    ? (values[0] ?? "")
-    : `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
-
-/** Who enters or leaves the shipped-customer review list, from the engine row. */
-function reviewChange(row: ComparisonRow) {
-  const before = customerNames(row.saved);
-  const after = customerNames(row.proposed);
-  const entering = after.filter((name) => !before.includes(name));
-  const leaving = before.filter((name) => !after.includes(name));
-  const staying = after.filter((name) => !entering.includes(name));
-  const changes: string[] = [];
-  if (entering.length > 0)
-    changes.push(
-      `${listNames(entering)} ${entering.length === 1 ? "enters" : "enter"} review`,
-    );
-  if (leaving.length > 0)
-    changes.push(
-      `${listNames(leaving)} ${leaving.length === 1 ? "leaves" : "leave"} review`,
-    );
-  const opening =
-    changes.length > 0
-      ? `${changes.join(". ")}.`
-      : "No customer enters or leaves review.";
-  const stayingText =
-    staying.length > 0
-      ? `${listNames(staying)} ${staying.length === 1 ? "stays" : "stay"} in review.`
-      : "";
-  return {
-    changed: changes.length > 0,
-    line: stayingText ? `${opening} ${stayingText}` : opening,
-  };
-}
 
 function OutcomeColumn({
   comparison,

@@ -309,6 +309,44 @@ details[open] summary {
 .hash {
   overflow-wrap: anywhere;
 }
+.preview-actions {
+  margin-bottom: 4px;
+}
+#preview-correction-toggle[aria-pressed="true"] {
+  background: var(--ds-background-selected-bold, var(--blue));
+  color: var(--ds-text-inverse, var(--inverse));
+}
+#preview-correction-toggle[aria-pressed="true"]:hover {
+  background: var(--ds-background-selected-bold-hovered, var(--blue-hover));
+}
+#preview-correction-help {
+  margin-bottom: 16px;
+}
+.comparison-table tr.changed {
+  background: var(--ds-background-accent-subtle, var(--surface));
+}
+.comparison-table tr.changed th,
+.comparison-table tr.changed td {
+  font-weight: 600;
+}
+.change-marker {
+  color: var(--ds-text-accent, var(--blue));
+  font-weight: 600;
+  white-space: nowrap;
+}
+#preview-changes-heading {
+  margin: 0 0 8px;
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+#preview-correction-summary {
+  margin: 0 0 16px;
+  padding-inline-start: 20px;
+}
+#preview-correction-summary li + li {
+  margin-top: 4px;
+}
 ::selection {
   color: var(--ds-text-inverse, var(--inverse));
   background: var(--ds-background-brand-bold, var(--blue));

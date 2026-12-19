@@ -234,6 +234,92 @@ describe("Configure instant preview", () => {
       preview.report.hash,
     );
     assert.ok(preview.report.hash.startsWith("054dcd29"));
+
+    // The same in-memory sample after the GP-BAL01-03 / GP-BAL01-20 exchange, before and after side by side.
+    assert.deepEqual(preview.correction.exchange, ["GP-BAL01-03", "GP-BAL01-20"]);
+    const after = preview.correction.report;
+    assert.equal(after.hash, "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72");
+    assert.equal(
+      hashes.get("Corrected export")![0].replaceAll("`", ""),
+      after.hash,
+    );
+    assert.notEqual(after.hash, preview.report.hash);
+    assert.deepEqual(after.counts, preview.report.counts);
+    assert.deepEqual(after.counts, {
+      "still conforms": 49,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 8,
+      "now fails": 8,
+    });
+    assert.equal(after.results.length, 65);
+    assert.deepEqual(after.customers, [
+      { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+    ]);
+    assert.deepEqual(after.held, ["GP-26Q4"]);
+    assert.deepEqual(after.lots, [
+      { lot: "GP-26Q1", verdict: "still conforms", measurements: 3 },
+      { lot: "GP-26Q2", verdict: "still conforms", measurements: 9 },
+      { lot: "GP-26Q3", verdict: "now fails", measurements: 29 },
+      { lot: "GP-26Q4", verdict: "now fails", measurements: 24 },
+    ]);
+    const afterReview = after.results.filter(flagged);
+    assert.equal(afterReview.length, 16);
+    assert.deepEqual(
+      ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"].map(
+        (lot) => afterReview.filter((row) => row.lot === lot).length,
+      ),
+      [0, 0, 8, 8],
+    );
+    assert.deepEqual(
+      ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"].map(
+        (lot) =>
+          after.results.filter(
+            (row) => row.lot === lot && row.overall === "now fails",
+          ).length,
+      ),
+      [0, 0, 5, 3],
+    );
+    // The documented Corrected export column in docs/numbers.md.
+    const corrected = 2;
+    assert.equal(results.get("Measurements")![corrected], "71");
+    assert.equal(results.get("In scope")![corrected], String(after.results.length));
+    assert.equal(results.get("Still conform")![corrected], String(after.counts["still conforms"]));
+    assert.equal(results.get("Now fail")![corrected], String(after.counts["now fails"]));
+    assert.equal(results.get("Indeterminate")![corrected], String(after.counts.indeterminate));
+    assert.equal(results.get("Other verdicts")![corrected], "0");
+    assert.equal(results.get("Require review")![corrected], String(afterReview.length));
+    assert.deepEqual(
+      ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"].map(
+        (lot) => results.get(`${lot} requiring review`)![corrected],
+      ),
+      ["0", "0", "8", "8"],
+    );
+    assert.equal(results.get("Shipped customers requiring review")![corrected], "C");
+    assert.equal(results.get("Unshipped lots requiring review")![corrected], "GP-26Q4");
+  });
+
+  test("the correction preview is in-memory only, repeatable and available when preflight refuses setup", async () => {
+    const app = previewResolver();
+    const preflight = await app.invoke("preflightWorkflow", settingsDraft);
+    assert.equal(preflight.ok, true);
+    assert.equal((preflight.value as { compatible: boolean }).compatible, false);
+    assert.equal(app.preflightCalls(), 1);
+    const readsBefore = [...app.reads];
+
+    const first = await app.invoke("previewInvestigation", {});
+    const second = await app.invoke("previewInvestigation", {});
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    const a = first.value as InvestigationPreview;
+    const b = second.value as InvestigationPreview;
+    assert.deepEqual(a, b, "computing the exchange leaves the sample unchanged");
+    assert.equal(a.correction.report.hash, "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72");
+    assert.notEqual(a.correction.report.hash, a.report.hash);
+    assert.equal(app.preflightCalls(), 1, "the preview never checks the workflow");
+    assert.deepEqual(app.sqlCalls, []);
+    assert.deepEqual(app.jiraCalls, []);
+    assert.deepEqual(app.reads, [...readsBefore, "requireAdmin", "requireAdmin"]);
   });
 
   test("previewInvestigation still enforces the admin gate and trusted site without touching SQL or Jira", async () => {

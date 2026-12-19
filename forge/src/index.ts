@@ -2,12 +2,13 @@ import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
 import { createAgentActions } from "./actions.ts";
-import { createAmendmentPreview } from "./amend.ts";
+import { createAmendmentPreview, exchangedLab } from "./amend.ts";
 import { createCaseHandlers } from "./case-import.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
 import type { LookBackReport } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE_ID,
+  MASS_V3_CORRECTIONS,
   SAMPLES,
   SELECTABLE_SAMPLES,
   type SampleId,
@@ -61,6 +62,12 @@ export { trustedSite } from "./read-auth.ts";
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** The sample look-back after the canonical reading exchange, computed in memory. */
+export interface CorrectionTrial {
+  /** The two readings whose recorded values are exchanged, in corrected-export order. */
+  exchange: [string, string];
+  report: LookBackReport;
+}
 /** The Configure page's read-only sample look-back, computed in memory without SQL or Jira writes. */
 export interface InvestigationPreview {
   sample: "mass-v3";
@@ -68,6 +75,8 @@ export interface InvestigationPreview {
   /** Unit of the sample's failed instrument, shown beside the as-found reading. */
   unit: string;
   report: LookBackReport;
+  /** The same in-memory sample after its reading exchange, by the exchange preview's logic. */
+  correction: CorrectionTrial;
 }
 interface AdminDependencies {
   db: Pick<
@@ -362,11 +371,26 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       (entry) => entry.id === report.failure.instrumentId,
     );
     if (!instrument) throw new Error("The mass-v3 sample instrument is missing.");
+    const exchange: [string, string] = [
+      MASS_V3_CORRECTIONS[0][0],
+      MASS_V3_CORRECTIONS[1][0],
+    ];
+    // The saved sample lab holds its failed calibration; the exchange preview reads it the same way.
+    const sourceLab = { ...lab, calibrations: [...lab.calibrations, failure.data] };
+    orderForCalculation(sourceLab);
+    const correctedLab = exchangedLab(
+      { lab: sourceLab, failures: [{ id: sample.failureId }], settings: { policy: "step" } },
+      exchange,
+    );
     return {
       sample: "mass-v3",
       measurements: lab.measurements.length,
       unit: instrument.unit,
       report,
+      correction: {
+        exchange,
+        report: reportForCalibration(correctedLab, failure.data, "step"),
+      },
     } satisfies InvestigationPreview;
   });
   define("createSample", async (site, input) => {

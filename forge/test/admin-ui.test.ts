@@ -6,9 +6,11 @@ import { JSDOM } from "jsdom";
 import { waitFor } from "@testing-library/dom";
 import {
   DEFAULT_SAMPLE_ID,
+  MASS_V3_CORRECTIONS,
   SAMPLES,
   SELECTABLE_SAMPLES,
 } from "../../shared/sample-lab.ts";
+import { exchangedLab } from "../src/amend.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { orderForCalculation, sampleRecords } from "../src/service.ts";
 
@@ -21,11 +23,25 @@ function enginePreview() {
   );
   assert.ok(failure?.kind === "calibration");
   const report = reportForCalibration(lab, failure.data, "step");
+  const exchange: [string, string] = [
+    MASS_V3_CORRECTIONS[0][0],
+    MASS_V3_CORRECTIONS[1][0],
+  ];
+  const sourceLab = { ...lab, calibrations: [...lab.calibrations, failure.data] };
+  orderForCalculation(sourceLab);
+  const correctedLab = exchangedLab(
+    { lab: sourceLab, failures: [{ id: sample.failureId }], settings: { policy: "step" } },
+    exchange,
+  );
   return {
     sample: "mass-v3",
     measurements: lab.measurements.length,
     unit: lab.instruments.find((entry) => entry.id === report.failure.instrumentId)!.unit,
     report,
+    correction: {
+      exchange,
+      report: reportForCalibration(correctedLab, failure.data, "step"),
+    },
   };
 }
 const previewValue = enginePreview();
@@ -2446,6 +2462,9 @@ test("Preview the investigation renders resolver text without executing markup",
     customer: injected,
   };
   payload.report.assumptions = [injected];
+  payload.correction.exchange = [injected, injected];
+  payload.correction.report.customers = [{ customer: injected, lots: ["GP-26Q3"] }];
+  payload.correction.report.hash = injected;
   const f = await fixture(true, undefined, {}, undefined, (name) =>
     name === "previewInvestigation" ? { ok: true, value: payload } : undefined,
   );
@@ -2458,4 +2477,144 @@ test("Preview the investigation renders resolver text without executing markup",
   assert.match(f.document.getElementById("preview-failure")!.textContent!, /± 0\.1 kg · k = 2$/);
   assert.match(report.querySelector("#preview-lots tbody")!.textContent!, /<img src=x onerror=/);
   assert.match(report.querySelector("#preview-evidence")!.textContent!, /<img src=x onerror=/);
+  (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).click();
+  assert.equal(report.querySelectorAll("img").length, 0);
+  assert.equal((f.dom.window as unknown as { previewInjected?: boolean }).previewInjected, undefined);
+  assert.match(report.querySelector("#preview-correction-table tbody")!.textContent!, /<img src=x onerror=/);
+  assert.match(f.document.getElementById("preview-correction-help")!.textContent!, /<img src=x onerror=/);
+  assert.match(report.querySelector("#preview-correction-summary")!.textContent!, /<img src=x onerror=/);
+});
+
+test("Try the correction toggles between the before view and a side-by-side fictional before and after comparison", async () => {
+  const f = await fixture(false);
+  const previewButton = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
+  const report = f.document.getElementById("preview-report") as HTMLDivElement;
+  previewButton.click();
+  await f.settled();
+  const beforeHtml = report.innerHTML;
+  const toggle = () =>
+    f.document.getElementById("preview-correction-toggle") as HTMLButtonElement;
+  assert.equal(toggle().tagName, "BUTTON");
+  assert.equal(toggle().type, "button");
+  assert.equal(toggle().textContent, "Try the correction");
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.equal(toggle().getAttribute("aria-describedby"), "preview-correction-help");
+  assert.equal(toggle().disabled, false);
+  assert.equal(
+    f.document.getElementById("preview-correction-help")!.textContent,
+    "Fictional preview: runs the GP-BAL01-03 ↔ GP-BAL01-20 reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.",
+  );
+  assert.ok(report.querySelector("#preview-lots"));
+  assert.equal(report.querySelector("#preview-correction-table"), null);
+
+  toggle().focus();
+  toggle().click();
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "toggling uses the preview already in memory");
+  assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  assert.ok(f.document.activeElement === toggle(), "focus stays on the toggle");
+  assert.equal(report.querySelector("#preview-lots"), null);
+  assert.equal(report.querySelector("#preview-figures"), null);
+  assert.equal(report.querySelector("#preview-consequence"), null);
+  assert.match(
+    report.textContent!.replace(/\s+/g, " "),
+    /Preview only: fictional sample data computed in memory\. The correction is applied in memory only; nothing is saved, held or released in Jira\./,
+  );
+  assert.equal(
+    report.querySelector("#preview-correction-table caption")!.textContent,
+    "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20",
+  );
+  const rows = [...report.querySelectorAll("#preview-correction-table tbody tr")].map((row) =>
+    [...row.querySelectorAll("th, td")].map((cell) => cell.textContent),
+  );
+  assert.deepEqual(rows, [
+    ["Still conforms", "49", "49"],
+    ["Now fails", "8", "8"],
+    ["Indeterminate", "8", "8"],
+    ["In scope", "65", "65"],
+    ["Requiring review", "16", "16"],
+    ["Shipped customers needing review (changed)", "Fictional Customer B, Fictional Customer C", "Fictional Customer C"],
+    ["GP-26Q1 now fails", "0", "0"],
+    ["GP-26Q1 requiring review (shipped)", "0", "0"],
+    ["GP-26Q2 now fails (changed)", "1", "0"],
+    ["GP-26Q2 requiring review (shipped) (changed)", "1", "0"],
+    ["GP-26Q3 now fails", "5", "5"],
+    ["GP-26Q3 requiring review (shipped)", "8", "8"],
+    ["GP-26Q4 now fails (changed)", "2", "3"],
+    ["GP-26Q4 requiring review (unshipped) (changed)", "7", "8"],
+    ["Evidence hash (changed)", previewValue.report.hash, previewValue.correction.report.hash],
+  ]);
+  assert.equal(previewValue.report.hash, "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f");
+  assert.equal(previewValue.correction.report.hash, "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72");
+  assert.deepEqual(
+    [...report.querySelectorAll("#preview-correction-table tr.changed th")].map((cell) => cell.textContent),
+    [
+      "Shipped customers needing review (changed)",
+      "GP-26Q2 now fails (changed)",
+      "GP-26Q2 requiring review (shipped) (changed)",
+      "GP-26Q4 now fails (changed)",
+      "GP-26Q4 requiring review (unshipped) (changed)",
+      "Evidence hash (changed)",
+    ],
+  );
+  assert.equal(
+    report.querySelector("#preview-changes-heading")!.textContent,
+    "What changes",
+  );
+  assert.equal(
+    report.querySelector("#preview-correction-summary")!.getAttribute("aria-labelledby"),
+    "preview-changes-heading",
+  );
+  assert.deepEqual(
+    [...report.querySelectorAll("#preview-correction-summary li")].map((item) => item.textContent),
+    [
+      "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review.",
+      "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+      "GP-26Q2 loses a failure: now fails 1 → 0, requiring review 1 → 0.",
+      "GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8.",
+    ],
+  );
+  assert.match(f.status.textContent!, /Correction preview on.*in memory only.*Nothing is held or released in Jira/);
+  assert.match(report.querySelector("#preview-evidence")!.textContent!, /Evidence hash: 054dcd29/);
+
+  toggle().click();
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.ok(f.document.activeElement === toggle());
+  assert.equal(report.innerHTML, beforeHtml, "the before view is restored exactly");
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
+  assert.match(f.status.textContent!, /Correction preview off.*before the exchange/);
+  assert.deepEqual(rail(f).resolvers(), []);
+});
+
+test("Try the correction works when the release workflow preflight refuses setup", async () => {
+  const message = 'Workflow "Fictional workflow" is shared with another space. Associate an editable copy with this space.';
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name) => {
+    if (name === "preflightWorkflow") return { ok: true, value: { compatible: false, message } };
+  });
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.equal(r.error(), message);
+  assert.deepEqual(r.states(), [`Stopped: ${message}`, "Not started", "Not started", "Not started"]);
+  (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
+  await f.settled();
+  (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).click();
+  const report = f.document.getElementById("preview-report") as HTMLDivElement;
+  assert.equal(report.hidden, false);
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  const text = report.textContent!.replace(/\s+/g, " ");
+  assert.match(text, /Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20/);
+  assert.match(text, /49 still conforms, 8 now fails, 8 indeterminate/);
+  assert.match(text, /Fictional Customer B leaves review\. Fictional Customer C stays in review\./);
+  assert.match(text, /GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8\./);
+  assert.ok(text.includes(previewValue.report.hash));
+  assert.ok(text.includes(previewValue.correction.report.hash));
+  assert.match(text, /does not hold or release anything in Jira/);
+  assert.deepEqual(r.resolvers(), [], "the correction preview wrote nothing");
+  assert.deepEqual(
+    f.calls.filter((name) =>
+      !["bootstrap", "projectDetails", "preflightWorkflow", "previewInvestigation"].includes(name),
+    ),
+    [],
+  );
+  assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 1);
 });
