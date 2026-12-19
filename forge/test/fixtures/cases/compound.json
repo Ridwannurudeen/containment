@@ -216,7 +216,7 @@
       "instrumentId": "PRS-GAUGE-03",
       "at": "2026-03-25T10:00:00.000Z",
       "unit": "kPa",
-      "value": 99.5,
+      "value": 98.0,
       "lot": "VALVE-2603-B"
     },
     {
@@ -224,7 +224,7 @@
       "instrumentId": "PRS-GAUGE-03",
       "at": "2026-03-25T10:10:00.000Z",
       "unit": "kPa",
-      "value": 100.2,
+      "value": 98.6,
       "lot": "VALVE-2603-B"
     },
     {
@@ -240,7 +240,7 @@
       "instrumentId": "TRQ-WRENCH-03",
       "at": "2026-03-27T10:10:00.000Z",
       "unit": "Nm",
-      "value": 50,
+      "value": 49.8,
       "lot": "VALVE-2603-B"
     },
     {
@@ -272,7 +272,7 @@
       "instrumentId": "TRQ-WRENCH-03",
       "at": "2026-05-05T10:00:00.000Z",
       "unit": "Nm",
-      "value": 50.4,
+      "value": 50.38,
       "lot": "VALVE-2605-A"
     },
     {

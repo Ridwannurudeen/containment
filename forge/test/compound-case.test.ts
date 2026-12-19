@@ -25,6 +25,8 @@ const FIXTURE_URL = new URL(
 interface SpecPlan {
   lower: number;
   upper: number;
+  U: number;
+  k: number;
   decisionRule: DecisionRule;
 }
 
@@ -48,6 +50,8 @@ interface LinkPlan {
   point: number;
   /** Recorded as-left residual after adjustment. */
   asLeft: number;
+  /** Expanded uncertainty recorded with the as-left residual. */
+  asLeftU: number;
 }
 
 interface CausePlan {
@@ -57,6 +61,12 @@ interface CausePlan {
   windowFrom: string;
   /** As-found of the failed reference standard, in the standard's unit. */
   failureAsFound: number;
+  /** Expanded uncertainty of the failed reference standard as-found. */
+  failureAsFoundU: number;
+  /** Expanded uncertainty of the previous pass certificate as-found. */
+  certificateAsFoundU: number;
+  /** Fraction of the certificate-to-failure span at which the first link ran. */
+  linearFraction: number;
   /** Adjusted pass calibrations from the failed standard down to the gauge. */
   links: LinkPlan[];
 }
@@ -84,6 +94,106 @@ function stepBiasFor(value: number, cause: CausePlan): number {
   return constant + span * value;
 }
 
+interface BiasEnd {
+  a: number;
+  s: number;
+  ua: number;
+  us: number;
+}
+
+// Propagates the failed standard's error and standard uncertainty down the
+// planned links for each model. Step uses the failure as-found, bounded keeps
+// the zero-error certificate end as well, and linear interpolates the
+// standard's error between its certificate and the failure date.
+function gaugeEnds(cause: CausePlan, model: Model): BiasEnd[] {
+  const certificate: BiasEnd = {
+    a: 0,
+    s: 0,
+    ua: cause.certificateAsFoundU / 2,
+    us: 0,
+  };
+  const failure: BiasEnd = {
+    a: -cause.failureAsFound,
+    s: 0,
+    ua: cause.failureAsFoundU / 2,
+    us: 0,
+  };
+  const linear: BiasEnd = {
+    a: -cause.failureAsFound * cause.linearFraction,
+    s: 0,
+    ua: Math.hypot(
+      (1 - cause.linearFraction) * certificate.ua,
+      cause.linearFraction * failure.ua,
+    ),
+    us: 0,
+  };
+  let ends =
+    model === "step"
+      ? [failure]
+      : model === "bounded"
+        ? [certificate, failure]
+        : [linear];
+  for (const link of cause.links) {
+    const own: BiasEnd =
+      link.link === "relative"
+        ? {
+            a: 0,
+            s: link.asLeft / link.point,
+            ua: 0,
+            us: link.asLeftU / 2 / link.point,
+          }
+        : {
+            a: link.asLeft,
+            s: 0,
+            ua: link.asLeftU / 2,
+            us: 0,
+          };
+    ends = ends.map((parent) =>
+      link.link === "relative"
+        ? {
+            a: 0,
+            s: parent.s + parent.a / link.point + own.s,
+            ua: 0,
+            us: Math.hypot(parent.us, parent.ua / link.point, own.us),
+          }
+        : {
+            a: parent.a + parent.s * link.point + own.a,
+            s: 0,
+            ua: Math.hypot(parent.ua, parent.us * link.point, own.ua),
+            us: 0,
+          },
+    );
+  }
+  return ends;
+}
+
+function modelEstimate(ends: BiasEnd[], value: number, spec: SpecPlan) {
+  const points = ends.map((end) => {
+    const bias = end.a + end.s * value;
+    const corrected = value - bias;
+    const U = spec.k * Math.hypot(spec.U / spec.k, end.ua, end.us * value);
+    return { bias, corrected, U };
+  });
+  const low = Math.min(...points.map((point) => point.corrected));
+  const high = Math.max(...points.map((point) => point.corrected));
+  return {
+    bias: [
+      Math.min(...points.map((point) => point.bias)),
+      Math.max(...points.map((point) => point.bias)),
+    ] as [number, number],
+    corrected: [low, high] as [number, number],
+    U: [
+      Math.min(...points.map((point) => point.U)),
+      Math.max(...points.map((point) => point.U)),
+    ] as [number, number],
+    interval: [
+      Math.min(...points.map((point) => point.corrected - point.U)),
+      Math.max(...points.map((point) => point.corrected + point.U)),
+    ] as [number, number],
+    verdict: judgeFirst(low, high, spec),
+  };
+}
+
 const CAUSES = {
   // PRS-REF-01 failed as-found +2 kPa. PRS-XFER-MAR and PRS-GAUGE-APR are
   // adjusted offset links at 100 kPa with as-left 0, so -2 kPa carries to
@@ -93,9 +203,14 @@ const CAUSES = {
     instrumentId: "PRS-GAUGE-03",
     windowFrom: "2026-04-06T08:00:00.000Z",
     failureAsFound: 2,
+    failureAsFoundU: 0.02,
+    certificateAsFoundU: 0.01,
+    // 56 days from the 2026-01-05 certificate to the 2026-03-02 transfer
+    // over 287 days to the 2026-10-19 failure.
+    linearFraction: 56 / 287,
     links: [
-      { link: "offset", point: 100, asLeft: 0 },
-      { link: "offset", point: 100, asLeft: 0 },
+      { link: "offset", point: 100, asLeft: 0, asLeftU: 0.01 },
+      { link: "offset", point: 100, asLeft: 0, asLeftU: 0.02 },
     ],
   },
   // TRQ-REF-01 failed as-found +0.5 Nm. TRQ-XFER-MAR is an adjusted relative
@@ -107,9 +222,14 @@ const CAUSES = {
     instrumentId: "TRQ-WRENCH-03",
     windowFrom: "2026-04-13T08:00:00.000Z",
     failureAsFound: 0.5,
+    failureAsFoundU: 0.02,
+    certificateAsFoundU: 0.01,
+    // 35 days from the 2026-02-02 certificate to the 2026-03-09 transfer
+    // over 280 days to the 2026-11-09 failure.
+    linearFraction: 35 / 280,
     links: [
-      { link: "relative", point: 100, asLeft: 0 },
-      { link: "relative", point: 50, asLeft: 0 },
+      { link: "relative", point: 100, asLeft: 0, asLeftU: 0.02 },
+      { link: "relative", point: 50, asLeft: 0, asLeftU: 0.02 },
     ],
   },
 } satisfies Record<string, CausePlan>;
@@ -122,11 +242,15 @@ const LOTS: Record<string, LotPlan> = {
       "PRS-GAUGE-03": {
         lower: 97,
         upper: 101,
+        U: 0.05,
+        k: 2,
         decisionRule: { kind: "simple" },
       },
       "TRQ-WRENCH-03": {
         lower: 48,
         upper: 50.5,
+        U: 0.08,
+        k: 2,
         decisionRule: { kind: "guarded", guardBand: 0.1 },
       },
     },
@@ -138,11 +262,15 @@ const LOTS: Record<string, LotPlan> = {
       "PRS-GAUGE-03": {
         lower: 97,
         upper: 101,
+        U: 0.05,
+        k: 2,
         decisionRule: { kind: "simple" },
       },
       "TRQ-WRENCH-03": {
         lower: 48,
         upper: 50.5,
+        U: 0.08,
+        k: 2,
         decisionRule: { kind: "guarded", guardBand: 0.1 },
       },
     },
@@ -154,14 +282,14 @@ const MEASUREMENTS: MeasurementPlan[] = [
     id: "PRS-CTRL-01",
     instrumentId: "PRS-GAUGE-03",
     at: "2026-03-25T10:00:00.000Z",
-    value: 99.5,
+    value: 98.0,
     lot: "VALVE-2603-B",
   },
   {
     id: "PRS-CTRL-02",
     instrumentId: "PRS-GAUGE-03",
     at: "2026-03-25T10:10:00.000Z",
-    value: 100.2,
+    value: 98.6,
     lot: "VALVE-2603-B",
   },
   {
@@ -175,7 +303,7 @@ const MEASUREMENTS: MeasurementPlan[] = [
     id: "TRQ-CTRL-02",
     instrumentId: "TRQ-WRENCH-03",
     at: "2026-03-27T10:10:00.000Z",
-    value: 50,
+    value: 49.8,
     lot: "VALVE-2603-B",
   },
   {
@@ -203,7 +331,7 @@ const MEASUREMENTS: MeasurementPlan[] = [
     id: "TRQ-READ-01",
     instrumentId: "TRQ-WRENCH-03",
     at: "2026-05-05T10:00:00.000Z",
-    value: 50.4,
+    value: 50.38,
     lot: "VALVE-2605-A",
   },
   {
@@ -228,6 +356,19 @@ const CONTROL_IDS = [
   "TRQ-CTRL-01",
   "TRQ-CTRL-02",
 ];
+
+// Independent control-lot check with hardcoded arithmetic, not engine output.
+// The control readings predate the April calibrations, so each gauge also
+// carried the error inherited through its suspect chain: PRS-GAUGE-APR's
+// as-found of -0.1 kPa was measured while PRS-XFER-02 read 2 kPa low, giving
+// -2.1 kPa; TRQ-WRENCH-APR's as-found of -0.2 Nm at 50 Nm was measured while
+// TRQ-XFER-02 read 0.25 Nm low, giving -0.45 Nm.
+const CONTROL_CHECKS = [
+  { id: "PRS-CTRL-01", value: 98.0, bias: -2.1, corrected: 100.1 },
+  { id: "PRS-CTRL-02", value: 98.6, bias: -2.1, corrected: 100.7 },
+  { id: "TRQ-CTRL-01", value: 49.5, bias: -0.45, corrected: 49.95 },
+  { id: "TRQ-CTRL-02", value: 49.8, bias: -0.45, corrected: 50.25 },
+] as const;
 
 // Designed outcomes, independent of the engine run.
 const PINNED = {
@@ -269,6 +410,18 @@ const PINNED = {
     held: [],
     lots: [{ lot: "VALVE-2605-A", verdict: "still conforms", measurements: 3 }],
     flagged: [],
+  },
+  linearVerdicts: {
+    pressure: {
+      "PRS-READ-01": "conforms",
+      "PRS-READ-02": "conforms",
+      "PRS-READ-03": "conforms",
+    },
+    torque: {
+      "TRQ-READ-01": "indeterminate",
+      "TRQ-READ-02": "conforms",
+      "TRQ-READ-03": "conforms",
+    },
   },
 } as const;
 
@@ -312,18 +465,27 @@ function expectedReport(cause: CausePlan, rows: MeasurementPlan[] = MEASUREMENTS
       const spec = lot.specs[row.instrumentId];
       const band =
         spec.decisionRule.kind === "guarded" ? spec.decisionRule.guardBand : 0;
+      const models = {
+        step: modelEstimate(gaugeEnds(cause, "step"), row.value, spec),
+        linear: modelEstimate(gaugeEnds(cause, "linear"), row.value, spec),
+        bounded: modelEstimate(gaugeEnds(cause, "bounded"), row.value, spec),
+      };
       const bias = stepBiasFor(row.value, cause);
+      assert.ok(
+        Math.abs(bias - models.step.bias[0]) < 1e-12,
+        `${row.id} step bias agrees with the link propagation`,
+      );
       const corrected = row.value - bias;
       const originalVerdict = judgeFirst(row.value, row.value, spec);
-      const stepVerdict = judgeFirst(corrected, corrected, spec);
+      const stepVerdict = models.step.verdict;
       // Bounded also retains the prior zero-bias state before the failed
       // as-found, so its bias and corrected ranges span the recorded value
       // and the Step-corrected value.
-      const biasLow = Math.min(bias, 0);
-      const biasHigh = Math.max(bias, 0);
-      const correctedLow = row.value - biasHigh;
-      const correctedHigh = row.value - biasLow;
-      const boundedVerdict = judgeFirst(correctedLow, correctedHigh, spec);
+      const biasLow = models.bounded.bias[0];
+      const biasHigh = models.bounded.bias[1];
+      const correctedLow = models.bounded.corrected[0];
+      const correctedHigh = models.bounded.corrected[1];
+      const boundedVerdict = models.bounded.verdict;
       const madeWorse =
         (biasHigh > 0 && correctedLow < spec.lower + band) ||
         (biasLow < 0 && correctedHigh > spec.upper - band);
@@ -355,6 +517,7 @@ function expectedReport(cause: CausePlan, rows: MeasurementPlan[] = MEASUREMENTS
         originalVerdict,
         stepVerdict,
         boundedVerdict,
+        models,
         madeWorse,
         overall,
         flagged: isFlagged(overall, madeWorse),
@@ -449,6 +612,8 @@ function assertReportMatches(
     assert.equal(actual.value, row.value, `${row.id} value`);
     assert.equal(actual.lower, row.spec.lower, `${row.id} lower`);
     assert.equal(actual.upper, row.spec.upper, `${row.id} upper`);
+    assert.equal(actual.U, row.spec.U, `${row.id} U`);
+    assert.equal(actual.k, row.spec.k, `${row.id} k`);
     assert.deepEqual(
       actual.decisionRule,
       row.spec.decisionRule,
@@ -459,50 +624,53 @@ function assertReportMatches(
       row.originalVerdict === "conforms",
       `${row.id} originally conforming`,
     );
-    assert.equal(actual.models.step.verdict, row.stepVerdict, `${row.id} step`);
-    assert.equal(
-      actual.models.bounded.verdict,
-      row.boundedVerdict,
-      `${row.id} bounded`,
-    );
+    for (const model of ["step", "linear", "bounded"] as const) {
+      const actualModel = actual.models[model];
+      const expectedModel = row.models[model];
+      assert.equal(
+        actualModel.verdict,
+        expectedModel.verdict,
+        `${row.id} ${model} verdict`,
+      );
+      close(
+        actualModel.bias[0],
+        expectedModel.bias[0],
+        `${row.id} ${model} bias low`,
+      );
+      close(
+        actualModel.bias[1],
+        expectedModel.bias[1],
+        `${row.id} ${model} bias high`,
+      );
+      close(
+        actualModel.corrected[0],
+        expectedModel.corrected[0],
+        `${row.id} ${model} corrected low`,
+      );
+      close(
+        actualModel.corrected[1],
+        expectedModel.corrected[1],
+        `${row.id} ${model} corrected high`,
+      );
+      close(actualModel.U[0], expectedModel.U[0], `${row.id} ${model} U low`);
+      close(actualModel.U[1], expectedModel.U[1], `${row.id} ${model} U high`);
+      close(
+        actualModel.interval[0],
+        expectedModel.interval[0],
+        `${row.id} ${model} interval low`,
+      );
+      close(
+        actualModel.interval[1],
+        expectedModel.interval[1],
+        `${row.id} ${model} interval high`,
+      );
+    }
     assert.equal(actual.overall, row.overall, `${row.id} overall`);
     assert.equal(actual.madeWorse, row.madeWorse, `${row.id} made worse`);
     assert.equal(
       isFlagged(actual.overall, actual.madeWorse),
       row.flagged,
       `${row.id} flagged`,
-    );
-    close(actual.models.step.bias[0], row.bias, `${row.id} bias low`);
-    close(actual.models.step.bias[1], row.bias, `${row.id} bias high`);
-    close(
-      actual.models.step.corrected[0],
-      row.corrected,
-      `${row.id} corrected low`,
-    );
-    close(
-      actual.models.step.corrected[1],
-      row.corrected,
-      `${row.id} corrected high`,
-    );
-    close(
-      actual.models.bounded.bias[0],
-      row.biasLow,
-      `${row.id} bounded bias low`,
-    );
-    close(
-      actual.models.bounded.bias[1],
-      row.biasHigh,
-      `${row.id} bounded bias high`,
-    );
-    close(
-      actual.models.bounded.corrected[0],
-      row.correctedLow,
-      `${row.id} bounded corrected low`,
-    );
-    close(
-      actual.models.bounded.corrected[1],
-      row.correctedHigh,
-      `${row.id} bounded corrected high`,
     );
   }
 }
@@ -632,7 +800,7 @@ async function ok<T>(request: Promise<unknown>): Promise<T> {
   return reply.value;
 }
 
-test("two independent reference failures each flag the shared shipped lot while the control lot stays clean", async () => {
+test("two independent reference failures each flag the shared shipped lot while the control lot still conforms after the inherited error correction", async () => {
   const { handlers, context, getStored } = compoundFixture();
   const json = readFileSync(FIXTURE_URL, "utf8");
   const document = parseCase(json);
@@ -640,6 +808,18 @@ test("two independent reference failures each flag the shared shipped lot while 
   const torqueExpected = expectedReport(CAUSES.torque);
   assert.deepEqual(summaryOf(pressureExpected), PINNED.pressure);
   assert.deepEqual(summaryOf(torqueExpected), PINNED.torque);
+  assert.deepEqual(
+    Object.fromEntries(
+      pressureExpected.rows.map((row) => [row.id, row.models.linear.verdict]),
+    ),
+    PINNED.linearVerdicts.pressure,
+  );
+  assert.deepEqual(
+    Object.fromEntries(
+      torqueExpected.rows.map((row) => [row.id, row.models.linear.verdict]),
+    ),
+    PINNED.linearVerdicts.torque,
+  );
   assert.equal(document.measurements.length, 10);
   assert.deepEqual(
     document.measurements
@@ -652,11 +832,34 @@ test("two independent reference failures each flag the shared shipped lot while 
     document.measurements.find((row) => row.id === "PRS-READ-01")?.value,
     100,
   );
-  for (const row of MEASUREMENTS.filter((entry) => CONTROL_IDS.includes(entry.id))) {
+  assert.equal(
+    document.measurements.find((row) => row.id === "TRQ-READ-01")?.value,
+    50.38,
+  );
+  for (const expected of CONTROL_CHECKS) {
+    const row = document.measurements.find((entry) => entry.id === expected.id);
+    assert.ok(row, `${expected.id} is in the fixture`);
+    assert.equal(row.value, expected.value, `${expected.id} fixture value`);
+    assert.equal(row.lot, "VALVE-2603-B", `${expected.id} lot`);
     assert.equal(
-      judgeFirst(row.value, row.value, LOTS[row.lot].specs[row.instrumentId]),
+      MEASUREMENTS.find((entry) => entry.id === expected.id)?.value,
+      expected.value,
+      `${expected.id} plan value`,
+    );
+    const spec = LOTS[row.lot].specs[row.instrumentId];
+    assert.ok(
+      Math.abs(row.value - expected.bias - expected.corrected) < 1e-9,
+      `${expected.id} corrected arithmetic`,
+    );
+    assert.equal(
+      judgeFirst(row.value, row.value, spec),
       "conforms",
-      `${row.id} recorded value conforms`,
+      `${expected.id} recorded value conforms`,
+    );
+    assert.equal(
+      judgeFirst(expected.corrected, expected.corrected, spec),
+      "conforms",
+      `${expected.id} still conforms after the inherited pre-April error correction`,
     );
   }
 
@@ -724,7 +927,7 @@ test("two independent reference failures each flag the shared shipped lot while 
     [],
   );
 
-  // The control lot uses the same gauges before their suspect calibrations and is in neither report.
+  // The control lot readings predate each gauge's April calibration, so neither engine exposure window contains them and they are in neither report.
   for (const report of [openedPressure.report!, openedTorque.report!]) {
     const ids = report.results.map((row) => row.measurementId);
     assert.deepEqual(ids.filter((id) => CONTROL_IDS.includes(id)), []);

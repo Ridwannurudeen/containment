@@ -7,7 +7,7 @@
 - Pressure chain: primary standard `PRS-REF-01` (nominal 100 kPa) failed on 19 October 2026 with as-found +2 kPa. Its reporting error is -2 kPa. The adjusted offset links at 100 kPa with as-left 0, `PRS-XFER-MAR` on 2 March and `PRS-GAUGE-APR` on 6 April, carry -2 kPa to `PRS-GAUGE-03`.
 - Torque chain: reference standard `TRQ-REF-01` (nominal 100 Nm) failed on 9 November 2026 with as-found +0.5 Nm. Its reporting error is -0.5 Nm. `TRQ-XFER-MAR` on 9 March is an adjusted relative link at 100 Nm, so the error becomes a span of -0.5 / 100 = -0.005 per Nm. `TRQ-WRENCH-APR` on 13 April is an adjusted relative link at 50 Nm, which keeps that -0.005 span for `TRQ-WRENCH-03`.
 
-`VALVE-2605-A` (customer Kestrel Hydraulics, shipped) has three readings on `PRS-GAUGE-03` and three on `TRQ-WRENCH-03` in May 2026. `VALVE-2603-B` (customer Bramwell Assemblies, shipped) is the control lot. Its two pressure readings (25 March) and two torque readings (27 March) were taken on the same gauges before their April calibrations against the suspect chains, so neither suspect window contains them. All four recorded control values are inside their limits.
+`VALVE-2605-A` (customer Kestrel Hydraulics, shipped) has three readings on `PRS-GAUGE-03` and three on `TRQ-WRENCH-03` in May 2026. `VALVE-2603-B` (customer Bramwell Assemblies, shipped) is the control lot. Its two pressure readings (25 March) and two torque readings (27 March) were taken on the same gauges before their April calibrations against the suspect chains, so neither engine exposure window, which starts at the April calibration, contains them. All four recorded control values are inside their limits: 98.0 and 98.6 kPa, and 49.5 and 49.8 Nm. The control lot readings conform even after correcting for the inherited pre-April errors, -2.1 kPa on the pressure gauge and -0.45 Nm on the torque wrench.
 
 ## Import result under Step
 
@@ -32,7 +32,7 @@ Torque limits: 48 to 50.5 Nm, guarded with guard band 0.1. Conform inside 48.1 t
 
 | Measurement | Reading (Nm) | Bias (Nm) | Corrected (Nm) | Step verdict | Overall |
 | --- | ---: | ---: | ---: | --- | --- |
-| `TRQ-READ-01` | 50.4 | -0.252 | 50.652 | fails (50.652 > 50.6) | now fails |
+| `TRQ-READ-01` | 50.38 | -0.2519 | 50.6319 | fails (50.6319 > 50.6) | now fails |
 | `TRQ-READ-02` | 50.3 | -0.2515 | 50.5515 | indeterminate (between 50.4 and 50.6) | indeterminate |
 | `TRQ-READ-03` | 50 | -0.25 | 50.25 | conforms | still conforms |
 
