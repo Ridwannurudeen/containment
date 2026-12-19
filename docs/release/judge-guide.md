@@ -28,6 +28,8 @@ Ask **As-Found look-back** about a permitted failed Calibration and verify its c
 
 Lab opens with a short plain-English explanation and a glossary of the terms As-found, U′, guard band *w*, TUR and Indeterminate. The Calibration and lot panels also open with plain-English explanations. In those panels, Lab and an imported case, an **Uncertainty advisory** appears when U′ exceeds the guard band or TUR is below 4:1. It changes no verdict.
 
+In **Case import**, **Load pressure example** and **Load torque example** fill Case JSON with a fictional case and run the read-only preview through the same import path; nothing is saved until you choose Import.
+
 For a separate multi-cause lot exercise, use each source calibration's **Hold**, **Repair hold** or **Approve release** action in the lot panel as offered. When a held source no longer flags the lot, **Clear stale hold** removes that source's hold only after every other cause still flagging the lot has current approval. Clearance checks the displayed evidence revision, needs lot Edit and Add comments, and does not require a second person or move the Jira status. Clear any remaining stale holds separately. This is not the repair route for GP-26Q4 in the main walkthrough, which still needs review after the correction.
 
 In **Lab** → **CSV import** → **Preview a reading exchange**, start from the original unpinned evidence and compare the three presets for GP-BAL01-03. Exchange with 18 to see Fail, with 14 to see Indeterminate and with 20 to see Conform. The presets preview the evidence. Save the canonical 03 ↔ 20 correction through the explicit import in the main walkthrough. [Full exchange census](../validation/swap-experiment.md)
