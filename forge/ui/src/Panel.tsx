@@ -1831,6 +1831,13 @@ export function Panel({
         <CorrectionChanges
           corrections={data.containment.corrections}
           truncated={data.containment.correctionsTruncated}
+          current={{
+            hash: data.report.hash,
+            revision: data.revision,
+            staleHolds: data.containment.holds
+              .filter((hold) => hold.gate === "stale")
+              .map((hold) => ({ lotId: hold.lotId, generation: hold.generation })),
+          }}
         />
       ) : null}
       {looseFeedback}
