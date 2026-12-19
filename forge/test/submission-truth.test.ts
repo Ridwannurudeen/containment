@@ -1,0 +1,1975 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { flagged, type LookBackReport } from "../../shared/engine.ts";
+import {
+  MASS_V3_CORRECTIONS,
+  MASS_V3_JULY_ONSET,
+  MASS_V3_ONSET_CORRECTIONS,
+  SAMPLE_V3_ONSET_AMENDMENT,
+  SAMPLES,
+} from "../../shared/sample-lab.ts";
+import { reportForCalibration } from "../src/core.ts";
+import type { OnsetCalibration } from "../src/records.ts";
+import { sampleRecords } from "../src/service.ts";
+import { parseMeasurementCsv } from "../ui/src/csv.ts";
+
+interface VerdictCounts {
+  stillConform: number;
+  nowFail: number;
+  indeterminate: number;
+}
+
+interface ScenarioFacts {
+  verdicts: VerdictCounts;
+  requireReview: number;
+  reviewByLot: Record<string, number>;
+  shippedCustomers: string[];
+  customersLeavingReview?: string[];
+  unshippedLots: string[];
+  movedFlaggedFrom?: string;
+  movedFlaggedTo?: string;
+  flaggedIdsChanged?: number;
+}
+
+interface AmendmentFacts {
+  pair: string[];
+  correctedMg: Record<string, number>;
+  lots: Record<string, string>;
+  at: Record<string, string>;
+  keepsVerdictTotals?: boolean;
+  customerLeavesReview?: string;
+  customerRemains?: string;
+  reviewByLotChange?: Record<string, { from: number; to: number }>;
+  preservesEveryVerdict?: boolean;
+  flaggedIdsChanged?: number;
+  movedFlaggedFrom?: string;
+  movedFlaggedTo?: string;
+}
+
+interface Facts {
+  schemaVersion: number;
+  sample: {
+    id: string;
+    policy: string;
+    measurements: number;
+    inScope: number;
+    failedStandard: string;
+    failedCalibrationAt: string;
+    asFoundErrorMg: number;
+    assetTagEvent: string;
+    julyOnset: string;
+  };
+  lots: Record<string, { customer: string; shipped: boolean }>;
+  customers: Record<string, string>;
+  scenarios: Record<
+    "baseline" | "correctedExport" | "julyPreview" | "julySaved" | "savedAmendedExport",
+    ScenarioFacts
+  >;
+  amendments: {
+    canonical: AmendmentFacts;
+    savedOnsetFirstPair: AmendmentFacts;
+    savedOnsetAmendment: AmendmentFacts;
+  };
+  julyOnset: {
+    eventId: string;
+    date: string;
+    reviewBefore: number;
+    reviewAfter: number;
+    customerLeavesReview: string;
+    customerRemains: string;
+  };
+  census: {
+    instrument: string;
+    inScopeReadings: number;
+    inScopeReadingsByLot: Record<string, number>;
+    crossLotExchanges: number;
+    totalsPreserved: number;
+    flaggedIdsChanged: number;
+    shippedCustomersChanged: number;
+    categories: {
+      sameIndividualVerdicts: number;
+      sameFlaggedIdsDifferentVerdicts: number;
+      differentFlaggedIdsSameCustomers: number;
+      differentShippedCustomers: number;
+    };
+  };
+  evidenceHashes: {
+    savedLabVersion2: Record<"baseline" | "julyPreview" | "correctedExport", string>;
+    rawFixture: Record<
+      "baseline" | "julyPreview" | "correctedExport",
+      { earlier: string; version2: string }
+    >;
+  };
+  sources: Record<string, string[]>;
+  scan: { include: string[]; exclude: string[]; optional: string[]; otherCases: string[] };
+}
+
+const root = new URL("../../../../", import.meta.url);
+const facts = JSON.parse(
+  readFileSync(new URL("scripts/submission-facts.json", root), "utf8"),
+) as Facts;
+const checker = fileURLToPath(new URL("scripts/check-submission.mjs", root));
+const doc = readFileSync(new URL("docs/numbers.md", root), "utf8");
+const sample = SAMPLES["mass-v3"];
+const records = sampleRecords(sample);
+const failure = records.find((record) => record.data.id === sample.failureId);
+assert.ok(failure?.kind === "calibration");
+const event = sample.events.find((entry) => entry.kind === "asset tag");
+assert.ok(event);
+const policy = "step";
+/** The failed calibration as a second person's approval leaves it: the July ticket's date saved. */
+const savedFailure: OnsetCalibration = {
+  ...failure.data,
+  savedOnset: {
+    date: event.at,
+    issueId: "10001",
+    issueKey: "FICTIONAL-1",
+    proposedBy: "fictional-proposer",
+    approvedBy: "fictional-approver",
+  },
+};
+const LOTS = ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"];
+const short = (customer: string) => customer.replace("Fictional Customer ", "");
+
+/** The table under `heading`: first cell to the remaining cells. */
+function table(heading: string, headers: string[]): Map<string, string[]> {
+  const start = doc.indexOf(`\n## ${heading}\n`);
+  assert.notEqual(start, -1, `docs/numbers.md has no "## ${heading}"`);
+  const end = doc.indexOf("\n## ", start + 1);
+  const [header, , ...rows] = doc
+    .slice(start, end === -1 ? undefined : end)
+    .split("\n")
+    .filter((line) => line.startsWith("|"))
+    .map((line) =>
+      line
+        .slice(1, -1)
+        .split("|")
+        .map((cell) => cell.trim().replaceAll("*", "")),
+    );
+  assert.deepEqual(header, headers, `${heading} column headings`);
+  const values = new Map(rows.map(([label, ...cells]) => [label, cells]));
+  assert.equal(values.size, rows.length, `${heading} has duplicate row labels`);
+  return values;
+}
+
+/** The exact export under `heading`, read from the document's csv block. */
+function exportUnder(heading: string): string {
+  const start = doc.indexOf(`\n## ${heading}\n`);
+  assert.notEqual(start, -1, `docs/numbers.md has no "## ${heading}"`);
+  const match = /```csv\n([\s\S]*?)```/.exec(doc.slice(start));
+  assert.ok(match, `docs/numbers.md has no csv block under "${heading}"`);
+  return match[1].trim();
+}
+
+function labWith(csv: string) {
+  const lab = sample.lab();
+  for (const row of parseMeasurementCsv(csv, records)) {
+    const index = lab.measurements.findIndex((entry) => entry.id === row.id);
+    assert.notEqual(index, -1, `${row.id} amends an existing measurement`);
+    lab.measurements[index] = row;
+  }
+  return lab;
+}
+
+function flaggedIds(report: LookBackReport): string[] {
+  return report.results
+    .filter(flagged)
+    .map((row) => row.measurementId)
+    .sort();
+}
+
+function derive(report: LookBackReport) {
+  const rows = report.results.filter(flagged);
+  return {
+    verdicts: {
+      stillConform: report.counts["still conforms"],
+      nowFail: report.counts["now fails"],
+      indeterminate: report.counts.indeterminate,
+    },
+    requireReview: rows.length,
+    reviewByLot: Object.fromEntries(
+      LOTS.map((lot) => [lot, rows.filter((row) => row.lot === lot).length]),
+    ),
+    shippedCustomers: report.customers.map((entry) => short(entry.customer)).sort(),
+    unshippedLots: [...report.held].sort(),
+  };
+}
+
+function leavingCustomers(before: LookBackReport, after: LookBackReport): string[] {
+  const remaining = new Set(derive(after).shippedCustomers);
+  return derive(before)
+    .shippedCustomers.filter((customer) => !remaining.has(customer))
+    .sort();
+}
+
+function assertNoOtherVerdicts(report: LookBackReport) {
+  assert.equal(report.counts["not made worse"], 0);
+  assert.equal(report.counts["not accepted at release"], 0);
+}
+
+describe("submission-truth facts match the engine and sample", () => {
+  const baselineLab = sample.lab();
+  const baseline = reportForCalibration(baselineLab, failure.data, policy);
+  const correctedLab = labWith(exportUnder("Corrected export"));
+  const corrected = reportForCalibration(correctedLab, failure.data, policy);
+
+  test("sample identity, baseline and canonical BAL-01 correction match the facts file", () => {
+    assertNoOtherVerdicts(baseline);
+    assertNoOtherVerdicts(corrected);
+    assert.deepEqual(facts.sample, {
+      id: "mass-v3",
+      policy,
+      measurements: baselineLab.measurements.length,
+      inScope: baseline.results.length,
+      failedStandard: failure.data.instrumentId,
+      failedCalibrationAt: failure.data.at,
+      asFoundErrorMg: failure.data.asFound,
+      assetTagEvent: event.id,
+      julyOnset: event.at,
+    });
+    assert.equal(facts.sample.measurements, 71);
+    assert.equal(facts.sample.inScope, 65);
+
+    assert.deepEqual(facts.scenarios.baseline, derive(baseline));
+    assert.deepEqual(facts.scenarios.correctedExport, {
+      ...derive(corrected),
+      customersLeavingReview: leavingCustomers(baseline, corrected),
+    });
+    assert.deepEqual(facts.scenarios.baseline.verdicts, {
+      stillConform: 49,
+      nowFail: 8,
+      indeterminate: 8,
+    });
+    assert.equal(facts.scenarios.baseline.requireReview, 16);
+    assert.deepEqual(facts.scenarios.baseline.shippedCustomers, ["B", "C"]);
+    assert.deepEqual(facts.scenarios.correctedExport.verdicts, {
+      stillConform: 49,
+      nowFail: 8,
+      indeterminate: 8,
+    });
+    assert.deepEqual(facts.scenarios.correctedExport.customersLeavingReview, ["B"]);
+    assert.deepEqual(facts.scenarios.correctedExport.shippedCustomers, ["C"]);
+    assert.deepEqual(facts.scenarios.correctedExport.reviewByLot, {
+      "GP-26Q1": 0,
+      "GP-26Q2": 0,
+      "GP-26Q3": 8,
+      "GP-26Q4": 8,
+    });
+
+    for (const lot of LOTS) {
+      const rows = baselineLab.measurements.filter((row) => row.lot === lot);
+      assert.ok(rows.length > 0, lot);
+      assert.deepEqual(facts.lots[lot], {
+        customer: short(rows[0].customer ?? ""),
+        shipped: rows[0].shipped,
+      });
+    }
+    assert.deepEqual(facts.customers, {
+      B: "Fictional Customer B",
+      C: "Fictional Customer C",
+    });
+
+    const canonical = facts.amendments.canonical;
+    const parsed = parseMeasurementCsv(exportUnder("Corrected export"), records);
+    assert.deepEqual(canonical.pair, parsed.map((row) => row.id));
+    assert.deepEqual(canonical.pair, MASS_V3_CORRECTIONS.map(([id]) => id));
+    assert.deepEqual(canonical.pair, ["GP-BAL01-03", "GP-BAL01-20"]);
+    for (const id of canonical.pair) {
+      const original = baselineLab.measurements.find((row) => row.id === id);
+      const amended = correctedLab.measurements.find((row) => row.id === id);
+      assert.ok(original && amended);
+      assert.equal(canonical.lots[id], original.lot);
+      assert.equal(canonical.at[id], original.at);
+      assert.equal(canonical.correctedMg[id], amended.value);
+      assert.deepEqual(amended, { ...original, value: amended.value });
+    }
+    assert.deepEqual(canonical.correctedMg, {
+      "GP-BAL01-03": 100015,
+      "GP-BAL01-20": 100034,
+    });
+    // Values, not only ids: the facts, the numbers.md CSV and the sample constants agree.
+    assert.deepEqual(canonical.correctedMg, Object.fromEntries(MASS_V3_CORRECTIONS));
+    assert.deepEqual(Object.fromEntries(parsed.map((row) => [row.id, row.value])), canonical.correctedMg);
+    assert.equal(canonical.keepsVerdictTotals, true);
+    assert.deepEqual(baseline.counts, corrected.counts);
+    assert.equal(canonical.customerLeavesReview, leavingCustomers(baseline, corrected)[0]);
+    assert.equal(canonical.customerRemains, derive(corrected).shippedCustomers[0]);
+    assert.deepEqual(canonical.reviewByLotChange, {
+      "GP-26Q2": {
+        from: derive(baseline).reviewByLot["GP-26Q2"],
+        to: derive(corrected).reviewByLot["GP-26Q2"],
+      },
+      "GP-26Q4": {
+        from: derive(baseline).reviewByLot["GP-26Q4"],
+        to: derive(corrected).reviewByLot["GP-26Q4"],
+      },
+    });
+  });
+
+  test("14 July preview and saved onset both lower review from 16 to 11", () => {
+    assert.equal(event.id, "EV-0714-TAG");
+    assert.equal(event.at, "2026-07-14T09:00:00.000Z");
+    assert.equal(event.at, MASS_V3_JULY_ONSET);
+    const preview = reportForCalibration(baselineLab, failure.data, policy, {
+      pinnedOnset: event.at,
+    });
+    const saved = reportForCalibration(baselineLab, savedFailure, policy);
+    for (const report of [preview, saved]) {
+      assertNoOtherVerdicts(report);
+      assert.deepEqual(report.counts, preview.counts);
+      assert.deepEqual(derive(report), derive(preview));
+    }
+    assert.deepEqual(facts.scenarios.julyPreview, {
+      ...derive(preview),
+      customersLeavingReview: leavingCustomers(baseline, preview),
+    });
+    assert.deepEqual(facts.scenarios.julySaved, {
+      ...derive(saved),
+      customersLeavingReview: leavingCustomers(baseline, saved),
+    });
+    assert.deepEqual(facts.julyOnset, {
+      eventId: event.id,
+      date: event.at,
+      reviewBefore: derive(baseline).requireReview,
+      reviewAfter: derive(preview).requireReview,
+      customerLeavesReview: leavingCustomers(baseline, preview)[0],
+      customerRemains: derive(preview).shippedCustomers[0],
+    });
+    assert.deepEqual([facts.julyOnset.reviewBefore, facts.julyOnset.reviewAfter], [16, 11]);
+    assert.deepEqual(facts.scenarios.julyPreview.verdicts, {
+      stillConform: 54,
+      nowFail: 4,
+      indeterminate: 7,
+    });
+    assert.deepEqual(facts.scenarios.julyPreview.reviewByLot, {
+      "GP-26Q1": 0,
+      "GP-26Q2": 0,
+      "GP-26Q3": 5,
+      "GP-26Q4": 6,
+    });
+  });
+
+  test("saved-onset amendment and its first pair match the engine", () => {
+    const saved = reportForCalibration(baselineLab, savedFailure, policy);
+    const firstPair = reportForCalibration(correctedLab, savedFailure, policy);
+    const amendedLab = labWith(exportUnder("Saved-onset amendment"));
+    const amended = reportForCalibration(amendedLab, savedFailure, policy);
+    for (const report of [firstPair, amended]) assertNoOtherVerdicts(report);
+
+    // The BAL-01 pair preserves every verdict once the onset is saved.
+    assert.deepEqual(firstPair.counts, saved.counts);
+    assert.deepEqual(flaggedIds(firstPair), flaggedIds(saved));
+    assert.equal(
+      firstPair.results.every(
+        (row, index) =>
+          row.models.step.verdict === saved.results[index].models.step.verdict &&
+          row.overall === saved.results[index].overall,
+      ),
+      true,
+    );
+    const firstPairFacts = facts.amendments.savedOnsetFirstPair;
+    assert.deepEqual(firstPairFacts.pair, ["GP-BAL01-03", "GP-BAL01-20"]);
+    assert.equal(
+      firstPairFacts.preservesEveryVerdict,
+      firstPair.results.every(
+        (row, index) =>
+          row.models.step.verdict === saved.results[index].models.step.verdict &&
+          row.overall === saved.results[index].overall,
+      ),
+    );
+    const firstPairChanged = flaggedIds(firstPair).filter((id) => !flaggedIds(saved).includes(id));
+    const firstPairRemoved = flaggedIds(saved).filter((id) => !flaggedIds(firstPair).includes(id));
+    assert.equal(firstPairFacts.flaggedIdsChanged, firstPairChanged.length + firstPairRemoved.length);
+    assert.equal(firstPairFacts.flaggedIdsChanged, 0);
+
+    // The saved-onset amendment preserves the totals and moves one flagged result.
+    const before = new Set(flaggedIds(saved));
+    const after = new Set(flaggedIds(amended));
+    const removed = flaggedIds(saved).filter((id) => !after.has(id));
+    const added = flaggedIds(amended).filter((id) => !before.has(id));
+    assert.deepEqual(removed, ["GP-BAL03-03"]);
+    assert.deepEqual(added, ["GP-BAL03-06"]);
+    const lotOf = (id: string) => {
+      const row = baselineLab.measurements.find((entry) => entry.id === id);
+      assert.ok(row, id);
+      return row.lot;
+    };
+    assert.deepEqual(facts.scenarios.savedAmendedExport, {
+      ...derive(amended),
+      movedFlaggedFrom: lotOf(removed[0]),
+      movedFlaggedTo: lotOf(added[0]),
+      flaggedIdsChanged: removed.length + added.length,
+    });
+    assert.deepEqual(amended.counts, saved.counts);
+    assert.deepEqual(derive(amended).verdicts, {
+      stillConform: 54,
+      nowFail: 4,
+      indeterminate: 7,
+    });
+    assert.deepEqual(derive(amended).reviewByLot, {
+      "GP-26Q1": 0,
+      "GP-26Q2": 0,
+      "GP-26Q3": 4,
+      "GP-26Q4": 7,
+    });
+    assert.equal(derive(amended).requireReview, 11);
+    assert.equal(facts.scenarios.savedAmendedExport.flaggedIdsChanged, 2);
+
+    const amendment = facts.amendments.savedOnsetAmendment;
+    const parsed = parseMeasurementCsv(exportUnder("Saved-onset amendment"), records);
+    assert.deepEqual(amendment.pair, parsed.map((row) => row.id));
+    assert.deepEqual(amendment.pair, SAMPLE_V3_ONSET_AMENDMENT);
+    assert.deepEqual(amendment.pair, MASS_V3_ONSET_CORRECTIONS.map(([id]) => id));
+    assert.deepEqual(amendment.pair, ["GP-BAL03-03", "GP-BAL03-06"]);
+    assert.deepEqual(amendment.correctedMg, Object.fromEntries(MASS_V3_ONSET_CORRECTIONS));
+    assert.deepEqual(Object.fromEntries(parsed.map((row) => [row.id, row.value])), amendment.correctedMg);
+    for (const id of amendment.pair) {
+      const original = baselineLab.measurements.find((row) => row.id === id);
+      const changed = amendedLab.measurements.find((row) => row.id === id);
+      assert.ok(original && changed);
+      assert.ok(original.at > event.at, `${id} was recorded after the saved onset`);
+      assert.equal(amendment.lots[id], original.lot);
+      assert.equal(amendment.at[id], original.at);
+      assert.equal(amendment.correctedMg[id], changed.value);
+      assert.deepEqual(changed, { ...original, value: changed.value });
+    }
+    assert.notEqual(amendment.lots["GP-BAL03-03"], amendment.lots["GP-BAL03-06"]);
+    assert.equal(amendment.keepsVerdictTotals, true);
+    assert.equal(amendment.movedFlaggedFrom, lotOf(removed[0]));
+    assert.equal(amendment.movedFlaggedTo, lotOf(added[0]));
+    assert.equal(amendment.flaggedIdsChanged, removed.length + added.length);
+  });
+
+  test("census matches the engine enumeration of every in-scope cross-lot BAL-01 exchange", () => {
+    const balanceRows = baseline.results.filter((row) => row.instrumentId === "BAL-01");
+    const byLot = Object.fromEntries(
+      LOTS.filter((lot) => balanceRows.some((row) => row.lot === lot)).map((lot) => [
+        lot,
+        balanceRows.filter((row) => row.lot === lot).length,
+      ]),
+    );
+    assert.equal(balanceRows.length, 23);
+    assert.deepEqual(byLot, {
+      "GP-26Q2": 3,
+      "GP-26Q3": 13,
+      "GP-26Q4": 7,
+    });
+
+    const baseIds = flaggedIds(baseline).join();
+    const baseCustomers = baseline.customers
+      .map((entry) => entry.customer)
+      .sort()
+      .join("|");
+    const counts = { pairs: 0, preserved: 0, flaggedChanged: 0, customersChanged: 0 };
+    const categories = {
+      sameIndividualVerdicts: 0,
+      sameFlaggedIdsDifferentVerdicts: 0,
+      differentFlaggedIdsSameCustomers: 0,
+      differentShippedCustomers: 0,
+    };
+    const countKeys = Object.keys(baseline.counts) as Array<keyof LookBackReport["counts"]>;
+    for (const [leftIndex, left] of balanceRows.entries()) {
+      for (const right of balanceRows.slice(leftIndex + 1)) {
+        if (left.lot === right.lot) continue;
+        counts.pairs++;
+        const lab = sample.lab();
+        const leftIndexInLab = lab.measurements.findIndex((row) => row.id === left.measurementId);
+        const rightIndexInLab = lab.measurements.findIndex((row) => row.id === right.measurementId);
+        assert.notEqual(leftIndexInLab, -1);
+        assert.notEqual(rightIndexInLab, -1);
+        const leftValue = lab.measurements[leftIndexInLab].value;
+        lab.measurements[leftIndexInLab] = {
+          ...lab.measurements[leftIndexInLab],
+          value: lab.measurements[rightIndexInLab].value,
+        };
+        lab.measurements[rightIndexInLab] = {
+          ...lab.measurements[rightIndexInLab],
+          value: leftValue,
+        };
+        const report = reportForCalibration(lab, failure.data, policy);
+        if (!countKeys.every((key) => baseline.counts[key] === report.counts[key])) continue;
+        counts.preserved++;
+        const ids = flaggedIds(report);
+        const sameIds = ids.join() === baseIds;
+        const customers = report.customers
+          .map((entry) => entry.customer)
+          .sort()
+          .join("|");
+        const sameCustomers = customers === baseCustomers;
+        if (!sameIds) counts.flaggedChanged++;
+        if (!sameCustomers) counts.customersChanged++;
+        const verdictsChanged = report.results.some(
+          (row, index) => row.models.step.verdict !== baseline.results[index].models.step.verdict,
+        );
+        if (!sameCustomers) categories.differentShippedCustomers++;
+        else if (!sameIds) categories.differentFlaggedIdsSameCustomers++;
+        else if (verdictsChanged) categories.sameFlaggedIdsDifferentVerdicts++;
+        else categories.sameIndividualVerdicts++;
+      }
+    }
+    assert.deepEqual(counts, { pairs: 151, preserved: 151, flaggedChanged: 52, customersChanged: 16 });
+    assert.deepEqual(facts.census, {
+      instrument: "BAL-01",
+      inScopeReadings: balanceRows.length,
+      inScopeReadingsByLot: byLot,
+      crossLotExchanges: counts.pairs,
+      totalsPreserved: counts.preserved,
+      flaggedIdsChanged: counts.flaggedChanged,
+      shippedCustomersChanged: counts.customersChanged,
+      categories,
+    });
+    assert.deepEqual(categories, {
+      sameIndividualVerdicts: 97,
+      sameFlaggedIdsDifferentVerdicts: 2,
+      differentFlaggedIdsSameCustomers: 36,
+      differentShippedCustomers: 16,
+    });
+  });
+
+  test("evidence hashes match docs/numbers.md and the raw-fixture reports", () => {
+    const savedLabTable = table("Evidence hashes after the calculation upgrade", [
+      "Scenario",
+      "Version 2 hash",
+    ]);
+    const rawTable = table("Raw fixture evidence hashes", [
+      "Scenario",
+      "Earlier hash",
+      "Version 2 hash",
+    ]);
+    const unquote = (value: string) => value.replaceAll("`", "");
+    const rows: Array<["baseline" | "julyPreview" | "correctedExport", string]> = [
+      ["baseline", "Baseline"],
+      ["julyPreview", "July 14 preview"],
+      ["correctedExport", "Corrected export"],
+    ];
+    const reports = {
+      baseline,
+      julyPreview: reportForCalibration(baselineLab, failure.data, policy, {
+        pinnedOnset: event.at,
+      }),
+      correctedExport: corrected,
+    };
+    const allHashes = new Set<string>();
+    for (const [key, label] of rows) {
+      const savedHash = unquote(savedLabTable.get(label)![0]);
+      assert.match(savedHash, /^[a-f0-9]{64}$/);
+      assert.equal(facts.evidenceHashes.savedLabVersion2[key], savedHash);
+
+      const [earlierCell, version2Cell] = rawTable.get(label)!;
+      const earlier = unquote(earlierCell);
+      const version2 = unquote(version2Cell);
+      assert.match(earlier, /^[a-f0-9]{64}$/);
+      assert.match(version2, /^[a-f0-9]{64}$/);
+      assert.notEqual(earlier, version2);
+      assert.equal(reports[key].calculationSemanticsVersion, 2);
+      assert.equal(version2, reports[key].hash);
+      assert.deepEqual(facts.evidenceHashes.rawFixture[key], { earlier, version2 });
+      allHashes.add(savedHash);
+      allHashes.add(earlier);
+      allHashes.add(version2);
+    }
+    assert.equal(allHashes.size, 9);
+  });
+
+  test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
+    const drift: string[] = [];
+    for (const [key, sources] of Object.entries(facts.sources)) {
+      const tokens = SOURCE_TOKENS[key];
+      assert.ok(tokens, `SOURCE_TOKENS covers ${key}`);
+      assert.equal(tokens.length, sources.length, `${key} token count matches source count`);
+      for (const [index, source] of sources.entries()) {
+        assert.match(source, /^[^:]+:\d+$/, `${key} source format`);
+        const separator = source.lastIndexOf(":");
+        const file = source.slice(0, separator);
+        const recorded = Number(source.slice(separator + 1));
+        const lines = readRepo(file).split(/\r?\n/);
+        const expected = Array.isArray(tokens[index]) ? tokens[index] : [tokens[index]];
+        const matches = lines.flatMap((line, at) =>
+          expected.every((token) => line.includes(token)) ? [at + 1] : [],
+        );
+        assert.ok(
+          matches.length > 0,
+          `${key}: ${file} should contain ${JSON.stringify(expected)}`,
+        );
+        const found = matches.reduce((best, line) =>
+          Math.abs(line - recorded) < Math.abs(best - recorded) ? line : best,
+        );
+        if (found !== recorded) {
+          drift.push(`${key}: recorded ${file}:${recorded}, found ${file}:${found}`);
+        }
+      }
+    }
+    if (drift.length > 0) t.diagnostic(`citation drift: ${drift.join("; ")}`);
+    assert.deepEqual(Object.keys(SOURCE_TOKENS).sort(), Object.keys(facts.sources).sort());
+  });
+});
+
+const SOURCE_TOKENS: Record<string, Array<string | string[]>> = {
+  "sample.id": ["`mass-v3`"],
+  "sample.policy": ["| Policy | Step |"],
+  "sample.measurements": ["| Measurements | 71 |"],
+  "sample.inScope": ["| In scope | 65 |"],
+  "sample.failedStandard": ["| Failed standard | REF-100G |"],
+  "sample.failedCalibrationAt": ["2026-11-18T09:00:00.000Z"],
+  "sample.asFoundErrorMg": ["| As-found error (mg) | 80 |"],
+  "sample.assetTagEvent": ["EV-0714-TAG"],
+  "sample.julyOnset": ["2026-07-14T09:00:00.000Z", "2026-07-14T09:00:00.000Z"],
+  lots: [
+    "| GP-26Q1 | A | shipped |",
+    "| GP-26Q2 | B | shipped |",
+    "| GP-26Q3 | C | shipped |",
+    "| GP-26Q4 | A | unshipped |",
+  ],
+  customers: [["Fictional Customer B", "Fictional Customer C"]],
+  "scenarios.baseline.verdicts": [
+    "| Still conform | 49 |",
+    "| Now fail | 8 |",
+    "| Indeterminate | 8 |",
+  ],
+  "scenarios.baseline.requireReview": ["| Require review | 16 |"],
+  "scenarios.baseline.reviewByLot": [
+    "| GP-26Q1 requiring review | 0 |",
+    "| GP-26Q2 requiring review | **1** |",
+    "| GP-26Q3 requiring review | 8 |",
+    "| GP-26Q4 requiring review | **7** |",
+  ],
+  "scenarios.baseline.shippedCustomers": ["| **B, C** |"],
+  "scenarios.baseline.unshippedLots": ["| Unshipped lots requiring review | GP-26Q4 |"],
+  "scenarios.correctedExport.verdicts": [
+    "| Still conform | 49 | 54 | 49 |",
+    "| Now fail | 8 | 4 | 8 |",
+    "| Indeterminate | 8 | 7 | 8 |",
+  ],
+  "scenarios.correctedExport.requireReview": ["| Require review | 16 | 11 | 16 |"],
+  "scenarios.correctedExport.reviewByLot": [
+    "| GP-26Q1 requiring review | 0 | 0 | 0 |",
+    "| GP-26Q2 requiring review | **1** | 0 | **0** |",
+    "| GP-26Q3 requiring review | 8 | 5 | 8 |",
+    "| GP-26Q4 requiring review | **7** | 6 | **8** |",
+  ],
+  "scenarios.correctedExport.shippedCustomers": ["| **B, C** | C | **C** |"],
+  "scenarios.correctedExport.customersLeavingReview": ["Customer B leaves the review list"],
+  "scenarios.correctedExport.unshippedLots": ["| Unshipped lots requiring review | GP-26Q4 |"],
+  "scenarios.julyPreview.verdicts": [
+    "| Still conform | 49 | 54 |",
+    "| Now fail | 8 | 4 |",
+    "| Indeterminate | 8 | 7 |",
+  ],
+  "scenarios.julyPreview.requireReview": ["| Require review | 16 | 11 |"],
+  "scenarios.julyPreview.reviewByLot": [
+    "| GP-26Q1 requiring review | 0 | 0 |",
+    "| GP-26Q2 requiring review | **1** | 0 |",
+    "| GP-26Q3 requiring review | 8 | 5 |",
+    "| GP-26Q4 requiring review | **7** | 6 |",
+  ],
+  "scenarios.julyPreview.shippedCustomers": ["| **B, C** | C |"],
+  "scenarios.julyPreview.customersLeavingReview": ["| **B, C** | C |"],
+  "scenarios.julyPreview.unshippedLots": ["| Unshipped lots requiring review | GP-26Q4 |"],
+  "scenarios.julySaved.verdicts": [
+    "| Still conform | 49 | 54 | 49 | 54 |",
+    "| Now fail | 8 | 4 | 8 | 4 |",
+    "| Indeterminate | 8 | 7 | 8 | 7 |",
+  ],
+  "scenarios.julySaved.requireReview": ["| Require review | 16 | 11 | 16 | 11 |"],
+  "scenarios.julySaved.reviewByLot": [
+    "| GP-26Q1 requiring review | 0 | 0 | 0 | 0 |",
+    "| GP-26Q2 requiring review | **1** | 0 | **0** | 0 |",
+    "| GP-26Q3 requiring review | 8 | 5 | 8 | 5 |",
+    "| GP-26Q4 requiring review | **7** | 6 | **8** | 6 |",
+  ],
+  "scenarios.julySaved.shippedCustomers": ["| **B, C** | C | **C** | C |"],
+  "scenarios.julySaved.customersLeavingReview": ["customer B leaves the list"],
+  "scenarios.julySaved.unshippedLots": ["| Unshipped lots requiring review | GP-26Q4 |"],
+  "scenarios.savedAmendedExport.verdicts": [
+    "| Still conform | 49 | 54 | 49 | 54 | 54 |",
+    "| Now fail | 8 | 4 | 8 | 4 | 4 |",
+    "| Indeterminate | 8 | 7 | 8 | 7 | 7 |",
+  ],
+  "scenarios.savedAmendedExport.requireReview": ["| Require review | 16 | 11 | 16 | 11 | 11 |"],
+  "scenarios.savedAmendedExport.reviewByLot": [
+    "| GP-26Q1 requiring review | 0 | 0 | 0 | 0 | 0 |",
+    "| GP-26Q2 requiring review | **1** | 0 | **0** | 0 | 0 |",
+    "| GP-26Q3 requiring review | 8 | 5 | 8 | 5 | **4** |",
+    "| GP-26Q4 requiring review | **7** | 6 | **8** | 6 | **7** |",
+  ],
+  "scenarios.savedAmendedExport.shippedCustomers": ["| **B, C** | C | **C** | C | C |"],
+  "scenarios.savedAmendedExport.unshippedLots": ["| Unshipped lots requiring review | GP-26Q4 |"],
+  "scenarios.savedAmendedExport.movedFlaggedFrom": ["GP-26Q3"],
+  "scenarios.savedAmendedExport.movedFlaggedTo": ["GP-26Q4"],
+  "scenarios.savedAmendedExport.flaggedIdsChanged": ["| 2 |", "flagged result moves"],
+  "amendments.canonical.pair": ["GP-BAL01-03", "GP-BAL01-20"],
+  "amendments.canonical.correctedMg": ["100015", "100034"],
+  "amendments.canonical.lots": ["GP-26Q2", "GP-26Q4"],
+  "amendments.canonical.at": ["2026-06-25T09:00:00.000Z", "2026-10-22T09:00:00.000Z"],
+  "amendments.canonical.keepsVerdictTotals": [
+    "leaves the verdict totals unchanged",
+    "additional GP-26Q4 measurement requires review",
+  ],
+  "amendments.canonical.customerLeavesReview": ["Customer B leaves the review list"],
+  "amendments.canonical.customerRemains": ["| **B, C** | C | **C** |"],
+  "amendments.canonical.reviewByLotChange": [
+    "additional GP-26Q4 measurement requires review",
+    "change from 1 to 0 and 7 to 8",
+  ],
+  "amendments.savedOnsetFirstPair.pair": [["GP-BAL01-03", "GP-BAL01-20"]],
+  "amendments.savedOnsetFirstPair.preservesEveryVerdict": ["preserves every verdict"],
+  "amendments.savedOnsetFirstPair.flaggedIdsChanged": ["| 0 |"],
+  "amendments.savedOnsetAmendment.pair": ["GP-BAL03-03", "GP-BAL03-06"],
+  "amendments.savedOnsetAmendment.correctedMg": ["99964", "100055"],
+  "amendments.savedOnsetAmendment.lots": ["GP-26Q3", "GP-26Q4"],
+  "amendments.savedOnsetAmendment.at": ["2026-09-15T09:00:00.000Z", "2026-10-06T09:00:00.000Z"],
+  "amendments.savedOnsetAmendment.keepsVerdictTotals": ["Verdict totals stay 54, 4 and 7"],
+  "amendments.savedOnsetAmendment.movedFlaggedFrom": ["GP-26Q3"],
+  "amendments.savedOnsetAmendment.movedFlaggedTo": ["GP-26Q4"],
+  "amendments.savedOnsetAmendment.flaggedIdsChanged": ["| 2 |", "flagged result moves"],
+  "julyOnset.eventId": ["EV-0714-TAG"],
+  "julyOnset.date": ["2026-07-14T09:00:00.000Z", "2026-07-14T09:00:00.000Z"],
+  "julyOnset.reviewBefore": ["Review falls from 16 to"],
+  "julyOnset.reviewAfter": ["11 and customer B leaves the list"],
+  "julyOnset.customerLeavesReview": ["customer B leaves the list"],
+  "julyOnset.customerRemains": ["| **B, C** | C | **C** |"],
+  "census.inScopeReadings": ["23 BAL-01 readings"],
+  "census.inScopeReadingsByLot": [
+    ["Q2 contributes 3 readings", "Q3 contributes 13", "Q4 contributes 7"],
+  ],
+  "census.crossLotExchanges": ["151 pairs", "| All | **151** |"],
+  "census.totalsPreserved": ["151 pairs preserving", "| All | **151** | **151** |"],
+  "census.flaggedIdsChanged": ["52 changing", "**52**"],
+  "census.shippedCustomersChanged": ["16 changing", "**16**"],
+  "census.categories.sameIndividualVerdicts": ["| Same individual verdicts | 97 |"],
+  "census.categories.sameFlaggedIdsDifferentVerdicts": [
+    "| Same flagged IDs, different verdicts | 2 |",
+  ],
+  "census.categories.differentFlaggedIdsSameCustomers": [
+    "| Different flagged IDs, same customers | 36 |",
+  ],
+  "census.categories.differentShippedCustomers": ["| Different shipped customers | 16 |"],
+  "evidenceHashes.savedLabVersion2.baseline": ["054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f"],
+  "evidenceHashes.savedLabVersion2.julyPreview": ["8660c075fa2dd9f738fd32fc09bc3417660786f9f5fde520caa7d02f92736856"],
+  "evidenceHashes.savedLabVersion2.correctedExport": ["5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72"],
+  "evidenceHashes.rawFixture.baseline": [[
+    "bb99cc31b589e882cc1baa526ed5f8c41ac8b9aa800957123067a8e91052ee21",
+    "d0ad6f47c2c4a6474efcaa93ecb956bdfb7b595d9788b5ae5560c0c88353efa8",
+  ]],
+  "evidenceHashes.rawFixture.julyPreview": [[
+    "6be6523ff84d2fb197f7bca466a8db08b33cc5f33ce0af13cf2d687ee8454bfb",
+    "65613ffb78eb618d97cba0d9878b9a4d707b92db4564831219ef32357005b959",
+  ]],
+  "evidenceHashes.rawFixture.correctedExport": [[
+    "179bac82af1f4611b3ed3a47fb896d3b2d778437a86c9fc6412e11f4fc0f22ea",
+    "f1fd3e6a17685daf3a52f65862be31ecca9640dc4a8c8daed85b15b928f47d98",
+  ]],
+};
+
+interface Finding {
+  file: string;
+  line: number;
+  severity: "error" | "warning";
+  rule: string;
+  message: string;
+}
+
+interface CheckerReport {
+  mode: "draft" | "publish";
+  files: string[];
+  summary: { files: number; errors: number; warnings: number; findings: number; suppressed: number };
+  findings: Finding[];
+  suppressed: Array<{ file: string; line: number; rule: string; reason: string }>;
+}
+
+function runChecker(args: string[]) {
+  return spawnSync(process.execPath, [checker, ...args], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function checkJson(args: string[]): { status: number | null; report: CheckerReport } {
+  const result = runChecker([...args, "--json"]);
+  assert.equal(result.error, undefined, `checker failed to start: ${result.error?.message}`);
+  const report = JSON.parse(result.stdout) as CheckerReport;
+  return { status: result.status, report };
+}
+
+function findFinding(
+  report: CheckerReport,
+  expected: { file: string; line: number; rule: string; severity?: "error" | "warning" },
+): Finding {
+  const match = report.findings.find(
+    (finding) =>
+      finding.file === expected.file &&
+      finding.line === expected.line &&
+      finding.rule === expected.rule &&
+      (expected.severity === undefined || finding.severity === expected.severity),
+  );
+  assert.ok(
+    match,
+    `expected ${expected.file}:${expected.line} [${expected.rule}] ${expected.severity ?? ""}; got:\n${report.findings
+      .map((finding) => `${finding.file}:${finding.line} ${finding.severity} [${finding.rule}] ${finding.message}`)
+      .join("\n")}`,
+  );
+  return match;
+}
+
+const REGRESSION_LINES = [
+  "| Bonus | Qualifying text (rules) | What the app has today | Supported now? |",
+  "| --- | --- | --- | --- |",
+  "| Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and four actions [1][2] | Modules present; live invocation `[VERIFY LIVE]` |",
+  "",
+  "### Do not claim",
+  "",
+  "- That the app writes data into the graph or ships a Teamwork Graph connector.",
+  "",
+  "The film opens on the answer before the question makes sense: Jira refusing to release lot GP-26Q4. Then it rewinds. The viewer watches a draft notice go to Customer B and a second person approve GP-26Q4. A corrected export swaps two readings. The totals stay at 49, 8 and 8. The consequences move: Customer B leaves review, GP-26Q4 gains a flagged reading, and its approval no longer covers the evidence. That is why Jira stopped it. Then the way back: withdraw, re-hold, approve, release.",
+  "",
+  "- **Clicks.** Punch in on \"Saved policy, Step change:\" and the three counts (`forge/ui/src/Panel.tsx:1077-1088`; \"Step change\" at `forge/ui/src/lookback.ts:4`). Scroll to **Traceability chain** (`forge/ui/src/Panel.tsx:160`); hold on REF-100G \"65 measurements\" (`:150`). Scroll to **Lots and customers** (`forge/ui/src/Panel.tsx:1179`). Choose **Review containment** (an in-panel link, `forge/ui/src/App.tsx:862`). On GP-26Q2 choose **Draft notice** (`forge/ui/src/Panel.tsx:1733`). Cut to the new Jira work item `Draft customer notice: GP-26Q2` (`forge/src/jira.ts:1058`). Leave it unsent.",
+  "",
+  "- **Clicks.** Back on the failed calibration, choose **Edit lab** (`forge/ui/src/App.tsx:857`). Open the **CSV import** tab (`forge/ui/src/Lab.tsx:24`). Choose **Load corrected export** (`forge/ui/src/Lab.tsx:926`), then **Preview import** (`:935`). The heading reads \"2 measurements ready to import\" (template at `forge/ui/src/Lab.tsx:962`). Hold on **Saved evidence vs Proposed evidence** (`forge/ui/src/Amendment.tsx:353`): GP-BAL01-03 100034 to 100015 mg, GP-BAL01-20 100015 to 100034 mg, IDs, times and lots unchanged. Choose **Import 2 measurements** (template `Import {preview.length} measurements` at `forge/ui/src/Lab.tsx:994`). Choose **Return to failed calibration** (`forge/ui/src/App.tsx:971`).",
+  "",
+  "| S09 | 0:40 (f1200) | 10.0 | R2 | Punch-in 1.33x on \"Saved policy, Step change:\" and the counts; cut to Traceability chain, REF-100G node | Hold, then one scroll | \"49 still conforms\", \"8 now fails\", \"8 indeterminate\"; \"65 measurements\" | Soft tick f+1 when the chain node lands |",
+  "| S17 | 1:36 (f2880) | 6.0 | R9 | CSV import controls | **Load corrected export**, **Preview import** | \"2 measurements ready to import\" | Click f+1 |",
+  "",
+  "[DEPENDS: impact-baseline merged] In the fictional sample, a blanket review would cover 65 measurements across 4 lots and 3 shipped customers. The evidence-directed review covers 16 results in 3 lots and 2 shipped customers. After the two-reading correction the 16 stays 16, but the lots fall to 2 and the shipped customers to 1. The app says plainly that this counts review work only and does not show that anything outside the review is unaffected. [OWNER: cite the merged impact view and review-scope source at the final head; do not turn this into time or money.]",
+  "",
+  "7. **Not a validation or accreditation claim.** The results do not show software validation, regulatory acceptance, ISO/IEC 17025 accreditation or fitness for any real laboratory.",
+  "> In a pre-registered practitioner challenge on fictional data, [N] practitioners each worked two two-reading corrections, one with As-Found and one without. Swap 1 (Customer B leaves the review list): with As-Found, [a] correct, [b] wrong, [c] undecidable, times [list]; without, [d] correct, [e] wrong, [f] undecidable, times [list]. Swap 2 (one flagged reading moves into the held lot): with As-Found, [g] correct, [h] wrong, [i] undecidable, times [list]; without, [j] correct, [k] wrong, [l] undecidable, times [list]. Small convenience sample on synthetic data; not a statistical study, validation or accreditation claim. Full protocol and every session: [link to the results file].",
+  "Not allowed: \"X% more accurate\", \"X times faster\", any average or median time, any claim beyond the sessions run, and any wording implying accreditation, regulatory acceptance or general industry results.",
+  "",
+  "| Exchange | First reading (mg) | Second reading (mg) | Conform / fail / indeterminate | Flagged by lot | Flagged IDs | Shipped customers needing review | Consequence |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- |",
+  "| GP-BAL01-01 ↔ GP-BAL01-04 | 99973 → 100052.9784 (conform) | 99986 → 100065.9888 (conform) | 49 / 8 / 8 | 0 / 1 / 8 / 7 | GP-BAL01-03, GP-BAL01-08, GP-BAL01-11, GP-BAL01-14, GP-BAL01-18, GP-BAL03-03, GP-BAL03-05, GP-BAL03-08, GP-BAL03-12, GP-DOSE01-01, GP-DOSE01-03, GP-DOSE01-04, GP-DOSE01-06, GP-DOSE01-07, GP-DOSE01-09, GP-DOSE01-11 | Fictional Customer B, Fictional Customer C | Same individual verdicts |",
+  "",
+  "| D5 | New hero frame | none | The merged **Decision summary** in \"What the correction changed\" | It prints the film's thesis in the app's own words: \"16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.\" (`forge/ui/src/DecisionDelta.tsx:102`, `:133`, `:221`). Use it as the thumbnail. |",
+];
+
+/** The 1-based number of the first line of `text` that contains `needle`, found by content so merges that move lines do not break it. */
+function lineOf(text: string, needle: string): number {
+  const index = text.split(/\r?\n/).findIndex((line) => line.includes(needle));
+  assert.notEqual(index, -1, `a line contains ${JSON.stringify(needle)}`);
+  return index + 1;
+}
+
+/** Replace `needle` on the one line that holds it; returns the corrupted text and that line's number. */
+function corrupt(
+  text: string,
+  needle: string,
+  replacement: string,
+): { text: string; line: number } {
+  const line = lineOf(text, needle);
+  const lines = text.split(/\r?\n/);
+  lines[line - 1] = lines[line - 1].replace(needle, replacement);
+  return { text: lines.join("\n"), line };
+}
+
+function noFinding(
+  report: CheckerReport,
+  file: string,
+  line: number,
+  rule: string,
+) {
+  const match = report.findings.find(
+    (finding) =>
+      finding.file === file && finding.line === line && finding.rule === rule,
+  );
+  assert.equal(
+    match,
+    undefined,
+    `unexpected ${file}:${line} [${rule}] ${match?.message}`,
+  );
+}
+
+function tempRepo(run: (root: string) => void): void {
+  const directory = mkdtempSync(path.join(tmpdir(), "asfound-submission-"));
+  try {
+    run(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function copyDoc(
+  directory: string,
+  relative: string,
+  contents?: string,
+): string {
+  const destination = path.join(directory, relative);
+  mkdirSync(path.dirname(destination), { recursive: true });
+  if (contents === undefined)
+    copyFileSync(new URL(relative, root), destination);
+  else writeFileSync(destination, contents, "utf8");
+  return destination;
+}
+
+const readRepo = (relative: string) =>
+  readFileSync(new URL(relative, root), "utf8");
+
+describe("check-submission.mjs on corrupted temp copies", () => {
+  test("reports a wrong sample figure at its file and line without touching the copy", () => {
+    tempRepo((directory) => {
+      const corrupted = corrupt(
+        readRepo("docs/numbers.md"),
+        "| 71 | 71 |",
+        "| 72 | 71 |",
+      );
+      const destination = copyDoc(directory, "docs/numbers.md", corrupted.text);
+      const { status, report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/numbers.md",
+        "--draft",
+      ]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "docs/numbers.md",
+        line: corrupted.line,
+        rule: "stale-figure",
+        severity: "error",
+      });
+      assert.equal(
+        readFileSync(destination, "utf8"),
+        corrupted.text,
+        "checker must not modify scanned files",
+      );
+    });
+
+    for (const [needle, replacement] of [
+      ["and 16 needing review", "and 17 needing review"],
+      ["GP-BAL01-03 becomes 100015 mg", "GP-BAL01-03 becomes 100034 mg"],
+    ]) {
+      tempRepo((directory) => {
+        const corrupted = corrupt(
+          readRepo("docs/release/judge-guide.md"),
+          needle,
+          replacement,
+        );
+        copyDoc(directory, "docs/release/judge-guide.md", corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "docs/release/judge-guide.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1);
+        findFinding(report, {
+          file: "docs/release/judge-guide.md",
+          line: corrupted.line,
+          rule: "stale-figure",
+          severity: "error",
+        });
+      });
+    }
+  });
+
+  test("reports wrong customer and lot changes at their file and line", () => {
+    for (const replacement of [
+      "Customer B stays on the review list",
+      "Customer C leaves the review list",
+    ]) {
+      tempRepo((directory) => {
+        const corrupted = corrupt(
+          readRepo("docs/numbers.md"),
+          "Customer B leaves the review list",
+          replacement,
+        );
+        copyDoc(directory, "docs/numbers.md", corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "docs/numbers.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1);
+        findFinding(report, {
+          file: "docs/numbers.md",
+          line: corrupted.line,
+          rule: "wrong-customer-change",
+          severity: "error",
+        });
+      });
+    }
+
+    for (const [file, needle, replacement] of [
+      ["docs/release/checklist.md", "Q4 review 7→8", "Q4 review 7→7"],
+      [
+        "docs/release/judge-guide.md",
+        "moves from GP-26Q3 to GP-26Q4",
+        "moves from GP-26Q4 to GP-26Q3",
+      ],
+    ]) {
+      tempRepo((directory) => {
+        const corrupted = corrupt(readRepo(file), needle, replacement);
+        copyDoc(directory, file, corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          file,
+          "--draft",
+        ]);
+        assert.equal(status, 1);
+        findFinding(report, {
+          file,
+          line: corrupted.line,
+          rule: "wrong-lot-change",
+          severity: "error",
+        });
+      });
+    }
+  });
+
+  test("reports a retired remote-agent or VPS claim at its file and line", () => {
+    tempRepo((directory) => {
+      const readme = readRepo("README.md");
+      copyDoc(directory, "README.md");
+      const { status, report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "README.md",
+        "--draft",
+      ]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "## Deploy the service on the VPS"),
+        rule: "retired-claim",
+        severity: "error",
+      });
+      findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "speaking A2A 1.0 JSON-RPC"),
+        rule: "retired-claim",
+        severity: "error",
+      });
+      const stale = findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "52 still conform"),
+        rule: "stale-figure",
+        severity: "error",
+      });
+      // One finding per line and rule: the triple and the obsolete-figure message share it.
+      assert.match(stale.message, /52\/3\/2/);
+      assert.match(stale.message, /obsolete mass-v2/);
+      assert.equal(
+        report.findings.filter(
+          (finding) =>
+            finding.line === stale.line && finding.rule === "stale-figure",
+        ).length,
+        1,
+      );
+    });
+  });
+
+  test("catches round 2 missed errors: slash totals, explicit Customer B claims, review 16 to 12, replacement-column claims and (rules) headers", () => {
+    tempRepo((directory) => {
+      const devpost = readRepo("docs/release/devpost-draft.md");
+      const devpostCases: Array<[string, string, string]> = [
+        ["Totals stay 49 / 8 / 8", "Totals stay 49 / 7 / 9", "stale-figure"],
+        ["Customer B leaves the review list", "Customer B remains on the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B is still on the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B keeps needing review", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Customer B does not leave the review list", "wrong-customer-change"],
+        ["Customer B leaves the review list", "Both B and C remain on the review list after the swap", "wrong-customer-change"],
+        ["review falls 16 to 11", "review falls 16 to 12", "stale-figure"],
+      ];
+      for (const [needle, replacement, rule] of devpostCases) {
+        const corrupted = corrupt(devpost, needle, replacement);
+        copyDoc(directory, "docs/release/devpost-draft.md", corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "docs/release/devpost-draft.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1, replacement);
+        findFinding(report, {
+          file: "docs/release/devpost-draft.md",
+          line: corrupted.line,
+          rule,
+          severity: "error",
+        });
+      }
+      const seeded = [
+        ["The exported result was 49 / 7 / 9.", "stale-figure"],
+        ["The look-back shows 49 / 7 / 9.", "stale-figure"],
+        ["The 14 July onset lowers review from 16 to 12.", "stale-figure"],
+        ["Review goes 16 → 12.", "stale-figure"],
+        ["Only 12 results still need review after 14 July.", "stale-figure"],
+      ] as const;
+      const good = [
+        "The exported result was 49 / 8 / 8.",
+        "The 14 July preview shows 16 to 11.",
+        "Review goes 16 → 11.",
+        "Customer B leaves the review list and Customer C remains.",
+      ];
+      copyDoc(
+        directory,
+        "docs/seed.md",
+        `${seeded.map(([line]) => line).join("\n")}\n${good.join("\n")}\n`,
+      );
+      const seeds = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/seed.md",
+        "--draft",
+      ]);
+      assert.equal(seeds.status, 1);
+      for (const [index, [, rule]] of seeded.entries()) {
+        findFinding(seeds.report, {
+          file: "docs/seed.md",
+          line: index + 1,
+          rule,
+          severity: "error",
+        });
+      }
+      for (const [index, line] of good.entries()) {
+        assert.deepEqual(
+          seeds.report.findings.filter(
+            (finding) => finding.line === seeded.length + index + 1,
+          ),
+          [],
+          line,
+        );
+      }
+    });
+  });
+
+  test("only the exact Qualifying text (rules) header quotes a column", () => {
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "docs/release/rules-probe.md",
+        [
+          "| Claim (rules) | Note |",
+          "| --- | --- |",
+          "| Jira enforcement was verified live on a production Jira site; As-Found is GDPR compliant. | ok |",
+        ].join("\n") + "\n",
+      );
+      const { status, report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/rules-probe.md",
+        "--draft",
+      ]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "docs/release/rules-probe.md",
+        line: 3,
+        rule: "enforcement-claim",
+        severity: "error",
+      });
+      findFinding(report, {
+        file: "docs/release/rules-probe.md",
+        line: 3,
+        rule: "compliance-claim",
+        severity: "error",
+      });
+      assert.deepEqual(report.suppressed, []);
+    });
+  });
+
+  test("the unquoted replacement column of readme-proposed-changes is checked", () => {
+    const file = "docs/release/readme-proposed-changes.md";
+    const text = readRepo(file);
+    tempRepo((directory) => {
+      const wrongFigure = corrupt(
+        text,
+        "The recommended v3 baseline is 49/8/8",
+        "The recommended v3 baseline is 49/7/9",
+      );
+      copyDoc(directory, file, wrongFigure.text);
+      const figure = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(figure.status, 1);
+      findFinding(figure.report, {
+        file,
+        line: wrongFigure.line,
+        rule: "stale-figure",
+        severity: "error",
+      });
+      assert.ok(
+        !figure.report.suppressed.some(
+          (entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure",
+        ),
+        "the replacement column is not suppressed",
+      );
+
+      const wrongClaim = corrupt(
+        text,
+        "Native Rovo supplies four read-only actions.",
+        "Native Rovo supplies four read-only actions and is GDPR compliant; Jira enforces release.",
+      );
+      copyDoc(directory, file, wrongClaim.text);
+      const claim = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(claim.status, 1);
+      findFinding(claim.report, {
+        file,
+        line: wrongClaim.line,
+        rule: "compliance-claim",
+        severity: "error",
+      });
+      findFinding(claim.report, {
+        file,
+        line: wrongClaim.line,
+        rule: "enforcement-claim",
+        severity: "error",
+      });
+    });
+  });
+
+  test("reports an em dash at its file and line", () => {
+    tempRepo((directory) => {
+      const corrupted = corrupt(
+        readRepo("docs/numbers.md"),
+        "unchanged. Customer",
+        "unchanged \u2014 Customer",
+      );
+      const destination = copyDoc(directory, "docs/numbers.md", corrupted.text);
+      const { status, report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/numbers.md",
+        "--draft",
+      ]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "docs/numbers.md",
+        line: corrupted.line,
+        rule: "em-dash",
+        severity: "error",
+      });
+      assert.equal(report.findings.length, 1);
+      assert.equal(readFileSync(destination, "utf8"), corrupted.text);
+    });
+  });
+
+  test("treats placeholders as warnings in draft mode and errors in publish mode", () => {
+    const guide = readRepo("docs/release/judge-guide.md");
+    const timeLine = lineOf(guide, "[TIME AFTER INSTALL TEST]");
+    const ownerLine = lineOf(guide, "[OWNER: public URLs]");
+    const draftLine = lineOf(guide, "draft for owner review");
+    tempRepo((directory) => {
+      copyDoc(directory, "docs/release/judge-guide.md");
+      const draft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/judge-guide.md",
+        "--draft",
+      ]);
+      assert.equal(draft.status, 0);
+      assert.ok(draft.report.findings.length > 0);
+      assert.equal(
+        draft.report.findings.every(
+          (finding) => finding.severity === "warning",
+        ),
+        true,
+      );
+      const placeholder = findFinding(draft.report, {
+        file: "docs/release/judge-guide.md",
+        line: timeLine,
+        rule: "placeholder",
+        severity: "warning",
+      });
+      assert.ok(placeholder.message.includes("[TIME AFTER INSTALL TEST]"));
+      assert.ok(placeholder.message.includes("[VERIFY LIVE]"));
+      findFinding(draft.report, {
+        file: "docs/release/judge-guide.md",
+        line: ownerLine,
+        rule: "placeholder",
+        severity: "warning",
+      });
+
+      const publish = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/judge-guide.md",
+        "--publish",
+      ]);
+      assert.equal(publish.status, 1);
+      assert.equal(
+        publish.report.findings.every(
+          (finding) => finding.severity === "error",
+        ),
+        true,
+      );
+      findFinding(publish.report, {
+        file: "docs/release/judge-guide.md",
+        line: timeLine,
+        rule: "placeholder",
+        severity: "error",
+      });
+      findFinding(publish.report, {
+        file: "docs/release/judge-guide.md",
+        line: ownerLine,
+        rule: "placeholder",
+        severity: "error",
+      });
+      findFinding(publish.report, {
+        file: "docs/release/judge-guide.md",
+        line: draftLine,
+        rule: "draft-status",
+        severity: "error",
+      });
+    });
+  });
+
+  test("clean canonical text passes both modes, and pending live markers fail only at publish", () => {
+    const cleanLines = [
+      "# Statement",
+      "",
+      "The fictional mass-v3 sample has 71 measurements, 65 in scope, 49 conforming, 8 failing and 8 indeterminate, with 16 needing review.",
+      "Shipped customers B and C require review. The corrected export swaps GP-BAL01-03 and GP-BAL01-20: GP-BAL01-03 becomes 100015 mg and GP-BAL01-20 becomes 100034 mg.",
+      "Customer B leaves the review list, Customer C stays, and the totals remain 49 conforming, 8 failing and 8 indeterminate.",
+      "GP-26Q2 moves from 1 to 0 and GP-26Q4 goes from 7 to 8.",
+      "The 14 July preview lowers review from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate.",
+      "Under the saved onset, one flagged result moves from GP-26Q3 into GP-26Q4. GP-BAL03-03 becomes 99964 mg and GP-BAL03-06 becomes 100055 mg.",
+      "Cross-lot BAL-01 exchanges: 151 pairs, with 52 changing flagged IDs and 16 changing shipped customers.",
+      "The evidence hashes are 054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f and d0ad6f47c2c4a6474efcaa93ecb956bdfb7b595d9788b5ae5560c0c88353efa8.",
+    ];
+    tempRepo((directory) => {
+      const destination = copyDoc(
+        directory,
+        "notes.md",
+        `${cleanLines.join("\n")}\n`,
+      );
+      const draft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--draft",
+      ]);
+      assert.equal(draft.status, 0);
+      assert.deepEqual(draft.report.findings, []);
+      const publish = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
+      assert.equal(publish.status, 0);
+      assert.deepEqual(publish.report.findings, []);
+
+      const pendingLine = cleanLines.length + 1;
+      writeFileSync(
+        destination,
+        `${cleanLines.join("\n")}\n[VERIFY LIVE]\n`,
+        "utf8",
+      );
+      const pendingDraft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--draft",
+      ]);
+      assert.equal(pendingDraft.status, 0);
+      findFinding(pendingDraft.report, {
+        file: "notes.md",
+        line: pendingLine,
+        rule: "placeholder",
+        severity: "warning",
+      });
+      const pendingPublish = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
+      assert.equal(pendingPublish.status, 1);
+      findFinding(pendingPublish.report, {
+        file: "notes.md",
+        line: pendingLine,
+        rule: "placeholder",
+        severity: "error",
+      });
+    });
+  });
+
+  test("discovers optional devpost and demo drafts when present", () => {
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "devpost.md",
+        "# Devpost draft\nA claim with an \u2014 em dash.\n",
+      );
+      copyDoc(
+        directory,
+        "docs/demo-script.md",
+        "# Demo script\nSecond \u2014 em dash.\n",
+      );
+      const { status, report } = checkJson(["--root", directory, "--draft"]);
+      assert.deepEqual(report.files, ["devpost.md", "docs/demo-script.md"]);
+      assert.equal(status, 1);
+      findFinding(report, {
+        file: "devpost.md",
+        line: 2,
+        rule: "em-dash",
+        severity: "error",
+      });
+      findFinding(report, {
+        file: "docs/demo-script.md",
+        line: 2,
+        rule: "em-dash",
+        severity: "error",
+      });
+    });
+  });
+
+  test("real false positives from review stay clean: quoted rule text, UI strings, blanket scope, lot breakdowns, negations", () => {
+    // Verbatim lines from the Devpost, bonus write-up, demo-script and shot-list drafts and from docs/validation.
+    const lines = REGRESSION_LINES;
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "docs/release/regressions.md",
+        `${lines.join("\n")}\n`,
+      );
+      const draft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/regressions.md",
+        "--draft",
+      ]);
+      assert.equal(
+        draft.status,
+        0,
+        draft.report.findings
+          .map(
+            (finding) => `${finding.line} [${finding.rule}] ${finding.message}`,
+          )
+          .join("\n"),
+      );
+      assert.deepEqual(
+        draft.report.findings.filter(
+          (finding) => finding.rule !== "placeholder",
+        ),
+        [],
+      );
+      // The rules quote is suppressed, not lost: --json says where and why.
+      const quotedRow =
+        lines.findIndex((line) => line.includes("`rovo:agentConnector`")) + 1;
+      assert.deepEqual(
+        draft.report.suppressed
+          .filter((entry) => entry.line === quotedRow)
+          .map((entry) => [entry.rule, entry.reason]),
+        [["retired-claim", 'quoted column "Qualifying text (rules)"']],
+      );
+      // The app-claim cells on the same row are still checked.
+      const claimed = [...lines];
+      claimed[quotedRow - 1] = claimed[quotedRow - 1].replace(
+        "`rovo:skill` and four actions",
+        "`rovo:skill`, four actions and an A2A connector",
+      );
+      writeFileSync(
+        path.join(directory, "docs/release/regressions.md"),
+        `${claimed.join("\n")}\n`,
+        "utf8",
+      );
+      const rowClaim = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/regressions.md",
+        "--draft",
+      ]);
+      findFinding(rowClaim.report, {
+        file: "docs/release/regressions.md",
+        line: quotedRow,
+        rule: "retired-claim",
+        severity: "error",
+      });
+    });
+  });
+
+  test("the quoted marker covers readme-proposed-changes' statements to replace, and removing it restores the errors", () => {
+    const file = "docs/release/readme-proposed-changes.md";
+    const text = readRepo(file);
+    const marker = "<!-- submission-truth: quoted -->";
+    const tableRows = [
+      lineOf(text, "| `README.md:5,7"),
+      lineOf(text, "| `README.md:70"),
+      lineOf(text, "| `scripts/verify-site.md:43,45,47` |"),
+    ];
+    tempRepo((directory) => {
+      copyDoc(directory, file);
+      const marked = checkJson([
+        "--root",
+        directory,
+        "--files",
+        file,
+        "--draft",
+      ]);
+      assert.equal(marked.status, 0);
+      assert.deepEqual(
+        marked.report.findings.filter(
+          (finding) => finding.severity === "error",
+        ),
+        [],
+      );
+      for (const line of tableRows) {
+        assert.ok(
+          marked.report.suppressed.some((entry) => entry.line === line),
+          `${file}:${line} is suppressed`,
+        );
+      }
+      assert.ok(
+        marked.report.suppressed.every(
+          (entry) => entry.reason === 'quoted column "Statement to replace"',
+        ),
+      );
+
+      copyDoc(directory, file, text.replace(` ${marker}`, ""));
+      const unmarked = checkJson([
+        "--root",
+        directory,
+        "--files",
+        file,
+        "--draft",
+      ]);
+      assert.equal(unmarked.status, 1);
+      assert.deepEqual(unmarked.report.suppressed, []);
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[0],
+        rule: "retired-claim",
+        severity: "error",
+      });
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[1],
+        rule: "stale-figure",
+        severity: "error",
+      });
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[2],
+        rule: "stale-figure",
+        severity: "error",
+      });
+    });
+  });
+
+  test("detects the review's missed errors: clause-scoped retirement, new retired claims, mass-v2 rows, Jira itself enforces, new placeholders", () => {
+    const cases: Array<[string, string | null, string[]?]> = [
+      [
+        "Assign it a work item or @mention it, and it posts the result on the work item.",
+        "retired-claim",
+      ],
+      [
+        "The parser is deterministic, with no LLM, so every number comes from what the person wrote.",
+        "retired-claim",
+      ],
+      [
+        "Each Jira site (`cloudId`) gets its own lab, seeded with a sample lab on first use.",
+        "retired-claim",
+      ],
+      [
+        "In Configure, save the existing release destination (default **Released**), then install the gate.",
+        "retired-claim",
+      ],
+      [
+        "Re-attach without a system token. SubscribeToTask must receive recovered evidence through completion.",
+        "retired-claim",
+      ],
+      [
+        "There is no schema migration. Start from a fresh `DB_FILE` (move the old one aside): otherwise stored look-backs no longer replay.",
+        "retired-claim",
+      ],
+      ["cd remote && npm ci", "retired-claim"],
+      [
+        "Expect 23 links and 63 SQL measurement rows associated with Lot issue ids.",
+        "stale-figure",
+      ],
+      ["The fictional sample has 72 measurements.", "stale-figure"],
+      [
+        "A blanket review would cover four shipped customers.",
+        "wrong-customer-change",
+      ],
+      [
+        "As-Found turns context into a release decision that Jira itself enforces.",
+        "enforcement-claim",
+      ],
+      [
+        "The Containment gate refuses the release.",
+        "enforcement-claim",
+      ],
+      [
+        "As-Found turns context into a release decision that Jira itself enforces. [VERIFY LIVE]",
+        null,
+        ["enforcement-claim"],
+      ],
+      [
+        "[DEPENDS: swap-atlas merged] Every exchange can be browsed in Lab.",
+        "placeholder",
+      ],
+      [
+        "In the challenge, [N] practitioners each worked [a] corrections, times [list].",
+        "placeholder",
+      ],
+      ["The app is SOC 2 compliant.", "compliance-claim"],
+      [
+        "The rules [R1] and source [7] apply; see the [experiment](../swap-experiment.md).",
+        null,
+        ["placeholder"],
+      ],
+      ["- [x] Done item.", null, ["placeholder"]],
+      ["Index `rows[i]` and arr[N] in code are not template slots.", null, ["placeholder"]],
+      ["On a twin installation, confirm an id in `ALLOWED_APP_IDS` works.", "retired-claim"],
+      [
+        "Former removed assignment invocation: @mention and A2A are retired.",
+        null,
+        ["retired-claim"],
+      ],
+      [
+        "Expect 71 SQL measurement rows; a SHA-256 hash is a 64-character hash.",
+        null,
+        ["stale-figure"],
+      ],
+      [
+        "As-Found sends measurement data to an external analytics service for scoring.",
+        "privacy-claim",
+      ],
+      [
+        "The manifest declares external egress to api.example.com.",
+        "privacy-claim",
+      ],
+      [
+        "Data leaves Atlassian: the app calls a third-party API to parse failures.",
+        "privacy-claim",
+      ],
+      ["As-Found is Runs on Atlassian.", "privacy-claim"],
+      ["The app qualifies for the Runs on Atlassian badge.", "privacy-claim"],
+      ["The parser uses GPT-5 to read free text.", "privacy-claim"],
+      ["Built with Claude and OpenAI Codex.", "privacy-claim"],
+      ["An LLM drafts each customer notice.", "privacy-claim"],
+      ["Powered by Gemini, with DeepSeek for summaries.", "privacy-claim"],
+      ["As-Found meets GDPR requirements.", "privacy-claim"],
+      ["The app runs with no LLM.", null, ["privacy-claim"]],
+      ["An earlier version used an external service.", null, ["privacy-claim"]],
+      [
+        "The connector, external endpoint, remote origin and the system-token scopes are removed.",
+        null,
+        ["privacy-claim", "retired-claim"],
+      ],
+      ["It has no external egress.", null, ["privacy-claim"]],
+    ];
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "notes.md",
+        `${cases.map(([line]) => line).join("\n")}\n`,
+      );
+      const { report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
+      for (const [index, [, rule, absent]] of cases.entries()) {
+        if (rule)
+          findFinding(report, {
+            file: "notes.md",
+            line: index + 1,
+            rule,
+            severity: "error",
+          });
+        for (const missing of absent ?? [])
+          noFinding(report, "notes.md", index + 1, missing);
+      }
+    });
+  });
+
+  test("sample figures apply to every scanned document except listed other cases; other claims apply everywhere", () => {
+    const caseLines = [
+      "A fictional valve actuator case has 2 lots, 10 measurements and 2 deviation records.",
+      "The torque report gives 1 still conforms, 1 now fails, 1 indeterminate.",
+      "It runs on the VPS.",
+    ];
+    tempRepo((directory) => {
+      copyDoc(directory, "case.md", `${caseLines.join("\n")}\n`);
+      const other = checkJson(["--root", directory, "--files", "case.md", "--draft"]);
+      findFinding(other.report, { file: "case.md", line: 1, rule: "stale-figure", severity: "error" });
+      findFinding(other.report, { file: "case.md", line: 2, rule: "stale-figure", severity: "error" });
+      findFinding(other.report, { file: "case.md", line: 3, rule: "retired-claim", severity: "error" });
+
+      // A short launch post without any sample identifier is still checked as a sample claim.
+      copyDoc(
+        directory,
+        "post.md",
+        "In the fictional run, 48 still conform, 9 now fail and 8 are indeterminate. Review falls from 16 to 12 after the onset, across 70 measurements.\n",
+      );
+      const post = checkJson(["--root", directory, "--files", "post.md", "--draft"]);
+      assert.equal(post.status, 1);
+      findFinding(post.report, { file: "post.md", line: 1, rule: "stale-figure", severity: "error" });
+
+      // The imported compound case is the listed other case and stays clean.
+      assert.deepEqual(facts.scan.otherCases, ["docs/validation/compound-case.md"]);
+      copyDoc(directory, "docs/validation/compound-case.md");
+      const compound = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/validation/compound-case.md",
+        "--draft",
+      ]);
+      assert.equal(compound.status, 0);
+      assert.deepEqual(compound.report.findings, []);
+    });
+  });
+
+  test("refuses paths outside --root, under remote/, inside .git or node_modules and .env files without reading them", () => {
+    const secret = "DUMMY-SCRATCH-VALUE-NEVER-PRINTED";
+    const denied = [
+      ".env",
+      ".env.local",
+      "docs/.env.md",
+      "remote/deploy/notes.md",
+      "remote/logs/today.md",
+      "forge/remote/notes.md",
+      "node_modules/pkg/README.md",
+      ".git/notes.md",
+    ];
+    tempRepo((directory) => {
+      const repo = path.join(directory, "repo");
+      copyDoc(repo, "docs/numbers.md");
+      for (const relative of denied) copyDoc(repo, relative, `# ${secret}\n`);
+      const outside = copyDoc(directory, "outside.md", `# ${secret}\n`);
+      const outsideFacts = copyDoc(directory, "outside-facts.json", `{"secret": ${secret}}\n`);
+      const badFacts = copyDoc(repo, "docs/bad-facts.json", `{"a": ${secret}}\n`);
+      const wrongShapeFacts = copyDoc(repo, "docs/wrong-facts.json", `{"a": 1}\n`);
+      // Junctions need no elevation on Windows; one as --root and one under it both resolve into remote/.
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      symlinkSync(path.join(repo, "remote", "deploy"), path.join(directory, "root-link"), linkType);
+      symlinkSync(path.join(repo, "remote", "deploy"), path.join(repo, "docs-link"), linkType);
+      const refusedRuns = [
+        ["--root", path.join(directory, "root-link"), "--files", "notes.md"],
+        ["--root", repo, "--files", "docs-link/notes.md"],
+        ...[...denied, "../outside.md", outside, "docs/../../outside.md"].map(
+          (file) => ["--root", repo, "--files", file],
+        ),
+        ["--root", repo, "--files", "docs/numbers.md,remote/logs/today.md"],
+        ["--root", path.join(repo, "remote"), "--files", "deploy/notes.md"],
+        ["--root", path.join(repo, "remote", "logs"), "--files", "today.md"],
+        [
+          "--root",
+          path.join(repo, "node_modules", "pkg"),
+          "--files",
+          "README.md",
+        ],
+        ["--root", path.join(repo, ".git"), "--files", "notes.md"],
+        [
+          "--root",
+          repo,
+          "--files",
+          "docs/numbers.md",
+          "--facts",
+          path.join(repo, ".env"),
+        ],
+        [
+          "--root",
+          repo,
+          "--files",
+          "docs/numbers.md",
+          "--facts",
+          path.join(repo, "remote", "deploy", "notes.md"),
+        ],
+      ];
+      for (const args of refusedRuns) {
+        const result = runChecker([...args, "--json"]);
+        assert.equal(result.status, 2, args.join(" "));
+        assert.equal(result.stdout, "", args.join(" "));
+        assert.match(result.stderr, /Refused/, args.join(" "));
+        assert.ok(
+          !result.stderr.includes(secret),
+          `${args.join(" ")} must not print file contents`,
+        );
+      }
+      // --facts outside both --root and the repository is refused and never read.
+      const outsideFactsRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        outsideFacts,
+        "--json",
+      ]);
+      assert.equal(outsideFactsRun.status, 2);
+      assert.equal(outsideFactsRun.stdout, "");
+      assert.match(outsideFactsRun.stderr, /Refused --facts path, never read/);
+      assert.ok(!outsideFactsRun.stderr.includes(secret));
+      assert.ok(!outsideFactsRun.stderr.includes(secret.slice(0, 10)));
+
+      // An unreadable facts file inside --root reports only the failure reason, never its contents.
+      const badFactsRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        badFacts,
+        "--json",
+      ]);
+      assert.equal(badFactsRun.status, 2);
+      assert.equal(badFactsRun.stdout, "");
+      assert.match(badFactsRun.stderr, /not valid JSON/);
+      assert.ok(!badFactsRun.stderr.includes(secret));
+      assert.ok(!badFactsRun.stderr.includes(secret.slice(0, 10)));
+
+      // Valid JSON of the wrong shape exits 2 with a usage message instead of a stack trace.
+      const wrongShapeRun = runChecker([
+        "--root",
+        repo,
+        "--files",
+        "docs/numbers.md",
+        "--facts",
+        wrongShapeFacts,
+        "--json",
+      ]);
+      assert.equal(wrongShapeRun.status, 2);
+      assert.equal(wrongShapeRun.stdout, "");
+      assert.match(wrongShapeRun.stderr, /missing required sections/);
+      assert.doesNotMatch(wrongShapeRun.stderr, /TypeError|at .*check-submission/);
+
+      // The default scan skips a .env file that matches docs/*.md.
+      const scan = checkJson(["--root", repo]);
+      assert.deepEqual(scan.report.files, ["docs/numbers.md"]);
+      assert.equal(scan.status, 0);
+    });
+  });
+
+  test("fails a draft or publish run over zero files with exit code 2, documented in help", () => {
+    tempRepo((directory) => {
+      for (const mode of ["--publish", "--draft"]) {
+        const result = runChecker(["--root", directory, mode]);
+        assert.equal(result.status, 2, mode);
+        assert.equal(result.stdout, "");
+        assert.match(result.stderr, /No file to check/);
+      }
+    });
+    const help = runChecker(["--help"]);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^\s+2\s+usage error/m);
+    assert.match(help.stdout, /no file to check/);
+    assert.match(help.stdout, /submission-truth: quoted/);
+  });
+
+  test("scans validation docs and new judge docs, but no listed lane note", () => {
+    const laneNotes = facts.scan.exclude.filter(
+      (pattern) => !pattern.includes("*"),
+    );
+    tempRepo((directory) => {
+      const judgeDocs = [
+        "docs/rovo-guide.md",
+        "docs/validation/README.md",
+        "docs/validation/reference/swap-census.md",
+        "docs/walkthrough.md",
+      ];
+      const excludedPatternNotes = [
+        "docs/w1-note.md",
+        "docs/w2-note.md",
+        "docs/w3-note.md",
+        "docs/w4-note.md",
+        "docs/w5-note.md",
+        "docs/w6-note.md",
+        "docs/w7-cold-open.md",
+        "docs/w8-note.md",
+        "docs/w9-note.md",
+      ];
+      const scannedNames = [
+        "docs/w99-future-note.md",
+        "docs/workflow-guide.md",
+        "docs/what-judges-see.md",
+      ];
+      for (const relative of [...judgeDocs, ...laneNotes, ...excludedPatternNotes, ...scannedNames])
+        copyDoc(directory, relative, "# Note\n");
+      const { status, report } = checkJson(["--root", directory]);
+      assert.equal(status, 0);
+      assert.deepEqual(report.files, [...judgeDocs, ...scannedNames].sort());
+    });
+  });
+
+  test("scans the real repository in draft mode and gates every scanned document except the two owner-maintained files", (t) => {
+    const { status, report } = checkJson(["--draft"]);
+    assert.ok(
+      status === 0 || status === 1,
+      `unexpected checker exit ${status}`,
+    );
+    for (const file of [
+      "README.md",
+      "docs/release/judge-guide.md",
+      "docs/numbers.md",
+      "scripts/verify-site.md",
+      "docs/validation/swap-experiment.md",
+      "docs/validation/reference/swap-census.md",
+    ]) {
+      assert.ok(report.files.includes(file), file);
+    }
+    for (const pattern of facts.scan.exclude.filter(
+      (entry) => !entry.includes("*"),
+    )) {
+      assert.ok(!report.files.includes(pattern), `${pattern} is a lane note`);
+    }
+    assert.ok(!report.files.includes("docs/w7-cold-open.md"), "lane notes are excluded by pattern");
+    assert.equal(report.summary.findings, report.findings.length);
+    assert.equal(report.summary.suppressed, report.suppressed.length);
+    assert.equal(
+      report.summary.errors + report.summary.warnings,
+      report.findings.length,
+    );
+    for (const finding of report.findings) {
+      assert.ok(finding.file.length > 0);
+      assert.ok(Number.isInteger(finding.line) && finding.line > 0);
+      assert.ok(finding.rule.length > 0);
+      assert.ok(finding.message.length > 0);
+      assert.ok(finding.severity === "error" || finding.severity === "warning");
+    }
+    // Every scanned document except README.md and scripts/verify-site.md is gated: zero errors.
+    const gatedErrors = report.findings.filter(
+      (finding) =>
+        finding.severity === "error" &&
+        finding.file !== "README.md" &&
+        finding.file !== "scripts/verify-site.md",
+    );
+    assert.deepEqual(
+      gatedErrors.map(
+        (finding) => `${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`,
+      ),
+      [],
+    );
+    // The two owner-maintained files stay recorded until the owner replaces them.
+    const ownerErrors = (file: string) =>
+      report.findings.filter(
+        (finding) => finding.file === file && finding.severity === "error",
+      ).length;
+    t.diagnostic(
+      `owner-maintained errors: README.md ${ownerErrors("README.md")}, scripts/verify-site.md ${ownerErrors("scripts/verify-site.md")}`,
+    );
+  });
+});
