@@ -258,6 +258,57 @@ summary {
 details[open] summary {
   margin-bottom: 12px;
 }
+.preview-notice {
+  margin-bottom: 16px;
+  padding: 12px;
+  border-left: 4px solid var(--ds-border-accent, var(--blue));
+  background: var(--ds-background-accent-subtle, var(--surface));
+  font-weight: 600;
+}
+#preview-report h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.saved-policy,
+.consequence {
+  font-weight: 600;
+}
+.verdict-counts span + span {
+  margin-left: 0.25em;
+}
+.table-scroll {
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+.lots-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.lots-table caption {
+  margin-bottom: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: left;
+}
+.lots-table th,
+.lots-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ds-border, var(--border));
+  vertical-align: top;
+}
+.lots-table thead th,
+.lots-table tbody th {
+  font-weight: 600;
+}
+#preview-evidence {
+  margin-top: 16px;
+}
+.hash {
+  overflow-wrap: anywhere;
+}
 ::selection {
   color: var(--ds-text-inverse, var(--inverse));
   background: var(--ds-background-brand-bold, var(--blue));

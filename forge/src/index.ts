@@ -5,12 +5,14 @@ import { createAgentActions } from "./actions.ts";
 import { createAmendmentPreview } from "./amend.ts";
 import { createCaseHandlers } from "./case-import.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
+import type { LookBackReport } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE_ID,
   SAMPLES,
   SELECTABLE_SAMPLES,
   type SampleId,
 } from "../../shared/sample-lab.ts";
+import { reportForCalibration } from "./core.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "./jira.ts";
 import { createPrivacyHandler } from "./privacy.ts";
@@ -39,7 +41,9 @@ import {
   labView,
   LabService,
   legacyResetGeneration,
+  orderForCalculation,
   sampleOf,
+  sampleRecords,
   settingsVersion,
   WRITE_LEASE_SECONDS,
   type FullEvidence,
@@ -57,6 +61,14 @@ export { trustedSite } from "./read-auth.ts";
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** The Configure page's read-only sample look-back, computed in memory without SQL or Jira writes. */
+export interface InvestigationPreview {
+  sample: "mass-v3";
+  measurements: number;
+  /** Unit of the sample's failed instrument, shown beside the as-found reading. */
+  unit: string;
+  report: LookBackReport;
+}
 interface AdminDependencies {
   db: Pick<
     Database,
@@ -334,6 +346,28 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     const settings = parseSettings({ ...payloadObject(input), recordsMode: dependencies.recordsMode });
     await requireEvidenceBrowse(dependencies.user, settings.projectId);
     return dependencies.preflightWorkflow(settings);
+  });
+  define("previewInvestigation", async () => {
+    const sample = SAMPLES["mass-v3"];
+    const lab = sample.lab();
+    const failure = sampleRecords(sample).find(
+      (record) => record.kind === "calibration" && record.data.id === sample.failureId,
+    );
+    if (failure?.kind !== "calibration")
+      throw new Error("The mass-v3 sample has no failed calibration.");
+    orderForCalculation(lab);
+    // "step" is the sample's default policy; the preview reads no saved settings.
+    const report = reportForCalibration(lab, failure.data, "step");
+    const instrument = lab.instruments.find(
+      (entry) => entry.id === report.failure.instrumentId,
+    );
+    if (!instrument) throw new Error("The mass-v3 sample instrument is missing.");
+    return {
+      sample: "mass-v3",
+      measurements: lab.measurements.length,
+      unit: instrument.unit,
+      report,
+    } satisfies InvestigationPreview;
   });
   define("createSample", async (site, input) => {
     const { sample, operation, projectId, repair, pauseAfterEvidence, optionalSetup } = payloadObject(input);

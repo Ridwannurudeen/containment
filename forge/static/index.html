@@ -17,6 +17,24 @@
       <p id="status" role="status" aria-live="polite" aria-atomic="true">
         Loading lab settings…
       </p>
+      <section id="preview-investigation" aria-labelledby="preview-title">
+        <h2 id="preview-title">Preview the investigation</h2>
+        <p id="preview-help" class="subtle">
+          See the engine's look-back for the fictional mass-v3 sample without
+          Jira or SQL writes. This works before setup, even when the release
+          workflow preflight stops.
+        </p>
+        <div class="actions">
+          <button
+            id="preview-investigation-button"
+            type="button"
+            aria-describedby="preview-help"
+          >
+            Preview the investigation
+          </button>
+        </div>
+        <div id="preview-report" hidden></div>
+      </section>
       <form id="settings-form">
         <fieldset id="settings-fields" disabled>
           <div class="field">

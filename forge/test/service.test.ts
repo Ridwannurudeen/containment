@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, Hash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import type {
   InterimCheck,
@@ -33,7 +33,7 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createLabResolver, createReleaseValidator } from "../src/index.ts";
+import { createAdminResolver, createLabResolver, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
@@ -2928,6 +2928,206 @@ test("the saved snapshot reloads authoritative edits made after the requested SQ
     )!.record,
     property,
   );
+  assert.deepEqual(labView(after), labView(await service.snapshot(SITE)));
+});
+
+test("a measurement save revalidates an invalid onset that appeared after the write", async () => {
+  const { service, db, issueId } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    await db.putContainment(site, {
+      version: 1,
+      lotId: "onset",
+      lotIssueId: onsetKey(SAMPLE_FAILURE_ID),
+      onset: { applied: {
+        date: "2099-01-01T00:00:00.000Z",
+        issueId,
+        issueKey: before.failures[0].issueKey!,
+        proposedBy: "proposer",
+        approvedBy: "approver",
+      } },
+    });
+  };
+  assert.deepEqual(
+    await service.saveMeasurements(SITE, before.revision, [row]),
+    { measurementSave: "reconciling" },
+  );
+  assert.equal((await db.listMeasurements(SITE)).find(({ id }) => id === row.id)?.value, row.value);
+
+  const current = await service.snapshot(SITE);
+  await assert.rejects(
+    service.saveMeasurements(SITE, current.revision, [{ ...row, value: row.value + 1 }]),
+    { message: "pinned onset: choose a timestamp inside the suspect window, no later than the failure" },
+  );
+  assert.equal((await db.listMeasurements(SITE)).find(({ id }) => id === row.id)?.value, row.value);
+});
+
+test("a measurement save revalidates a lot guard band changed after the write", async () => {
+  const { service, db, fake } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const lot = before.records.find((entry) => entry.record.kind === "lot")!;
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    const record = fake.issues.get(lot.issueId!)!.properties!.asfound as LabRecord;
+    assert(record.kind === "lot");
+    const specification = record.data.specifications[0];
+    specification.decisionRule = {
+      kind: "guarded",
+      guardBand: Math.abs(specification.upper - specification.lower) + 1,
+    };
+  };
+  assert.deepEqual(
+    await service.saveMeasurements(SITE, before.revision, [row]),
+    { measurementSave: "reconciling" },
+  );
+  assert.equal((await db.listMeasurements(SITE)).find(({ id }) => id === row.id)?.value, row.value);
+});
+
+test("a measurement save revalidates a saved policy changed after the write", async (context) => {
+  const { service, db, fake } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    const settings = await db.getSettings(site);
+    await db.saveSettings(site, { ...settings!, policy: "linear" });
+  };
+  const update = context.mock.method(Hash.prototype, "update");
+  const saved = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in saved);
+  const response = labView(saved);
+  const lookBacks = update.mock.calls.filter(({ arguments: [data] }) =>
+    typeof data === "string" && data.startsWith('{"input":'),
+  ).length;
+  update.mock.restore();
+
+  const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
+  assert.equal(saved.settings.policy, "linear");
+  assert.equal(reloaded.settings.policy, "linear");
+  assert.equal(JSON.stringify(response), JSON.stringify(labView(reloaded)));
+  const reports = response.lookBacks.flatMap((entry) => "report" in entry ? [entry.report] : []);
+  assert(reports.length > 0);
+  assert(reports.every((report) => report.policy === "linear"));
+  assert.equal(lookBacks, saved.lab.calibrations.length * 2);
+});
+
+test("a measurement save revalidates a failure binding changed after the write", async (context) => {
+  const { service, db, fake } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const passing = before.records.find(
+    (entry) => entry.record.kind === "calibration" && entry.record.data.result !== "fail" && entry.issueId,
+  )!;
+  assert(passing.record.kind === "calibration");
+  const putMeasurements = db.putMeasurements.bind(db);
+  db.putMeasurements = async (site, rows) => {
+    await putMeasurements(site, rows);
+    fake.issues.get(passing.issueId!)!.fields.status.name = "Failed";
+  };
+  const update = context.mock.method(Hash.prototype, "update");
+  const saved = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in saved);
+  const response = labView(saved);
+  const lookBacks = update.mock.calls.filter(({ arguments: [data] }) =>
+    typeof data === "string" && data.startsWith('{"input":'),
+  ).length;
+  update.mock.restore();
+
+  const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
+  const newFailureId = passing.record.data.id;
+  assert(saved.failures.some(({ id }) => id === newFailureId));
+  assert.equal(JSON.stringify(response.lookBacks), JSON.stringify(labView(reloaded).lookBacks));
+  assert(response.lookBacks.some((entry) => entry.failureId === newFailureId && "report" in entry));
+  assert.equal(lookBacks, saved.lab.calibrations.length * 2);
+});
+
+test("labView recomputes look-backs when the cached validation does not match the snapshot", async () => {
+  const { service, db, fake } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = { ...before.lab.measurements[0], value: before.lab.measurements[0].value + 1 };
+  const saved = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in saved);
+  saved.settings.policy = "linear";
+  const settings = await db.getSettings(SITE);
+  await db.saveSettings(SITE, { ...settings!, policy: "linear" });
+  const response = labView(saved);
+  const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
+  assert.equal(JSON.stringify(response.lookBacks), JSON.stringify(labView(reloaded).lookBacks));
+  const reports = response.lookBacks.flatMap((entry) => "report" in entry ? [entry.report] : []);
+  assert(reports.length > 0);
+  assert(reports.every((report) => report.policy === "linear"));
+});
+
+// The revisions and full report digests were captured on 55f5ae4. The digest
+// covers every calibration's serialized report, including its evidence hash.
+for (const [count, revision, reportBytesHash] of [
+  [1, "aec53270e557e3112b1c2b4962355099ec0e404985f200b0b016103976f46aae", "4f20bb4623e95c8cf57ddb001a11dd4fab279b53fa30753b105b0d72f2ce7515"],
+  [500, "654e6c6ea1b73b696da8adffb49b3786f0c86f22f69a82499a933bd49a77536c", "8fa343c27159f67bbc057c3c8fb1285db3d137fb568547726fcccb123a91ef28"],
+] as const) {
+  test(`a ${count}-row measurement save reuses validation and preserves report bytes`, async (context) => {
+    const { db, fake, service } = await fixture("forge-storage");
+    const before = await service.snapshot(SITE);
+    const rows = Array.from({ length: count }, (_, i) => ({
+      ...before.lab.measurements[0],
+      id: `IMPORT-${String(count - i).padStart(3, "0")}`,
+      value: before.lab.measurements[0].value + i / 100,
+    }));
+    context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const update = context.mock.method(Hash.prototype, "update");
+    const saved = await service.saveMeasurements(SITE, before.revision, rows);
+    assert("revision" in saved);
+    const response = labView(saved);
+    // The engine hashes { lab, input } once for every full look-back.
+    const lookBacks = update.mock.calls.filter(({ arguments: [data] }) =>
+      typeof data === "string" && data.startsWith('{"input":'),
+    ).length;
+    update.mock.restore();
+
+    const reloaded = await new LabService(db, new Jira(fake.transport)).snapshot(SITE);
+    assert.equal(saved.revision, revision);
+    assert.equal(saved.revision, reloaded.revision);
+    assert.equal(saved.lab.measurements.length, before.lab.measurements.length + count);
+    assert.equal(JSON.stringify(response), JSON.stringify(labView(reloaded)));
+    const reports = reloaded.lab.calibrations.map((calibration) =>
+      reportForCalibration(reloaded.lab, calibration, reloaded.settings.policy),
+    );
+    assert.equal(createHash("sha256").update(JSON.stringify(reports)).digest("hex"), reportBytesHash);
+    assert.equal(lookBacks, saved.lab.calibrations.length);
+  });
+}
+
+test("measurement validation shares exact repeats and refuses a distinct non-finite reading before writing", async (context) => {
+  const { db, service } = await fixture("forge-storage");
+  const mapped = (await db.listRecords(SITE)).find(({ record }) => record.data.id === "CAL-BAL01-JUN")!;
+  assert(mapped.record.kind === "calibration");
+  mapped.record.data.asFound = -40;
+  await db.putRecord(SITE, mapped.record, mapped.issueId, mapped.issueKey, mapped.ready);
+
+  const before = await service.snapshot(SITE);
+  const original = before.lab.measurements[0];
+  const row = { ...original, id: `${original.id}-REPEAT` };
+  const update = context.mock.method(Hash.prototype, "update");
+  const saved = await service.saveMeasurements(SITE, before.revision, [row]);
+  assert("revision" in saved);
+  const reports = update.mock.calls.flatMap(({ arguments: [data] }) =>
+    typeof data === "string" && data.startsWith('{"input":') ? [data] : [],
+  );
+  update.mock.restore();
+  assert.equal(reports.length, saved.lab.calibrations.length);
+  assert.equal(reports.filter((report) => report.includes(`"id":"${row.id}"`)).length, 1);
+  assert.equal(saved.lab.measurements.length, before.lab.measurements.length + 1);
+
+  await assert.rejects(
+    service.saveMeasurements(SITE, saved.revision, [{ ...row, id: "DISTINCT-READING", value: Number.MAX_VALUE }]),
+    { message: "The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load." },
+  );
+  assert.equal((await service.snapshot(SITE)).revision, saved.revision);
 });
 
 for (const mode of ["jira", "forge-storage"] as const) {
@@ -6155,6 +6355,44 @@ test("Create places the GP-26Q4 hold as the fictional technician, and a solo jud
   await untilDone(() => service.createSample(SITE));
   assert.equal((await fixtureHoldState(db)).state?.hold?.generation, generation);
   assert.equal(fixtureComments(fake, lot.issueId!).length, 1);
+});
+
+test("the Configure preview matches a real mass-v3 createSample and look-back report", async () => {
+  const db = new MemoryNotebook();
+  const jira = new Jira(new FakeJira().transport);
+  const service = new LabService(db, jira);
+  await untilDone(() => service.createSample(SITE, SAMPLES["mass-v3"]));
+  const failure = (await db.listRecords(SITE)).find(
+    (entry) => entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const saved = await service.panel(SITE, failure.issueId!);
+  const admin = createAdminResolver({
+    db, jira, user: jira, service, appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
+    prepareStorage: async () => assert.fail("The preview must not prepare storage."),
+    installGate: async () => assert.fail("The preview must not install the release gate."),
+    preflightWorkflow: async () => assert.fail("The preview must not check the workflow."),
+    selfTest: async () => assert.fail("The preview must not run Self-test."),
+  });
+  const reply = await admin({
+    call: { functionKey: "previewInvestigation", payload: {} },
+    context: { cloudId: SITE },
+  }) as { ok: boolean; value?: InvestigationPreview; error?: string };
+  assert.equal(reply.ok, true, reply.error);
+  const preview = reply.value!;
+  assert.equal(preview.sample, "mass-v3");
+  assert.equal(preview.unit, "mg");
+  assert.equal(preview.measurements, saved.lab.measurements.length);
+  assert.equal(preview.measurements, 71);
+  assert.deepEqual(preview.report.counts, saved.report!.counts);
+  assert.deepEqual(preview.report.lots, saved.report!.lots);
+  assert.deepEqual(preview.report.customers, saved.report!.customers);
+  assert.deepEqual(preview.report.held, saved.report!.held);
+  assert.equal(preview.report.hash, saved.report!.hash);
+  assert.equal(preview.report.hash, "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(preview.report)),
+    JSON.parse(JSON.stringify(saved.report)),
+  );
 });
 
 test("a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets", async () => {
