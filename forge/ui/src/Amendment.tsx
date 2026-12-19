@@ -533,7 +533,7 @@ function OutcomeColumn({
     if (!row) throw new Error(`The comparison did not report "${label}".`);
     return row;
   };
-  const change = reviewChange(rowFor("Shipped customers needing review"));
+  const change = reviewChange(failure.customers);
   const approvals = rows.filter(
     (row) =>
       row.kind === "approval" &&
@@ -951,13 +951,7 @@ export function SwapAtlas({
             entry.failureId === SAMPLES["mass-v3"].failureId && "rows" in entry,
         ) ?? state.comparison.failures.find((entry) => "rows" in entry))
       : undefined;
-  const customerRow =
-    failure && "rows" in failure
-      ? failure.rows.find(
-          (row) => row.label === "Shipped customers needing review",
-        )
-      : undefined;
-  const change = customerRow ? reviewChange(customerRow) : undefined;
+  const change = failure && "rows" in failure ? reviewChange(failure.customers) : undefined;
 
   return (
     <details

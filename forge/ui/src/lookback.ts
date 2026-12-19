@@ -46,20 +46,17 @@ export function needsReview(row: MeasurementResult) {
   );
 }
 
-const customerNames = (value: string) =>
-  value === "None" ? [] : value.split(", ").filter(Boolean);
-
 /** "A", "A and B", "A, B and C". */
-function listNames(values: string[]) {
+function listNames(values: readonly string[]) {
   return values.length < 2
     ? (values[0] ?? "")
     : `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
 }
 
 /** Who enters or leaves the shipped-customer review list, from a before/after pair of engine lists. */
-export function reviewChange(row: { saved: string; proposed: string }) {
-  const before = customerNames(row.saved);
-  const after = customerNames(row.proposed);
+export function reviewChange(change: { saved: readonly string[]; proposed: readonly string[] }) {
+  const before = change.saved;
+  const after = change.proposed;
   const entering = after.filter((name) => !before.includes(name));
   const leaving = before.filter((name) => !after.includes(name));
   const staying = after.filter((name) => !entering.includes(name));
