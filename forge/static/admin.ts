@@ -137,7 +137,7 @@ checkWorkflow.id = "check-workflow";
 checkWorkflow.textContent = "Check release workflow";
 checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
 prepare.before(checkWorkflow);
-element("setup-rail-help").append(" You can check the workflow before saving. Preparing the walkthrough checks it before making changes.");
+element("setup-rail-help").append(" You can check the workflow before saving. Running guided setup checks it before making changes.");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
 let busy = false;
@@ -897,7 +897,7 @@ prepare.addEventListener("click", () => {
       const { count, creating, resetting, resetRequired, id, operation, generation, optionalSetup } = state.sample;
       if (resetting || resetRequired || ((count || creating) && id !== "mass-v3"))
         throw new Error(
-          "The hero walkthrough needs the mass-v3 sample. Use Reset sample lab to remove the current sample, then prepare the walkthrough again.",
+          "Guided setup needs the mass-v3 sample. Use Reset sample lab to remove the current sample, then run guided setup again.",
         );
       if (!evidenceReady(state.sample) || optionalSetup)
         await progress(
@@ -911,7 +911,7 @@ prepare.addEventListener("click", () => {
       const { settings, sample } = state;
       if (!settings || !evidenceReady(sample) || sample.optionalSetup || sample.id !== "mass-v3" || !sample.generation)
         throw new Error(
-          "The mass-v3 sample is not complete. Review Sample lab, then prepare the walkthrough again.",
+          "The mass-v3 sample is not complete. Review Sample lab, then run guided setup again.",
         );
       railStates[1].textContent = "Done";
       begin(2);
@@ -936,7 +936,7 @@ prepare.addEventListener("click", () => {
       if (result.verified !== true) throw new Error(result.message);
       verified = true;
       railStates[3].textContent = "Done";
-      status.textContent = "Hero walkthrough ready. Open the failed calibration to begin.";
+      status.textContent = "Guided setup ready. Open the failed calibration to begin.";
     } catch (error: unknown) {
       railStates[step].textContent = !preflightPassed && error instanceof Error
         ? `Stopped: ${error.message}`
@@ -945,7 +945,7 @@ prepare.addEventListener("click", () => {
     } finally {
       railRunning = false;
     }
-  }, "Preparing hero walkthrough…", () => (verified ? openFailure : prepare));
+  }, "Running guided setup…", () => (verified ? openFailure : prepare));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
@@ -1307,7 +1307,7 @@ function renderPreview(
   lead.textContent = "Next step: run real setup. ";
   nextStep.append(
     lead,
-    "Choose a software space, then choose Prepare hero walkthrough on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
+    "Choose a software space, then choose Run guided setup on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
   );
   const evidence = document.createElement("details");
   evidence.id = "preview-evidence";

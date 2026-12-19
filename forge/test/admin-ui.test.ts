@@ -286,7 +286,7 @@ test("Start here explains the non-contributor install, solo decision reversal an
   assert.equal(steps.length, 8);
   assert.match(steps[0].textContent!, /No developer account or\s+contributor/);
   assert.match(steps[0].textContent!, /Ask an organization administrator/);
-  assert.match(steps[0].textContent!, /Configure[\s\S]*requires\s+Administer Jira/);
+  assert.match(steps[0].textContent!.replace(/\s+/g, " "), /this app's Lab settings page\. Changing Lab settings requires Administer Jira\./);
   assert.match(steps[1].textContent!, /software space/);
   assert.match(steps[2].textContent!, /Look-back\s+panel/);
   const text = (index: number) => steps[index].textContent!.replace(/\s+/g, " ").trim();
@@ -389,6 +389,28 @@ test("Start here and the judge guide make BAL-01 the correction and preview July
   assert.match(journey, /16 to 11.*54 conforming, 4 failing and 7 indeterminate/);
   assert.match(journey, /Clear preview/);
   assert.doesNotMatch(journey, /Approve onset|GP-BAL03/);
+});
+
+test("admin copy names Lab settings and Guided setup without internal hero wording", async () => {
+  const html = await readFile("static/index.html", "utf8");
+  const source = await readFile("static/admin.ts", "utf8");
+  assert.doesNotMatch(html, /hero walkthrough/i);
+  assert.doesNotMatch(source, /hero walkthrough/i);
+  assert.doesNotMatch(html, /Configure page|Configuration requires/);
+  const f = await fixture(false);
+  assert.equal(
+    (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).textContent!.trim(),
+    "Run guided setup",
+  );
+  assert.equal(
+    f.document.getElementById("setup-rail")!.getAttribute("aria-label"),
+    "Guided setup steps",
+  );
+  const firstStep = f.document.querySelector("#start-here ol.steps > li")!;
+  assert.match(
+    firstStep.textContent!.replace(/\s+/g, " "),
+    /this app's Lab settings page\. Changing Lab settings requires Administer Jira\./,
+  );
 });
 
 test("a fresh site requires an explicit space choice before loading types or saving", async () => {
@@ -1885,6 +1907,8 @@ test("setup rail chains saveSettings, full mass-v3 createSample without pauseAft
   assert.match(r.protection(), /^Workflow protection verified\. Recorded Jira refusal/);
   assert.equal(r.openFailure.hidden, false);
   assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  assert.equal(f.status.textContent, "Guided setup ready. Open the failed calibration to begin.");
+  assert.equal(r.prepare.textContent!.trim(), "Run guided setup");
   assert.ok(f.document.activeElement === r.openFailure);
   f.document.getElementById("project")!.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
   assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
@@ -2448,9 +2472,9 @@ test("Preview the investigation shows the engine's sample look-back before setup
   );
   assert.match(
     text,
-    /Next step: run real setup\..*Prepare hero walkthrough.*saves settings itself.*Check release workflow.*holds the flagged lot and installs the release gate/,
+    /Next step: run real setup\..*Run guided setup.*saves settings itself.*Check release workflow.*holds the flagged lot and installs the release gate/,
   );
-  assert.doesNotMatch(text, /save settings, then choose Prepare hero walkthrough/);
+  assert.doesNotMatch(text, /save settings, then choose Run guided setup/);
   assert.equal(
     f.document.getElementById("preview-consequence")!.textContent,
     "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
