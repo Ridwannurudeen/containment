@@ -1,8 +1,10 @@
 import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
 import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
+import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
 import { linkedIssueIds } from "../ui/src/graph.ts";
+import { consequence, date, needsReview, number, ONSETS } from "../ui/src/lookback.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -124,6 +126,8 @@ const selfTestResults = element<HTMLOListElement>("self-test-results");
 const optionalChecks = element<HTMLDetailsElement>("optional-checks");
 const optionalResults = element<HTMLOListElement>("optional-results");
 const prepare = element<HTMLButtonElement>("prepare-walkthrough");
+const previewButton = element<HTMLButtonElement>("preview-investigation-button");
+const previewReport = element<HTMLDivElement>("preview-report");
 const checkWorkflow = document.createElement("button");
 checkWorkflow.type = "button";
 checkWorkflow.id = "check-workflow";
@@ -169,6 +173,7 @@ function controls(): void {
     !!state?.sample.resetting ||
     !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
+  previewButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
@@ -988,6 +993,137 @@ selfTest.addEventListener("click", () => {
         ? "Investigation ready. Core setup self-test passed."
         : "Core setup self-test passed. Finish Create sample lab, then run Self-test again.";
   }, "Checking lab setup…");
+});
+
+function renderPreview(preview: InvestigationPreview): void {
+  const { report } = preview;
+  const review = report.results.filter(needsReview);
+  const notice = document.createElement("p");
+  notice.id = "preview-notice";
+  notice.className = "preview-notice";
+  notice.setAttribute("role", "note");
+  notice.textContent =
+    "Preview only: fictional sample data computed in memory. It is not held in Jira and does not enforce release.";
+  const heading = document.createElement("h3");
+  heading.id = "preview-heading";
+  heading.textContent = `Look-back: ${report.failure.instrumentId}`;
+  const failure = document.createElement("p");
+  failure.id = "preview-failure";
+  failure.textContent = `Failed ${date(report.failure.at)} · as-found ${number(report.failure.asFound)} ± ${number(report.failure.asFoundU)} ${preview.unit} · k = ${number(report.failure.k ?? 2)}`;
+  const figures = document.createElement("p");
+  figures.id = "preview-figures";
+  figures.className = "verdict-counts";
+  const summary = document.createElement("span");
+  summary.textContent = `${preview.measurements} measurements, ${report.results.length} in scope, ${review.length} requiring review. `;
+  const policy = document.createElement("span");
+  policy.className = "saved-policy";
+  policy.textContent = `${ONSETS[report.policy]} policy (sample default): `;
+  const counts = document.createElement("span");
+  const verdicts = [
+    "still conforms",
+    "now fails",
+    "indeterminate",
+    "not made worse",
+    "not accepted at release",
+  ] as const;
+  counts.textContent =
+    verdicts
+      .filter((verdict) => report.counts[verdict] > 0)
+      .map((verdict) => `${report.counts[verdict]} ${verdict}`)
+      .join(", ") + ".";
+  figures.append(summary, policy, counts);
+  const outcome = document.createElement("p");
+  outcome.id = "preview-consequence";
+  outcome.className = "consequence";
+  outcome.textContent = consequence(report);
+  const tableWrap = document.createElement("div");
+  tableWrap.className = "table-scroll";
+  const table = document.createElement("table");
+  table.id = "preview-lots";
+  table.className = "lots-table";
+  const caption = document.createElement("caption");
+  caption.textContent = "Lots and customers";
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const label of [
+    "Lot",
+    "Customer",
+    "Shipment",
+    "Measurements",
+    "Verdict",
+    "Requiring review",
+  ]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = label;
+    headRow.append(cell);
+  }
+  head.append(headRow);
+  const body = document.createElement("tbody");
+  for (const lot of report.lots) {
+    const recorded = report.results.find((row) => row.lot === lot.lot);
+    const row = document.createElement("tr");
+    const lotCell = document.createElement("th");
+    lotCell.scope = "row";
+    lotCell.textContent = lot.lot;
+    row.append(lotCell);
+    for (const value of [
+      recorded?.customer ?? "Customer not recorded",
+      recorded?.shipped ? "Shipped" : "Unshipped",
+      String(lot.measurements),
+      lot.verdict,
+      String(review.filter((entry) => entry.lot === lot.lot).length),
+    ]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(caption, head, body);
+  tableWrap.append(table);
+  const nextStep = document.createElement("p");
+  nextStep.id = "preview-next-step";
+  const lead = document.createElement("strong");
+  lead.textContent = "Next step: run real setup. ";
+  nextStep.append(
+    lead,
+    "Choose a software space, then choose Prepare hero walkthrough on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
+  );
+  const evidence = document.createElement("details");
+  evidence.id = "preview-evidence";
+  const evidenceSummary = document.createElement("summary");
+  evidenceSummary.textContent = "Evidence and assumptions";
+  const assumptionList = document.createElement("ul");
+  for (const assumption of report.assumptions) {
+    const item = document.createElement("li");
+    item.textContent = assumption;
+    assumptionList.append(item);
+  }
+  const hash = document.createElement("p");
+  hash.className = "hash";
+  hash.textContent = `Evidence hash: ${report.hash}`;
+  evidence.append(evidenceSummary, assumptionList, hash);
+  previewReport.replaceChildren(
+    notice,
+    heading,
+    failure,
+    figures,
+    outcome,
+    tableWrap,
+    nextStep,
+    evidence,
+  );
+  previewReport.hidden = false;
+}
+
+previewButton.addEventListener("click", () => {
+  void action(async () => {
+    const preview = await request<InvestigationPreview>("previewInvestigation");
+    renderPreview(preview);
+    status.textContent =
+      "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
+  }, "Computing the sample look-back in memory…", () => previewButton);
 });
 
 void view.theme.enable().catch(() => {

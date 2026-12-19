@@ -440,6 +440,20 @@ export function validateLabEdit({
 
 class NotebookConflictError extends Error {}
 
+/** Orders a lab's records for calculation, so report hashes do not depend on storage order. */
+export function orderForCalculation(lab: Lab): void {
+  const byId = (a: { id: string }, b: { id: string }) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const byTime = (
+    a: { at: string; id: string },
+    b: { at: string; id: string },
+  ) => (a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b));
+  lab.instruments.sort(byId);
+  lab.calibrations.sort(byTime);
+  lab.measurements.sort(byTime);
+  lab.checks?.sort(byTime);
+}
+
 export function sampleRecords(sample: Sample = DEFAULT_SAMPLE): LabRecord[] {
   const lab = sample.lab();
   const { failure } = sample;
@@ -1385,16 +1399,7 @@ export class LabService {
       throw new Error(
         "Finish creating the sample measurements and checks before running a look-back.",
       );
-    const byId = (a: { id: string }, b: { id: string }) =>
-      a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    const byTime = (
-      a: { at: string; id: string },
-      b: { at: string; id: string },
-    ) => (a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b));
-    lab.instruments.sort(byId);
-    lab.calibrations.sort(byTime);
-    lab.measurements.sort(byTime);
-    lab.checks?.sort(byTime);
+    orderForCalculation(lab);
     const failures = items.flatMap(({ record, issue }) =>
       record.kind === "calibration" &&
       issue &&
