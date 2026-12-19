@@ -13,7 +13,7 @@ All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
 ## Recommendation
 
-**Owner's current pick: Best Agents.** It is the only bonus where the qualifying modules are all in the manifest today and the remaining proof is a live check on the judged build, not new work or paperwork.
+**Owner's current pick: Best Agents.** Its qualifying modules are in the manifest today, and its remaining proof is the lightest: an in-product Rovo check on the judged build. MCP's modules are also in the manifest, but its proof needs an external OAuth client plus the live enforcement test, and Graph and Marketplace need evidence or paperwork that does not exist yet.
 
 | Bonus | Qualifying text (rules) | What the app has today | Supported now? |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ As-Found ships a native Rovo agent, **As-Found look-back**, with one Rovo skill 
 - `explain_verdict`: explain one measurement or one lot, including the lot's recorded approval state, kept separate from the evidence revision.
 - `check_fit_for_use`: read an instrument's recorded refusal conditions, such as failed or suspect calibration ancestry.
 
-The skill, `asfound-lookback-review`, depends only on those four tools, so another agent can reuse it [2].
+The skill, `asfound-lookback-review`, depends only on those four tools [2], so it is built to be reused by other agents. [VERIFY LIVE: confirm reuse on the judged build before claiming it]
 
 The design choice that matters: every action is read-only (`actionVerb: GET`) [2]. The agent can tell you that GP-26Q4 needs review and why, and what release needs. It cannot hold the lot, approve it, draft a notice or release it. Those stay human actions in the Forge panel, and the Jira workflow validator enforces the second-person rule on the transition itself [5][9]. That split is deliberate: an agent explains the evidence; people make the decision; Jira enforces it.
 

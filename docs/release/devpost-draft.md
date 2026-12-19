@@ -86,13 +86,13 @@ The decisions change completely:
 - The approval already given on GP-26Q4 covered the old evidence, so the gate refuses release until someone holds the lot again and a second person approves the corrected evidence [15]. [VERIFY LIVE]
 - Customer B's draft notice is now obsolete and is withdrawn, with both evidence revisions on record. [VERIFY LIVE]
 
-This is not a one-off. Across all 151 cross-lot exchanges of two BAL-01 readings in the sample, every one keeps the same totals. 52 of them change which measurements need review, and 16 change which shipped customers need notice [7]. The same reading, GP-BAL01-03, can land as fail, indeterminate or conform depending on which value it trades with [8]. Equal totals do not mean equal decisions.
+This is not a one-off. Take the 23 BAL-01 readings that depend on the failed standard's June adjustment, and exchange every pair that sits in different lots: 151 exchanges. Every one keeps the same totals. 52 of them change which measurements need review, and 16 change which shipped customers need notice [7]. The same reading, GP-BAL01-03, can land as fail, indeterminate or conform depending on which value it trades with [8]. Equal totals do not mean equal decisions.
 
 The question the app is built to answer is: "The totals didn't change. Why did Jira stop the shipment?"
 
 ## How it is built on Forge
 
-Everything in the judged release runs on Forge and Jira. The owner chose a native-only release on 15 December 2026, and the earlier external service is not part of it [26].
+The judged release runs only on Forge and Jira. An earlier version used an external service; it is not part of this release [26]. [VERIFY LIVE: rows marked below are source capability until checked on the installed build.] [OWNER: delete the Teamwork Graph row if Graph is dropped.]
 
 | Forge module or service | What As-Found uses it for | Why this module |
 | --- | --- | --- |
@@ -101,12 +101,12 @@ Everything in the judged release runs on Forge and Jira. The owner chose a nativ
 | `jira:projectPage` (Lab) [16] | Edit records, import corrected CSVs, preview reading exchanges and imported cases | Records stay editable by the team, not just the admin |
 | `jira:adminPage` with `useAsConfig` [16] | Configure, sample setup, release-gate install, Self-test | One place for an admin to set the space up and check it works |
 | `jira:workflowValidator` [15] | Refuses release of a held lot without a current second-person approval | Enforcement lives in the Jira workflow people already use, not in a chat window |
-| `rovo:agent`, `rovo:skill`, four `action` modules [12][13] | Read-only look-back, suspect results, verdict explanation and fitness refusal reasons | Lets people ask about the evidence in Rovo without giving the agent write power |
-| `rovo:mcp` [14] | The same four tools for authorized external MCP clients | Other agents can ask As-Found before they act on a measurement |
+| `rovo:agent`, `rovo:skill`, four `action` modules [12][13] | Read-only look-back, suspect results, verdict explanation and fitness refusal reasons | Lets people ask about the evidence in Rovo without giving the agent write power [VERIFY LIVE] |
+| `rovo:mcp` [14] | The same four tools for authorized external MCP clients | Other agents can ask As-Found before they act on a measurement [VERIFY LIVE] |
 | Forge SQL [17] | Settings, records, results, holds, approvals, onset state, privacy ledger | Keeps customer names and approver identities out of broadly readable Jira properties |
 | `trigger` and `scheduledTrigger` [17] | Reacts to Jira updates; reconciles every five minutes; hourly personal-data reporting | Keeps saved evidence and privacy duties current without anyone pressing a button |
-| Forge Realtime [19] | A project-scoped change flag so open panels reload | Two people looking at the same lot see the same state |
-| Teamwork Graph (`read:graph:issue:jira`) [18][19] | Optional extra onset candidates from linked work, checked against the user's Jira access | Context beyond direct links, with direct Jira links as the fallback |
+| Forge Realtime [19] | A project-scoped change flag so open panels reload | Two people looking at the same lot see the same state [VERIFY LIVE] |
+| Teamwork Graph (`read:graph:issue:jira`) [18][19] | Optional extra onset candidates from linked work, checked against the user's Jira access | Context beyond direct links, with direct Jira links as the fallback [VERIFY LIVE] |
 
 The calculation engine is deterministic TypeScript shared between the panel, the Rovo actions and the tests. Results carry an evidence hash, and the calculation semantics are versioned (currently version 2) [29].
 
@@ -116,8 +116,8 @@ The rules ask for an app built on Atlassian's Forge platform that integrates wit
 
 - is a Forge app with a Forge manifest, running on the Forge Node.js runtime with Forge SQL storage [16][17];
 - is built into Jira: panels, project and admin pages, a Jira workflow validator, Jira event triggers and Jira work items as the system of record [15][16][17];
-- adds a native Rovo agent, a Rovo skill and four Rovo actions, and exposes those tools through Atlassian MCP [12][13][14];
-- optionally reads Teamwork Graph as the current user [18].
+- adds a native Rovo agent, a Rovo skill and four Rovo actions, and exposes those tools through Atlassian MCP [12][13][14] [VERIFY LIVE];
+- optionally reads Teamwork Graph as the current user [18] [VERIFY LIVE]. [OWNER: delete if Graph is dropped.]
 
 ## Business impact
 
@@ -165,7 +165,7 @@ Three separate kinds of evidence, kept apart on purpose.
 - A complete 151-exchange census and a spreadsheet anyone can open to re-check the numbers [7][21].
 - Case import with linear unit conversion across mass, pressure, torque, length, force and electrical links, with fictional pressure and torque examples [27][28].
 
-## What I learned
+## What we learned
 
 [OWNER: rewrite in your own words. Suggested points:]
 - The value is in the decision trail, not in the calculation alone. The calculation is the easy half.
@@ -183,7 +183,7 @@ Three separate kinds of evidence, kept apart on purpose.
 
 ## Built with
 
-Atlassian Forge (Node.js 24 runtime), Jira, Forge SQL, Forge Realtime, Rovo (agent, skill, actions), Atlassian MCP (`rovo:mcp`), Teamwork Graph (optional), TypeScript, React. [OWNER: confirm the tag list the form accepts]
+Atlassian Forge (Node.js 24 runtime [32]), Jira, Forge SQL, Forge Realtime, Rovo (agent, skill, actions), Atlassian MCP (`rovo:mcp`), Teamwork Graph (optional), TypeScript, React [33]. [OWNER: confirm the tag list the form accepts]
 
 ## Testing instructions for judges
 
@@ -220,7 +220,7 @@ App repository, at commit `025e5b4`:
 4. `docs/numbers.md:47-48`: corrected export leaves verdict totals unchanged; Customer B leaves; one more GP-26Q4 measurement requires review.
 5. `docs/numbers.md:76-81`: lots, customers and shipment status.
 6. `docs/numbers.md:94-97`: the two corrected readings and their values.
-7. `docs/validation/swap-experiment.md:3` and `:26`: 151 cross-lot exchanges, 151 keep totals, 52 change flagged measurements, 16 change shipped customers.
+7. `docs/validation/swap-experiment.md:3`, `:7` and `:26`: the 23 June-adjustment BAL-01 readings; 151 cross-lot exchanges, 151 keep totals, 52 change flagged measurements, 16 change shipped customers.
 8. `docs/validation/swap-experiment.md:42-44`: GP-BAL01-03 becomes fail, indeterminate or conform depending on the exchange.
 9. `docs/validation/swap-experiment.md:17`: the Forge reference test compares 10,721 row positions.
 10. `docs/numbers.md:53`: calculation semantics version 2 preserves all 213 reference verdicts across the three scenarios.
@@ -245,6 +245,8 @@ App repository, at commit `025e5b4`:
 29. `shared/engine.ts:250`: `CALCULATION_SEMANTICS_VERSION = 2`.
 30. `docs/release/judge-guide.md:16`: the notice draft names the lot; the customer name stays in protected Forge SQL.
 31. `docs/release/checklist.md:51`: judge build stays link-shared and unlicensed; Marketplace uses a separate identity.
+32. `forge/manifest.yml:3`: `nodejs24.x` runtime.
+33. `forge/package.json:23`: `react` 18.3.1.
 
 Rules (planning folder beside the app repository, `research/`):
 
