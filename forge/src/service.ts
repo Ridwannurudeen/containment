@@ -134,6 +134,8 @@ export async function acquireSampleLease(
 export const LEASE_ACQUIRE_BY_MS = 10_000;
 /** Reconcile stops starting new calibrations after this much of its invocation. */
 const RECONCILE_BUDGET_MS = 12_000;
+/** Each five-minute tick starts with the next calibration so slow ones cannot starve later ones. */
+const RECONCILE_ROTATE_MS = 300_000;
 
 /** Bounds a user action's wait so acquiring starts by 10 s into its invocation. */
 export function userLeaseWaitMs(
@@ -4130,18 +4132,24 @@ export class LabService {
     return activeId;
   }
 
-  async reconcile(site: string): Promise<void> {
-    const started = Date.now();
+  async reconcile(site: string, started = Date.now()): Promise<void> {
     const records = await this.db.listRecords(site);
+    const calibrations = records.filter(
+      (entry): entry is MappedRecord & { issueId: string } =>
+        entry.record.kind === "calibration" && Boolean(entry.issueId),
+    );
+    const offset =
+      calibrations.length === 0
+        ? 0
+        : Math.floor(started / RECONCILE_ROTATE_MS) % calibrations.length;
     const failures: unknown[] = [];
-    for (const entry of records) {
-      if (entry.record.kind === "calibration" && entry.issueId) {
-        if (Date.now() - started > RECONCILE_BUDGET_MS) break;
-        try {
-          await this.run(site, entry.issueId, undefined, true);
-        } catch (error) {
-          failures.push(error);
-        }
+    for (let index = 0; index < calibrations.length; index++) {
+      if (Date.now() - started > RECONCILE_BUDGET_MS) break;
+      const entry = calibrations[(offset + index) % calibrations.length];
+      try {
+        await this.run(site, entry.issueId, undefined, true);
+      } catch (error) {
+        failures.push(error);
       }
     }
     if (failures.length) throw failures[0];
