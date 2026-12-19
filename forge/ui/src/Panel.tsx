@@ -27,6 +27,7 @@ import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
+import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { consequence, date, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
@@ -1798,6 +1799,18 @@ export function Panel({
           controls: evidenceHistory.controls,
         }}
       />
+      {investigation && challengeApplies(data.report, data.calibrationId) && (
+        <Challenge
+          key={investigation.revision}
+          client={investigation.client}
+          revision={investigation.revision}
+          issueId={investigation.issueId}
+          busy={investigation.busy}
+          report={data.report}
+          calibrationId={data.calibrationId}
+          heading="h1"
+        />
+      )}
       <ImpactRecord
         report={data.report}
         lab={data.lab}
