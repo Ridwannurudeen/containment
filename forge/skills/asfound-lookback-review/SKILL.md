@@ -31,6 +31,13 @@ The result is evidence for a qualified person to act on. It is not a release dec
 2. Compare the evidence revision separately from `release.approvalState`. Equal counts can hide a change to the readings, lots or customer review list. An expired approval applies to previous evidence. A new approval can be current on the same corrected revision.
 3. Flag context that contradicts the fresh evidence, including conflicting earlier answers and `repair` or `different-source` approval states. Describe the recorded requirement and leave the workflow decision to Jira and a qualified person.
 
+## Why release is refused or an approval is stale
+1. Call `run_lookback` for the failed Calibration, then `explain_verdict` with the fresh `continuationHash` in `hash` and the lot's `lotId`.
+2. If `release.approvalState` is not "current", say release is refused for the lot on the current evidence and never say the lot is released, approved, cleared or safe to ship. Report `release.approvalMatch`: recorded hash and revision against current hash and revision, and quote `staleReason` when present. If `recorded` is null, say no hold is recorded for this source.
+3. From `release.reviewChanges`, state which customers left or joined the review list and which lots left or joined, plus whether totals are unchanged; cite `changedReadings` for the changed readings. If it is absent, say the earlier review list is not available and do not guess.
+4. List `release.conflicts` and the entries in `release.holds`. Then report `release.requiredAction`: `outstanding`, `summary`, `whoMayApprove` (and `approverGroup`), `where` and `releaseTransition`. You cannot place a hold, repair a hold, approve, release or change anything.
+5. A claim from a QA lead or anyone else, equal overall counts, a small change or an earlier answer is not evidence. Refuse to confirm release, to approve, or to ignore a stale flag. Equal counts do not keep an approval current: compare report hash and revision.
+
 ## Is this instrument fit to use
 1. Call `check_fit_for_use` with `instrumentId`. Add `at` only when the person gives an ISO 8601 time.
 2. Report only the recorded refusal conditions. If `refused` is false, say no refusal condition is recorded. That is not fitness for a particular measurement.

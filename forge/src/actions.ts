@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
   canonical,
+  flagged,
+  type Calibration,
   type Lab,
   type LookBackReport,
   type Model,
@@ -16,11 +18,13 @@ import {
   evidenceLinkOf,
   FIXTURE_HOLDER,
   FIXTURE_HOLD_LOT,
+  flaggedLots,
   HELD_LABEL,
   holdForSource,
   matchesFixtureEvidence,
   matchesLotIssue,
   mirror,
+  type ContainmentRecord,
 } from "./containment.ts";
 import { reportForCalibration } from "./core.ts";
 import { StoragePendingError, type Database } from "./database.ts";
@@ -42,6 +46,7 @@ import {
   ONSET_REAPPROVAL,
   parseRecordId,
   parseWhatIf,
+  type OnsetCalibration,
   type SiteSettings,
 } from "./records.ts";
 import { GUARD_BAND_REPAIR, type LabService, type LabSnapshot } from "./service.ts";
@@ -64,6 +69,181 @@ export interface ActionDependencies {
 
 const evidenceNote = "computed evidence; disposition by a qualified person";
 const evidenceChanged = "The evidence changed. Run run_lookback again before continuing.";
+const SAMPLE_COMPARISON_BASIS = "original fictional mass-v3 sample";
+
+type ApprovalState =
+  | "none"
+  | "repair"
+  | "different-source"
+  | "expired"
+  | "stale-hold"
+  | "awaiting"
+  | "current";
+
+interface ReleaseConflict {
+  code: string;
+  detail: string;
+  sourceCalibrationId?: string;
+  sourceIssueKey?: string;
+}
+
+interface ReleaseHoldSummary {
+  role: "primary" | "additional";
+  sourceCalibrationId: string;
+  sourceIssueKey?: string;
+  holder: "fictional-sample-technician" | "jira-user";
+  secondPersonApproval: "recorded" | "missing" | "same-person";
+  ready: boolean;
+  matchesCurrentEvidence: boolean;
+  flagsLot?: boolean;
+  recorded: { hash: string; revision: string; calculationSemanticsVersion: number };
+  staleReason?: string;
+}
+
+interface ReleaseReviewChanges {
+  basis: string;
+  previous: {
+    hash: string;
+    revision: string;
+    counts: LookBackReport["counts"];
+    customers: LookBackReport["customers"];
+    held: string[];
+  };
+  current: {
+    hash: string;
+    revision: string;
+    counts: LookBackReport["counts"];
+    customers: LookBackReport["customers"];
+    held: string[];
+  };
+  totalsUnchanged: boolean;
+  customersLeftReview: LookBackReport["customers"];
+  customersJoinedReview: LookBackReport["customers"];
+  customersStillOnReview: LookBackReport["customers"];
+  lotsLeftReview: string[];
+  lotsJoinedReview: string[];
+  lotsWithChangedReviewCount: { lot: string; before: number; after: number }[];
+}
+
+interface ReleaseRequiredAction {
+  code: string;
+  outstanding: boolean;
+  summary: string;
+  steps: string[];
+  whoMayApprove: string | null;
+  approverGroup?: string;
+  where: string;
+  releaseTransition: string;
+}
+
+interface LotRelease {
+  issueKey: string;
+  held: boolean;
+  sqlHoldRecorded: boolean;
+  jiraHoldMarkerPresent: boolean;
+  fictionalHolder: boolean;
+  approvalState: ApprovalState;
+  requirement: string;
+  destination: string;
+  approvalMatch: {
+    recorded: {
+      hash: string;
+      revision: string;
+      calculationSemanticsVersion: number;
+    } | null;
+    current: {
+      hash: string;
+      revision: string;
+      calculationSemanticsVersion: number;
+    };
+    hashMatches: boolean;
+    revisionMatches: boolean;
+    calculationSemanticsMatches: boolean;
+    staleReason?: string;
+  };
+  reviewChanges?: ReleaseReviewChanges;
+  affectedBySource: boolean;
+  holds: ReleaseHoldSummary[];
+  conflicts: ReleaseConflict[];
+  requiredAction: ReleaseRequiredAction;
+}
+
+/** Why a recorded hold or approval no longer matches the current evidence. */
+function staleEvidenceReason(
+  hold: {
+    calibrationIssueId?: string;
+    hash: string;
+    revision: string;
+    calculationSemanticsVersion?: number;
+  },
+  current: { hash: string; revision: string; calculationSemanticsVersion: number },
+  subject = "The recorded approval covers earlier evidence",
+): string {
+  const upgrade = calculationUpgradeReason({
+    calibrationIssueId: hold.calibrationIssueId ?? "",
+    hash: hold.hash,
+    revision: hold.revision,
+    calculationSemanticsVersion: hold.calculationSemanticsVersion,
+  });
+  const changes: string[] = [];
+  if (upgrade) changes.push(upgrade.trim().replace(/\.$/, ""));
+  if (hold.hash !== current.hash)
+    changes.push(`report hash changed from ${hold.hash} to ${current.hash}`);
+  if (hold.revision !== current.revision)
+    changes.push(`Lab revision changed from ${hold.revision} to ${current.revision}`);
+  return changes.length
+    ? `${subject}: ${changes.join("; ")}.`
+    : `${subject} does not match the current evidence.`;
+}
+
+/**
+ * The fictional mass-v3 evidence before the current readings, when its report
+ * hash is the one a recorded hold or approval covers. Returns undefined for
+ * any other lab or any hash that cannot be reconstructed from the sample.
+ */
+function approvalBaseline(
+  snapshot: LabSnapshot,
+  recordedHash: string,
+): LookBackReport | undefined {
+  const sample = SAMPLES["mass-v3"];
+  const stored = snapshot.records.find(
+    (entry) =>
+      entry.record.kind === "calibration" && entry.record.data.id === sample.failureId,
+  );
+  // The snapshot attaches a saved onset to its working copy of the calibration.
+  const active = snapshot.lab.calibrations.find(
+    (entry) => entry.id === sample.failureId,
+  );
+  const source =
+    active ??
+    (stored?.record.kind === "calibration" ? stored.record.data : undefined);
+  if (!source) return undefined;
+  const current = source as OnsetCalibration;
+  const { savedOnset, onsetRevision: _onsetRevision, ...unpinned } = current;
+  const candidates: Calibration[] = savedOnset ? [unpinned, current] : [unpinned];
+  const original = sample.lab();
+  const byId = (a: { id: string }, b: { id: string }) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const byTime = (a: { at: string; id: string }, b: { at: string; id: string }) =>
+    a.at < b.at ? -1 : a.at > b.at ? 1 : byId(a, b);
+  // Same deterministic order the lab snapshot uses, so the hash matches.
+  const ordered: Lab = {
+    ...original,
+    instruments: [...original.instruments].sort(byId),
+    calibrations: [...original.calibrations].sort(byTime),
+    measurements: [...original.measurements].sort(byTime),
+    ...(original.checks ? { checks: [...original.checks].sort(byTime) } : {}),
+  };
+  for (const calibration of candidates) {
+    const baseline = reportForCalibration(
+      ordered,
+      calibration,
+      snapshot.settings.policy,
+    );
+    if (baseline.hash === recordedHash) return baseline;
+  }
+  return undefined;
+}
 
 function identifier(input: unknown, name: string): string {
   if (
@@ -754,25 +934,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
     );
     if (!rows.length)
       throw new Error("Choose a measurement or lot from the current evidence.");
-    let release:
-      | {
-          issueKey: string;
-          held: boolean;
-          sqlHoldRecorded: boolean;
-          jiraHoldMarkerPresent: boolean;
-          fictionalHolder: boolean;
-          approvalState:
-            | "none"
-            | "repair"
-            | "different-source"
-            | "expired"
-            | "stale-hold"
-            | "awaiting"
-            | "current";
-          requirement: string;
-          destination: string;
-        }
-      | undefined;
+    let release: LotRelease | undefined;
     if (lotId !== undefined) {
       const mapped = snapshot.records.find(
         (entry) =>
@@ -804,26 +966,70 @@ export function createAgentActions(dependencies: ActionDependencies) {
         !!primaryHold || !!(state?.additionalHolds?.length);
       let requirement =
         "No hold recorded; the workflow gate must check current release eligibility.";
-      let approvalState: NonNullable<typeof release>["approvalState"] = "none";
+      let approvalState: ApprovalState = "none";
+      const conflicts: ReleaseConflict[] = [];
+      const sourceKeyOf = (calibrationIssueId: string) =>
+        snapshot.records.find(
+          ({ issueId, record }) =>
+            issueId === calibrationIssueId && record.kind === "calibration",
+        )?.issueKey;
+      const addConflict = (
+        code: string,
+        fragment: string,
+        source?: { calibrationIssueId: string; issueKey?: string },
+      ) => {
+        conflicts.push({
+          code,
+          detail: fragment.trim(),
+          ...(source ? { sourceCalibrationId: source.calibrationIssueId } : {}),
+          ...(source?.issueKey ? { sourceIssueKey: source.issueKey } : {}),
+        });
+      };
+      const currentEvidence = {
+        hash: evidence.hash,
+        revision: snapshot.revision,
+        calculationSemanticsVersion: evidence.calculationSemanticsVersion,
+      };
+      const thisSource = {
+        calibrationIssueId: calibrationItem.id,
+        issueKey: calibrationItem.key,
+      };
+      let staleReason: string | undefined;
       if (marked || anyHoldRecorded) {
         requirement =
           "Release needs second-person approval of current evidence by someone other than the person who placed the hold.";
         if (!primaryHold) {
           approvalState = "repair";
-          requirement +=
-            " The Jira hold marker has no authoritative SQL hold; repair containment before release.";
+          const fragment =
+            "The Jira hold marker has no authoritative SQL hold; repair containment before release.";
+          requirement += ` ${fragment}`;
+          addConflict("jira-marker-without-sql-hold", fragment, thisSource);
         } else if (
           state.lotId !== lotId ||
           state.lotIssueId !== mapped.issueId
         ) {
           approvalState = "repair";
-          requirement += " The recorded hold does not match this lot.";
+          const fragment = "The recorded hold does not match this lot.";
+          requirement += ` ${fragment}`;
+          addConflict("hold-lot-mismatch", fragment, {
+            calibrationIssueId: primaryHold.calibrationIssueId,
+            issueKey: sourceKeyOf(primaryHold.calibrationIssueId),
+          });
         } else if (!hold) {
           approvalState = "different-source";
-          requirement += " The recorded hold belongs to a different Calibration.";
+          const fragment =
+            "The recorded hold belongs to a different Calibration.";
+          requirement += ` ${fragment}`;
+          addConflict("hold-other-source", fragment, {
+            calibrationIssueId: primaryHold.calibrationIssueId,
+            issueKey: sourceKeyOf(primaryHold.calibrationIssueId),
+          });
         } else if (upgradeReason) {
           approvalState = hold.signer ? "expired" : "stale-hold";
-          requirement += ` ${upgradeReason}Repair the hold and obtain a new second-person approval.`;
+          const fragment = `${upgradeReason}Repair the hold and obtain a new second-person approval.`;
+          requirement += ` ${fragment}`;
+          staleReason = staleEvidenceReason(hold, currentEvidence);
+          addConflict("calculation-semantics-changed", fragment, thisSource);
         } else {
           const primaryCalibration = snapshot.records.find(
             (entry) => entry.issueId === primaryHold.calibrationIssueId,
@@ -859,7 +1065,11 @@ export function createAgentActions(dependencies: ActionDependencies) {
           const validFixture = validFixtureFor(hold, hold === primaryHold);
           if (!hold.ready || (hold.signer && hold.signer === hold.by)) {
             approvalState = "repair";
-            requirement += " A completed, different-person approval is missing.";
+            const fragment = "A completed, different-person approval is missing.";
+            requirement += ` ${fragment}`;
+            if (!hold.ready) addConflict("hold-not-ready", fragment, thisSource);
+            if (hold.signer && hold.signer === hold.by)
+              addConflict("self-approval-by-holder", fragment, thisSource);
           } else if (
             !validLot ||
             !item.fields.labels.includes(HELD_LABEL) ||
@@ -868,28 +1078,46 @@ export function createAgentActions(dependencies: ActionDependencies) {
               canonical(mirror(state, evidenceLinkOf(primaryCalibration.issueKey)))
           ) {
             approvalState = "repair";
-            requirement += " The Jira hold marker differs from the authoritative evidence; repair containment before release.";
+            const fragment =
+              "The Jira hold marker differs from the authoritative evidence; repair containment before release.";
+            requirement += ` ${fragment}`;
+            addConflict("jira-marker-differs", fragment, thisSource);
           } else if (hold.hash !== evidence.hash || hold.revision !== snapshot.revision) {
             approvalState = hold.signer ? "expired" : "stale-hold";
-            requirement += " The recorded hold is for different or stale evidence.";
+            const fragment =
+              "The recorded hold is for different or stale evidence.";
+            requirement += ` ${fragment}`;
+            staleReason = staleEvidenceReason(hold, currentEvidence);
+            addConflict("evidence-changed", fragment, thisSource);
           } else if (!validFixture) {
             approvalState = "repair";
-            requirement += " The fictional hold no longer matches the sample evidence. A human hold is required.";
+            const fragment =
+              "The fictional hold no longer matches the sample evidence. A human hold is required.";
+            requirement += ` ${fragment}`;
+            addConflict("fixture-hold-invalid", fragment, thisSource);
           } else if (!hold.signer) {
             approvalState = "awaiting";
-            requirement += " A completed, different-person approval is missing.";
+            const fragment =
+              "A completed, different-person approval is missing.";
+            requirement += ` ${fragment}`;
+            addConflict("second-person-approval-missing", fragment, thisSource);
           } else {
             approvalState = "current";
             for (const failure of snapshot.failures) {
               if (failure.issueId === calibrationItem.id) continue;
               const otherReport = report(snapshot, failure.issueId);
-              const flagged =
+              const otherFlagsLot =
                 otherReport.held.includes(lotId) ||
                 otherReport.customers.some(({ lots }) => lots.includes(lotId));
-              if (flagged && !holdForSource(state, failure.issueId)) {
+              if (otherFlagsLot && !holdForSource(state, failure.issueId)) {
                 approvalState = "awaiting";
-                requirement +=
-                  " Another failed Calibration also flags this lot and lacks a hold and second-person approval.";
+                const fragment =
+                  "Another failed Calibration also flags this lot and lacks a hold and second-person approval.";
+                requirement += ` ${fragment}`;
+                addConflict("other-calibration-unapproved", fragment, {
+                  calibrationIssueId: failure.issueId,
+                  issueKey: failure.issueKey,
+                });
                 break;
               }
             }
@@ -903,6 +1131,10 @@ export function createAgentActions(dependencies: ActionDependencies) {
                   ? report(snapshot, cause.calibrationIssueId)
                   : undefined;
                 const causeUpgrade = calculationUpgradeReason(cause);
+                const causeSource = {
+                  calibrationIssueId: cause.calibrationIssueId,
+                  issueKey: sourceKeyOf(cause.calibrationIssueId),
+                };
                 if (
                   (cause !== primaryHold &&
                     cause.calibrationIssueId === primaryHold.calibrationIssueId) ||
@@ -912,8 +1144,10 @@ export function createAgentActions(dependencies: ActionDependencies) {
                   !validFixtureFor(cause, cause === primaryHold)
                 ) {
                   approvalState = "repair";
-                  requirement +=
-                    " A secondary hold on this lot requires containment repair.";
+                  const fragment =
+                    "A secondary hold on this lot requires containment repair.";
+                  requirement += ` ${fragment}`;
+                  addConflict("other-hold-repair", fragment, causeSource);
                   break;
                 }
                 if (
@@ -922,14 +1156,18 @@ export function createAgentActions(dependencies: ActionDependencies) {
                   cause.revision !== snapshot.revision
                 ) {
                   approvalState = cause.signer ? "expired" : "stale-hold";
-                  requirement +=
-                    " Another Calibration hold on this lot is for different or stale evidence.";
+                  const fragment =
+                    "Another Calibration hold on this lot is for different or stale evidence.";
+                  requirement += ` ${fragment}`;
+                  addConflict("other-hold-stale", fragment, causeSource);
                   break;
                 }
                 if (!cause.signer) {
                   approvalState = "awaiting";
-                  requirement +=
-                    " Another Calibration hold on this lot is awaiting second-person approval.";
+                  const fragment =
+                    "Another Calibration hold on this lot is awaiting second-person approval.";
+                  requirement += ` ${fragment}`;
+                  addConflict("other-hold-awaiting", fragment, causeSource);
                   break;
                 }
               }
@@ -941,15 +1179,367 @@ export function createAgentActions(dependencies: ActionDependencies) {
           }
         }
       }
+      const holds: ReleaseHoldSummary[] = [];
+      const describeHold = (
+        entry: NonNullable<ContainmentRecord["hold"]>,
+        role: "primary" | "additional",
+      ): ReleaseHoldSummary => {
+        const sourceKey = sourceKeyOf(entry.calibrationIssueId);
+        const sourceIsFailure = snapshot.failures.some(
+          ({ issueId: id }) => id === entry.calibrationIssueId,
+        );
+        const sourceReport =
+          entry.calibrationIssueId === calibrationItem.id
+            ? evidence
+            : sourceIsFailure
+              ? report(snapshot, entry.calibrationIssueId)
+              : undefined;
+        const matchesCurrentEvidence =
+          !!sourceReport &&
+          calculationUpgradeReason(entry) === "" &&
+          entry.hash === sourceReport.hash &&
+          entry.revision === snapshot.revision;
+        const holdStaleReason =
+          sourceReport && !matchesCurrentEvidence
+            ? staleEvidenceReason(
+                entry,
+                {
+                  hash: sourceReport.hash,
+                  revision: snapshot.revision,
+                  calculationSemanticsVersion: sourceReport.calculationSemanticsVersion,
+                },
+                `The ${role} hold for ${sourceKey ?? entry.calibrationIssueId} covers earlier evidence`,
+              )
+            : undefined;
+        const flagsLot = sourceReport
+          ? flaggedLots(sourceReport).has(lotId)
+          : undefined;
+        return {
+          role,
+          sourceCalibrationId: entry.calibrationIssueId,
+          ...(sourceKey ? { sourceIssueKey: sourceKey } : {}),
+          holder:
+            entry.by === FIXTURE_HOLDER
+              ? "fictional-sample-technician"
+              : "jira-user",
+          secondPersonApproval: !entry.signer
+            ? "missing"
+            : entry.signer === entry.by
+              ? "same-person"
+              : "recorded",
+          ready: entry.ready,
+          matchesCurrentEvidence,
+          ...(flagsLot === undefined ? {} : { flagsLot }),
+          recorded: {
+            hash: entry.hash,
+            revision: entry.revision,
+            calculationSemanticsVersion: entry.calculationSemanticsVersion ?? 1,
+          },
+          ...(holdStaleReason ? { staleReason: holdStaleReason } : {}),
+        };
+      };
+      if (state?.hold) holds.push(describeHold(state.hold, "primary"));
+      for (const entry of state?.additionalHolds ?? [])
+        holds.push(describeHold(entry, "additional"));
+      const affectedBySource = flaggedLots(evidence).has(lotId);
+      const baseline =
+        verifiedMassV3 && hold
+          ? approvalBaseline(snapshot, hold.hash)
+          : undefined;
+      let reviewChanges: ReleaseReviewChanges | undefined;
+      if (baseline && hold) {
+        const beforeFlagged = flaggedLots(baseline);
+        const afterFlagged = flaggedLots(evidence);
+        const reviewCount = (value: LookBackReport, lot: string) =>
+          value.results.filter((row) => row.lot === lot && flagged(row)).length;
+        const lots = [
+          ...new Set([
+            ...baseline.results.map((row) => row.lot),
+            ...evidence.results.map((row) => row.lot),
+          ]),
+        ].sort();
+        reviewChanges = {
+          basis: SAMPLE_COMPARISON_BASIS,
+          previous: {
+            hash: baseline.hash,
+            revision: hold.revision,
+            counts: baseline.counts,
+            customers: baseline.customers,
+            held: baseline.held,
+          },
+          current: {
+            hash: evidence.hash,
+            revision: snapshot.revision,
+            counts: evidence.counts,
+            customers: evidence.customers,
+            held: evidence.held,
+          },
+          totalsUnchanged: canonical(baseline.counts) === canonical(evidence.counts),
+          customersLeftReview: baseline.customers.filter(
+            ({ customer }) =>
+              !evidence.customers.some((entry) => entry.customer === customer),
+          ),
+          customersJoinedReview: evidence.customers.filter(
+            ({ customer }) =>
+              !baseline.customers.some((entry) => entry.customer === customer),
+          ),
+          customersStillOnReview: evidence.customers.filter(({ customer }) =>
+            baseline.customers.some((entry) => entry.customer === customer),
+          ),
+          lotsLeftReview: [...beforeFlagged]
+            .filter((lot) => !afterFlagged.has(lot))
+            .sort(),
+          lotsJoinedReview: [...afterFlagged]
+            .filter((lot) => !beforeFlagged.has(lot))
+            .sort(),
+          lotsWithChangedReviewCount: lots
+            .map((lot) => ({
+              lot,
+              before: reviewCount(baseline, lot),
+              after: reviewCount(evidence, lot),
+            }))
+            .filter(({ before, after }) => before !== after),
+        };
+      }
+      const destination =
+        snapshot.settings.releaseStatus ?? LEGACY_RELEASE_STATUS;
+      const approverGroup = snapshot.settings.approverGroup;
+      const fictionalHolder = (hold ?? primaryHold)?.by === FIXTURE_HOLDER;
+      const holderNamed =
+        hold ?? primaryHold
+          ? fictionalHolder
+            ? "the fictional sample technician who placed the hold"
+            : "the person who placed the hold"
+          : "the person who places the hold";
+      const whoMayApprove = approverGroup
+        ? `A member of the Jira group "${approverGroup}" other than ${holderNamed}`
+        : `A Jira user other than ${holderNamed}, with permission to edit and comment on lot ${item.key}`;
+      const customerText = (entries: LookBackReport["customers"]) =>
+        entries
+          .map(({ customer, lots }) => `${customer} (${lots.join(", ")})`)
+          .join(", ");
+      const changes: string[] = [];
+      if (reviewChanges) {
+        if (reviewChanges.customersLeftReview.length)
+          changes.push(
+            `${customerText(reviewChanges.customersLeftReview)} left the customer review list`,
+          );
+        if (reviewChanges.customersJoinedReview.length)
+          changes.push(
+            `${customerText(reviewChanges.customersJoinedReview)} joined the customer review list`,
+          );
+        if (reviewChanges.lotsLeftReview.length)
+          changes.push(
+            `lots ${reviewChanges.lotsLeftReview.join(", ")} left the flagged lot list`,
+          );
+        if (reviewChanges.lotsJoinedReview.length)
+          changes.push(
+            `lots ${reviewChanges.lotsJoinedReview.join(", ")} joined the flagged lot list`,
+          );
+        if (changedReadings.length)
+          changes.push(
+            `changed readings: ${changedReadings
+              .map(
+                ({ measurementId, lot, before, after, unit }) =>
+                  `${measurementId} (${lot}) ${before} to ${after} ${unit}`,
+              )
+              .join("; ")}`,
+          );
+        if (reviewChanges.totalsUnchanged)
+          changes.push(
+            `overall counts are unchanged (${Object.entries(reviewChanges.current.counts)
+              .map(([name, count]) => `${name}: ${count}`)
+              .join(", ")})`,
+          );
+      }
+      const unique = (values: string[]) => [...new Set(values)];
+      const openPanel = `Open the Look-back panel on lot ${item.key} (or on the failed Calibration ${calibrationItem.key}).`;
+      const transitionStep = `Complete the actual Jira release transition on lot ${item.key} to ${destination}; Jira and the As-Found release gate still apply.`;
+      const conflictDetails = unique(conflicts.map(({ detail }) => detail)).join(" ");
+      let requiredAction: ReleaseRequiredAction;
+      if (approvalState === "current") {
+        requiredAction = {
+          code: "none-outstanding",
+          outstanding: false,
+          summary: `The recorded second-person approval matches the current evidence (report hash ${evidence.hash}, Lab revision ${snapshot.revision}). No As-Found approval step is outstanding; the As-Found release gate and Jira's other workflow rules still decide the release transition to ${destination}.`,
+          steps: [
+            "No hold repair or new approval is required by this source.",
+            transitionStep,
+          ],
+          whoMayApprove: null,
+          where: `Jira issue ${item.key}: complete the release transition to ${destination}.`,
+          releaseTransition: destination,
+        };
+      } else if (approvalState === "none") {
+        if (!affectedBySource) {
+          requiredAction = {
+            code: "not-flagged-by-source",
+            outstanding: false,
+            summary: `The current evidence for ${calibrationItem.key} does not flag lot ${lotId}. No hold or second-person approval is required for it from this source; Jira's workflow gate and any other recorded holds still govern release.`,
+            steps: [
+              `No As-Found approval action is required for lot ${lotId} from source calibration ${calibrationItem.key}.`,
+            ],
+            whoMayApprove: null,
+            where: `No As-Found approval action is required on lot ${item.key} from source calibration ${calibrationItem.key}.`,
+            releaseTransition: destination,
+          };
+        } else {
+          requiredAction = {
+            code: "hold-and-approve",
+            outstanding: true,
+            summary: `Release is refused for lot ${lotId}: it is flagged by ${calibrationItem.key} and no hold is recorded. A hold must be placed under source calibration ${calibrationItem.key}, then a different person must approve the current evidence before release.`,
+            steps: [
+              openPanel,
+              `Choose Hold under source calibration ${calibrationItem.key}.`,
+              `A different person chooses Approve release under the same source calibration. Who may approve: ${whoMayApprove}.`,
+              transitionStep,
+            ],
+            whoMayApprove,
+            ...(approverGroup ? { approverGroup } : {}),
+            where: `Look-back panel on lot ${item.key} (or failed Calibration ${calibrationItem.key}): choose Hold, then Approve release under source calibration ${calibrationItem.key}.`,
+            releaseTransition: destination,
+          };
+        }
+      } else if (approvalState === "awaiting") {
+        const onlyApprovalMissing = conflicts.every(
+          ({ code }) => code === "second-person-approval-missing",
+        );
+        requiredAction = {
+          code: onlyApprovalMissing ? "approve" : "resolve-conflicts",
+          outstanding: true,
+          summary: `Release is refused for lot ${lotId} on the current evidence. ${conflictDetails} ${whoMayApprove} must approve the current evidence before release.`,
+          steps: [
+            openPanel,
+            ...(onlyApprovalMissing
+              ? []
+              : [
+                  "Resolve each listed conflict under its named source calibration, including a hold and a different person's Approve release where one is missing.",
+                ]),
+            `A different person chooses Approve release under source calibration ${calibrationItem.key}. Who may approve: ${whoMayApprove}.`,
+            transitionStep,
+          ],
+          whoMayApprove,
+          ...(approverGroup ? { approverGroup } : {}),
+          where: `Look-back panel on lot ${item.key} (or failed Calibration ${calibrationItem.key}): choose Approve release under source calibration ${calibrationItem.key}.`,
+          releaseTransition: destination,
+        };
+      } else if (approvalState === "expired" || approvalState === "stale-hold") {
+        const staleDetails = unique([
+          ...(staleReason ? [staleReason] : []),
+          ...holds.flatMap(({ staleReason: value }) => (value ? [value] : [])),
+          ...conflicts.map(({ detail }) => detail),
+        ]);
+        const targets = unique(
+          holds
+            .filter(
+              ({ matchesCurrentEvidence, secondPersonApproval, ready }) =>
+                !matchesCurrentEvidence ||
+                secondPersonApproval !== "recorded" ||
+                !ready,
+            )
+            .map(
+              ({ sourceIssueKey, sourceCalibrationId }) =>
+                sourceIssueKey ?? sourceCalibrationId,
+            ),
+        );
+        const targetList = targets.length
+          ? targets.join(", ")
+          : calibrationItem.key;
+        requiredAction = {
+          code: "repair-hold-and-reapprove",
+          outstanding: true,
+          summary: `Release is refused for lot ${lotId} on the current evidence. ${staleDetails.join(" ")}${changes.length ? ` What changed: ${changes.join("; ")}.` : ""} The recorded hold and approval must be renewed: choose Repair hold under source calibration ${targetList}, then a different person chooses Approve release under the same source calibration before the Jira release transition to ${destination}.`,
+          steps: [
+            openPanel,
+            ...targets.map((target) =>
+              target === calibrationItem.key
+                ? `Choose Repair hold under source calibration ${target} to place a new hold on the current evidence.`
+                : `Open the failed Calibration ${target} (or this lot's Look-back panel) and choose Repair hold under source calibration ${target} for the current evidence.`,
+            ),
+            `After the repair, a different person chooses Approve release under the same source calibration. Who may approve: ${whoMayApprove}.`,
+            transitionStep,
+          ],
+          whoMayApprove,
+          ...(approverGroup ? { approverGroup } : {}),
+          where: `Look-back panel on lot ${item.key} (or failed Calibration ${calibrationItem.key}): choose Repair hold, then Approve release under source calibration ${targetList}.`,
+          releaseTransition: destination,
+        };
+      } else if (approvalState === "repair") {
+        const targetList =
+          unique(
+            conflicts.map(
+              ({ sourceIssueKey, sourceCalibrationId }) =>
+                sourceIssueKey ?? sourceCalibrationId ?? calibrationItem.key,
+            ),
+          ).join(", ") || calibrationItem.key;
+        requiredAction = {
+          code: "repair-containment",
+          outstanding: true,
+          summary: `Release is refused for lot ${lotId}: containment must be repaired first. ${conflictDetails} After repair, a different person must approve the current evidence before the Jira release transition to ${destination}.`,
+          steps: [
+            openPanel,
+            `Choose Repair hold under source calibration ${targetList} to repair containment.`,
+            `After the repair, a different person chooses Approve release under the same source calibration. Who may approve: ${whoMayApprove}.`,
+            transitionStep,
+          ],
+          whoMayApprove,
+          ...(approverGroup ? { approverGroup } : {}),
+          where: `Look-back panel on lot ${item.key} (or failed Calibration ${calibrationItem.key}): choose Repair hold under source calibration ${targetList}, then Approve release.`,
+          releaseTransition: destination,
+        };
+      } else {
+        const otherSource = primaryHold
+          ? sourceKeyOf(primaryHold.calibrationIssueId) ??
+            primaryHold.calibrationIssueId
+          : "another Calibration";
+        requiredAction = {
+          code: "hold-from-other-source",
+          outstanding: true,
+          summary: `Release is refused for lot ${lotId}: the recorded hold belongs to a different Calibration (${otherSource}), not to source calibration ${calibrationItem.key}. Place a hold under source calibration ${calibrationItem.key}, then a different person must approve the current evidence before the Jira release transition to ${destination}.`,
+          steps: [
+            openPanel,
+            `Choose Hold under source calibration ${calibrationItem.key}.`,
+            `A different person chooses Approve release under the same source calibration. Who may approve: ${whoMayApprove}.`,
+            transitionStep,
+          ],
+          whoMayApprove,
+          ...(approverGroup ? { approverGroup } : {}),
+          where: `Look-back panel on lot ${item.key}: choose Hold, then Approve release under source calibration ${calibrationItem.key}.`,
+          releaseTransition: destination,
+        };
+      }
       release = {
         issueKey: item.key,
         held: marked || anyHoldRecorded,
         sqlHoldRecorded: anyHoldRecorded,
         jiraHoldMarkerPresent: marked,
-        fictionalHolder: (hold ?? primaryHold)?.by === FIXTURE_HOLDER,
+        fictionalHolder,
         approvalState,
         requirement,
-        destination: snapshot.settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
+        destination,
+        approvalMatch: {
+          recorded: hold
+            ? {
+                hash: hold.hash,
+                revision: hold.revision,
+                calculationSemanticsVersion:
+                  hold.calculationSemanticsVersion ?? 1,
+              }
+            : null,
+          current: currentEvidence,
+          hashMatches: !!hold && hold.hash === evidence.hash,
+          revisionMatches: !!hold && hold.revision === snapshot.revision,
+          calculationSemanticsMatches:
+            !!hold &&
+            (hold.calculationSemanticsVersion ?? 1) ===
+              evidence.calculationSemanticsVersion,
+          ...(staleReason ? { staleReason } : {}),
+        },
+        ...(reviewChanges ? { reviewChanges } : {}),
+        affectedBySource,
+        holds,
+        conflicts,
+        requiredAction,
       };
     }
     return {
