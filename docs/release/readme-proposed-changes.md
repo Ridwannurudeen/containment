@@ -79,7 +79,7 @@ The archived `remote/` suite is excluded from the native release gates. Its hist
 
 ## Replace the entire `scripts/verify-site.md`
 
-Replace from the first line (the `# Checkpoints 3 to 7` site verification heading) through the final sentence `No published policy, deployment, schedule or live check is claimed.` with:
+Replace from the first line (the Checkpoints 3 to 7 site verification heading) through the final sentence `No published policy, deployment, schedule or live check is claimed.` with:
 
 ````markdown
 # Verify Containment in Jira
