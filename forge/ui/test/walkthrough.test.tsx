@@ -234,7 +234,10 @@ test("Lab marks earlier steps neutrally instead of carrying panel progress or co
   fireEvent.click(within(rail).getByText("Show all steps"));
   assert.ok(rail.querySelector('[data-state="unknown"]') === null);
   assert.match(rail.querySelector('[data-step="drafted"]')!.textContent!, /In failed calibration/);
-  assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Return to the failed calibration/);
+  const afterImport = within(rail).getByText(/^Step 5 of 7:/).textContent!;
+  assert.match(afterImport, /^Step 5 of 7: Verify the refusal and withdraw the draft\. Next action: Return to the failed calibration, then try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put\./);
+  assert.doesNotMatch(rail.textContent!, /Step 4 of 7:/, "step 4 is done and is not the current headline");
+  assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "refused");
   fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
   assert.deepEqual(states(rail), ["done", "elsewhere", "elsewhere", "done", "check", "elsewhere", "next", "next"]);
   await waitFor(() => assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]));
@@ -391,7 +394,9 @@ test("Lab before correction keeps CSV import as the active next action", async (
   const view = render(<App mode="lab" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "corrected");
-  assert.match(within(rail).getByText(/^Step 4 of 7:/).textContent!, /Load corrected export/);
+  const beforeImport = within(rail).getByText(/^Step 4 of 7:/).textContent!;
+  assert.equal(beforeImport, "Step 4 of 7: Correct two values. Next action: Open CSV import, Load corrected export, Preview import, then Import 2 measurements.");
+  assert.doesNotMatch(beforeImport, /Edit lab/, "Lab mode does not send the judge to Edit lab");
   assert.equal(states(rail)[3], "current");
   fireEvent.click(within(rail).getByText("Show all steps"));
   assert.ok(rail.querySelector('[data-state="unknown"]') === null);
@@ -399,7 +404,9 @@ test("Lab before correction keeps CSV import as the active next action", async (
   assert.equal(states(rail)[2], "elsewhere");
   assert.equal(states(rail)[6], "next");
   assert.equal(within(rail).queryAllByText("Earlier").length, 0);
-  assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]);
+  await waitFor(() =>
+    assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]),
+  );
 });
 
 test("full-access lot uses the matching source hash and current approval, even when maySign is false", async () => {

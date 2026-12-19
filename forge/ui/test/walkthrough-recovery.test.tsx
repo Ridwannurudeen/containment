@@ -188,7 +188,9 @@ function labOnly(frame: Frame): LabView {
 
 type Context = "calibration" | "lot" | "lot-only" | "lab";
 const IMPORT = "Use Edit lab, CSV import, Load corrected export, Preview import, then Import 2 measurements.";
+const LAB_IMPORT = "Open CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const REFUSAL = "Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
+const LAB_REFUSAL = "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
 const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release.";
 const WITHDRAW = "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft.";
 const RELEASE = "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
@@ -271,9 +273,9 @@ test("every normal step keeps its scripted action and adds no recovery in calibr
         return frame;
       },
       action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back." },
-    { context: "lab", name: "step 4", active: "corrected", build: () => labOnly(snapshot()), action: IMPORT },
-    { context: "lab", name: "step 4 after import", active: "corrected", build: () => labOnly(snapshot("no-hold", true)),
-      action: "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira." },
+    { context: "lab", name: "step 4", active: "corrected", build: () => labOnly(snapshot()), action: LAB_IMPORT },
+    { context: "lab", name: "step 4 after import", active: "refused", build: () => labOnly(snapshot("no-hold", true)),
+      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
   ];
   for (const row of rows) {
     const label = `${row.context} ${row.name}`;
@@ -444,7 +446,7 @@ test("each deviation names what is still possible, the next action and what cann
       action: "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything." },
     { context: "lab", deviation: "reopened-corrected", name: "Lab resumes from evidence",
       build: () => labOnly(snapshot("approved", true)), expected: [],
-      action: "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira." },
+      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
   ];
   const covered = new Set(rows.map(({ context, deviation }) => `${deviation}:${context === "lot-only" ? "lot" : context}`));
   for (const deviation of ["corrected-before-approval", "skipped-notice", "different-onset", "newer-correction", "reopened-corrected"])
@@ -511,6 +513,48 @@ function harness(stored: Frame | LabView) {
   };
   return { client, requests };
 }
+
+test("the panel header follows the rail and points to a saved correction", async () => {
+  const before = harness(snapshot("awaiting-approval"));
+  let view = render(<App mode="panel" client={before.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  const header = () =>
+    view.container.querySelector("header.journey > p")!.textContent!;
+  assert.equal(
+    header(),
+    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
+  );
+  assert.doesNotMatch(header(), /Use Edit lab to compare/);
+  view.unmount();
+
+  const frame = withRecords(snapshot("stale", true), hero());
+  const latest = frame.containment!.corrections!.at(-1)!;
+  latest.after = { ...latest.after, hash: frame.report!.hash };
+  const corrected = harness(frame);
+  view = render(<App mode="panel" client={corrected.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(
+    header(),
+    "A correction is saved for this evidence. See What the correction changed below.",
+  );
+  view.unmount();
+
+  const earlierFrame = withRecords(snapshot("stale", true), hero());
+  const earlierCorrection = earlierFrame.containment!.corrections!.at(-1)!;
+  earlierCorrection.after = {
+    ...earlierCorrection.after,
+    hash: `${earlierFrame.report!.hash.slice(0, -1)}${earlierFrame.report!.hash.endsWith("0") ? "1" : "0"}`,
+  };
+  assert.notEqual(earlierCorrection.after.hash, earlierFrame.report!.hash);
+  const earlier = harness(earlierFrame);
+  view = render(<App mode="panel" client={earlier.client} />);
+  await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.equal(
+    header(),
+    "A correction is saved for earlier evidence. See What the correction changed below.",
+  );
+  view.unmount();
+});
 
 test("the rendered rail shows each recovery beside an unchanged headline without new requests", async () => {
   const cases: {

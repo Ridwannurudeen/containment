@@ -33,6 +33,7 @@ import {
   CHALLENGE_SWAP,
   Challenge,
   challengeApplies,
+  customerAnswer,
   onsetAnswer,
   totalsAnswer,
 } from "../src/Challenge.tsx";
@@ -309,6 +310,7 @@ function syntheticComparison(rows: ComparisonRow[]): AmendmentComparison {
         alsoChanged: [],
         savedHash: "saved",
         proposedHash: "proposed",
+        customers: { saved: [], proposed: [] },
       },
     ],
     unmatchedApprovals: [],
@@ -650,6 +652,63 @@ test("answers follow the current evidence after the corrected values are loaded"
   );
 });
 
+test("a customer name with a comma stays one name in the customer answer", () => {
+  const failure: Extract<FailureComparison, { rows: ComparisonRow[] }> = {
+    failureId: FAILURE_ID,
+    rows: [
+      {
+        kind: "outcome",
+        label: "Shipped customers needing review",
+        saved: "Acme, Inc., Fictional Customer C",
+        proposed: "Fictional Customer C",
+        changed: true,
+      },
+      {
+        kind: "outcome",
+        label: "GP-26Q2 flagged (shipped)",
+        saved: "1",
+        proposed: "0",
+        changed: true,
+      },
+    ],
+    consequence: true,
+    renewal: false,
+    unchanged: 0,
+    alsoChanged: [],
+    savedHash: "saved",
+    proposedHash: "proposed",
+    customers: {
+      saved: ["Acme, Inc.", "Fictional Customer C"],
+      proposed: ["Fictional Customer C"],
+    },
+  };
+  const comparison: AmendmentComparison = {
+    revision: "a".repeat(64),
+    policy: "step",
+    changed: [],
+    exchanged: [],
+    identical: 0,
+    failures: [failure],
+    unmatchedApprovals: [],
+  };
+  const saved = {
+    customers: [
+      { customer: "Acme, Inc.", lots: ["GP-26Q2"] },
+      { customer: "Fictional Customer C", lots: ["GP-26Q3"] },
+    ],
+    results: [],
+  } as unknown as LookBackReport;
+  const answer = customerAnswer(comparison, saved, FAILURE_ID);
+  assert.ok(answer);
+  assert.deepEqual(answer.leaving, ["Acme, Inc."]);
+  assert.deepEqual(answer.entering, []);
+  assert.deepEqual(answer.staying, ["Fictional Customer C"]);
+  assert.equal(
+    answer.answer,
+    "Acme, Inc. leaves review. Fictional Customer C stays in review.",
+  );
+});
+
 test("reset restores the start state with no request, and a late reply after reset is ignored", async () => {
   const app = fixture();
   const { view: firstView, region } = await openChallenge(app);
@@ -859,6 +918,7 @@ test("totalsAnswer reports changed counts from a comparison whose rows move", ()
         alsoChanged: [],
         savedHash: "saved",
         proposedHash: "proposed",
+        customers: { saved: [], proposed: [] },
       },
     ],
     unmatchedApprovals: [],
@@ -1281,7 +1341,10 @@ test("Test yourself is a collapsed disclosure after containment and evidence, an
   );
   assert.ok(disclosure);
   assert.equal(disclosure.open, false, "collapsed by default");
-  assert.equal(disclosure.querySelector("summary")!.textContent, "Test yourself");
+  assert.equal(disclosure.querySelector("summary")!.textContent, "Show the challenge");
+  const heading = view.getByRole("heading", { name: "Test yourself" });
+  assert.ok(heading.closest("summary") === null, "the heading sits outside the summary control");
+  assert.ok(disclosure.querySelector("summary h2, summary h3") === null);
   const containment = view.getByRole("heading", { name: "Lots and customers" });
   const evidence = view.getByText("Evidence and assumptions");
   const impact = view.getByRole("heading", {
@@ -1310,11 +1373,10 @@ test("Challenge heading levels follow the panel heading context", () => {
     />,
   );
   const disclosure = view.container.querySelector("details")!;
+  const heading = view.getByRole("heading", { name: "Test yourself" });
+  assert.equal(heading.tagName, "H3");
+  assert.ok(heading.closest("details") === null, "the heading precedes the disclosure, not inside it");
   fireEvent.click(disclosure.querySelector("summary")!);
-  assert.equal(
-    view.getByRole("heading", { name: "Test yourself" }).tagName,
-    "H3",
-  );
   for (const title of [
     "1. Move the onset to 14 July",
     "2. Swap two readings",
@@ -1364,10 +1426,7 @@ test("the challenge styling sits on the labelled section, not the inner details"
   const summary = css.match(/\.challenge > details > summary\s*\{([^}]*)\}/);
   assert.ok(summary, "missing .challenge > details > summary rule");
   assert.match(summary[1], /color:\s*var\(--ink\)/);
-  assert.match(
-    css,
-    /\.challenge > details > summary h2,\s*\.challenge > details > summary h3\s*\{[^}]*display:\s*inline/,
-  );
+  assert.doesNotMatch(css, /\.challenge > details > summary h2/);
   assert.doesNotMatch(css, /\.challenge > summary/);
 });
 

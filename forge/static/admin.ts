@@ -95,6 +95,7 @@ const refusalStatuses = element<HTMLTextAreaElement>("refusal-statuses");
 const saveButton = element<HTMLButtonElement>("save");
 const conflicts = element("customer-conflicts");
 const conflictList = element<HTMLUListElement>("conflict-list");
+const releaseGate = element<HTMLElement>("release-gate");
 const installGate = element<HTMLButtonElement>("install-gate");
 const verifyGate = document.createElement("button");
 verifyGate.id = "verify-gate";
@@ -128,6 +129,7 @@ const optionalChecks = element<HTMLDetailsElement>("optional-checks");
 const optionalResults = element<HTMLOListElement>("optional-results");
 const prepare = element<HTMLButtonElement>("prepare-walkthrough");
 const previewButton = element<HTMLButtonElement>("preview-investigation-button");
+const previewCorrectionButton = element<HTMLButtonElement>("preview-correction-button");
 const previewReport = element<HTMLDivElement>("preview-report");
 const checkWorkflow = document.createElement("button");
 checkWorkflow.type = "button";
@@ -135,7 +137,7 @@ checkWorkflow.id = "check-workflow";
 checkWorkflow.textContent = "Check release workflow";
 checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
 prepare.before(checkWorkflow);
-element("setup-rail-help").append(" You can check the workflow before saving. Preparing the walkthrough checks it before making changes.");
+element("setup-rail-help").append(" You can check the workflow before saving. Running guided setup checks it before making changes.");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
 let busy = false;
@@ -175,6 +177,7 @@ function controls(): void {
     !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
   previewButton.disabled = busy;
+  previewCorrectionButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
@@ -212,7 +215,8 @@ function controls(): void {
     state.sample.id !== "mass-v3" ||
     !!state.sample.resetting ||
     !!state.sample.resetRequired;
-  selfTest.disabled = busy || dirty;
+  releaseGate.hidden = !state?.settings;
+  selfTest.disabled = busy || dirty || (!!state && !state.settings);
   for (const button of conflictList.querySelectorAll("button"))
     button.disabled = busy;
   root.setAttribute("aria-busy", String(busy));
@@ -292,7 +296,6 @@ function sampleState(): void {
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
   create.textContent = optionalSetup ? "Finish optional sample setup" : "Create sample lab";
-  create.classList.toggle("primary", !ready);
   if (ready && sampleLab.previousElementSibling === form) form.before(sampleLab);
   if (!ready && form.previousElementSibling === sampleLab) form.after(sampleLab);
 }
@@ -894,7 +897,7 @@ prepare.addEventListener("click", () => {
       const { count, creating, resetting, resetRequired, id, operation, generation, optionalSetup } = state.sample;
       if (resetting || resetRequired || ((count || creating) && id !== "mass-v3"))
         throw new Error(
-          "The hero walkthrough needs the mass-v3 sample. Use Reset sample lab to remove the current sample, then prepare the walkthrough again.",
+          "Guided setup needs the mass-v3 sample. Use Reset sample lab to remove the current sample, then run guided setup again.",
         );
       if (!evidenceReady(state.sample) || optionalSetup)
         await progress(
@@ -908,7 +911,7 @@ prepare.addEventListener("click", () => {
       const { settings, sample } = state;
       if (!settings || !evidenceReady(sample) || sample.optionalSetup || sample.id !== "mass-v3" || !sample.generation)
         throw new Error(
-          "The mass-v3 sample is not complete. Review Sample lab, then prepare the walkthrough again.",
+          "The mass-v3 sample is not complete. Review Sample lab, then run guided setup again.",
         );
       railStates[1].textContent = "Done";
       begin(2);
@@ -933,7 +936,7 @@ prepare.addEventListener("click", () => {
       if (result.verified !== true) throw new Error(result.message);
       verified = true;
       railStates[3].textContent = "Done";
-      status.textContent = "Hero walkthrough ready. Open the failed calibration to begin.";
+      status.textContent = "Guided setup ready. Open the failed calibration to begin.";
     } catch (error: unknown) {
       railStates[step].textContent = !preflightPassed && error instanceof Error
         ? `Stopped: ${error.message}`
@@ -942,7 +945,7 @@ prepare.addEventListener("click", () => {
     } finally {
       railRunning = false;
     }
-  }, "Preparing hero walkthrough…", () => (verified ? openFailure : prepare));
+  }, "Running guided setup…", () => (verified ? openFailure : prepare));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
@@ -1089,8 +1092,8 @@ function correctionLines(
   );
   lines.push(
     reviewChange({
-      saved: customerList(before),
-      proposed: customerList(after),
+      saved: before.customers.map((group) => group.customer),
+      proposed: after.customers.map((group) => group.customer),
     }).line,
   );
   for (const { lot } of before.lots) {
@@ -1171,7 +1174,7 @@ function comparisonTable(
     item.textContent = sentence;
     summary.append(item);
   }
-  return [tableWrap, changesHeading, summary];
+  return [changesHeading, summary, tableWrap];
 }
 
 let shownPreview: InvestigationPreview | undefined;
@@ -1304,7 +1307,7 @@ function renderPreview(
   lead.textContent = "Next step: run real setup. ";
   nextStep.append(
     lead,
-    "Choose a software space, then choose Prepare hero walkthrough on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
+    "Choose a software space, then choose Run guided setup on this page; it saves settings itself. If the release workflow check refused, fix that first: choose Check release workflow for its workflow guidance. Real setup creates the sample in Jira, holds the flagged lot and installs the release gate so Jira refuses release until a second person approves.",
   );
   const evidence = document.createElement("details");
   evidence.id = "preview-evidence";
@@ -1350,6 +1353,16 @@ previewButton.addEventListener("click", () => {
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
   }, "Computing the sample look-back in memory…", () => previewButton);
+});
+
+previewCorrectionButton.addEventListener("click", () => {
+  void action(async () => {
+    const preview =
+      shownPreview ?? (await request<InvestigationPreview>("previewInvestigation"));
+    renderPreview(preview, true);
+    status.textContent =
+      "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.";
+  }, "Computing the fictional correction preview in memory…", () => previewCorrectionButton);
 });
 
 void view.theme.enable().catch(() => {

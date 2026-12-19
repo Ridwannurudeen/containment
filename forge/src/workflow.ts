@@ -59,12 +59,14 @@ export interface ReleaseObservation {
   checkedAt: string;
 }
 
+class WorkflowResponseError extends Error {}
+
 const configuredMessage = (count: number) =>
   `Validator configured on all ${count} release transition${count === 1 ? "" : "s"}. A recorded Jira refusal is required to verify workflow protection.`;
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(
+    throw new WorkflowResponseError(
       "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
     );
   return value as JsonObject;
@@ -72,7 +74,7 @@ function object(value: unknown): JsonObject {
 
 function objects(value: unknown): JsonObject[] {
   if (!Array.isArray(value))
-    throw new Error(
+    throw new WorkflowResponseError(
       "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
     );
   return value.map(object);
@@ -80,7 +82,7 @@ function objects(value: unknown): JsonObject[] {
 
 function text(value: unknown): string {
   if (typeof value !== "string" || value.length === 0)
-    throw new Error(
+    throw new WorkflowResponseError(
       "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
     );
   return value;
@@ -167,7 +169,7 @@ const unresolvedDestinations =
 function gatePresent(transition: JsonObject, extension: string): boolean {
   return objects(transition.validators ?? []).some((rule) => {
     const parameters =
-      rule.parameters === undefined ? {} : object(rule.parameters);
+      rule.parameters == null ? {} : object(rule.parameters);
     return (
       rule.ruleKey === "forge:expression-validator" &&
       parameters.key === extension &&
@@ -259,7 +261,7 @@ export class WorkflowSetup {
       };
     }
     const statuses = objects(read.statuses);
-    const version = workflow.version === undefined ? undefined : object(workflow.version);
+    const version = workflow.version == null ? undefined : object(workflow.version);
     const transitions = targets.map((transition) => ({
       id: text(transition.id),
       statusId: text(statuses.find(({ statusReference }) =>
@@ -397,16 +399,17 @@ export class WorkflowSetup {
         ),
       );
       if (page.workflowId !== workflowId)
-        throw new Error(
+        throw new WorkflowResponseError(
           "Jira returned an invalid workflow usage response: the workflow identity changed.",
         );
       const usage = object(page.projects);
       const values = objects(usage.values);
       for (const project of values) projects.add(text(project.id));
-      if (usage.nextPageToken === undefined) break;
+      if (usage.nextPageToken === undefined || usage.nextPageToken === null)
+        break;
       const token = text(usage.nextPageToken);
       if (values.length === 0 || tokens.has(token))
-        throw new Error(
+        throw new WorkflowResponseError(
           "Jira returned an incomplete or repeated workflow usage page. Nothing was changed.",
         );
       tokens.add(token);
@@ -470,9 +473,11 @@ export class WorkflowSetup {
           };
       }
       if (!preflight) throw error;
+      const detail =
+        error instanceof WorkflowResponseError ? ` ${error.message}` : "";
       return {
         kind: "blocked", workflowId,
-        message: `Jira returned no valid response for ${subject}. Retry the workflow check or open the workflow editor to review the release gate.`,
+        message: `Jira returned no valid response for ${subject}. Retry the workflow check or open the workflow editor to review the release gate.${detail}`,
       };
     }
   }
@@ -539,14 +544,14 @@ export class WorkflowSetup {
       !Number.isSafeInteger(version.versionNumber) ||
       Number(version.versionNumber) < 0
     )
-      throw new Error(
+      throw new WorkflowResponseError(
         "Jira returned an invalid workflow response: missing workflow version.",
       );
     const query = new URLSearchParams({ workflowId });
     const capabilities = object(
       await this.json(`/rest/api/3/workflows/capabilities?${query}`, "GET"),
     );
-    const rule = objects(capabilities.forgeRules === undefined ? [] : capabilities.forgeRules).find(
+    const rule = objects(capabilities.forgeRules == null ? [] : capabilities.forgeRules).find(
       (candidate) =>
         candidate.id === extension &&
         candidate.ruleType === "Validator" &&
@@ -598,7 +603,7 @@ export class WorkflowSetup {
       const present = validators.find(
         (candidate) =>
           candidate.ruleKey === ruleKey &&
-          candidate.parameters !== undefined &&
+          candidate.parameters != null &&
           object(candidate.parameters).key === extension,
       );
       if (present) {

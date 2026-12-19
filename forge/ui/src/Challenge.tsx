@@ -362,9 +362,6 @@ export function totalsAnswer(
   return { keys, answer, explanation, changed, totals };
 }
 
-const customerNames = (value: string) =>
-  value === "None" ? [] : value.split(", ").filter(Boolean);
-
 /** Which shipped customers enter, leave or stay on the review list after the exchange. */
 export function customerAnswer(
   comparison: AmendmentComparison,
@@ -376,8 +373,7 @@ export function customerAnswer(
   const { failure } = selected;
   const row = rowFor(failure, "Shipped customers needing review");
   if (!row) return undefined;
-  const before = customerNames(row.saved);
-  const after = customerNames(row.proposed);
+  const { saved: before, proposed: after } = failure.customers;
   const leaving = before.filter((name) => !after.includes(name));
   const entering = after.filter((name) => !before.includes(name));
   const staying = after.filter((name) => before.includes(name));
@@ -676,11 +672,10 @@ export function Challenge({
 
   return (
     <section className="challenge" aria-labelledby={label("title")}>
-    <details>
-      <summary>
-        <SectionHeading id={label("title")}>Test yourself</SectionHeading>
-      </summary>
-      <div className="challenge-body">
+      <SectionHeading id={label("title")}>Test yourself</SectionHeading>
+      <details>
+        <summary>Show the challenge</summary>
+        <div className="challenge-body">
         <div className="challenge-toolbar">
           <p className="challenge-intro">
             Three quick predictions about this look-back. Pick an answer, reveal

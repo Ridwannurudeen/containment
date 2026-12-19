@@ -636,6 +636,59 @@ test("the hero correction shows equal totals, Customer B leaving review, the sta
   );
 });
 
+test("the panel repeats the latest saved correction headline under the consequence line", async () => {
+  const hero = await runHero();
+  const data = await panelData(hero.f);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const heading = view.container.querySelector(".failure-heading")!;
+  const consequence = heading.querySelector(".consequence")!;
+  const decision = heading.querySelector(".decision-headline")!;
+  const agreement = heading.querySelector(".model-agreement")!;
+  assert.ok(decision, "the latest saved correction headline is repeated at the top");
+  assert.equal(
+    decision.textContent,
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence. On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release. See what the correction changed",
+  );
+  assert.ok(
+    consequence.compareDocumentPosition(decision) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "the decision headline sits directly under the consequence line",
+  );
+  assert.ok(
+    decision.compareDocumentPosition(agreement) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "the model agreement line stays under the decision headline",
+  );
+  const link = decision.querySelector("a")!;
+  assert.equal(link.getAttribute("href"), "#correction-record");
+  assert.equal(link.textContent, "See what the correction changed");
+  assert.ok(view.container.querySelector("#correction-record"), "the link target is on the panel");
+  assert.equal(
+    view.container.querySelectorAll(".decision-headline").length,
+    1,
+    "the full correction record keeps its own Decision summary",
+  );
+  view.unmount();
+
+  const without = render(
+    <Panel
+      data={{ ...data, containment: { ...data.containment!, corrections: [] } }}
+      openIssue={() => {}}
+    />,
+  );
+  assert.ok(without.container.querySelector(".decision-headline") === null);
+  without.unmount();
+
+  const otherHash = render(
+    <Panel
+      data={{ ...data, report: { ...data.report!, hash: "f".repeat(64) } }}
+      openIssue={() => {}}
+    />,
+  );
+  assert.ok(
+    otherHash.container.querySelector(".decision-headline") === null,
+    "a correction for older evidence is not repeated under the current consequence",
+  );
+});
+
 test("the correction record survives a reload from stored state", async () => {
   const hero = await runHero();
   const first = render(

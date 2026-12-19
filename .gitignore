@@ -6,3 +6,4 @@ logs/
 forge/static/build/
 forge/static/lookback/
 forge/src/generated/
+scripts/judge-rehearsal/out/

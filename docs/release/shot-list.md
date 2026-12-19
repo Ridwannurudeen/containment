@@ -52,7 +52,7 @@ The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (
 
 | Order | Take | Used in | State required | Action |
 |---|---|---|---|---|
-| R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Prepare hero walkthrough**; capture the four steps reaching Done. Then **Self-test** off camera. |
+| R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Run guided setup**; capture the four steps reaching Done. Then **Self-test** off camera. |
 | R1 | Balance | B2 | Physical props | Weight on pan, display settles on 100.080 g. Three takes. |
 | R2 | Look-back baseline | B3, B4 | Baseline | Failed calibration, **Look-back** panel, counts, Traceability chain, Lots and customers. |
 | R3 | Test yourself | O4, F3 | Baseline | All three cards, **Reveal answer** each, **Reset challenge**. |
@@ -204,7 +204,7 @@ Settings and data
 - [ ] P2. Use three fresh, dedicated Jira sites (A rehearsal, B recording, C spare), each with a neutral project name. No real company, customer or person names anywhere in frame.
 - [ ] P3. The recording account has a neutral display name and a generic avatar. Its name appears in the stale-approval line of **What the correction changed** (`forge/ui/src/Reversal.tsx:216-217`). If that is not possible, blur it in the edit.
 - [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:9-10`).
-- [ ] P5. **Prepare hero walkthrough** shows all four steps Done and "Hero walkthrough ready. Open the failed calibration to begin."
+- [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **As-Found look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.

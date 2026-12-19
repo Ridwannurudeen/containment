@@ -60,9 +60,9 @@ const rowsOf = (target: LookBackReport, lotId: string) =>
   target.results.filter((row) => row.lot === lotId);
 
 const header = (lotId: string) => [
-  "DRAFT CUSTOMER NOTICE — human review and sending required.",
+  "DRAFT CUSTOMER NOTICE: human review and sending required.",
   "Computed evidence; disposition by a qualified person.",
-  `Customer: [held in protected Forge SQL — review in Look-back]. Lot: ${lotId}.`,
+  `Customer: [held in protected Forge SQL: review in Look-back]. Lot: ${lotId}.`,
 ];
 
 const noticeSize = (text: string) =>
@@ -204,7 +204,7 @@ test("the third line keeps the redacted identity contract in every draft and no 
   for (const lot of report.lots) {
     const text = draftNoticeText(report, lot.lot, LINK, UNIT);
     const lines = text.split("\n");
-    const identity = `Customer: [held in protected Forge SQL — review in Look-back]. Lot: ${lot.lot}.`;
+    const identity = `Customer: [held in protected Forge SQL: review in Look-back]. Lot: ${lot.lot}.`;
     assert.equal(lines[2], identity);
     assert.equal(text.split("\n", 3)[2], identity);
     const body = commentBody(text);
@@ -334,7 +334,7 @@ test("a lot too large for Jira still names its failing measurement when the row 
   assert.deepEqual(lines.slice(0, 3), header("GP-26Q2"));
   assert.equal(
     lines[2],
-    "Customer: [held in protected Forge SQL — review in Look-back]. Lot: GP-26Q2.",
+    "Customer: [held in protected Forge SQL: review in Look-back]. Lot: GP-26Q2.",
   );
   assert.deepEqual(briefLines(text), [
     promptLine,

@@ -24,6 +24,7 @@ export type Deviation =
 export type Recovery = { deviation: Deviation; title: string; possible: string; next: string; unknown: string };
 
 const IMPORT_ACTION = "Use Edit lab, CSV import, Load corrected export, Preview import, then Import 2 measurements.";
+const LAB_IMPORT_ACTION = "Open CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const list = (items: string[]) =>
   items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const reads = (pairs: readonly (readonly [string, number])[]) =>
@@ -59,6 +60,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       source.approval === "current" && source.approvedSource
     : gate === undefined ? undefined : Boolean(hold?.approved && gate === "approved");
   const original = sample.lab();
+  const inLab = mode === "lab";
+  const editLabImport = inLab ? "Open CSV import" : "Use Edit lab, CSV import";
+  const importSteps = `${editLabImport[0].toLowerCase()}${editLabImport.slice(1)}`;
   const calibration = data.lab.calibrations.find(({ id }) => id === sample.failureId) as OnsetCalibration | undefined;
   const pair = MASS_V3_CORRECTIONS.map(([id, value]) => {
     const row = data.lab.measurements.find((entry) => entry.id === id);
@@ -81,6 +85,10 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       ? "Under its source calibration, choose Repair hold, then Approve release."
       : "Choose Approve release under the held source calibration.";
   const refusalAction = "Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
+  const labPostImport = inLab && corrected === true;
+  const refusalStep = labPostImport
+    ? "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put."
+    : refusalAction;
   // Evidence for recovery: readings, the saved onset and saved correction records already in this reply.
   const reading = (id: string) => data.lab.measurements.find((entry) => entry.id === id)?.value;
   const readable = data.lab.measurements.length > 0;
@@ -136,23 +144,21 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
     {
       id: "corrected", number: 4, label: "Correct two values", fact: corrected,
-      action: mode === "lab" && corrected === true
-        ? "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira."
-        : corrected === true
-          ? `Applied: ${reads(MASS_V3_CORRECTIONS)}. Do not import the corrected export again.`
-          : onsetApplied
-            ? `Applied under the saved onset: ${reads(MASS_V3_ONSET_CORRECTIONS)}. Do not import the corrected export again.`
-            : exportOffered
-              ? IMPORT_ACTION
-              : !readable
-                ? "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything."
-                : onsetSaved
-                  ? "Load corrected export is not offered under the saved onset. To run the hero exchange, first restore the unpinned assessment in the failed calibration."
-                  : `Load corrected export is offered only while ${reads(pair.map(({ before }) => [before.id, before.value]))}. Use Edit lab, CSV import to restore them first.`,
+      action: corrected === true
+        ? `Applied: ${reads(MASS_V3_CORRECTIONS)}. Do not import the corrected export again.`
+        : onsetApplied
+          ? `Applied under the saved onset: ${reads(MASS_V3_ONSET_CORRECTIONS)}. Do not import the corrected export again.`
+          : exportOffered
+            ? inLab ? LAB_IMPORT_ACTION : IMPORT_ACTION
+            : !readable
+              ? "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything."
+              : onsetSaved
+                ? "Load corrected export is not offered under the saved onset. To run the hero exchange, first restore the unpinned assessment in the failed calibration."
+                : `Load corrected export is offered only while ${reads(pair.map(({ before }) => [before.id, before.value]))}. ${editLabImport} to restore them first.`,
     },
     {
       id: "refused", number: 5, label: "Verify the refusal and withdraw the draft", fact: undefined,
-      action: `${refusalAction} ${mayWithdraw
+      action: `${refusalStep} ${mayWithdraw
         ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
         : "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release."}`,
     },
@@ -169,7 +175,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       action: "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
     },
   ];
-  const next = mode === "lab" ? "corrected" :
+  const next = inLab ? corrected === true ? "refused" : "corrected" :
     (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
       notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
   const active = !report && !lot ? "lookback" : next;
@@ -192,7 +198,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
           ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
           : "A current hold, a second-person approval and the release on the saved onset's evidence. The hero figures assume the unpinned assessment.",
       next: exercise
-        ? `Continue the saved-onset exercise. Use Edit lab, CSV import, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
+        ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
         : `${restore[0].toUpperCase()}${restore.slice(1)}`,
       unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved, because this view shows the saved onset's evidence.",
     });
@@ -208,13 +214,13 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
           : "A current hold, a second-person approval and the release on the current evidence. The hero exchange is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.",
       next: pairHero
         ? edited.length
-          ? `To match the guide's figures, use Edit lab, CSV import to restore ${list(edited)} to the sample values. Otherwise: ${resume}`
+          ? `To match the guide's figures, ${importSteps} to restore ${list(edited)} to the sample values. Otherwise: ${resume}`
           : resume
         : heroOffered
-          ? `${IMPORT_ACTION}${others}`
+          ? `${inLab ? LAB_IMPORT_ACTION : IMPORT_ACTION}${others}`
           : onsetSaved
-            ? `First restore the unpinned assessment, then use Edit lab, CSV import to restore ${reads(pair.map(({ before }) => [before.id, before.value]))}.${others}`
-            : `Use Edit lab, CSV import so that ${reads(pair.map(({ before }) => [before.id, before.value]))}, then Load corrected export.${others}`,
+            ? `First restore the unpinned assessment, then ${importSteps} to restore ${reads(pair.map(({ before }) => [before.id, before.value]))}.${others}`
+            : `${editLabImport[0].toUpperCase()}${editLabImport.slice(1)} so that ${reads(pair.map(({ before }) => [before.id, before.value]))}, then Load corrected export.${others}`,
       unknown: `Which evidence an earlier hold or approval covered, because this view shows only the current readings${records.length ? " and the saved correction records" : ""}.`,
     });
   }

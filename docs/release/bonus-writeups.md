@@ -104,7 +104,7 @@ When the graph is unavailable, refused or empty, the panel says which, and any d
 Run the Teamwork Graph live-check list (steps 1 to 12 in the Graph change's build report, section 'Exact live-check list for the owner's Install Test 1') on the exact judged build.
 
 1. Installed from the final link as the site's organization administrator; `read:graph:issue:jira` consent text recorded; **Administer Jira** confirmed for configuration (step 1) [19].
-2. Fresh sample (Reset, then Create or Prepare hero walkthrough): 22 work items including the four dated event tickets; `EV-0714-LABEL` links only to `EV-0714-TAG`, with no link or hierarchy relation to REF-100G (steps 2 and 3).
+2. Fresh sample (Reset, then Create or Run guided setup): 22 work items including the four dated event tickets; `EV-0714-LABEL` links only to `EV-0714-TAG`, with no link or hierarchy relation to REF-100G (steps 2 and 3).
 3. Hero figures unchanged: 71, 65, 49 / 8 / 8, 16, customers B and C (step 4).
 4. The Graph-only clue appears exactly once, labelled `Teamwork Graph: two links away`, under `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` (step 5).
 5. Selecting it previews 16 to 11 (54 / 4 / 7); only its marker is pressed; it offers no proposal form (step 8).

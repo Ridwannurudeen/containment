@@ -32,6 +32,13 @@
           >
             Preview the investigation
           </button>
+          <button
+            id="preview-correction-button"
+            type="button"
+            aria-describedby="preview-help"
+          >
+            Preview the correction
+          </button>
         </div>
         <div id="preview-report" hidden></div>
       </section>
@@ -151,20 +158,21 @@
             mirrored into Jira.
           </p>
           <div class="actions">
-            <button id="save" class="primary" type="submit">Save settings</button>
+            <button id="save" type="submit">Save settings</button>
             <button
               id="prepare-walkthrough"
+              class="primary"
               type="button"
               aria-describedby="setup-rail-help"
             >
-              Prepare hero walkthrough
+              Run guided setup
             </button>
           </div>
           <p id="setup-rail-help" class="subtle">
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
           </p>
-          <ol id="setup-rail" class="steps" aria-label="Hero walkthrough setup">
+          <ol id="setup-rail" class="steps" aria-label="Guided setup steps">
             <li>Save settings: <span class="rail-state">Not started</span></li>
             <li>
               Create mass-v3 sample &amp; fictional hold:
@@ -220,12 +228,15 @@
       </section>
       <section id="start-here" aria-labelledby="start-title">
         <h2 id="start-title">Start here</h2>
+        <details id="start-here-guide">
+          <summary>Step-by-step guide (8 steps)</summary>
         <ol class="steps">
           <li>
             <strong>Install.</strong> Ask an organization administrator to use
             the supplied installation link and approve the app permissions. Open
-            Manage apps, then this app's Configure page. Configuration requires
-            Administer Jira. No developer account or contributor access is needed.
+            Manage apps, then choose Configure for this app to open its Lab
+            settings page. Changing Lab settings requires Administer Jira.
+            No developer account or contributor access is needed.
           </li>
           <li>
             <strong>Create the sample lab.</strong> Choose a software space and
@@ -289,6 +300,7 @@
             saved assessment. Nothing is saved.
           </li>
         </ol>
+        </details>
         <p>
           To record a new failure, open Lab in the saved space, select a
           calibration, set Result to Fail and save. You can also move its work
@@ -317,7 +329,7 @@
           ></ol>
         </details>
       </section>
-      <section aria-labelledby="gate-title">
+      <section id="release-gate" aria-labelledby="gate-title" hidden>
         <h2 id="gate-title">Optional release gate</h2>
         <p>
           Install the second-person check on every transition to the saved
