@@ -29,6 +29,7 @@ import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
+import { decisionDelta } from "./DecisionDelta.tsx";
 import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
@@ -1035,6 +1036,7 @@ export function LookBack({
   investigation,
   imported = false,
   onset,
+  decision,
   intro,
 }: {
   report: LookBackReport;
@@ -1050,6 +1052,8 @@ export function LookBack({
   investigation?: InvestigationProps;
   imported?: boolean;
   onset?: OnsetAction;
+  /** Saved correction decision summary shown under the consequence line. */
+  decision?: { headline: string; renew?: string };
   /** Orientation shown under the consequence headline. */
   intro?: ReactNode;
 }) {
@@ -1101,6 +1105,13 @@ export function LookBack({
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
         <p className="consequence">{consequence(report)}</p>
+        {decision && (
+          <p className="decision-headline">
+            {decision.headline}
+            {decision.renew ? ` ${decision.renew}` : ""}{" "}
+            <a href="#correction-record">See what the correction changed</a>
+          </p>
+        )}
         <p className="model-agreement">{modelAgreement(report)}</p>
         {intro}
         <p>
@@ -1686,6 +1697,17 @@ export function Panel({
         />
       </>
     );
+  const latestCorrection = data.containment?.corrections?.at(-1);
+  const latestDecision =
+    latestCorrection && latestCorrection.after.hash === data.report.hash
+      ? decisionDelta(latestCorrection, {
+          hash: data.report.hash,
+          revision: data.revision,
+          staleHolds: (data.containment?.holds ?? [])
+            .filter((hold) => hold.gate === "stale")
+            .map((hold) => ({ lotId: hold.lotId, generation: hold.generation })),
+        })
+      : undefined;
   return (
     <>
       <LookBack
@@ -1698,6 +1720,7 @@ export function Panel({
         protection={data.protection}
         investigation={investigation}
         onset={onset}
+        decision={latestDecision}
         intro={
           <>
             {data.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}

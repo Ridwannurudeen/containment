@@ -270,6 +270,14 @@ footer {
   padding-inline-start: 12px;
   border-inline-start: 3px solid var(--warning);
 }
+.failure-heading p.decision-headline {
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0 0 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--focus);
+}
 .problem:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

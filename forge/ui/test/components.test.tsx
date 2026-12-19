@@ -1472,6 +1472,37 @@ test("each shortened text loads once, independently, with code-point counts and 
   assert.deepEqual(requests, ["c".repeat(64), "d".repeat(64), undefined]);
 });
 
+test("the Lab status after Import 2 measurements states the unchanged totals and the decision change", async () => {
+  const app = fixture("mass-v3");
+  const view = await act(async () =>
+    render(<App mode="lab" client={app.client} />),
+  );
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value: [
+        "id,instrumentId,at,value,lot",
+        "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100015,GP-26Q2",
+        "GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4",
+      ].join("\n"),
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  fireEvent.click(
+    await view.findByRole("button", { name: "Import 2 measurements" }),
+  );
+  const status = await waitFor(() => {
+    const text = view.container.querySelector("p.status")!.textContent!;
+    assert.match(text, /^Saved\. Verdict totals are unchanged/);
+    return text;
+  });
+  assert.equal(
+    status,
+    "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.",
+  );
+  assert.ok(view.getByRole("button", { name: "Return to failed calibration" }));
+});
+
 test("the Lab recovers an acknowledged import with a read and retains honest status while it is unavailable", async () => {
   const app = fixture("mass-v3");
   const before = app.snapshot();
