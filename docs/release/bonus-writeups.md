@@ -13,16 +13,16 @@ All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
 ## Recommendation
 
-**Owner's current pick: Best Agents.** Its qualifying modules are in the manifest today, and its remaining proof is the lightest: an in-product Rovo check on the judged build. MCP's modules are also in the manifest, but its proof needs an external OAuth client plus the live enforcement test, and Graph and Marketplace need evidence or paperwork that does not exist yet.
+**Owner's current pick: Best Agents.** Its qualifying modules are in the manifest today and its remaining proof is the lightest: an in-product Rovo check on the judged build. Teamwork Graph is kept (19 December) and comes second: the integration is built and its write-up is ready, but its live check is still open. MCP's proof needs an external OAuth client plus the live enforcement test, and Marketplace needs paperwork that does not exist yet.
 
 | Bonus | Qualifying text (rules) | What the app has today | Supported now? |
 | --- | --- | --- | --- |
 | Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and four actions [1][2] | Modules present; live invocation `[VERIFY LIVE]` |
 | Best app with Atlassian MCP | Exposes tools through the Atlassian MCP server with `rovo:mcp`; may add open-source skill.md files [R1] | `rovo:mcp` with the same four tools [3] | **Not yet supported**: live MCP test open [6] |
-| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Optional read of linked work items as the current user [4][7] | **Not yet supported**: keep criterion unproven [8] |
+| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] [DEPENDS: graph-value merged] | Built; live proof `[VERIFY LIVE]` (section 3 gate) |
 | Best Marketplace published app | Published to the Marketplace, or submitted for listing, with the listing or review-ticket link [R1] | Nothing listed or submitted | **Not yet supported**: no review ticket |
 
-If the form accepts several bonuses, the order is Best Agents, then any other bonus whose gate has passed. If it accepts one, Best Agents.
+If the form accepts several bonuses, select Best Agents and Best Teamwork Graph integration, each only once its gate has passed, then any other bonus whose gate has passed. If it accepts one, select Best Agents; if Agents' gate fails and Graph's passes, select Graph.
 
 ---
 
@@ -44,6 +44,8 @@ The design choice that matters: every action is read-only (`actionVerb: GET`) [2
 Where it helps in the sample: after the two-reading correction, the totals stay at 49 still conform, 8 now fail and 8 indeterminate, but Customer B leaves the review list and GP-26Q4 goes from 7 to 8 results needing review [10]. Asked about GP-26Q4, the agent returns the current evidence revision and that the lot's recorded approval no longer matches it. [VERIFY LIVE: confirm the exact answer on the judged build before quoting it]
 
 The agent reads under the asking person's own Jira access. User-scoped Jira checks gate the evidence before any protected data is read, and holder and approver IDs are left out of replies [9].
+
+[DEPENDS: rovo-eval merged] An offline evaluation suite puts [OWNER: N from the merged suite] judge-style questions to the agent's real handlers over the fictional sample. It checks that every reply cites the evidence revision, gives a next step, claims no save, hold, release or notice, contains no account IDs, and makes no write. [OWNER: word each check only as strongly as the merged assertions support.]
 
 [OWNER: add one sentence and a timestamp for where the agent appears in the video.]
 
@@ -85,22 +87,45 @@ Until all four pass, leave this bonus out of the form and out of the video.
 
 ---
 
-## 3. Best Teamwork Graph integration (not yet supported)
+## 3. Best Teamwork Graph integration (kept, gated on live proof)
+
+[DEPENDS: graph-value merged] Everything in this section describes the Teamwork Graph change that is reviewed but not yet merged at `025e5b4`.
 
 ### Draft write-up
 
-As-Found consumes data from the Teamwork Graph. When a team is working out when a fault began, the Look-back panel queries linked work items for the failed calibration through the Teamwork Graph as the current user [4][7]. Forge then checks every candidate against that user's own Jira access before showing it, and the candidates are not stored [7]. A dated work item found this way, such as an asset-tag ticket, can be previewed as a possible onset and, if a second person approves it, saved [18]. Direct Jira links remain the fallback whenever the graph returns nothing [8].
+As-Found consumes data from the Teamwork Graph to help answer one hard question in a calibration investigation: when did the fault begin? The failed standard's own Jira links show only what someone remembered to link. Starting from the failed standard, As-Found asks the Teamwork Graph, as the person looking, for nearby work: items linked to it, its parent and that parent's other children, and items one further link away [8]. Each candidate is labelled with where it came from (`Direct Jira link`, `Teamwork Graph: linked`, `Teamwork Graph: same parent`, `Teamwork Graph: two links away`), and Forge re-reads every one under that person's own Jira access before it is shown [23]. Candidate lists are not stored [7].
 
-[OWNER: add the concrete case from staging: the work item the graph found that direct links did not, its date, and what it changed in the look-back.]
+In the fictional sample, the graph finds one item that direct links miss: a maintenance follow-up dated 14 July, noting that labels were logged on reference weights during an asset audit. It is linked to the asset-tag ticket, not to the failed standard, so it sits two links away. The panel says so: "Teamwork Graph found 1 candidate that direct links did not." Selecting it previews the look-back under a 14 July onset, and review falls from 16 to 11 [24]. Graph finds are clues for a person to weigh. Only a directly linked event can be proposed as the saved onset, and saving still needs a second person [23][18].
 
-### Inclusion gate
+When the graph is unavailable, refused or empty, the panel says which, and any direct-link candidates still show [23].
 
-1. The keep criterion is met on the judged build: the same user verifies at least one eligible dated onset candidate from the graph that is absent from direct Jira links, with the source work item, its date, and results for a permitted and a denied user recorded [8].
-2. Installation and consent are verified with an organization administrator, which the Graph scope needs while it ships [13][19].
-3. Self-test's **Teamwork Graph** row returns a confirmed result. An empty answer counts as not confirmed, not as proof of access [14]. [VERIFY LIVE]
-4. The privacy policy's Teamwork Graph section matches what the build sends [20].
+[OWNER: add the video timestamp where the Graph-only clue appears.]
 
-The current release file recommends dropping Graph unless staging proves an additional candidate [8]. [OWNER: record your current keep or drop decision here.] If Graph is dropped, delete this write-up.
+### Inclusion gate (all must be true before selecting it)
+
+Run the Teamwork Graph live-check list (steps 1 to 12 from the Graph change's review) on the exact judged build after that change is merged.
+
+1. Installed from the final link as the site's organization administrator; `read:graph:issue:jira` consent text recorded; **Administer Jira** confirmed for configuration (step 1) [19].
+2. Fresh sample (Reset, then Create or Prepare hero walkthrough): 22 work items including the four dated event tickets; `EV-0714-LABEL` links only to `EV-0714-TAG`, with no link or hierarchy relation to REF-100G (steps 2 and 3).
+3. Hero figures unchanged: 71, 65, 49 / 8 / 8, 16, customers B and C (step 4).
+4. The Graph-only clue appears exactly once, labelled `Teamwork Graph: two links away`, under `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` (step 5).
+5. Selecting it previews 16 to 11 (54 / 4 / 7); only its marker is pressed; it offers no proposal form (step 8).
+6. Latency recorded; Self-test's **Teamwork Graph** row reads `ready` inside its 10 s timeout (step 9). An empty answer is not confirmed, not proof of access [14].
+7. Missing consent: the panel says Graph returned nothing and any direct candidates still show; restoring consent brings the clue back (step 10).
+8. Reset removes all four event tickets with no orphan link; recreating shows the clue exactly once (step 12).
+9. The privacy policy's Teamwork Graph section matches the merged wording (query shapes, 200-id cap, four fictional sample work items) [20].
+10. The video shows the Graph-only clue on the judged build.
+
+Conditional sentences:
+- Keep "its parent and that parent's other children" and the `Teamwork Graph: same parent` label only if steps 6 and 7 pass (PARENT and CHILD accepted on the live site). Otherwise write "items linked to it, and items one further link away" and drop that label.
+- If step 11 (a restricted user cannot see `EV-0714-LABEL`) passes, the write-up may add: "A person never sees a graph find they could not open in Jira." Do not add it otherwise.
+
+### Do not claim
+
+- That the Graph clue changes the look-back result. It gives the same 16 to 11 preview as the directly linked asset-tag ticket on the same date.
+- That a Graph find can be saved as the onset.
+- That the graph returns everything. The panel itself says it can omit items.
+- That the app writes data into the graph or ships a Teamwork Graph connector.
 
 ---
 
@@ -123,7 +148,9 @@ Nothing for this bonus exists at `025e5b4`.
 
 ## Sources
 
-App repository, at commit `025e5b4`:
+**Pinning note.** These citations are pinned to commit `025e5b4`, except sources 8, 19, 23 and 24, which are pinned to the unmerged Teamwork Graph change. Several pending changes will move line numbers. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+
+App repository, at commit `025e5b4` unless marked:
 
 1. `forge/manifest.yml:22-37`: `rovo:agent` "As-Found look-back" with four actions and the skill.
 2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
@@ -132,7 +159,7 @@ App repository, at commit `025e5b4`:
 5. `forge/manifest.yml:123-130`: `jira:workflowValidator` requiring current second-person approval before release of a held lot.
 6. `docs/release/checklist.md:31`: G4 MCP proof, including `transitionJiraIssue` refusal, denied access, and gating the bonus on the observed result.
 7. `docs/data-flows.md:15`: Teamwork Graph queried as the user, candidates checked against Jira access, transient.
-8. `docs/release/graph-keep-or-drop.md:3`: recommended drop unless staging proves an additional candidate; the keep test.
+8. Teamwork Graph change, unmerged commit `64b121d`: `forge/ui/src/graph.ts:13-62`, `:126-135` and `:210-236` (curated linked, parent and child queries as the user; two-hop pass; 200-item cap).
 9. `docs/data-flows.md:18-19`: workflow enforcement; native Rovo and MCP read-only, user-scoped checks, holder and approver IDs omitted.
 10. `docs/numbers.md:41-48`: per-lot review counts, shipped customers, totals unchanged after the correction.
 11. `docs/release/checklist.md:14`: manifest schema check with a CLI that supports `app.rovo`.
@@ -143,10 +170,12 @@ App repository, at commit `025e5b4`:
 16. `docs/release/remote-keep-or-remove.md:15` and `:18`: assignment and @mention removed from release claims; physical acquisition outside release claims.
 17. `docs/release/readme-proposed-changes.md:130`: Connected apps enablement and MCP client steps.
 18. `docs/numbers.md:101-105`: onset proposed by one person and approved by another, then used by holds, notices and the gate.
-19. `docs/release/manifest-truth.md:43`: Graph kept for the owner's staging decision; organization administrator while the scope ships.
+19. Teamwork Graph change, unmerged commit `64b121d`: `docs/release/judge-guide.md:8` (install as the site's organization administrator; Administer Jira for configuration).
 20. `docs/privacy-policy-draft.md:15`: what the policy says about linked evidence and Teamwork Graph.
 21. `docs/release/checklist.md:51`: judge build unlicensed and link-shared; separate Marketplace identity; owner approval; keep the review ticket.
 22. `docs/release/checklist.md:48-49`: Marketplace twin verification and listing fields.
+23. Teamwork Graph change, unmerged commit `64b121d`: `forge/ui/src/Panel.tsx:114-121` and `:373-376` (source labels; proposal only for direct Jira-link events); `forge/src/service.ts:1940-2098` (every Graph id re-read under the caller's Jira access).
+24. Teamwork Graph change, unmerged commit `64b121d`: `docs/release/judge-guide.md:21` and `:27` (the two-hop clue, its label and status line, and its 16 to 11 preview).
 
 Rules (planning folder beside the app repository, `research/`):
 
