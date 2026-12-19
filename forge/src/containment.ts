@@ -1314,13 +1314,14 @@ export class ContainmentService {
       Store,
       "listRecords" | "getContainment" | "queueReleaseGuard"
     > = db,
+    private readonly leaseWaitMs = LEASE_WAIT_MS,
   ) {}
 
   private async locked<T>(
     site: string,
     action: () => Promise<T>,
     ttlSeconds = 300,
-    waitMs = LEASE_WAIT_MS,
+    waitMs = this.leaseWaitMs,
   ): Promise<T> {
     const owner = randomUUID();
     if (!(await acquireSampleLease(this.db, site, owner, ttlSeconds, waitMs)))

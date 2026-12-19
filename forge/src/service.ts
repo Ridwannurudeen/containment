@@ -741,6 +741,7 @@ export class LabService {
     private readonly jira: Jira,
     private readonly sample: Sample = DEFAULT_SAMPLE,
     private readonly optional: readonly SampleId[] = OPTIONAL_SAMPLES,
+    private readonly leaseWaitMs = LEASE_WAIT_MS,
   ) {}
 
   private eventStore(site: string) {
@@ -782,7 +783,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        LEASE_WAIT_MS,
+        this.leaseWaitMs,
       ))
     )
       throw new Error(
@@ -2326,7 +2327,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        LEASE_WAIT_MS,
+        this.leaseWaitMs,
       ))
     )
       throw new Error("Another lab operation is running. Retry shortly.");
@@ -3441,7 +3442,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        LEASE_WAIT_MS,
+        this.leaseWaitMs,
       ))
     )
       throw new Error(
@@ -3608,7 +3609,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        LEASE_WAIT_MS,
+        this.leaseWaitMs,
       ))
     )
       throw new Error("Another lab operation is running. Retry shortly.");
@@ -3668,7 +3669,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        LEASE_WAIT_MS,
+        this.leaseWaitMs,
       ))
     )
       throw new Error(
@@ -3827,7 +3828,7 @@ export class LabService {
     site: string,
     issueId: string,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
-    waitMs = LEASE_WAIT_MS,
+    waitMs = this.leaseWaitMs,
   ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
     // Background triggers pass waitMs 0: they give up quietly and a later reconcile converges.
