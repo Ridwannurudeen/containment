@@ -468,12 +468,12 @@ test("xexam parity: explain_verdict outstanding agrees with the release validato
     const { release } = explained;
     assert.equal(allowed, expected.allowed, `${name}: validator verdict`);
     assert.equal(release.approvalState, expected.state, `${name}: approvalState`);
-    assert.equal(release.requiredAction.code, expected.code, `${name}: action code`);
     assert.equal(
       release.requiredAction.outstanding,
       !allowed,
       `${name}: explain_verdict outstanding ${release.requiredAction.outstanding} disagrees with validateRelease allowed=${allowed}`,
     );
+    assert.equal(release.requiredAction.code, expected.code, `${name}: action code`);
     after?.(explained);
     rows.push({
       name,
