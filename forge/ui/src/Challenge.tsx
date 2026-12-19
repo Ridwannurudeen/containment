@@ -362,9 +362,6 @@ export function totalsAnswer(
   return { keys, answer, explanation, changed, totals };
 }
 
-const customerNames = (value: string) =>
-  value === "None" ? [] : value.split(", ").filter(Boolean);
-
 /** Which shipped customers enter, leave or stay on the review list after the exchange. */
 export function customerAnswer(
   comparison: AmendmentComparison,
@@ -376,8 +373,7 @@ export function customerAnswer(
   const { failure } = selected;
   const row = rowFor(failure, "Shipped customers needing review");
   if (!row) return undefined;
-  const before = customerNames(row.saved);
-  const after = customerNames(row.proposed);
+  const { saved: before, proposed: after } = failure.customers;
   const leaving = before.filter((name) => !after.includes(name));
   const entering = after.filter((name) => !before.includes(name));
   const staying = after.filter((name) => before.includes(name));

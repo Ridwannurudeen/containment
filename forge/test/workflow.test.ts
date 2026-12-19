@@ -572,6 +572,50 @@ test("workflow setup checks every project-usage page before deciding exclusivity
   );
 });
 
+test("project-usage pages with a null nextPageToken pass preflight and install for a team-managed workflow", async () => {
+  const app = fixture();
+  const transitions = (app.workflow().transitions as Record<string, unknown>[]).map(
+    (transition) => ({ ...transition, type: "GLOBAL", links: [] }),
+  );
+  app.edit({ scope: { type: "PROJECT" }, transitions });
+  app.usages({
+    "": {
+      workflowId: "workflow-a",
+      projects: { nextPageToken: null, values: [{ id: input.projectId }] },
+    },
+  });
+  const preflight = await app.setup.preflight(input);
+  assert.equal(preflight.compatible, true);
+  assert.match(preflight.message, /Fictional workflow.*ready for setup/);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+  const installed = await app.setup.install(input);
+  assert.equal(installed.installed, true);
+  assert.equal(installed.transitionCount, 2);
+  assert.equal(
+    app.calls.filter(({ path }) => path === "/rest/api/3/workflows/update").length,
+    1,
+  );
+  const update = app.calls.find(({ path }) => path === "/rest/api/3/workflows/update")!
+    .body as { workflows: { transitions: { validators?: { parameters?: { key?: string } }[] }[] }[] };
+  for (const transition of update.workflows[0].transitions.slice(1))
+    assert(transition.validators?.some(({ parameters }) => parameters?.key === extension));
+});
+
+test("workflow preflight carries the underlying response validation message", async () => {
+  const app = fixture();
+  app.usages({
+    "": { workflowId: "wrong", projects: { values: [{ id: input.projectId }] } },
+  });
+  const result = await app.setup.preflight(input);
+  assert.equal(result.compatible, false);
+  assert.match(
+    result.message,
+    /^Jira returned no valid response for workflow "Fictional workflow" \(release destinations: "Released"\)\. Retry the workflow check or open the workflow editor to review the release gate\. /,
+  );
+  assert.match(result.message, /invalid workflow usage response: the workflow identity changed/i);
+  assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
+});
+
 test("workflow setup fails closed on malformed, incomplete or cyclic project-usage pages", async () => {
   for (const page of [
     { workflowId: "wrong", projects: { values: [{ id: input.projectId }] } },

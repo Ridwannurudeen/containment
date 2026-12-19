@@ -267,6 +267,9 @@ export const MASS_V3_CORRECTIONS: readonly (readonly [id: string, value: number]
   ["GP-BAL01-20", 100034],
 ];
 export const MASS_V3_JULY_ONSET = at(7, 14);
+/** Look-back evidence hash of the saved, unedited mass-v3 sample under the Step policy. */
+export const MASS_V3_ORIGINAL_HASH =
+  "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f";
 
 export const SAMPLE_V3_EVENTS: SampleEvent[] = [
   {

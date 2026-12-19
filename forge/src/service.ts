@@ -1777,6 +1777,7 @@ export class LabService {
         if (!hold.ready && secondPerson)
           return hold.signer === visibility?.actor ? "resume-approval" : "approval-interrupted";
         if (!hold.ready || !marker) return "repair";
+        if (hold.signer && hold.signer === hold.by) return "repair";
         return secondPerson ? "current" : "awaiting";
       };
       let releaseBlocked = !validLot || (hasMarker && !state?.hold) || (!!holds.length && !marker);
