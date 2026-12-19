@@ -6,7 +6,7 @@ These replacements target the K3 native-only candidate. Paste the indicated bloc
 
 The line numbers below refer to the unchanged files in the K3 base. They identify current false release statements and obsolete release instructions, including pre-existing sample discrepancies. The replacement blocks below supply the native path.
 
-| File and lines | Statement to replace |
+| File and lines | Statement to replace <!-- submission-truth: quoted --> |
 | --- | --- |
 | `README.md:5,7–8` | Assignment, @mention and workflow invocation with automatic posting, the connector/endpoint/remote declaration and remote service as a release component. Native Rovo supplies four read-only actions. |
 | `README.md:13–42` | A2A task-state acknowledgment, system-token request reads, deterministic free-text parser, confirmation/replace/add conversation, streamed progress and remote postback/replay. Native tools operate on saved authorized records and return evidence. |

@@ -2,7 +2,7 @@
 // Offline submission-truth checker. It reads judge-facing markdown and the canonical
 // facts in scripts/submission-facts.json, reports every contradiction as file:line,
 // and never writes to any scanned file.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,7 +23,21 @@ Options:
   --json              Print a machine-readable report instead of text lines.
   --help              Show this help.
 
-Exit code is 1 when any finding has error severity, otherwise 0.`;
+Refused paths: anything outside --root, under a remote/ directory, inside .git or
+node_modules, and any .env* file. They are never read, whether named by --files,
+--root or --facts or found by the default scan.
+
+Quoted text: put <!-- submission-truth: quoted --> in a table header cell to mark that
+column as quoted (statements the document cites but does not assert), or anywhere else
+to mark its paragraph or table. Columns headed "Qualifying text" or "(rules)" are quoted
+too. Quoted text is still checked for em dashes and placeholders; --json lists every
+finding it suppressed.
+
+Exit codes:
+  0  no errors (warnings allowed)
+  1  at least one finding has error severity
+  2  usage error: unknown argument, missing or refused path, unreadable facts file,
+     or no file to check (a run over zero files never passes)`;
 
 class UsageError extends Error {}
 
@@ -64,6 +78,36 @@ function parseArguments(argv) {
   return options;
 }
 
+const segmentsOf = (filePath) => filePath.split(/[\\/]+/).filter((segment) => segment && segment !== ".");
+
+/** Why a path with these components (last one the file or ".") may never be read, or null. */
+function deniedSegments(segments) {
+  for (const segment of segments) {
+    const name = segment.toLowerCase();
+    if (name === ".git") return "inside .git";
+    if (name === "node_modules") return "inside node_modules";
+    if (name.startsWith(".env")) return "a .env file";
+  }
+  if (segments.slice(0, -1).some((segment) => segment.toLowerCase() === "remote")) return "under remote/";
+  return null;
+}
+
+const outside = (relative) =>
+  relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+
+/** Refusal reason for `relative` under `root`, or null. The name is checked before any file system call, then the resolved target. */
+function deniedUnderRoot(root, relative) {
+  const lexical = path.relative(root, path.resolve(root, relative));
+  if (outside(lexical)) return "outside --root";
+  const named = deniedSegments(segmentsOf(lexical));
+  if (named) return named;
+  const fullPath = path.join(root, lexical);
+  if (!existsSync(fullPath)) return null;
+  const real = path.relative(realpathSync(root), realpathSync(fullPath));
+  if (outside(real)) return "outside --root";
+  return deniedSegments(segmentsOf(real));
+}
+
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -74,6 +118,7 @@ function expandPattern(root, pattern) {
   const directory = path.posix.dirname(normalized);
   const basename = path.posix.basename(normalized);
   const directoryPath = directory === "." ? root : path.join(root, directory);
+  if (deniedSegments([...segmentsOf(directory), "."])) return [];
   if (!existsSync(directoryPath) || !statSync(directoryPath).isDirectory()) return [];
   if (!basename.includes("*")) {
     const candidate = path.join(directoryPath, basename);
@@ -90,12 +135,18 @@ function expandPattern(root, pattern) {
 
 function resolveFiles(root, facts, explicitFiles) {
   if (explicitFiles) {
+    const refused = [];
+    for (const file of explicitFiles) {
+      const reason = deniedUnderRoot(root, file);
+      if (reason) refused.push(`${file} (${reason})`);
+    }
+    if (refused.length > 0) throw new UsageError(`Refused path(s), never read: ${refused.join(", ")}`);
     const missing = explicitFiles.filter((file) => {
       const fullPath = path.join(root, file);
       return !existsSync(fullPath) || !statSync(fullPath).isFile();
     });
     if (missing.length > 0) throw new UsageError(`Explicit file(s) not found under --root: ${missing.join(", ")}`);
-    return [...new Set(explicitFiles.map((file) => file.replaceAll("\\", "/")))].sort();
+    return [...new Set(explicitFiles.map((file) => path.relative(root, path.resolve(root, file)).replaceAll("\\", "/")))].sort();
   }
   const scan = facts.scan ?? {};
   const patterns = [...(scan.include ?? []), ...(scan.optional ?? [])];
@@ -106,7 +157,7 @@ function resolveFiles(root, facts, explicitFiles) {
   const files = new Set();
   for (const pattern of patterns) {
     for (const file of expandPattern(root, pattern)) {
-      if (!excluded.has(file)) files.add(file);
+      if (!excluded.has(file) && !deniedUnderRoot(root, file)) files.add(file);
     }
   }
   return [...files].sort();
@@ -177,6 +228,7 @@ function buildRules(facts) {
     expectedCorrections,
     measurementCount: facts.sample.measurements,
     inScopeCount: facts.sample.inScope,
+    shippedCustomerCount: new Set(Object.values(facts.lots).filter((lot) => lot.shipped).map((lot) => lot.customer)).size,
     reviewBefore: facts.julyOnset.reviewBefore,
     reviewAfter: facts.julyOnset.reviewAfter,
     customerLeaving: facts.julyOnset.customerLeavesReview,
@@ -184,41 +236,54 @@ function buildRules(facts) {
   };
 }
 
-const PLACEHOLDER = /\[(?:OWNER:[^\]\n]*|VERIFY LIVE|TIME AFTER INSTALL TEST|(?:TODO|TBD|FIXME|PLACEHOLDER|INSERT)(?::[^\]\n]*)?)\]/g;
+const PLACEHOLDER = /\[(?:OWNER:[^\]\n]*|DEPENDS:[^\]\n]*|VERIFY LIVE|TIME AFTER INSTALL TEST|(?:TODO|TBD|FIXME|PLACEHOLDER|INSERT)(?::[^\]\n]*)?)\]|\[(?:N|[a-wyz]|list|link to [^\]\n]*)\](?![(\[:])/g;
 const DRAFT_STATUS = /\b(?:owner review draft|draft for owner review)\b/i;
+const QUOTED_MARKER = /<!--\s*submission-truth:\s*quoted\s*-->/i;
+const QUOTED_COLUMN = /\bqualifying text\b|\(rules\)/i;
 const RETIRED = /\b(?:retired?|retires|retiring|former(?:ly)?|historical(?:ly)?|archived?|excluded|outside (?:the|this|judged)|not part of|no longer|removed|removes|removing|withdrawn|withdraw(?:s|al)?|prior[- ]version|earlier external|legacy|decommission\w*|not revived|native-only|remains outside|claimed (?:withdrawn|open)|superseded)\b/i;
-const ABSENT_REMOTE = /\b(?:no|without|zero|never)\b[^.;\n]{0,45}\b(?:connector|external endpoint|remote host|remote transport|remote declaration|remote service|remote agent|A2A|VPS|system[\s-]tokens?)\b/i;
+const ABSENT_REMOTE = /\b(?:no|without|zero|never|rejects?|refuses|forbids?|prohibits?)\b[^.;\n]{0,45}\b(?:connector|external endpoint|remote host|remote transport|remote declaration|remote service|remote agent|A2A|VPS|system[\s-]tokens?)\b/i;
 const NEGATED_PROOF = /\b(?:not|never|no longer|without|isn't|aren't|cannot be|can't be|un)\s*$/i;
 const QUALIFIED_PROOF = /^\s*(?:only\s+)?(?:after|when|once|from|by|if)\b/i;
+const NEGATION = /\b(?:not|no|never|neither|nor|without|unverified|isn't|aren't|doesn't|don't|avoid|non)\b/i;
+/** Quoted strings (UI labels, code): a count inside one is not a sample claim. */
+const QUOTED_TEXT = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
 
 const RETIRED_PATTERNS = [
-  [/\basfound\.gudman\.xyz\b/i, "retired remote host asfound.gudman.xyz"],
-  [/\basfound-remote\b/i, "retired remote service asfound-remote"],
-  [/\basfound-spike\b/i, "retired spike service asfound-spike"],
-  [/\ba2a-json-rpc\b|\bA2A(?:\s+1\.0)?\b|@a2a-js/i, "retired A2A agent connector"],
-  [/\brovo:agentConnector\b/i, "removed rovo:agentConnector module"],
-  [/\b(?:agent\s+)?connector\b/i, "remote agent connector"],
-  [/\bremote\s+(?:agent|service|server|infrastructure|origin|endpoint|transport|task|postback|database|receipt|declaration|calls?|update|chat)\b/i, "remote service path"],
-  [/`?remote\/`?/, "archived remote/ service as the release path"],
-  [/\bVPS\b/, "VPS deployment"],
-  [/\bDB_FILE\b|\/etc\/asfound\.env\b|\basfound\.service\b|\/opt\/asfound\b|\b127\.0\.0\.1:8791\b|\bsystemctl\b|\bnginx\b|\bvhost\b/i, "VPS deployment instruction"],
-  [/\bhealthz\b/i, "retired VPS health endpoint"],
-  [/\bPOLICY_MODEL\b/, "retired POLICY_MODEL policy selector"],
-  [/[Oo]ut of tolerance at release/, "retired verdict label"],
-  [/\bTASK_STATE_[A-Z_]+\b/i, "removed A2A task state"],
-  [/\b(?:GetTask|SubscribeToTask)\b/, "removed A2A long-task API"],
-  [/\bsystem[\s-]token\b/i, "removed system-token flow"],
-  [/\bFIT token\b|\binvokeRemote\b/i, "removed remote invoke transport"],
-  [/\bnotebook[- ]trust\b|\bnotebook republication\b|\brepublication\b/i, "removed notebook registration/publication"],
-  [/\bkeys? (?:are|is|remain) unchanged\b/i, "retired upgrade claim (keys unchanged)"],
-  [/\b@mention\b/i, "retired @mention/assignment invocation"],
-  [/\btrigger messages? carr(?:y|ies) only\b/i, "retired title-only trigger claim"],
-  [/\b(?:deterministic|free-text)\s+parser\b/i, "retired deterministic parser claim"],
-  [/\bstreams?\s+(?:one\s+)?progress line/i, "retired streamed-progress claim"],
-  [/\bin-memory task\b|\btask state is held in memory\b|\brestart drops a paused task\b/i, "retired in-memory task state"],
-  [/\breset lab\b/i, "retired chat reset command"],
-  [/\backnowledges?\s+at\s+once\b|\bposts?\s+the\s+(?:summary and evidence|result)\s+on\s+the\s+(?:work item|issue)\b/i, "retired automatic posting claim"],
-  [/\bSIM_TARGET\b|\bunsigned (?:host )?probes?\b|\bremote simulation\b/i, "retired remote simulation/unsigned probe check"],
+  [/\basfound\.gudman\.xyz\b/gi, "retired remote host asfound.gudman.xyz"],
+  [/\basfound-remote\b/gi, "retired remote service asfound-remote"],
+  [/\basfound-spike\b/gi, "retired spike service asfound-spike"],
+  [/\ba2a-json-rpc\b|\bA2A(?:\s+1\.0)?\b|@a2a-js/gi, "retired A2A agent connector"],
+  [/\brovo:agentConnector\b/gi, "removed rovo:agentConnector module"],
+  [/\b(?:agentConnector|agent connector|A2A connector|remote connector)\b/gi, "remote agent connector"],
+  [/\bremote\s+(?:agent|service|server|infrastructure|origin|endpoint|transport|task|postback|database|receipt|declaration|calls?|update|chat)\b/gi, "remote service path"],
+  [/`?remote\/`?/g, "archived remote/ service as the release path"],
+  [/\bcd remote\b|\bJSON-RPC\b|\bSSE\b/g, "retired remote test suite (JSON-RPC, SSE)"],
+  [/\bVPS\b/g, "VPS deployment"],
+  [/\bDB_FILE\b|\/etc\/asfound\.env\b|\basfound\.service\b|\/opt\/asfound\b|\b127\.0\.0\.1:8791\b|\bsystemctl\b|\bnginx\b|\bvhost\b|\bRestart=always\b/gi, "VPS deployment instruction"],
+  [/\bhealthz\b/gi, "retired VPS health endpoint"],
+  [/\bPOLICY_MODEL\b/g, "retired POLICY_MODEL policy selector"],
+  [/[Oo]ut of tolerance at release/g, "retired verdict label"],
+  [/\bTASK_STATE_[A-Z_]+\b/gi, "removed A2A task state"],
+  [/\b(?:GetTask|SubscribeToTask)\b/g, "removed A2A long-task API"],
+  [/\bsystem[\s-]token\b/gi, "removed system-token flow"],
+  [/\bFIT token\b|\binvokeRemote\b/gi, "removed remote invoke transport"],
+  [/\bnotebook[- ]trust\b|\bnotebook republication\b|\brepublication\b/gi, "removed notebook registration/publication"],
+  [/\bkeys? (?:are|is|remain) unchanged\b/gi, "retired upgrade claim (keys unchanged)"],
+  [/(?<![\w@])@mention\b/gi, "retired @mention/assignment invocation"],
+  [/\btrigger messages? carr(?:y|ies) only\b/gi, "retired title-only trigger claim"],
+  [/\b(?:deterministic|free-text)\s+parser\b|\bparser\s+is\s+deterministic\b/gi, "retired deterministic parser claim"],
+  [/"replace",\s*"add"|"(?:replace|add)" means\b|\breplays the stored result\b|\bthe reply (?:says so|names)\b/gi, "retired replace/add confirmation and replay conversation"],
+  [/\bseeded with a sample lab on first use\b|\bfirst-use (?:sample )?seeding\b/gi, "retired automatic first-use sample seeding"],
+  [/\bstreams?\s+(?:one\s+)?progress line/gi, "retired streamed-progress claim"],
+  [/\bin-memory task\b|\btask state is held in memory\b|\brestart drops a paused task\b/gi, "retired in-memory task state"],
+  [/\breset lab\b/gi, "retired chat reset command"],
+  [/\backnowledges?\s+at\s+once\b|\bposts?\s+the\s+(?:summary and evidence|result)\s+on\s+the\s+(?:work item|issue)\b/gi, "retired automatic posting claim"],
+  [/\bmiddleware\b[^.;\n]{0,60}\bpaused task\b|\bcontext middleware\b/gi, "retired context middleware for paused tasks"],
+  [/\b100 export chunks\b|\b100-chunk\b/gi, "retired 100-chunk ready-export capacity check"],
+  [/\bdefault\s+(?:release\s+(?:destination|status)\s+(?:is\s+)?)?\**`?Released\b/g, "retired default release destination Released (Configure starts at Done)"],
+  [/\bSIM_TARGET\b|\bunsigned (?:host )?probes?\b|\bremote simulation\b|\bnpm run simulate\b|\bsigned FIT\b/gi, "retired remote simulation/unsigned probe check"],
+  [/\bsystem-journal\b|\bTLS\/certificate renewal\b/gi, "retired remote proxy/TLS operations"],
+  [/\bassign an ordinary task\b/gi, "retired assigned-task fitness check (use check_fit_for_use)"],
 ];
 
 const ENFORCEMENT_TERMS = /\b(?:enforc\w*|refus\w*|validator|release gate|workflow protection|release transition|blocked transition)\b/i;
@@ -232,8 +297,29 @@ const FIRST_PATTERNS = [
   /\bthe\s+only\s+(?:[a-z0-9-]+\s+){0,3}(?:app|agent|tool|product|platform|solution)\b/i,
 ];
 
-function scanLine(line, rules, mode, add) {
-  // Unresolved placeholders and draft status.
+const SENTENCE_END = /[.!?;](?=\s|$)|\|/g;
+/** Clauses end at colons too, but a table row stays one record: a feature cell and its "Removed" status cell belong together. */
+const CLAUSE_END = /[.!?;:](?=\s|$)/g;
+
+/** The span of `line` around `index`, bounded by `boundary` matches. */
+function spanAt(line, index, boundary) {
+  let start = 0;
+  for (const match of line.matchAll(boundary)) {
+    const end = match.index + match[0].length;
+    if (end > index) return { start, text: line.slice(start, end) };
+    start = end;
+  }
+  return { start, text: line.slice(start) };
+}
+
+/** True when the sentence holding `index` negates before it ("Not allowed: ...", "do not show ..."). */
+function negatedInSentence(line, index) {
+  const sentence = spanAt(line, index, SENTENCE_END);
+  return NEGATION.test(sentence.text.slice(0, index - sentence.start));
+}
+
+/** Placeholders, draft status and em dashes: checked on every line, quoted or not. */
+function scanHygiene(line, mode, add) {
   PLACEHOLDER.lastIndex = 0;
   const placeholders = [...new Set(line.match(PLACEHOLDER) ?? [])];
   if (placeholders.length > 0) {
@@ -250,13 +336,14 @@ function scanLine(line, rules, mode, add) {
       "document still carries owner-review draft status",
     );
   }
-
-  // Em dashes.
   const emDashes = (line.match(/\u2014/g) ?? []).length;
   if (emDashes > 0) {
     add("em-dash", "error", `em dash (U+2014) found${emDashes > 1 ? ` (${emDashes} occurrences)` : ""}; use plain punctuation`);
   }
+}
 
+/** Claims the line asserts: sample figures, customers, lots, retired features, enforcement, compliance, firsts. */
+function scanAssertions(line, rules, add) {
   // Stale sample figures: verdict triples in words and in slash form.
   for (const match of line.matchAll(
     /\b(\d{1,3})\s*(?:still\s+|now\s+)?conform(?:s|ing|ity)?\b[^.;\n]{0,50}?\b(\d{1,3})\s*(?:now\s+|still\s+)?fail(?:s|ing|ed)?\b[^.;\n]{0,50}?\b(\d{1,3})\s*(?:are\s+|is\s+)?indeterminate\b/gi,
@@ -271,11 +358,14 @@ function scanLine(line, rules, mode, add) {
     }
   }
   const slashContext = /conform|fail|indeterminate|verdict|mass-v3|mass v3|sample/i.test(line);
-  for (const match of line.matchAll(/(?<![\w./-])(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})(?![\w/-])/g)) {
+  // Exactly three numbers: a per-lot "0 / 1 / 8 / 7" breakdown is never cut into a triple.
+  for (const match of line.matchAll(/(?<![\w./-])(?<!\/\s*)(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})(?![\w/-])(?!\s*\/)/g)) {
     const tuple = `${match[1]}/${match[2]}/${match[3]}`;
-    const sorted = [match[1], match[2], match[3]].map(Number).sort((a, b) => a - b).join(",");
-    if (rules.allowedSlashSets.has(sorted)) continue;
-    if (slashContext || rules.staleTriples.has(tuple)) {
+    const values = [match[1], match[2], match[3]].map(Number);
+    if (rules.allowedSlashSets.has([...values].sort((a, b) => a - b).join(","))) continue;
+    // Verdict totals cover the whole sample; small per-lot breakdowns are not totals.
+    const total = values.reduce((sum, value) => sum + value, 0);
+    if (rules.staleTriples.has(tuple) || (slashContext && total >= 40)) {
       add(
         "stale-figure",
         "error",
@@ -293,11 +383,18 @@ function scanLine(line, rules, mode, add) {
   if (tableInScope && Number(tableInScope[1]) !== rules.inScopeCount) {
     add("stale-figure", "error", `table row In scope reports ${tableInScope[1]}; the canonical value is ${rules.inScopeCount}`);
   }
-  for (const match of line.matchAll(/\b(\d{1,3})\s+(?:recorded\s+)?measurements\b/gi)) {
-    const prefix = line.slice(Math.max(0, match.index - 16), match.index);
+  const unquoted = line.replace(QUOTED_TEXT, (text) => " ".repeat(text.length));
+  for (const match of unquoted.matchAll(/\b(\d{1,3})\s+(?:recorded\s+)?measurements\b/gi)) {
+    const count = Number(match[1]);
+    // Below 10 is an import or swap size, never the sample; 65 is the in-scope count.
+    if (count < 10 || count === rules.measurementCount || count === rules.inScopeCount) continue;
+    const prefix = unquoted.slice(Math.max(0, match.index - 16), match.index);
     if (/\b(?:import|swaps?|exchanges?|amends?|corrects?)\s*\**\s*$/i.test(prefix)) continue;
+    add("stale-figure", "error", `${match[1]} measurements contradicts the ${rules.measurementCount} recorded (${rules.inScopeCount} in scope) mass-v3 measurements`);
+  }
+  for (const match of line.matchAll(/\b(\d{1,3})\s+(?:SQL\s+)?measurement rows\b/gi)) {
     if (Number(match[1]) !== rules.measurementCount) {
-      add("stale-figure", "error", `${match[1]} measurements contradicts the ${rules.measurementCount} recorded mass-v3 measurements`);
+      add("stale-figure", "error", `${match[1]} measurement rows contradicts the ${rules.measurementCount} recorded mass-v3 measurements`);
     }
   }
   for (const match of line.matchAll(/\b(\d{1,3})\s+in\s+scope\b/gi)) {
@@ -327,14 +424,14 @@ function scanLine(line, rules, mode, add) {
       );
     }
   }
-  for (const match of line.matchAll(/\b(one|two|three|four|1|2|3|4)\s+shipped customers\b/gi)) {
-    const word = match[1].toLowerCase();
-    const count = word === "one" || word === "1" ? 1 : word === "two" || word === "2" ? 2 : word === "three" || word === "3" ? 3 : 4;
-    if (count !== 2) {
-      add("wrong-customer-change", "error", `"${match[0]}" contradicts the two shipped customers requiring review (B and C) in the baseline`);
+  // One (after a correction or the July onset), two (baseline review) and three (every shipped lot) are all real.
+  for (const match of line.matchAll(/\b(one|two|three|four|five|1|2|3|4|5)\s+shipped customers\b/gi)) {
+    const count = ["one", "two", "three", "four", "five"].indexOf(match[1].toLowerCase()) + 1 || Number(match[1]);
+    if (count > rules.shippedCustomerCount) {
+      add("wrong-customer-change", "error", `"${match[0]}" contradicts the sample's ${rules.shippedCustomerCount} shipped customers (A, B and C; B and C need review in the baseline)`);
     }
   }
-  if (/\b(?:52|42|57)\s+(?:still\s+)?conform(?:s|ing)?\b/i.test(line) || /\b57\s+(?:persisted verdicts|dated measurement targets)\b/i.test(line) || /\b64-character hash\b/i.test(line)) {
+  if (/\b(?:52|42|57)\s+(?:still\s+)?conform(?:s|ing)?\b/i.test(line) || /\b57\s+(?:persisted verdicts|dated measurement targets)\b/i.test(line)) {
     add("stale-figure", "error", "obsolete mass-v2 or earlier-checkpoint sample figure found");
   }
   if (/\b(?:Acme Medical|Nimbus Diagnostics)\b/.test(line) || /\b229[0-2]\b/.test(line)) {
@@ -388,7 +485,8 @@ function scanLine(line, rules, mode, add) {
   if (/\bCustomer\s+A\b/.test(line) && /\breview\b/i.test(line) && /\b(?:requires?|requiring|needing|needs?|on the|in the|joins?|remains?|stays?|flagged|leaves|cleared)\b/i.test(line)) {
     add("wrong-customer-change", "error", "Customer A is never on the shipped review list (only shipped lots for B and C have flagged results)");
   }
-  if (/\b(?:shipped\s+)?customers?\s+(?:A\s+and\s+[BC]|[BC]\s+and\s+A|A,\s*[BC]|[BC],\s*A)\b/i.test(line)) {
+  // Case-sensitive letters: "Customer B and a second person" names no Customer A.
+  if (/\b(?:[Ss]hipped\s+)?[Cc]ustomers?\s+(?:A\s+and\s+[BC]|[BC]\s+and\s+A|A,\s*[BC]|[BC],\s*A)\b/.test(line)) {
     add("wrong-customer-change", "error", "shipped review customers are B and C before the correction; Customer A is not included");
   }
 
@@ -427,15 +525,18 @@ function scanLine(line, rules, mode, add) {
     }
   }
 
-  // Obsolete remote-agent and VPS claims.
-  if (!RETIRED.test(line) && !ABSENT_REMOTE.test(line)) {
-    const labels = [];
-    for (const [pattern, label] of RETIRED_PATTERNS) {
-      if (pattern.test(line)) labels.push(label);
+  // Obsolete remote-agent and VPS claims. A retirement or absence word exempts only its own clause.
+  const retiredLabels = [];
+  for (const [pattern, label] of RETIRED_PATTERNS) {
+    for (const match of line.matchAll(pattern)) {
+      const clause = spanAt(line, match.index, CLAUSE_END).text;
+      if (RETIRED.test(clause) || ABSENT_REMOTE.test(clause)) continue;
+      retiredLabels.push(label);
+      break;
     }
-    if (labels.length > 0) {
-      add("retired-claim", "error", `obsolete remote-agent/VPS claim: ${labels.join("; ")}`);
-    }
+  }
+  if (retiredLabels.length > 0) {
+    add("retired-claim", "error", `obsolete or retired claim: ${retiredLabels.join("; ")}`);
   }
 
   // Unsupported enforcement claims.
@@ -456,7 +557,7 @@ function scanLine(line, rules, mode, add) {
       if (NEGATED_PROOF.test(prefix) || QUALIFIED_PROOF.test(suffix)) continue;
       enforcementReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
     }
-    const active = /\b(?:Jira|the validator|the gate|the As-Found gate|the release gate|the As-Found validator)\s+(?:now\s+)?(?:refuses|blocks|prevents|stops|rejects|enforces)\b/i.exec(line);
+    const active = /\b(?:Jira|the validator|the gate|the As-Found gate|the release gate|the As-Found validator)\s+(?:(?:itself|now|also)\s+)?(?:refuses|blocks|prevents|stops|rejects|enforces)\b/i.exec(line);
     if (active && !line.includes("[VERIFY LIVE]") && !ENFORCEMENT_CONDITIONAL.test(line)) {
       enforcementReasons.push(active[0]);
     }
@@ -472,22 +573,22 @@ function scanLine(line, rules, mode, add) {
     }
   }
 
-  // Compliance, certification and accreditation claims.
+  // Compliance, certification and accreditation claims, unless their sentence negates them first.
   const complianceReasons = [];
+  const addCompliance = (match) => {
+    if (!negatedInSentence(line, match.index)) complianceReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
+  };
   for (const match of line.matchAll(new RegExp(`${COMPLIANCE_STANDARD.source}[^.\\n]{0,40}?${COMPLIANCE_CLAIM.source}`, "gi"))) {
-    complianceReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
+    addCompliance(match);
   }
   for (const match of line.matchAll(/\b(?:fully|100%|now|is|are|becomes?)\s+(?:compliant|certified|accredited)\b/gi)) {
-    const prefix = line.slice(Math.max(0, match.index - 25), match.index);
-    if (!NEGATED_PROOF.test(prefix)) complianceReasons.push(match[0]);
+    addCompliance(match);
   }
   for (const match of line.matchAll(/\b(?:compliant|certified|accredited|certification|accreditation)\b/gi)) {
-    const prefix = line.slice(Math.max(0, match.index - 40), match.index);
-    if (/\b(?:not|no|never|without|unverified|isn't|aren't|non|anti|avoid|do not|don't)\b[^.;\n]{0,32}$/i.test(prefix)) continue;
-    complianceReasons.push(match[0]);
+    addCompliance(match);
   }
   for (const match of line.matchAll(/\b(?:ILAC[- ]approved|FDA[- ]approved|CE[- ]marked)\b/gi)) {
-    complianceReasons.push(match[0]);
+    addCompliance(match);
   }
   if (complianceReasons.length > 0) {
     add("compliance-claim", "error", `unsupported compliance or certification claim: ${[...new Set(complianceReasons)].join("; ")}`);
@@ -502,6 +603,63 @@ function scanLine(line, rules, mode, add) {
   if (firstReasons.length > 0) {
     add("first-claim", "error", `unsupported first/only claim: ${[...new Set(firstReasons)].join("; ")}`);
   }
+}
+
+const isTableRow = (line) => /^\s*\|/.test(line);
+const isTableDelimiter = (line) => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
+
+/** Cells of a table row as [start, end) offsets between unescaped pipes. */
+function cellSpans(line) {
+  const pipes = [...line.matchAll(/(?<!\\)\|/g)].map((match) => match.index);
+  const spans = [];
+  for (let index = 0; index + 1 < pipes.length; index++) spans.push([pipes[index] + 1, pipes[index + 1]]);
+  return spans;
+}
+
+/**
+ * Per line: the text to check for asserted claims and, when some of it was quoted, why.
+ * A marker in a table header cell (or a "Qualifying text"/"(rules)" header) quotes that
+ * column; a marker anywhere else quotes its whole paragraph or table.
+ */
+function assertionText(lines) {
+  const result = lines.map((line) => ({ text: line, reason: null }));
+  let index = 0;
+  while (index < lines.length) {
+    if (!lines[index].trim()) {
+      index++;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && lines[end].trim()) end++;
+    const headers = new Set();
+    for (let row = index; row < end; row++) {
+      if (!isTableRow(lines[row]) || row + 1 >= end || !isTableDelimiter(lines[row + 1])) continue;
+      headers.add(row);
+      const header = cellSpans(lines[row]).map(([start, stop]) => lines[row].slice(start, stop));
+      const quoted = header
+        .map((cell, column) => (QUOTED_MARKER.test(cell) || QUOTED_COLUMN.test(cell) ? column : -1))
+        .filter((column) => column >= 0);
+      if (quoted.length === 0) continue;
+      const names = quoted.map((column) => header[column].replace(QUOTED_MARKER, "").replace(/\*/g, "").trim());
+      for (let body = row + 2; body < end && isTableRow(lines[body]); body++) {
+        const spans = cellSpans(lines[body]);
+        let text = lines[body];
+        for (const column of quoted) {
+          const span = spans[column];
+          if (span) text = text.slice(0, span[0]) + " ".repeat(span[1] - span[0]) + text.slice(span[1]);
+        }
+        result[body] = { text, reason: `quoted column "${names.join('", "')}"` };
+      }
+    }
+    const blockMarked = lines
+      .slice(index, end)
+      .some((line, offset) => QUOTED_MARKER.test(line) && !headers.has(index + offset));
+    if (blockMarked) {
+      for (let row = index; row < end; row++) result[row] = { text: "", reason: "quoted block marker" };
+    }
+    index = end;
+  }
+  return result;
 }
 
 function run(argv) {
@@ -520,11 +678,21 @@ function run(argv) {
     console.log(USAGE);
     return 0;
   }
+  const factsRefusal = deniedSegments(segmentsOf(options.facts));
+  if (factsRefusal) {
+    console.error(`Refused --facts path, never read: ${options.facts} (${factsRefusal})`);
+    return 2;
+  }
   let facts;
   try {
     facts = JSON.parse(readFileSync(options.facts, "utf8"));
   } catch (error) {
     console.error(`Cannot read facts file ${options.facts}: ${error.message}`);
+    return 2;
+  }
+  const rootRefusal = deniedSegments([...segmentsOf(options.root), "."]);
+  if (rootRefusal) {
+    console.error(`Refused --root, never read: ${options.root} (${rootRefusal})`);
     return 2;
   }
   if (!existsSync(options.root) || !statSync(options.root).isDirectory()) {
@@ -541,22 +709,41 @@ function run(argv) {
     }
     throw error;
   }
+  if (files.length === 0) {
+    console.error(`No file to check under ${options.root}: a ${options.mode} run over zero files proves nothing. Check --root, --files and the scan list in the facts file.`);
+    return 2;
+  }
   const rules = buildRules(facts);
   const findings = [];
-  const seen = new Set();
+  const suppressed = [];
   for (const file of files) {
     const contents = readFileSync(path.join(options.root, file), "utf8");
     const lines = contents.split(/\r?\n/);
+    const assertions = assertionText(lines);
+    const byKey = new Map();
     for (const [index, line] of lines.entries()) {
       const lineNumber = index + 1;
       const add = (rule, severity, message) => {
-        const key = `${file}:${lineNumber}:${rule}:${message}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          findings.push({ file, line: lineNumber, severity, rule, message });
+        const key = `${lineNumber}:${rule}`;
+        const existing = byKey.get(key);
+        if (!existing) {
+          const finding = { file, line: lineNumber, severity, rule, message };
+          byKey.set(key, finding);
+          findings.push(finding);
+        } else if (!existing.message.split("; ").includes(message)) {
+          existing.message = `${existing.message}; ${message}`;
         }
       };
-      scanLine(line, rules, options.mode, add);
+      scanHygiene(line, options.mode, add);
+      const { text, reason } = assertions[index];
+      scanAssertions(text, rules, add);
+      if (reason) {
+        const quotedRules = new Set();
+        scanAssertions(line, rules, (rule) => quotedRules.add(rule));
+        for (const rule of quotedRules) {
+          if (!byKey.has(`${lineNumber}:${rule}`)) suppressed.push({ file, line: lineNumber, rule, reason });
+        }
+      }
     }
   }
   const sorted = findings.sort((left, right) =>
@@ -565,12 +752,12 @@ function run(argv) {
   const errors = sorted.filter((finding) => finding.severity === "error").length;
   const warnings = sorted.length - errors;
   if (options.json) {
-    console.log(JSON.stringify({ mode: options.mode, files, summary: { files: files.length, errors, warnings, findings: sorted.length }, findings: sorted }, null, 2));
+    console.log(JSON.stringify({ mode: options.mode, files, summary: { files: files.length, errors, warnings, findings: sorted.length, suppressed: suppressed.length }, findings: sorted, suppressed }, null, 2));
   } else {
     for (const finding of sorted) {
       console.log(`${finding.file}:${finding.line}: ${finding.severity} [${finding.rule}] ${finding.message}`);
     }
-    console.log(`Checked ${files.length} file(s) in ${options.mode} mode: ${errors} error(s), ${warnings} warning(s).`);
+    console.log(`Checked ${files.length} file(s) in ${options.mode} mode: ${errors} error(s), ${warnings} warning(s), ${suppressed.length} quoted finding(s) suppressed.`);
   }
   return errors > 0 ? 1 : 0;
 }

@@ -299,6 +299,9 @@ describe("submission-truth facts match the engine and sample", () => {
       "GP-BAL01-03": 100015,
       "GP-BAL01-20": 100034,
     });
+    // Values, not only ids: the facts, the numbers.md CSV and the sample constants agree.
+    assert.deepEqual(canonical.correctedMg, Object.fromEntries(MASS_V3_CORRECTIONS));
+    assert.deepEqual(Object.fromEntries(parsed.map((row) => [row.id, row.value])), canonical.correctedMg);
     assert.equal(canonical.keepsVerdictTotals, true);
     assert.deepEqual(baseline.counts, corrected.counts);
     assert.equal(canonical.customerLeavesReview, leavingCustomers(baseline, corrected)[0]);
@@ -430,6 +433,8 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.deepEqual(amendment.pair, SAMPLE_V3_ONSET_AMENDMENT);
     assert.deepEqual(amendment.pair, MASS_V3_ONSET_CORRECTIONS.map(([id]) => id));
     assert.deepEqual(amendment.pair, ["GP-BAL03-03", "GP-BAL03-06"]);
+    assert.deepEqual(amendment.correctedMg, Object.fromEntries(MASS_V3_ONSET_CORRECTIONS));
+    assert.deepEqual(Object.fromEntries(parsed.map((row) => [row.id, row.value])), amendment.correctedMg);
     for (const id of amendment.pair) {
       const original = baselineLab.measurements.find((row) => row.id === id);
       const changed = amendedLab.measurements.find((row) => row.id === id);
@@ -776,8 +781,9 @@ interface Finding {
 interface CheckerReport {
   mode: "draft" | "publish";
   files: string[];
-  summary: { files: number; errors: number; warnings: number; findings: number };
+  summary: { files: number; errors: number; warnings: number; findings: number; suppressed: number };
   findings: Finding[];
+  suppressed: Array<{ file: string; line: number; rule: string; reason: string }>;
 }
 
 function runChecker(args: string[]) {
@@ -814,14 +820,75 @@ function findFinding(
   return match;
 }
 
-function editLine(text: string, lineNumber: number, edit: (line: string) => string): string {
+const REGRESSION_LINES = [
+  "| Bonus | Qualifying text (rules) | What the app has today | Supported now? |",
+  "| --- | --- | --- | --- |",
+  "| Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and four actions [1][2] | Modules present; live invocation `[VERIFY LIVE]` |",
+  "",
+  "### Do not claim",
+  "",
+  "- That the app writes data into the graph or ships a Teamwork Graph connector.",
+  "",
+  "The film opens on the answer before the question makes sense: Jira refusing to release lot GP-26Q4. Then it rewinds. The viewer watches a draft notice go to Customer B and a second person approve GP-26Q4. A corrected export swaps two readings. The totals stay at 49, 8 and 8. The consequences move: Customer B leaves review, GP-26Q4 gains a flagged reading, and its approval no longer covers the evidence. That is why Jira stopped it. Then the way back: withdraw, re-hold, approve, release.",
+  "",
+  "- **Clicks.** Punch in on \"Saved policy, Step change:\" and the three counts (`forge/ui/src/Panel.tsx:1077-1088`; \"Step change\" at `forge/ui/src/lookback.ts:4`). Scroll to **Traceability chain** (`forge/ui/src/Panel.tsx:160`); hold on REF-100G \"65 measurements\" (`:150`). Scroll to **Lots and customers** (`forge/ui/src/Panel.tsx:1179`). Choose **Review containment** (an in-panel link, `forge/ui/src/App.tsx:862`). On GP-26Q2 choose **Draft notice** (`forge/ui/src/Panel.tsx:1733`). Cut to the new Jira work item `Draft customer notice: GP-26Q2` (`forge/src/jira.ts:1058`). Leave it unsent.",
+  "",
+  "- **Clicks.** Back on the failed calibration, choose **Edit lab** (`forge/ui/src/App.tsx:857`). Open the **CSV import** tab (`forge/ui/src/Lab.tsx:24`). Choose **Load corrected export** (`forge/ui/src/Lab.tsx:926`), then **Preview import** (`:935`). The heading reads \"2 measurements ready to import\" (template at `forge/ui/src/Lab.tsx:962`). Hold on **Saved evidence vs Proposed evidence** (`forge/ui/src/Amendment.tsx:353`): GP-BAL01-03 100034 to 100015 mg, GP-BAL01-20 100015 to 100034 mg, IDs, times and lots unchanged. Choose **Import 2 measurements** (template `Import {preview.length} measurements` at `forge/ui/src/Lab.tsx:994`). Choose **Return to failed calibration** (`forge/ui/src/App.tsx:971`).",
+  "",
+  "| S09 | 0:40 (f1200) | 10.0 | R2 | Punch-in 1.33x on \"Saved policy, Step change:\" and the counts; cut to Traceability chain, REF-100G node | Hold, then one scroll | \"49 still conforms\", \"8 now fails\", \"8 indeterminate\"; \"65 measurements\" | Soft tick f+1 when the chain node lands |",
+  "| S17 | 1:36 (f2880) | 6.0 | R9 | CSV import controls | **Load corrected export**, **Preview import** | \"2 measurements ready to import\" | Click f+1 |",
+  "",
+  "[DEPENDS: impact-baseline merged] In the fictional sample, a blanket review would cover 65 measurements across 4 lots and 3 shipped customers. The evidence-directed review covers 16 results in 3 lots and 2 shipped customers. After the two-reading correction the 16 stays 16, but the lots fall to 2 and the shipped customers to 1. The app says plainly that this counts review work only and does not show that anything outside the review is unaffected. [OWNER: cite the merged impact view and review-scope source at the final head; do not turn this into time or money.]",
+  "",
+  "7. **Not a validation or accreditation claim.** The results do not show software validation, regulatory acceptance, ISO/IEC 17025 accreditation or fitness for any real laboratory.",
+  "> In a pre-registered practitioner challenge on fictional data, [N] practitioners each worked two two-reading corrections, one with As-Found and one without. Swap 1 (Customer B leaves the review list): with As-Found, [a] correct, [b] wrong, [c] undecidable, times [list]; without, [d] correct, [e] wrong, [f] undecidable, times [list]. Swap 2 (one flagged reading moves into the held lot): with As-Found, [g] correct, [h] wrong, [i] undecidable, times [list]; without, [j] correct, [k] wrong, [l] undecidable, times [list]. Small convenience sample on synthetic data; not a statistical study, validation or accreditation claim. Full protocol and every session: [link to the results file].",
+  "Not allowed: \"X% more accurate\", \"X times faster\", any average or median time, any claim beyond the sessions run, and any wording implying accreditation, regulatory acceptance or general industry results.",
+  "",
+  "| Exchange | First reading (mg) | Second reading (mg) | Conform / fail / indeterminate | Flagged by lot | Flagged IDs | Shipped customers needing review | Consequence |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- |",
+  "| GP-BAL01-01 ↔ GP-BAL01-04 | 99973 → 100052.9784 (conform) | 99986 → 100065.9888 (conform) | 49 / 8 / 8 | 0 / 1 / 8 / 7 | GP-BAL01-03, GP-BAL01-08, GP-BAL01-11, GP-BAL01-14, GP-BAL01-18, GP-BAL03-03, GP-BAL03-05, GP-BAL03-08, GP-BAL03-12, GP-DOSE01-01, GP-DOSE01-03, GP-DOSE01-04, GP-DOSE01-06, GP-DOSE01-07, GP-DOSE01-09, GP-DOSE01-11 | Fictional Customer B, Fictional Customer C | Same individual verdicts |",
+];
+
+/** The 1-based number of the one line of `text` that contains `needle`, found by content so merges that move lines do not break it. */
+function lineOf(text: string, needle: string): number {
+  const matches = text
+    .split(/\r?\n/)
+    .flatMap((line, index) => (line.includes(needle) ? [index + 1] : []));
+  assert.equal(
+    matches.length,
+    1,
+    `exactly one line contains ${JSON.stringify(needle)}; found ${matches.length}`,
+  );
+  return matches[0];
+}
+
+/** Replace `needle` on the one line that holds it; returns the corrupted text and that line's number. */
+function corrupt(
+  text: string,
+  needle: string,
+  replacement: string,
+): { text: string; line: number } {
+  const line = lineOf(text, needle);
   const lines = text.split(/\r?\n/);
-  const original = lines[lineNumber - 1];
-  assert.ok(original !== undefined, `line ${lineNumber} exists`);
-  const changed = edit(original);
-  assert.notEqual(changed, original, `line ${lineNumber} edit must change the line`);
-  lines[lineNumber - 1] = changed;
-  return lines.join("\n");
+  lines[line - 1] = lines[line - 1].replace(needle, replacement);
+  return { text: lines.join("\n"), line };
+}
+
+function noFinding(
+  report: CheckerReport,
+  file: string,
+  line: number,
+  rule: string,
+) {
+  const match = report.findings.find(
+    (finding) =>
+      finding.file === file && finding.line === line && finding.rule === rule,
+  );
+  assert.equal(
+    match,
+    undefined,
+    `unexpected ${file}:${line} [${rule}] ${match?.message}`,
+  );
 }
 
 function tempRepo(run: (root: string) => void): void {
@@ -833,20 +900,31 @@ function tempRepo(run: (root: string) => void): void {
   }
 }
 
-function copyDoc(directory: string, relative: string, contents?: string): string {
+function copyDoc(
+  directory: string,
+  relative: string,
+  contents?: string,
+): string {
   const destination = path.join(directory, relative);
   mkdirSync(path.dirname(destination), { recursive: true });
-  if (contents === undefined) copyFileSync(new URL(relative, root), destination);
+  if (contents === undefined)
+    copyFileSync(new URL(relative, root), destination);
   else writeFileSync(destination, contents, "utf8");
   return destination;
 }
 
+const readRepo = (relative: string) =>
+  readFileSync(new URL(relative, root), "utf8");
+
 describe("check-submission.mjs on corrupted temp copies", () => {
   test("reports a wrong sample figure at its file and line without touching the copy", () => {
     tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/numbers.md", root), "utf8");
-      const corrupted = editLine(original, 33, (line) => line.replace("| 71 | 71 |", "| 72 | 71 |"));
-      const destination = copyDoc(directory, "docs/numbers.md", corrupted);
+      const corrupted = corrupt(
+        readRepo("docs/numbers.md"),
+        "| 71 | 71 |",
+        "| 72 | 71 |",
+      );
+      const destination = copyDoc(directory, "docs/numbers.md", corrupted.text);
       const { status, report } = checkJson([
         "--root",
         directory,
@@ -855,53 +933,46 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "--draft",
       ]);
       assert.equal(status, 1);
-      findFinding(report, { file: "docs/numbers.md", line: 33, rule: "stale-figure", severity: "error" });
-      assert.equal(readFileSync(destination, "utf8"), corrupted, "checker must not modify scanned files");
-    });
-
-    tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/release/judge-guide.md", root), "utf8");
-      const corrupted = editLine(original, 15, (line) =>
-        line.replace("16 needing review", "17 needing review"),
-      );
-      copyDoc(directory, "docs/release/judge-guide.md", corrupted);
-      const { status, report } = checkJson([
-        "--root",
-        directory,
-        "--files",
-        "docs/release/judge-guide.md",
-        "--draft",
-      ]);
-      assert.equal(status, 1);
       findFinding(report, {
-        file: "docs/release/judge-guide.md",
-        line: 15,
+        file: "docs/numbers.md",
+        line: corrupted.line,
         rule: "stale-figure",
         severity: "error",
       });
+      assert.equal(
+        readFileSync(destination, "utf8"),
+        corrupted.text,
+        "checker must not modify scanned files",
+      );
     });
 
-    tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/release/judge-guide.md", root), "utf8");
-      const corrupted = editLine(original, 18, (line) =>
-        line.replace("GP-BAL01-03 becomes 100015 mg", "GP-BAL01-03 becomes 100034 mg"),
-      );
-      copyDoc(directory, "docs/release/judge-guide.md", corrupted);
-      const { status, report } = checkJson([
-        "--root",
-        directory,
-        "--files",
-        "docs/release/judge-guide.md",
-        "--draft",
-      ]);
-      assert.equal(status, 1);
-      findFinding(report, {
-        file: "docs/release/judge-guide.md",
-        line: 18,
-        rule: "stale-figure",
-        severity: "error",
+    for (const [needle, replacement] of [
+      ["and 16 needing review", "and 17 needing review"],
+      ["GP-BAL01-03 becomes 100015 mg", "GP-BAL01-03 becomes 100034 mg"],
+    ]) {
+      tempRepo((directory) => {
+        const corrupted = corrupt(
+          readRepo("docs/release/judge-guide.md"),
+          needle,
+          replacement,
+        );
+        copyDoc(directory, "docs/release/judge-guide.md", corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "docs/release/judge-guide.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1);
+        findFinding(report, {
+          file: "docs/release/judge-guide.md",
+          line: corrupted.line,
+          rule: "stale-figure",
+          severity: "error",
+        });
       });
-    });
+    }
   });
 
   test("reports wrong customer and lot changes at their file and line", () => {
@@ -910,11 +981,12 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       "Customer C leaves the review list",
     ]) {
       tempRepo((directory) => {
-        const original = readFileSync(new URL("docs/numbers.md", root), "utf8");
-        const corrupted = editLine(original, 47, (line) =>
-          line.replace("Customer B leaves the review list", replacement),
+        const corrupted = corrupt(
+          readRepo("docs/numbers.md"),
+          "Customer B leaves the review list",
+          replacement,
         );
-        copyDoc(directory, "docs/numbers.md", corrupted);
+        copyDoc(directory, "docs/numbers.md", corrupted.text);
         const { status, report } = checkJson([
           "--root",
           directory,
@@ -925,63 +997,45 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         assert.equal(status, 1);
         findFinding(report, {
           file: "docs/numbers.md",
-          line: 47,
+          line: corrupted.line,
           rule: "wrong-customer-change",
           severity: "error",
         });
       });
     }
 
-    tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/release/checklist.md", root), "utf8");
-      const corrupted = editLine(original, 82, (line) =>
-        line.replace("Q4 review 7→8", "Q4 review 7→7"),
-      );
-      copyDoc(directory, "docs/release/checklist.md", corrupted);
-      const { status, report } = checkJson([
-        "--root",
-        directory,
-        "--files",
-        "docs/release/checklist.md",
-        "--draft",
-      ]);
-      assert.equal(status, 1);
-      findFinding(report, {
-        file: "docs/release/checklist.md",
-        line: 82,
-        rule: "wrong-lot-change",
-        severity: "error",
-      });
-    });
-
-    tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/release/judge-guide.md", root), "utf8");
-      const corrupted = editLine(original, 37, (line) =>
-        line.replace(
-          "moves from GP-26Q3 to GP-26Q4",
-          "moves from GP-26Q4 to GP-26Q3",
-        ),
-      );
-      copyDoc(directory, "docs/release/judge-guide.md", corrupted);
-      const { status, report } = checkJson([
-        "--root",
-        directory,
-        "--files",
+    for (const [file, needle, replacement] of [
+      ["docs/release/checklist.md", "Q4 review 7→8", "Q4 review 7→7"],
+      [
         "docs/release/judge-guide.md",
-        "--draft",
-      ]);
-      assert.equal(status, 1);
-      findFinding(report, {
-        file: "docs/release/judge-guide.md",
-        line: 37,
-        rule: "wrong-lot-change",
-        severity: "error",
+        "moves from GP-26Q3 to GP-26Q4",
+        "moves from GP-26Q4 to GP-26Q3",
+      ],
+    ]) {
+      tempRepo((directory) => {
+        const corrupted = corrupt(readRepo(file), needle, replacement);
+        copyDoc(directory, file, corrupted.text);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          file,
+          "--draft",
+        ]);
+        assert.equal(status, 1);
+        findFinding(report, {
+          file,
+          line: corrupted.line,
+          rule: "wrong-lot-change",
+          severity: "error",
+        });
       });
-    });
+    }
   });
 
   test("reports a retired remote-agent or VPS claim at its file and line", () => {
     tempRepo((directory) => {
+      const readme = readRepo("README.md");
       copyDoc(directory, "README.md");
       const { status, report } = checkJson([
         "--root",
@@ -991,19 +1045,45 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "--draft",
       ]);
       assert.equal(status, 1);
-      findFinding(report, { file: "README.md", line: 74, rule: "retired-claim", severity: "error" });
-      findFinding(report, { file: "README.md", line: 7, rule: "retired-claim", severity: "error" });
-      findFinding(report, { file: "README.md", line: 70, rule: "stale-figure", severity: "error" });
+      findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "## Deploy the service on the VPS"),
+        rule: "retired-claim",
+        severity: "error",
+      });
+      findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "speaking A2A 1.0 JSON-RPC"),
+        rule: "retired-claim",
+        severity: "error",
+      });
+      const stale = findFinding(report, {
+        file: "README.md",
+        line: lineOf(readme, "52 still conform"),
+        rule: "stale-figure",
+        severity: "error",
+      });
+      // One finding per line and rule: the triple and the obsolete-figure message share it.
+      assert.match(stale.message, /52\/3\/2/);
+      assert.match(stale.message, /obsolete mass-v2/);
+      assert.equal(
+        report.findings.filter(
+          (finding) =>
+            finding.line === stale.line && finding.rule === "stale-figure",
+        ).length,
+        1,
+      );
     });
   });
 
   test("reports an em dash at its file and line", () => {
     tempRepo((directory) => {
-      const original = readFileSync(new URL("docs/numbers.md", root), "utf8");
-      const corrupted = editLine(original, 47, (line) =>
-        line.replace("unchanged. Customer", "unchanged \u2014 Customer"),
+      const corrupted = corrupt(
+        readRepo("docs/numbers.md"),
+        "unchanged. Customer",
+        "unchanged \u2014 Customer",
       );
-      const destination = copyDoc(directory, "docs/numbers.md", corrupted);
+      const destination = copyDoc(directory, "docs/numbers.md", corrupted.text);
       const { status, report } = checkJson([
         "--root",
         directory,
@@ -1012,13 +1092,22 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "--draft",
       ]);
       assert.equal(status, 1);
-      findFinding(report, { file: "docs/numbers.md", line: 47, rule: "em-dash", severity: "error" });
+      findFinding(report, {
+        file: "docs/numbers.md",
+        line: corrupted.line,
+        rule: "em-dash",
+        severity: "error",
+      });
       assert.equal(report.findings.length, 1);
-      assert.equal(readFileSync(destination, "utf8"), corrupted);
+      assert.equal(readFileSync(destination, "utf8"), corrupted.text);
     });
   });
 
   test("treats placeholders as warnings in draft mode and errors in publish mode", () => {
+    const guide = readRepo("docs/release/judge-guide.md");
+    const timeLine = lineOf(guide, "[TIME AFTER INSTALL TEST]");
+    const ownerLine = lineOf(guide, "[OWNER: public URLs]");
+    const draftLine = lineOf(guide, "draft for owner review");
     tempRepo((directory) => {
       copyDoc(directory, "docs/release/judge-guide.md");
       const draft = checkJson([
@@ -1031,12 +1120,14 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.equal(draft.status, 0);
       assert.ok(draft.report.findings.length > 0);
       assert.equal(
-        draft.report.findings.every((finding) => finding.severity === "warning"),
+        draft.report.findings.every(
+          (finding) => finding.severity === "warning",
+        ),
         true,
       );
       const placeholder = findFinding(draft.report, {
         file: "docs/release/judge-guide.md",
-        line: 15,
+        line: timeLine,
         rule: "placeholder",
         severity: "warning",
       });
@@ -1044,7 +1135,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.ok(placeholder.message.includes("[VERIFY LIVE]"));
       findFinding(draft.report, {
         file: "docs/release/judge-guide.md",
-        line: 11,
+        line: ownerLine,
         rule: "placeholder",
         severity: "warning",
       });
@@ -1058,24 +1149,26 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       ]);
       assert.equal(publish.status, 1);
       assert.equal(
-        publish.report.findings.every((finding) => finding.severity === "error"),
+        publish.report.findings.every(
+          (finding) => finding.severity === "error",
+        ),
         true,
       );
       findFinding(publish.report, {
         file: "docs/release/judge-guide.md",
-        line: 15,
+        line: timeLine,
         rule: "placeholder",
         severity: "error",
       });
       findFinding(publish.report, {
         file: "docs/release/judge-guide.md",
-        line: 11,
+        line: ownerLine,
         rule: "placeholder",
         severity: "error",
       });
       findFinding(publish.report, {
         file: "docs/release/judge-guide.md",
-        line: 1,
+        line: draftLine,
         rule: "draft-status",
         severity: "error",
       });
@@ -1096,17 +1189,43 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       "The evidence hashes are 054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f and d0ad6f47c2c4a6474efcaa93ecb956bdfb7b595d9788b5ae5560c0c88353efa8.",
     ];
     tempRepo((directory) => {
-      const destination = copyDoc(directory, "notes.md", `${cleanLines.join("\n")}\n`);
-      const draft = checkJson(["--root", directory, "--files", "notes.md", "--draft"]);
+      const destination = copyDoc(
+        directory,
+        "notes.md",
+        `${cleanLines.join("\n")}\n`,
+      );
+      const draft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--draft",
+      ]);
       assert.equal(draft.status, 0);
       assert.deepEqual(draft.report.findings, []);
-      const publish = checkJson(["--root", directory, "--files", "notes.md", "--publish"]);
+      const publish = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
       assert.equal(publish.status, 0);
       assert.deepEqual(publish.report.findings, []);
 
       const pendingLine = cleanLines.length + 1;
-      writeFileSync(destination, `${cleanLines.join("\n")}\n[VERIFY LIVE]\n`, "utf8");
-      const pendingDraft = checkJson(["--root", directory, "--files", "notes.md", "--draft"]);
+      writeFileSync(
+        destination,
+        `${cleanLines.join("\n")}\n[VERIFY LIVE]\n`,
+        "utf8",
+      );
+      const pendingDraft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--draft",
+      ]);
       assert.equal(pendingDraft.status, 0);
       findFinding(pendingDraft.report, {
         file: "notes.md",
@@ -1114,7 +1233,13 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         rule: "placeholder",
         severity: "warning",
       });
-      const pendingPublish = checkJson(["--root", directory, "--files", "notes.md", "--publish"]);
+      const pendingPublish = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
       assert.equal(pendingPublish.status, 1);
       findFinding(pendingPublish.report, {
         file: "notes.md",
@@ -1127,12 +1252,25 @@ describe("check-submission.mjs on corrupted temp copies", () => {
 
   test("discovers optional devpost and demo drafts when present", () => {
     tempRepo((directory) => {
-      copyDoc(directory, "devpost.md", "# Devpost draft\nA claim with an \u2014 em dash.\n");
-      copyDoc(directory, "docs/demo-script.md", "# Demo script\nSecond \u2014 em dash.\n");
+      copyDoc(
+        directory,
+        "devpost.md",
+        "# Devpost draft\nA claim with an \u2014 em dash.\n",
+      );
+      copyDoc(
+        directory,
+        "docs/demo-script.md",
+        "# Demo script\nSecond \u2014 em dash.\n",
+      );
       const { status, report } = checkJson(["--root", directory, "--draft"]);
       assert.deepEqual(report.files, ["devpost.md", "docs/demo-script.md"]);
       assert.equal(status, 1);
-      findFinding(report, { file: "devpost.md", line: 2, rule: "em-dash", severity: "error" });
+      findFinding(report, {
+        file: "devpost.md",
+        line: 2,
+        rule: "em-dash",
+        severity: "error",
+      });
       findFinding(report, {
         file: "docs/demo-script.md",
         line: 2,
@@ -1142,14 +1280,362 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
+  test("real false positives from review stay clean: quoted rule text, UI strings, blanket scope, lot breakdowns, negations", () => {
+    // Verbatim lines from the Devpost, bonus write-up, demo-script and shot-list drafts and from docs/validation.
+    const lines = REGRESSION_LINES;
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "docs/release/regressions.md",
+        `${lines.join("\n")}\n`,
+      );
+      const draft = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/regressions.md",
+        "--draft",
+      ]);
+      assert.equal(
+        draft.status,
+        0,
+        draft.report.findings
+          .map(
+            (finding) => `${finding.line} [${finding.rule}] ${finding.message}`,
+          )
+          .join("\n"),
+      );
+      assert.deepEqual(
+        draft.report.findings.filter(
+          (finding) => finding.rule !== "placeholder",
+        ),
+        [],
+      );
+      // The rules quote is suppressed, not lost: --json says where and why.
+      const quotedRow =
+        lines.findIndex((line) => line.includes("`rovo:agentConnector`")) + 1;
+      assert.deepEqual(
+        draft.report.suppressed
+          .filter((entry) => entry.line === quotedRow)
+          .map((entry) => [entry.rule, entry.reason]),
+        [["retired-claim", 'quoted column "Qualifying text (rules)"']],
+      );
+      // The app-claim cells on the same row are still checked.
+      const claimed = [...lines];
+      claimed[quotedRow - 1] = claimed[quotedRow - 1].replace(
+        "`rovo:skill` and four actions",
+        "`rovo:skill`, four actions and an A2A connector",
+      );
+      writeFileSync(
+        path.join(directory, "docs/release/regressions.md"),
+        `${claimed.join("\n")}\n`,
+        "utf8",
+      );
+      const rowClaim = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "docs/release/regressions.md",
+        "--draft",
+      ]);
+      findFinding(rowClaim.report, {
+        file: "docs/release/regressions.md",
+        line: quotedRow,
+        rule: "retired-claim",
+        severity: "error",
+      });
+    });
+  });
+
+  test("the quoted marker covers readme-proposed-changes' statements to replace, and removing it restores the errors", () => {
+    const file = "docs/release/readme-proposed-changes.md";
+    const text = readRepo(file);
+    const marker = "<!-- submission-truth: quoted -->";
+    const tableRows = [
+      lineOf(text, "| `README.md:5,7–8` |"),
+      lineOf(text, "| `README.md:70–72` |"),
+      lineOf(text, "| `scripts/verify-site.md:43,45,47` |"),
+    ];
+    tempRepo((directory) => {
+      copyDoc(directory, file);
+      const marked = checkJson([
+        "--root",
+        directory,
+        "--files",
+        file,
+        "--draft",
+      ]);
+      assert.equal(marked.status, 0);
+      assert.deepEqual(
+        marked.report.findings.filter(
+          (finding) => finding.severity === "error",
+        ),
+        [],
+      );
+      for (const line of tableRows) {
+        assert.ok(
+          marked.report.suppressed.some((entry) => entry.line === line),
+          `${file}:${line} is suppressed`,
+        );
+      }
+      assert.ok(
+        marked.report.suppressed.every(
+          (entry) => entry.reason === 'quoted column "Statement to replace"',
+        ),
+      );
+
+      copyDoc(directory, file, text.replace(` ${marker}`, ""));
+      const unmarked = checkJson([
+        "--root",
+        directory,
+        "--files",
+        file,
+        "--draft",
+      ]);
+      assert.equal(unmarked.status, 1);
+      assert.deepEqual(unmarked.report.suppressed, []);
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[0],
+        rule: "retired-claim",
+        severity: "error",
+      });
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[1],
+        rule: "stale-figure",
+        severity: "error",
+      });
+      findFinding(unmarked.report, {
+        file,
+        line: tableRows[2],
+        rule: "stale-figure",
+        severity: "error",
+      });
+    });
+  });
+
+  test("detects the review's missed errors: clause-scoped retirement, new retired claims, mass-v2 rows, Jira itself enforces, new placeholders", () => {
+    const cases: Array<[string, string | null, string[]?]> = [
+      [
+        "Assign it a work item or @mention it, and it posts the result on the work item.",
+        "retired-claim",
+      ],
+      [
+        "The parser is deterministic, with no LLM, so every number comes from what the person wrote.",
+        "retired-claim",
+      ],
+      [
+        "Each Jira site (`cloudId`) gets its own lab, seeded with a sample lab on first use.",
+        "retired-claim",
+      ],
+      [
+        "In Configure, save the existing release destination (default **Released**), then install the gate.",
+        "retired-claim",
+      ],
+      [
+        "Re-attach without a system token. SubscribeToTask must receive recovered evidence through completion.",
+        "retired-claim",
+      ],
+      [
+        "There is no schema migration. Start from a fresh `DB_FILE` (move the old one aside): otherwise stored look-backs no longer replay.",
+        "retired-claim",
+      ],
+      ["cd remote && npm ci", "retired-claim"],
+      [
+        "Expect 23 links and 63 SQL measurement rows associated with Lot issue ids.",
+        "stale-figure",
+      ],
+      ["The fictional sample has 72 measurements.", "stale-figure"],
+      [
+        "A blanket review would cover four shipped customers.",
+        "wrong-customer-change",
+      ],
+      [
+        "As-Found turns context into a release decision that Jira itself enforces.",
+        "enforcement-claim",
+      ],
+      [
+        "As-Found turns context into a release decision that Jira itself enforces. [VERIFY LIVE]",
+        null,
+        ["enforcement-claim"],
+      ],
+      [
+        "[DEPENDS: swap-atlas merged] Every exchange can be browsed in Lab.",
+        "placeholder",
+      ],
+      [
+        "In the challenge, [N] practitioners each worked [a] corrections, times [list].",
+        "placeholder",
+      ],
+      ["The app is SOC 2 compliant.", "compliance-claim"],
+      [
+        "The rules [R1] and source [7] apply; see the [experiment](../swap-experiment.md).",
+        null,
+        ["placeholder"],
+      ],
+      ["- [x] Done item.", null, ["placeholder"]],
+      [
+        "Former removed assignment invocation: @mention and A2A are retired.",
+        null,
+        ["retired-claim"],
+      ],
+      [
+        "Expect 71 SQL measurement rows; a SHA-256 hash is a 64-character hash.",
+        null,
+        ["stale-figure"],
+      ],
+    ];
+    tempRepo((directory) => {
+      copyDoc(
+        directory,
+        "notes.md",
+        `${cases.map(([line]) => line).join("\n")}\n`,
+      );
+      const { report } = checkJson([
+        "--root",
+        directory,
+        "--files",
+        "notes.md",
+        "--publish",
+      ]);
+      for (const [index, [, rule, absent]] of cases.entries()) {
+        if (rule)
+          findFinding(report, {
+            file: "notes.md",
+            line: index + 1,
+            rule,
+            severity: "error",
+          });
+        for (const missing of absent ?? [])
+          noFinding(report, "notes.md", index + 1, missing);
+      }
+    });
+  });
+
+  test("refuses paths outside --root, under remote/, inside .git or node_modules and .env files without reading them", () => {
+    const secret = "DUMMY-SCRATCH-VALUE-NEVER-PRINTED";
+    const denied = [
+      ".env",
+      ".env.local",
+      "docs/.env.md",
+      "remote/deploy/notes.md",
+      "remote/logs/today.md",
+      "forge/remote/notes.md",
+      "node_modules/pkg/README.md",
+      ".git/notes.md",
+    ];
+    tempRepo((directory) => {
+      const repo = path.join(directory, "repo");
+      copyDoc(repo, "docs/numbers.md");
+      for (const relative of denied) copyDoc(repo, relative, `# ${secret}\n`);
+      const outside = copyDoc(directory, "outside.md", `# ${secret}\n`);
+      const refusedRuns = [
+        ...[...denied, "../outside.md", outside, "docs/../../outside.md"].map(
+          (file) => ["--root", repo, "--files", file],
+        ),
+        ["--root", repo, "--files", "docs/numbers.md,remote/logs/today.md"],
+        ["--root", path.join(repo, "remote"), "--files", "deploy/notes.md"],
+        ["--root", path.join(repo, "remote", "logs"), "--files", "today.md"],
+        [
+          "--root",
+          path.join(repo, "node_modules", "pkg"),
+          "--files",
+          "README.md",
+        ],
+        ["--root", path.join(repo, ".git"), "--files", "notes.md"],
+        [
+          "--root",
+          repo,
+          "--files",
+          "docs/numbers.md",
+          "--facts",
+          path.join(repo, ".env"),
+        ],
+        [
+          "--root",
+          repo,
+          "--files",
+          "docs/numbers.md",
+          "--facts",
+          path.join(repo, "remote", "deploy", "notes.md"),
+        ],
+      ];
+      for (const args of refusedRuns) {
+        const result = runChecker([...args, "--json"]);
+        assert.equal(result.status, 2, args.join(" "));
+        assert.equal(result.stdout, "", args.join(" "));
+        assert.match(result.stderr, /Refused/, args.join(" "));
+        assert.ok(
+          !result.stderr.includes(secret),
+          `${args.join(" ")} must not print file contents`,
+        );
+      }
+      // The default scan skips a .env file that matches docs/*.md.
+      const scan = checkJson(["--root", repo]);
+      assert.deepEqual(scan.report.files, ["docs/numbers.md"]);
+      assert.equal(scan.status, 0);
+    });
+  });
+
+  test("fails a draft or publish run over zero files with exit code 2, documented in help", () => {
+    tempRepo((directory) => {
+      for (const mode of ["--publish", "--draft"]) {
+        const result = runChecker(["--root", directory, mode]);
+        assert.equal(result.status, 2, mode);
+        assert.equal(result.stdout, "");
+        assert.match(result.stderr, /No file to check/);
+      }
+    });
+    const help = runChecker(["--help"]);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^\s+2\s+usage error/m);
+    assert.match(help.stdout, /no file to check/);
+    assert.match(help.stdout, /submission-truth: quoted/);
+  });
+
+  test("scans validation docs and new judge docs, but no listed lane note", () => {
+    const laneNotes = facts.scan.exclude.filter(
+      (pattern) => !pattern.includes("*"),
+    );
+    tempRepo((directory) => {
+      const judgeDocs = [
+        "docs/rovo-guide.md",
+        "docs/validation/README.md",
+        "docs/validation/reference/swap-census.md",
+        "docs/walkthrough.md",
+      ];
+      for (const relative of [...judgeDocs, ...laneNotes])
+        copyDoc(directory, relative, "# Note\n");
+      const { status, report } = checkJson(["--root", directory]);
+      assert.equal(status, 0);
+      assert.deepEqual(report.files, judgeDocs);
+    });
+  });
+
   test("scans the real repository in draft mode and records findings without failing on them", () => {
     const { status, report } = checkJson(["--draft"]);
-    assert.ok(status === 0 || status === 1, `unexpected checker exit ${status}`);
-    assert.ok(report.files.includes("README.md"));
-    assert.ok(report.files.includes("docs/release/judge-guide.md"));
-    assert.ok(report.files.includes("docs/numbers.md"));
-    assert.ok(report.files.includes("scripts/verify-site.md"));
+    assert.ok(
+      status === 0 || status === 1,
+      `unexpected checker exit ${status}`,
+    );
+    for (const file of [
+      "README.md",
+      "docs/release/judge-guide.md",
+      "docs/numbers.md",
+      "scripts/verify-site.md",
+      "docs/validation/swap-experiment.md",
+      "docs/validation/reference/swap-census.md",
+    ]) {
+      assert.ok(report.files.includes(file), file);
+    }
+    for (const pattern of facts.scan.exclude.filter(
+      (entry) => !entry.includes("*"),
+    )) {
+      assert.ok(!report.files.includes(pattern), `${pattern} is a lane note`);
+    }
     assert.equal(report.summary.findings, report.findings.length);
+    assert.equal(report.summary.suppressed, report.suppressed.length);
     assert.equal(
       report.summary.errors + report.summary.warnings,
       report.findings.length,
@@ -1161,5 +1647,15 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.ok(finding.message.length > 0);
       assert.ok(finding.severity === "error" || finding.severity === "warning");
     }
+    // Validation docs and the quoted replacement table carry no false error.
+    assert.deepEqual(
+      report.findings.filter(
+        (finding) =>
+          finding.severity === "error" &&
+          (finding.file.startsWith("docs/validation/") ||
+            finding.file === "docs/release/readme-proposed-changes.md"),
+      ),
+      [],
+    );
   });
 });
