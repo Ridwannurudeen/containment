@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `6a9f1cc` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `ae8a7a1` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -48,7 +48,7 @@ One place for every number the edit uses. No other values.
 
 ## Capture order
 
-The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:204-205`), so old drafts would appear beside new ones, and it changes every sample issue key.
+The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:211-214`), so old drafts would appear beside new ones, and it changes every sample issue key.
 
 | Order | Take | Used in | State required | Action |
 |---|---|---|---|---|
@@ -203,18 +203,18 @@ Settings and data
 - [ ] P1. Freeze functional merges and deploy that commit to the judged app. Record the installed Forge version and the exact source commit; it must be the build that judges will install. Re-pin every citation in both docs to that commit and re-run the label check before recording.
 - [ ] P2. Use three fresh, dedicated Jira sites (A rehearsal, B recording, C spare), each with a neutral project name. No real company, customer or person names anywhere in frame.
 - [ ] P3. The recording account has a neutral display name and a generic avatar. Its name appears in the stale-approval line of **What the correction changed** (`forge/ui/src/Reversal.tsx:216-217`). If that is not possible, blur it in the edit.
-- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:9-10`).
+- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:56-57`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. Check whether the pending lane `w3-swap-atlas` (O5) is in the installed build. Strike O5 if its lane is not merged and deployed. `w3-impact-baseline` is merged at `6a9f1cc`: its review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through.
-- [ ] P10. Choose **Dismiss walkthrough** and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:172`).
+- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `ae8a7a1`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:268-270`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen
 
 - [ ] P11. Chrome full screen, no address bar, no extensions, no bookmarks bar. Windows Focus or Do Not Disturb on. Mail, chat and update prompts closed.
-- [ ] P12. Keep the **Confirmed by (Atlassian account ids)** block (`forge/ui/src/Panel.tsx:934`) closed and out of frame.
+- [ ] P12. Keep the printed Impact record's **Confirmed by (Atlassian account ids)** audit list (`forge/ui/src/Impact.tsx:629`) closed and out of frame. The panel's Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
 - [ ] P13. 10 s test capture: `ffprobe` shows 30 fps constant; a 1.33x punch-in on the counts is sharp; the panel renders in the light theme; no site name, URL, avatar or personal data is visible after the top crop.
 
 Machine

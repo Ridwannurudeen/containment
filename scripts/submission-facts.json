@@ -144,6 +144,23 @@
       }
     }
   },
+  "decisionSummary": {
+    "headline": "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.",
+    "renew": "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release."
+  },
+  "reviewScope": {
+    "baseline": {
+      "blanket": { "measurements": 65, "lots": 4, "shippedCustomers": 3 },
+      "evidenceDirected": { "measurements": 16, "lots": 3, "shippedCustomers": 2 }
+    },
+    "correctedExport": {
+      "blanket": { "measurements": 65, "lots": 4, "shippedCustomers": 3 },
+      "evidenceDirected": { "measurements": 16, "lots": 2, "shippedCustomers": 1 }
+    }
+  },
+  "rovoEval": {
+    "questions": 34
+  },
   "sources": {
     "sample.id": ["docs/numbers.md:3"],
     "sample.policy": ["docs/numbers.md:24"],
@@ -227,7 +244,12 @@
     "evidenceHashes.savedLabVersion2.correctedExport": ["docs/numbers.md:61"],
     "evidenceHashes.rawFixture.baseline": ["docs/numbers.md:70"],
     "evidenceHashes.rawFixture.julyPreview": ["docs/numbers.md:71"],
-    "evidenceHashes.rawFixture.correctedExport": ["docs/numbers.md:72"]
+    "evidenceHashes.rawFixture.correctedExport": ["docs/numbers.md:72"],
+    "decisionSummary.headline": ["forge/ui/src/DecisionDelta.tsx:124", "forge/ui/test/decision-delta.test.tsx:186"],
+    "decisionSummary.renew": ["forge/ui/src/DecisionDelta.tsx:155"],
+    "reviewScope.baseline": ["forge/test/judge-integration.test.ts:127", "forge/test/judge-integration.test.ts:129"],
+    "reviewScope.correctedExport": ["forge/test/judge-integration.test.ts:131"],
+    "rovoEval.questions": ["forge/test/rovo-eval.test.ts:956"]
   },
   "scan": {
     "include": [
