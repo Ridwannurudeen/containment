@@ -103,6 +103,10 @@ export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
  */
 export const WRITE_LEASE_SECONDS = 60;
 
+/** Shown when a site has no saved settings yet; a Jira admin finishes setup in Configure. */
+export const SETUP_REQUIRED =
+  "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.";
+
 function errorSummary(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : typeof error;
 }
@@ -736,10 +740,7 @@ export class LabService {
 
   async settings(site: string): Promise<SiteSettings> {
     const settings = await this.db.getSettings(site);
-    if (!settings)
-      throw new Error(
-        "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.",
-      );
+    if (!settings) throw new Error(SETUP_REQUIRED);
     return settings;
   }
 
