@@ -310,7 +310,7 @@ export function CorrectionChanges({
               correction={correction}
               number={ordered.length - index}
               latest={index === 0}
-              current={current}
+              current={index === 0 ? current : undefined}
             />
           </li>
         ))}

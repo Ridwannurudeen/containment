@@ -245,7 +245,7 @@ test("the release clause appears only when this correction is the evidence on sc
   const onScreen: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleLots: ["GP-26Q4"],
+    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4" }],
   };
   const cases: { name: string; current?: CurrentEvidence; renew?: string }[] = [
     {
@@ -257,7 +257,14 @@ test("the release clause appears only when this correction is the evidence on sc
     { name: "no current evidence given" },
     {
       name: "stale at correction, since renewed",
-      current: { ...onScreen, staleLots: [] },
+      current: { ...onScreen, staleHolds: [] },
+    },
+    {
+      name: "renewed at another evidence point, stale again under a new hold generation",
+      current: {
+        ...onScreen,
+        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2" }],
+      },
     },
     {
       name: "a later correction is on screen",
@@ -269,7 +276,10 @@ test("the release clause appears only when this correction is the evidence on sc
     },
     {
       name: "a different lot is stale now",
-      current: { ...onScreen, staleLots: ["GP-26Q3"] },
+      current: {
+        ...onScreen,
+        staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q3" }],
+      },
     },
   ];
   for (const entry of cases) {
@@ -314,7 +324,7 @@ test("decision summaries are truthful across arbitrary corrections", () => {
         { changes: [{ id: "FX-R1", lot: "FX-1", unit: "kPa", before: 10, after: 10.5 }] },
       ),
       headline:
-        "2 readings still need review. No decision changed: no customer entered or left review, no lot's review count or verdict changed, no verdict total changed and no approval on a lot you can view was made stale.",
+        "2 readings still need review. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.",
       changed: false,
       readings: ["FX-R1 on FX-1: 10 kPa to 10.5 kPa"],
       lots: [],
@@ -327,7 +337,7 @@ test("decision summaries are truthful across arbitrary corrections", () => {
         side("b", { needingReview: 0 }),
       ),
       headline:
-        "No reading needs review before or after. No decision changed: no customer entered or left review, no lot's review count or verdict changed, no verdict total changed and no approval on a lot you can view was made stale.",
+        "No reading needs review before or after. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.",
       changed: false,
       readings: [],
     },
@@ -434,6 +444,46 @@ test("decision summaries are truthful across arbitrary corrections", () => {
       changed: true,
     },
     {
+      name: "shipped lots with no customer recorded read as shipments, not a person",
+      correction: correctionOf(
+        side("a", { needingReview: 2, customers: ["customer not recorded", "Fictional Customer A"] }),
+        side("b", { needingReview: 2, customers: ["Fictional Customer A"] }),
+      ),
+      headline:
+        "2 readings still need review. But shipments with no customer recorded leave review and Fictional Customer A remains in review.",
+      changed: true,
+    },
+    {
+      name: "shipments with no customer recorded entering review",
+      correction: correctionOf(
+        side("a", { needingReview: 1 }),
+        side("b", { needingReview: 2, customers: ["customer not recorded"] }),
+      ),
+      headline:
+        "Readings needing review go from 1 to 2; shipments with no customer recorded enter review.",
+      changed: true,
+    },
+    {
+      name: "the headline names three customers and counts the rest",
+      correction: correctionOf(
+        side("a", { needingReview: 1, customers: ["Fictional Customer A"] }),
+        side("b", {
+          needingReview: 1,
+          customers: [
+            "Fictional Customer A",
+            "Fictional Customer B",
+            "Fictional Customer C",
+            "Fictional Customer D",
+            "Fictional Customer E",
+            "Fictional Customer F",
+          ],
+        }),
+      ),
+      headline:
+        "1 reading still needs review. But Fictional Customer B, Fictional Customer C, Fictional Customer D and 2 more enter review and Fictional Customer A remains in review.",
+      changed: true,
+    },
+    {
       name: "a reading with no earlier value and a unitless reading",
       correction: correctionOf(
         side("a", { needingReview: 0 }),
@@ -446,7 +496,7 @@ test("decision summaries are truthful across arbitrary corrections", () => {
         },
       ),
       headline:
-        "No reading needs review before or after. No decision changed: no customer entered or left review, no lot's review count or verdict changed, no verdict total changed and no approval on a lot you can view was made stale.",
+        "No reading needs review before or after. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.",
       changed: false,
       readings: [
         "FX-R2 on FX-1: not recorded before, now 5 mg",
@@ -469,7 +519,7 @@ test("decision summaries are truthful across arbitrary corrections", () => {
         },
       ),
       headline:
-        "No reading needs review before or after. No decision changed: no customer entered or left review, no lot's review count or verdict changed, no verdict total changed and no approval on a lot you can view was made stale.",
+        "No reading needs review before or after. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.",
       changed: false,
       readings: [
         "FX-R1 on FX-1: 0 g to 1 g",
@@ -558,4 +608,58 @@ test("the decision summary carries no account ids and only the customer names th
   assert.ok(named.length > 0);
   for (const name of named)
     assert.ok(shownInRecord.includes(name), `${name} also appears in the record's customer list`);
+});
+
+test("on a repeated evidence state only the latest card carries the renew line", () => {
+  const { before, after, changes } = heroSides();
+  const approval = staleApproval("GP-26Q4", before);
+  // A to B, B back to A, then A to B again: cards 1 and 3 share the same after hash and revision.
+  const forward = correctionOf(before, after, { changes, staleApprovals: [approval] });
+  const back = correctionOf(after, before, {
+    recordedAt: "2026-12-16T09:00:00.000Z",
+    changes: changes.map((change) => ({ ...change, before: change.after, after: change.before! })),
+  });
+  const again = correctionOf(before, after, {
+    recordedAt: "2026-12-17T09:00:00.000Z",
+    changes,
+    staleApprovals: [approval],
+  });
+  const current: CurrentEvidence = {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation }],
+  };
+  // The older card alone would qualify on hash, revision and generation.
+  assert.ok(decisionDelta(forward, current).renew);
+  const view = render(
+    <CorrectionChanges corrections={[forward, back, again]} current={current} />,
+  );
+  const region = view.getByRole("region", { name: "What the correction changed" });
+  const renewByCard = [...region.querySelectorAll("article.correction-card")].map(
+    (card) => card.querySelector(".decision-delta-renew")?.textContent ?? "",
+  );
+  assert.deepEqual(renewByCard, [
+    "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release.",
+    "",
+    "",
+  ]);
+});
+
+test("a correction that leaves only an unapproved hold stale does not claim no decision changed", () => {
+  const lots: CorrectionSide["lots"] = [{ lot: "FX-1", flagged: 2, verdict: "now fails" }];
+  const before = side("a", { needingReview: 2, customers: ["Fictional Customer A"], lots });
+  const after = side("b", { needingReview: 2, customers: ["Fictional Customer A"], lots });
+  // The record holds no stale approval: the hold on FX-1 had no second-person approval.
+  const correction = correctionOf(before, after);
+  const summary = decisionDelta(correction, {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [{ lotId: "FX-1", generation: "unapproved-hold-1" }],
+  });
+  assert.equal(
+    summary.headline,
+    "2 readings still need review. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.",
+  );
+  assert.doesNotMatch(summary.headline, /no decision changed/i);
+  assert.equal(summary.renew, undefined);
 });

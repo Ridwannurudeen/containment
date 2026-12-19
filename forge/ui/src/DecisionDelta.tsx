@@ -4,19 +4,23 @@ import {
   totalsEqual,
   type CorrectionView,
 } from "../../src/reversal.ts";
+import { NO_CUSTOMER } from "./impact-record.ts";
 import { number } from "./lookback.ts";
 
 /** How many readings or lots the summary lists before pointing to the record below. */
 const SHOWN = 5;
+/** How many customers or lots the headline names before counting the rest. */
+const NAMED = 3;
 
 /**
  * The evidence the panel shows now: its look-back hash, Lab revision, and the
- * lots whose current hold or approval is for older evidence (gate `stale`).
+ * holds whose current hold or approval is for older evidence (gate `stale`),
+ * with each hold's generation.
  */
 export interface CurrentEvidence {
   hash: string;
   revision: string;
-  staleLots: readonly string[];
+  staleHolds: readonly { lotId: string; generation?: string }[];
 }
 
 export interface DecisionDeltaSummary {
@@ -39,6 +43,20 @@ function list(items: readonly string[]) {
 
 const plural = (count: number, one: string, many: string) =>
   count === 1 ? one : many;
+
+/** Up to `NAMED` names, then a count of the rest; the no-customer placeholder reads as shipments. */
+function names(items: readonly string[]) {
+  const shown = items.map((item) =>
+    item === NO_CUSTOMER ? "shipments with no customer recorded" : item,
+  );
+  return shown.length > NAMED
+    ? `${shown.slice(0, NAMED).join(", ")} and ${shown.length - NAMED} more`
+    : list(shown);
+}
+
+/** The verb for `names(items)`: plural for several names or for the shipments placeholder. */
+const verb = (items: readonly string[], one: string, many: string) =>
+  items.length === 1 && items[0] !== NO_CUSTOMER ? one : many;
 
 const amount = (value: number, unit: string) =>
   unit ? `${number(value)} ${unit}` : number(value);
@@ -86,31 +104,31 @@ export function decisionDelta(
   const clauses: string[] = [];
   if (review.left.length > 0)
     clauses.push(
-      `${list(review.left)} ${plural(review.left.length, "leaves", "leave")} review`,
+      `${names(review.left)} ${verb(review.left, "leaves", "leave")} review`,
     );
   if (review.entered.length > 0)
     clauses.push(
-      `${list(review.entered)} ${plural(review.entered.length, "enters", "enter")} review`,
+      `${names(review.entered)} ${verb(review.entered, "enters", "enter")} review`,
     );
   if (customersMoved && review.stayed.length > 0)
     clauses.push(
-      `${list(review.stayed)} ${plural(review.stayed.length, "remains", "remain")} in review`,
+      `${names(review.stayed)} ${verb(review.stayed, "remains", "remain")} in review`,
     );
   if (!customersMoved && lots.length > 0)
     clauses.push(
-      `${plural(lots.length, "lot", "lots")} ${list(lots.map(({ lot }) => lot))} ${plural(lots.length, "changes", "change")} review count or verdict`,
+      `${plural(lots.length, "lot", "lots")} ${names(lots.map(({ lot }) => lot))} ${plural(lots.length, "changes", "change")} review count or verdict`,
     );
   if (staleLots.length > 0)
     clauses.push(
       correction.staleApprovals.length === 1
         ? `${staleLots[0]}'s approval no longer covers the corrected evidence`
-        : `the approvals on ${list(staleLots)} no longer cover the corrected evidence`,
+        : `the approvals on ${names(staleLots)} no longer cover the corrected evidence`,
     );
   if (clauses.length === 0 && totalsChanged)
     clauses.push("the verdict totals change");
 
   const headline = !changed
-    ? `${count}. No decision changed: no customer entered or left review, no lot's review count or verdict changed, no verdict total changed and no approval on a lot you can view was made stale.`
+    ? `${count}. No customer's review status, lot review count or verdict, verdict total or approval on a lot you can view changed.`
     : was === now
       ? `${count}. But ${list(clauses)}.`
       : `${count}; ${list(clauses)}.`;
@@ -119,12 +137,22 @@ export function decisionDelta(
     current !== undefined &&
     current.hash === after.hash &&
     current.revision === after.revision;
+  // Only the approval generation this correction made stale, still stale now.
   const stillStale = onScreen
-    ? staleLots.filter((lot) => current.staleLots.includes(lot))
+    ? staleLots.filter((lot) =>
+        correction.staleApprovals.some(
+          (approval) =>
+            approval.lotId === lot &&
+            current.staleHolds.some(
+              (hold) =>
+                hold.lotId === lot && hold.generation === approval.generation,
+            ),
+        ),
+      )
     : [];
   const renew =
     stillStale.length > 0
-      ? `On the evidence shown now, ${stillStale.length === 1 ? `${stillStale[0]}'s hold or approval is` : `the holds or approvals on ${list(stillStale)} are`} still for older evidence: renew the hold and approval before release.`
+      ? `On the evidence shown now, ${stillStale.length === 1 ? `${stillStale[0]}'s hold or approval is` : `the holds or approvals on ${names(stillStale)} are`} still for older evidence: renew the hold and approval before release.`
       : undefined;
 
   return {

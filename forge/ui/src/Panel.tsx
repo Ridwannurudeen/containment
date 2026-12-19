@@ -1796,9 +1796,9 @@ export function Panel({
           current={{
             hash: data.report.hash,
             revision: data.revision,
-            staleLots: data.containment.holds
+            staleHolds: data.containment.holds
               .filter((hold) => hold.gate === "stale")
-              .map((hold) => hold.lotId),
+              .map((hold) => ({ lotId: hold.lotId, generation: hold.generation })),
           }}
         />
       ) : null}
