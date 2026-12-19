@@ -20,7 +20,7 @@ import type {
   OnsetCandidate,
 } from "../../src/service.ts";
 import type { Client } from "./client.ts";
-import { linkedIssueIds } from "./graph.ts";
+import { discoverIssueIds } from "./graph.ts";
 import { correctedValue, MODELS, needsReview, number, ONSETS } from "./Panel.tsx";
 
 export interface InvestigationProps {
@@ -47,7 +47,12 @@ export function useInvestigation(
 ) {
   const [context, setContext] = useState<Context>();
   const [contextError, setContextError] = useState("");
-  const [graph, setGraph] = useState<"read" | "unavailable" | "unchecked">();
+  const [graph, setGraph] = useState<
+    "read" | "empty" | "unavailable" | "unchecked"
+  >();
+  const [graphHierarchyUnavailable, setGraphHierarchyUnavailable] =
+    useState(false);
+  const [graphTwoHopsPartial, setGraphTwoHopsPartial] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [comparison, setComparison] = useState<{ issueKey: string; report: LookBackReport }>();
   const [error, setError] = useState("");
@@ -78,6 +83,8 @@ export function useInvestigation(
     setContext(undefined);
     setContextError("");
     setGraph(undefined);
+    setGraphHierarchyUnavailable(false);
+    setGraphTwoHopsPartial(false);
     if (config) {
       const payload = config.issueId ? { issueId: config.issueId } : undefined;
       void config.client
@@ -95,14 +102,25 @@ export function useInvestigation(
         });
       const teamworkGraph = config.client.graph;
       if (teamworkGraph && standardIssueId)
-        void linkedIssueIds(teamworkGraph, standardIssueId).then(
-          async (graphIssueIds) => {
+        void discoverIssueIds(teamworkGraph, standardIssueId).then(
+          async (discovery) => {
+            if (cancelled) return;
+            const graphIssueIds = discovery.candidates.map(
+              (candidate) => candidate.issueId,
+            );
+            const graphIssueSources = Object.fromEntries(
+              discovery.candidates.map((candidate) => [
+                candidate.issueId,
+                candidate.relation,
+              ]),
+            );
             let value: Context | undefined;
             try {
               value = graphIssueIds.length
                 ? await config.client.request<Context>("onsetCandidates", {
                     ...payload,
                     graphIssueIds,
+                    graphIssueSources,
                   })
                 : undefined;
             } catch {
@@ -115,7 +133,9 @@ export function useInvestigation(
               setContext(value);
               setContextError("");
             }
-            setGraph("read");
+            setGraph(value ? "read" : "empty");
+            setGraphHierarchyUnavailable(discovery.hierarchyUnavailable);
+            setGraphTwoHopsPartial(discovery.twoHopsPartial);
           },
           () => {
             if (!cancelled) setGraph("unavailable");
@@ -180,6 +200,8 @@ export function useInvestigation(
     context,
     contextError,
     graph,
+    graphHierarchyUnavailable,
+    graphTwoHopsPartial,
     preview,
     comparison,
     error,

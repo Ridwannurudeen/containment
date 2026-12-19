@@ -15,6 +15,7 @@ import {
   type RecordHold,
 } from "./impact-record.ts";
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
+import { reviewScope } from "./review-scope.ts";
 
 type HashedRecord = { record: ImpactRecordData; hash: string };
 
@@ -66,6 +67,73 @@ function review(report: LookBackReport, lot: string) {
     ...(report.held.includes(lot) ? ["Flagged measurement not shipped"] : []),
   ];
   return status.join("; ") || "No flagged measurement";
+}
+
+/**
+ * Blanket against evidence-directed review counts, from the look-back report
+ * only: no stored evidence or extra request is needed.
+ */
+function ReviewScopeComparison({
+  report,
+}: {
+  report: Pick<LookBackReport, "results" | "policy">;
+}) {
+  const { blanket, evidenceDirected } = reviewScope(report);
+  const model = `${ONSETS[report.policy]} (${report.policy})`;
+  return (
+    <div className="review-scope">
+      <h3>Blanket review vs evidence-directed review</h3>
+      <p>
+        A blanket review would examine every measurement in the look-back
+        window. The evidence-directed review examines only the results the
+        saved assessment flags for review under {model}: now fails,
+        indeterminate, or not accepted at release and made worse.
+      </p>
+      <ul>
+        <li>
+          Blanket review: {blanket.measurements}{" "}
+          {blanket.measurements === 1 ? "measurement" : "measurements"} in
+          scope, {blanket.lots} distinct{" "}
+          {blanket.lots === 1 ? "lot" : "lots"}, {blanket.shippedCustomers}{" "}
+          identifiable shipped{" "}
+          {blanket.shippedCustomers === 1 ? "customer" : "customers"}.
+        </li>
+        <li>
+          Evidence-directed review: {evidenceDirected.measurements}{" "}
+          {evidenceDirected.measurements === 1 ? "result" : "results"} needing
+          review, {evidenceDirected.lots}{" "}
+          {evidenceDirected.lots === 1 ? "lot" : "lots"} needing review,{" "}
+          {evidenceDirected.shippedCustomers} shipped{" "}
+          {evidenceDirected.shippedCustomers === 1 ? "customer" : "customers"}{" "}
+          needing review.
+        </li>
+      </ul>
+      {(blanket.unidentifiedShipped > 0 ||
+        evidenceDirected.unidentifiedShipped > 0) && (
+        <p>
+          Shipped results with no recorded customer are not counted as
+          identifiable customers: {blanket.unidentifiedShipped} in scope,{" "}
+          {evidenceDirected.unidentifiedShipped} needing review.
+        </p>
+      )}
+      {evidenceDirected.measurements === 0 ? (
+        <p>
+          No result is flagged for review under the saved policy, so the
+          evidence-directed review is empty. Every in-scope result is outside
+          that review, per the current evidence. This comparison counts review
+          work only; it does not establish that product outside the
+          evidence-directed review is unaffected.
+        </p>
+      ) : (
+        <p>
+          Results outside the evidence-directed review are not flagged by this
+          assessment, per the current evidence. This comparison counts review
+          work only; it does not establish that product outside the
+          evidence-directed review is unaffected.
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -139,6 +207,8 @@ export function ImpactRecord({
     hashed.containmentGeneration === containmentGeneration
       ? hashed
       : undefined;
+  // The panel summary stands in until the opened record itself is shown.
+  const recordShown = open && !blocked && Boolean(ready);
   useEffect(() => {
     // A successful snapshot refresh (a new epoch) retries a failed request even for
     // identical inputs; a record that is already ready is never rebuilt.
@@ -255,6 +325,7 @@ export function ImpactRecord({
         evidence hash over the complete stored evidence. It is built in the
         panel; nothing leaves Jira.
       </p>
+      {!recordShown && <ReviewScopeComparison report={report} />}
       <div className="actions">
         <button
           type="button"
@@ -409,6 +480,7 @@ function RecordBody({
             </li>
           ))}
       </ul>
+      <ReviewScopeComparison report={report} />
       <h3>Look-back window</h3>
       <table>
         <thead>
