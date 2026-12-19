@@ -6,12 +6,21 @@ import {
   view,
 } from "@forge/bridge";
 import { Jira, realtime } from "@forge/bridge/realtime";
-import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
+import {
+  MeasurementSaveOutcomeUnknown,
+  StoragePendingError,
+  type Client,
+} from "./client.ts";
 import { attachRecord } from "./impact-record.ts";
 
 type Reply<T> =
   | { ok: true; value: T }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      pending?: "storage";
+      retryAfterSeconds?: number;
+    };
 const CHANNEL = "asfound-notebook";
 const options = { contextOverrides: [Jira.Project] };
 const MEASUREMENT_REPLY_TIMEOUT_MS = 30_000;
@@ -44,7 +53,11 @@ export const client: Client = {
       response = await request;
     }
     const reply = "body" in response ? response.body : response;
-    if (!reply.ok) throw new Error(reply.error);
+    if (!reply.ok) {
+      if (reply.pending === "storage")
+        throw new StoragePendingError(reply.error, reply.retryAfterSeconds);
+      throw new Error(reply.error);
+    }
     return reply.value;
   },
   async watch(onChange, onError) {
