@@ -2535,6 +2535,7 @@ test("Try the correction toggles between the before view and a side-by-side fict
   toggle().click();
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "toggling uses the preview already in memory");
   assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  assert.equal(toggle().textContent, "Show before the exchange");
   assert.ok(f.document.activeElement === toggle(), "focus stays on the toggle");
   assert.equal(report.querySelector("#preview-lots") === null, true);
   assert.equal(report.querySelector("#preview-figures") === null, true);
@@ -2608,11 +2609,81 @@ test("Try the correction toggles between the before view and a side-by-side fict
 
   toggle().click();
   assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.equal(toggle().textContent, "Try the correction");
   assert.ok(f.document.activeElement === toggle());
   assert.equal(report.innerHTML, beforeHtml, "the before view is restored exactly");
   assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
   assert.match(f.status.textContent!, /Correction preview off.*before the exchange/);
   assert.deepEqual(rail(f).resolvers(), []);
+});
+
+test("Preview the correction reaches the unchanged-totals insight in one click from first open and leads with What changes", async () => {
+  const f = await fixture(false);
+  const button = f.document.getElementById("preview-correction-button") as HTMLButtonElement;
+  const report = f.document.getElementById("preview-report") as HTMLDivElement;
+  assert.equal(button.textContent!.trim(), "Preview the correction");
+  assert.equal(button.disabled, false, "available before a space is chosen or settings are saved");
+  assert.equal(report.hidden, true);
+  button.focus();
+  button.click();
+  await f.settled();
+  assert.equal(report.hidden, false);
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "one click runs only the read-only preview resolver");
+  assert.equal(f.document.getElementById("problem")!.hidden, true);
+  assert.ok(f.document.activeElement === button, "focus stays on the preview action");
+  assert.match(f.status.textContent!, /Correction preview on.*in memory only.*Nothing is held or released in Jira/);
+  assert.deepEqual(
+    [...report.children].map((child) => child.id || child.className),
+    [
+      "preview-notice",
+      "preview-heading",
+      "preview-failure",
+      "actions preview-actions",
+      "preview-correction-help",
+      "preview-changes-heading",
+      "preview-correction-summary",
+      "table-scroll",
+      "preview-next-step",
+      "preview-evidence",
+    ],
+    "What changes leads the correction view before the comparison table",
+  );
+  const heading = report.querySelector("#preview-changes-heading")!;
+  const table = report.querySelector("#preview-correction-table")!;
+  assert.ok(
+    heading.compareDocumentPosition(table) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "the What changes heading and summary come before the detailed comparison table",
+  );
+  assert.deepEqual(
+    [...report.querySelectorAll("#preview-correction-summary li")].map((item) => item.textContent),
+    [
+      "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review.",
+      "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+      "GP-26Q2 loses a failure: now fails 1 → 0, requiring review 1 → 0.",
+      "GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8.",
+    ],
+  );
+  const toggle = f.document.getElementById("preview-correction-toggle") as HTMLButtonElement;
+  assert.equal(toggle.textContent, "Show before the exchange");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(rail(f).resolvers(), [], "the correction preview wrote nothing");
+  toggle.click();
+  assert.ok(report.querySelector("#preview-figures"));
+  assert.equal(
+    (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).textContent,
+    "Try the correction",
+  );
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"], "the correction button reuses the loaded preview");
+  assert.equal(
+    (f.document.getElementById("preview-correction-toggle") as HTMLButtonElement).textContent,
+    "Show before the exchange",
+  );
+  assert.match(
+    f.status.textContent!,
+    /Correction preview on.*in memory only.*Nothing is held or released in Jira/,
+  );
 });
 
 test("Try the correction works when the release workflow preflight refuses setup", async () => {

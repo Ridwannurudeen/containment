@@ -128,6 +128,7 @@ const optionalChecks = element<HTMLDetailsElement>("optional-checks");
 const optionalResults = element<HTMLOListElement>("optional-results");
 const prepare = element<HTMLButtonElement>("prepare-walkthrough");
 const previewButton = element<HTMLButtonElement>("preview-investigation-button");
+const previewCorrectionButton = element<HTMLButtonElement>("preview-correction-button");
 const previewReport = element<HTMLDivElement>("preview-report");
 const checkWorkflow = document.createElement("button");
 checkWorkflow.type = "button";
@@ -175,6 +176,7 @@ function controls(): void {
     !!state?.sample.resetRequired;
   fields.disabled = busy || !state;
   previewButton.disabled = busy;
+  previewCorrectionButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || sampleStarted;
@@ -1171,7 +1173,7 @@ function comparisonTable(
     item.textContent = sentence;
     summary.append(item);
   }
-  return [tableWrap, changesHeading, summary];
+  return [changesHeading, summary, tableWrap];
 }
 
 let shownPreview: InvestigationPreview | undefined;
@@ -1202,7 +1204,7 @@ function renderPreview(
   toggle.id = "preview-correction-toggle";
   toggle.setAttribute("aria-pressed", String(correction));
   toggle.setAttribute("aria-describedby", "preview-correction-help");
-  toggle.textContent = "Try the correction";
+  toggle.textContent = correction ? "Show before the exchange" : "Try the correction";
   toggle.addEventListener("click", () => {
     if (!shownPreview) return;
     const next = !previewCorrection;
@@ -1350,6 +1352,16 @@ previewButton.addEventListener("click", () => {
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
   }, "Computing the sample look-back in memory…", () => previewButton);
+});
+
+previewCorrectionButton.addEventListener("click", () => {
+  void action(async () => {
+    const preview =
+      shownPreview ?? (await request<InvestigationPreview>("previewInvestigation"));
+    renderPreview(preview, true);
+    status.textContent =
+      "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.";
+  }, "Computing the fictional correction preview in memory…", () => previewCorrectionButton);
 });
 
 void view.theme.enable().catch(() => {
