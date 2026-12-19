@@ -90,8 +90,9 @@ function fixture(settings: SiteSettings | undefined) {
       if (storagePending > 0) throw new StoragePendingError("Preparing storage.");
     },
     service: {
-      async run(site, issueId) {
+      async run(site, issueId, _verify, background) {
         calls.push(["run", site, issueId]);
+        assert.equal(background, true);
         return undefined;
       },
     },

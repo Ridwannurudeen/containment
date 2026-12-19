@@ -127,6 +127,24 @@ export async function acquireSampleLease(
     );
   }
 }
+/**
+ * How far into a user-initiated invocation the sample write lease may still be
+ * acquired, leaving time for the leased work within the 25 s invocation limit.
+ */
+export const LEASE_ACQUIRE_BY_MS = 10_000;
+/** Reconcile stops starting new calibrations after this much of its invocation. */
+const RECONCILE_BUDGET_MS = 12_000;
+
+/** Bounds a user action's wait so acquiring starts by 10 s into its invocation. */
+export function userLeaseWaitMs(
+  started: number,
+  maxWaitMs: number = LEASE_WAIT_MS,
+): number {
+  return Math.max(
+    0,
+    Math.min(maxWaitMs, started + LEASE_ACQUIRE_BY_MS - Date.now()),
+  );
+}
 
 /** Shown when a site has no saved settings yet; a Jira admin finishes setup in Configure. */
 export const SETUP_REQUIRED =
@@ -775,6 +793,7 @@ export class LabService {
     value: unknown,
     recordsMode: SiteSettings["recordsMode"],
     expectedVersion: string | null,
+    started = Date.now(),
   ): Promise<void> {
     const owner = randomUUID();
     if (
@@ -783,7 +802,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        this.leaseWaitMs,
+        userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
       throw new Error(
@@ -2319,6 +2338,7 @@ export class LabService {
     checkStability: LookBackOptions["checkStability"],
     authorize: (id: string) => Promise<void>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    started = Date.now(),
   ): Promise<{ report: LookBackReport; revision: string }> {
     const owner = randomUUID();
     if (
@@ -2327,7 +2347,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        this.leaseWaitMs,
+        userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
       throw new Error("Another lab operation is running. Retry shortly.");
@@ -3434,6 +3454,7 @@ export class LabService {
     input: unknown,
     authorizeMirror?: (issueId: string) => Promise<void>,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
+    started = Date.now(),
   ): Promise<LabSnapshot> {
     const owner = randomUUID();
     if (
@@ -3442,7 +3463,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        this.leaseWaitMs,
+        userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
       throw new Error(
@@ -3601,6 +3622,7 @@ export class LabService {
     issueId: string,
     authorize: (projectId: string, issueId: string) => Promise<JiraIssue>,
     resolution?: { use: "jira" | "sql"; version: string },
+    started = Date.now(),
   ) {
     const owner = randomUUID();
     if (
@@ -3609,7 +3631,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        this.leaseWaitMs,
+        userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
       throw new Error("Another lab operation is running. Retry shortly.");
@@ -3669,7 +3691,7 @@ export class LabService {
         site,
         owner,
         WRITE_LEASE_SECONDS,
-        this.leaseWaitMs,
+        userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
       throw new Error(
@@ -3828,11 +3850,13 @@ export class LabService {
     site: string,
     issueId: string,
     verifySnapshot?: (value: LabSnapshot) => Promise<void>,
-    waitMs = this.leaseWaitMs,
+    background = false,
+    started = Date.now(),
   ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
-    // Background triggers pass waitMs 0: they give up quietly and a later reconcile converges.
-    if (waitMs <= 0) {
+    const waitMs = background ? 0 : userLeaseWaitMs(started, this.leaseWaitMs);
+    // Background triggers take no lease and give up quietly; a later reconcile converges.
+    if (background) {
       const mappings = await this.db.listRecords(site);
       if (
         !mappings.some(
@@ -3853,7 +3877,7 @@ export class LabService {
         waitMs,
       ))
     ) {
-      if (waitMs <= 0) return undefined;
+      if (background) return undefined;
       throw new Error(
         "Lab setup or another look-back is running; retry shortly.",
       );
@@ -4107,12 +4131,14 @@ export class LabService {
   }
 
   async reconcile(site: string): Promise<void> {
+    const started = Date.now();
     const records = await this.db.listRecords(site);
     const failures: unknown[] = [];
     for (const entry of records) {
       if (entry.record.kind === "calibration" && entry.issueId) {
+        if (Date.now() - started > RECONCILE_BUDGET_MS) break;
         try {
-          await this.run(site, entry.issueId, undefined, 0);
+          await this.run(site, entry.issueId, undefined, true);
         } catch (error) {
           failures.push(error);
         }

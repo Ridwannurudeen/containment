@@ -50,6 +50,7 @@ import {
   legacyResetGeneration,
   sampleRecords,
   snapshotRevision,
+  userLeaseWaitMs,
   type LabService,
   type LabSnapshot,
   type PanelSnapshot,
@@ -1397,6 +1398,7 @@ export class ContainmentService {
     actor?: string,
     displayedRevision?: string,
     access?: EvidenceAccess,
+    started = Date.now(),
   ): Promise<ContainmentView> {
     return this.locked(site, async () => {
       const snapshot = access
@@ -1543,7 +1545,7 @@ export class ContainmentService {
           ? { correctionsTruncated: correctionView.truncated }
           : {}),
       };
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   private async keepsFixtureHolder(
@@ -1575,6 +1577,7 @@ export class ContainmentService {
     authorize?: Authorize,
     expectedRevision?: string,
     access?: EvidenceAccess,
+    started = Date.now(),
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const current = await this.current(
@@ -1706,7 +1709,7 @@ export class ContainmentService {
       hold.ready = true;
       await this.db.putContainment(site, state);
       return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   async sign(
@@ -1718,6 +1721,7 @@ export class ContainmentService {
     authorize?: Authorize,
     expectedRevision?: string,
     access?: EvidenceAccess,
+    started = Date.now(),
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, issue, evidenceLink } = await this.current(
@@ -1826,7 +1830,7 @@ export class ContainmentService {
       hold.ready = true;
       await this.db.putContainment(site, state);
       return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   async draftNotice(
@@ -1838,6 +1842,7 @@ export class ContainmentService {
     authorize?: Authorize,
     expectedRevision?: string,
     access?: EvidenceAccess,
+    started = Date.now(),
   ): Promise<LotContainmentView> {
     return this.locked(site, async () => {
       const { snapshot, report, issue, evidenceLink } = await this.current(
@@ -1948,7 +1953,7 @@ export class ContainmentService {
       notice.pending = false;
       await this.db.putContainment(site, state);
       return view(state, lotId, calibrationIssueId, snapshot, this.jira, actor, access, this.db.getRun?.bind(this.db, site));
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   async withdrawNotice(
@@ -1961,6 +1966,7 @@ export class ContainmentService {
     authorize: (issueId: string) => Promise<void>,
     access: EvidenceAccess,
     resumeRevision?: string,
+    started = Date.now(),
   ): Promise<{ lotId: string }> {
     return this.locked(site, async () => {
       const { snapshot, report, issue } = await this.current(
@@ -2038,7 +2044,7 @@ export class ContainmentService {
       withdrawal.ready = true;
       await this.db.putContainment(site, state);
       return { lotId };
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   async recoverNotice(
@@ -2048,6 +2054,7 @@ export class ContainmentService {
     expectedRevision: string,
     authorize: Authorize,
     access?: EvidenceAccess,
+    started = Date.now(),
   ): Promise<{ lotId: string }> {
     return this.locked(site, async () => {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
@@ -2094,7 +2101,7 @@ export class ContainmentService {
         await this.db.putContainment(site, state);
       }
       return { lotId };
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   /**
@@ -2113,6 +2120,7 @@ export class ContainmentService {
     authorize: Authorize,
     access: EvidenceAccess,
     expectedRevision?: string,
+    started = Date.now(),
   ): Promise<{ lotId: string; held: boolean }> {
     return this.locked(site, async () => {
       await authorize(lotIssueId, "edit");
@@ -2182,7 +2190,7 @@ export class ContainmentService {
         await this.jira.comment(issue.id, text, actor);
       await this.db.putContainment(site, state);
       return { lotId, held: !!state.hold };
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   private async noticeIssue(
@@ -2424,6 +2432,7 @@ export class ContainmentService {
     targetStatus: string,
     onStale?: (reason: string, context?: "setup-check") => void,
     targetStatusId?: string,
+    started = Date.now(),
   ): Promise<boolean> {
     if (targetStatusId) {
       const state = await this.db.getContainment(site, lotIssueId);
@@ -2442,8 +2451,11 @@ export class ContainmentService {
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
     if (!isReleaseStatus(settings, targetStatus)) return true;
-    return this.locked(site, () =>
-      this.releaseAllowed(site, lotIssueId, targetStatus, { onStale }),
+    return this.locked(
+      site,
+      () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale }),
+      300,
+      userLeaseWaitMs(started, this.leaseWaitMs),
     );
   }
 
@@ -2846,6 +2858,7 @@ export class ContainmentService {
     reason?: string,
     restore?: true,
     fingerprint?: string,
+    started = Date.now(),
   ): Promise<OnsetView> {
     const rationale = typeof reason === "string" ? reason.trim() : "";
     if (!rationale || rationale.length > 500)
@@ -2935,7 +2948,7 @@ export class ContainmentService {
         access,
       );
       return view ?? {};
-    });
+    }, 300, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   /**
@@ -2952,6 +2965,7 @@ export class ContainmentService {
     expectedRevision: string | undefined,
     access: EvidenceAccess,
     approverGroup?: string,
+    started = Date.now(),
   ): Promise<OnsetView> {
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
     if (!onsetSource) throw new Error("Saved onsets are unavailable.");
@@ -3086,7 +3100,7 @@ export class ContainmentService {
       // Failures after this write resume without reverting saved evidence.
       await this.db.putContainment(site, state);
       return phase === "complete" ? {} : { pending: true };
-    }, 30);
+    }, 30, userLeaseWaitMs(started, this.leaseWaitMs));
   }
 
   /**
