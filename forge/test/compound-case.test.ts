@@ -11,6 +11,7 @@ import type {
 import {
   createCaseHandlers,
   parseCase,
+  type CaseDocument,
   type CaseReview,
   type CasePreview,
   type CaseView,
@@ -357,18 +358,70 @@ const CONTROL_IDS = [
   "TRQ-CTRL-02",
 ];
 
-// Independent control-lot check with hardcoded arithmetic, not engine output.
-// The control readings predate the April calibrations, so each gauge also
-// carried the error inherited through its suspect chain: PRS-GAUGE-APR's
-// as-found of -0.1 kPa was measured while PRS-XFER-02 read 2 kPa low, giving
-// -2.1 kPa; TRQ-WRENCH-APR's as-found of -0.2 Nm at 50 Nm was measured while
-// TRQ-XFER-02 read 0.25 Nm low, giving -0.45 Nm.
-const CONTROL_CHECKS = [
-  { id: "PRS-CTRL-01", value: 98.0, bias: -2.1, corrected: 100.1 },
-  { id: "PRS-CTRL-02", value: 98.6, bias: -2.1, corrected: 100.7 },
-  { id: "TRQ-CTRL-01", value: 49.5, bias: -0.45, corrected: 49.95 },
-  { id: "TRQ-CTRL-02", value: 49.8, bias: -0.45, corrected: 50.25 },
-] as const;
+type CaseCalibration = CaseDocument["calibrations"][number];
+
+function fixtureCalibration(document: CaseDocument, id: string): CaseCalibration {
+  const calibration = document.calibrations.find((entry) => entry.id === id);
+  assert.ok(calibration, `${id} is in the fixture`);
+  return calibration;
+}
+
+// Independent control-lot check derived from the fixture, not engine output.
+// The control readings predate the April calibrations, so each gauge carried
+// the error inherited through its suspect chain plus its own recorded as-found
+// at that April calibration.
+function preAprilControlBias(
+  failure: CaseCalibration,
+  transfer: CaseCalibration,
+  april: CaseCalibration,
+): number {
+  assert.equal(failure.result, "fail");
+  assert.equal(transfer.adjusted, true);
+  assert.equal(april.adjusted, true);
+  assert.equal(transfer.standardId, failure.instrumentId);
+  assert.equal(april.standardId, transfer.instrumentId);
+  assert.equal(failure.unit, transfer.unit);
+  assert.equal(transfer.unit, april.unit);
+  assert.ok(transfer.point && april.point);
+  // A failed standard's reporting error is the reverse of its as-found. An
+  // adjusted link carries that error to the comparison load and adds its
+  // as-left residual; a relative link turns the error into a per-unit span.
+  const failureError = -failure.asFound;
+  const residual = transfer.asLeft ?? 0;
+  const [offset, span] =
+    transfer.link === "relative"
+      ? [0, failureError / transfer.point + residual / transfer.point]
+      : [failureError + residual, 0];
+  // The April as-found was measured against the transfer, so the transfer's
+  // error at that comparison point is added to the gauge's own as-found.
+  return offset + span * april.point + april.asFound;
+}
+
+function controlChecks(document: CaseDocument) {
+  const aprilPressure = fixtureCalibration(document, "PRS-GAUGE-APR");
+  const aprilTorque = fixtureCalibration(document, "TRQ-WRENCH-APR");
+  assert.equal(aprilPressure.unit, "kPa");
+  assert.equal(aprilPressure.asFound, -0.1);
+  assert.equal(aprilTorque.unit, "Nm");
+  assert.equal(aprilTorque.asFound, -0.2);
+  const pressureBias = preAprilControlBias(
+    fixtureCalibration(document, "PRS-REF-FAIL"),
+    fixtureCalibration(document, "PRS-XFER-MAR"),
+    aprilPressure,
+  );
+  const torqueBias = preAprilControlBias(
+    fixtureCalibration(document, "TRQ-REF-FAIL"),
+    fixtureCalibration(document, "TRQ-XFER-MAR"),
+    aprilTorque,
+  );
+  const rows = [
+    { id: "PRS-CTRL-01", value: 98.0, bias: pressureBias },
+    { id: "PRS-CTRL-02", value: 98.6, bias: pressureBias },
+    { id: "TRQ-CTRL-01", value: 49.5, bias: torqueBias },
+    { id: "TRQ-CTRL-02", value: 49.8, bias: torqueBias },
+  ];
+  return rows.map((row) => ({ ...row, corrected: row.value - row.bias }));
+}
 
 // Designed outcomes, independent of the engine run.
 const PINNED = {
@@ -804,6 +857,7 @@ test("two independent reference failures each flag the shared shipped lot while 
   const { handlers, context, getStored } = compoundFixture();
   const json = readFileSync(FIXTURE_URL, "utf8");
   const document = parseCase(json);
+  const controls = controlChecks(document);
   const pressureExpected = expectedReport(CAUSES.pressure);
   const torqueExpected = expectedReport(CAUSES.torque);
   assert.deepEqual(summaryOf(pressureExpected), PINNED.pressure);
@@ -836,7 +890,7 @@ test("two independent reference failures each flag the shared shipped lot while 
     document.measurements.find((row) => row.id === "TRQ-READ-01")?.value,
     50.38,
   );
-  for (const expected of CONTROL_CHECKS) {
+  for (const expected of controls) {
     const row = document.measurements.find((entry) => entry.id === expected.id);
     assert.ok(row, `${expected.id} is in the fixture`);
     assert.equal(row.value, expected.value, `${expected.id} fixture value`);
