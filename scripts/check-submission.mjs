@@ -589,7 +589,7 @@ function scanAssertions(line, rules, add, sampleDocument) {
       if (NEGATED_PROOF.test(prefix) || QUALIFIED_PROOF.test(suffix)) continue;
       enforcementReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
     }
-    const active = /\b(?:Jira|the validator|the gate|the As-Found gate|the release gate|the As-Found validator)\s+(?:(?:itself|now|also)\s+)?(?:refuses|blocks|prevents|stops|rejects|enforces)\b/i.exec(line);
+    const active = /\b(?:Jira|the validator|the gate|the release gate|the (?:As-Found|Containment) (?:gate|validator))\s+(?:(?:itself|now|also)\s+)?(?:refuses|blocks|prevents|stops|rejects|enforces)\b/i.exec(line);
     if (active && !line.includes("[VERIFY LIVE]") && !ENFORCEMENT_CONDITIONAL.test(line)) {
       enforcementReasons.push(active[0]);
     }
@@ -795,7 +795,7 @@ function run(argv) {
     const contents = readFileSync(path.join(options.root, file), "utf8");
     const lines = contents.split(/\r?\n/);
     const assertions = assertionText(lines);
-    const sampleDocument = !facts.scan.otherCases.includes(file);
+    const sampleDocument = !(facts.scan?.otherCases ?? []).includes(file);
     const byKey = new Map();
     for (const [index, line] of lines.entries()) {
       const lineNumber = index + 1;
