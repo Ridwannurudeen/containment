@@ -10,7 +10,11 @@ import {
 } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { convert } from "../../shared/units.ts";
-import { parseCase, type CaseDocument } from "../src/case-import.ts";
+import {
+  evaluateImportedCase,
+  parseCase,
+  type CaseDocument,
+} from "../src/case-import.ts";
 import {
   ContainmentService,
   draftNoticeText,
@@ -453,36 +457,6 @@ function torqueCaseKNm(): CaseDocument {
   return document;
 }
 
-/** The case's lab with case-file units removed as the engine takes them. */
-function labFromCase(document: CaseDocument): Lab {
-  const lots = document.lots.map((lot) => ({
-    ...lot,
-    instrumentIds: lot.specifications.map(({ instrumentId }) => instrumentId),
-    specifications: lot.specifications.map(
-      ({ unit: _unit, ...specification }) => specification,
-    ),
-  }));
-  const byLot = new Map(lots.map((lot) => [lot.id, lot]));
-  return {
-    instruments: document.instruments,
-    calibrations: document.calibrations.map(
-      ({ unit: _unit, ...calibration }) => calibration,
-    ),
-    measurements: document.measurements.map(({ unit: _unit, ...row }) => {
-      const lot = byLot.get(row.lot)!;
-      const specification = lot.specifications.find(
-        ({ instrumentId }) => instrumentId === row.instrumentId,
-      )!;
-      return {
-        ...row,
-        ...specification,
-        customer: lot.customer,
-        shipped: lot.shipped,
-      };
-    }),
-  };
-}
-
 function nativeRecords(lab: Lab): MappedRecord[] {
   const records: LabRecord[] = [
     ...lab.instruments.map(
@@ -543,14 +517,14 @@ function nativeRecords(lab: Lab): MappedRecord[] {
 }
 
 function torqueNotice() {
-  const lab = labFromCase(torqueCaseKNm());
+  const { lab, report } = evaluateImportedCase(torqueCaseKNm(), "step");
+  assert.ok(report);
   const records = nativeRecords(lab);
   const failure = lab.calibrations.find(({ result }) => result === "fail")!;
   const failureRecord = records.find(
     ({ record }) => record.kind === "calibration" && record.data.id === failure.id,
   )!;
   const lotId = "BOLT-2608-C";
-  const report = reportForCalibration(lab, failure, "step");
   const settings = {
     projectId: "10000",
     issueTypeId: "10001",

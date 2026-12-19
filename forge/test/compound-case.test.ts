@@ -414,6 +414,8 @@ function controlChecks(document: CaseDocument) {
     fixtureCalibration(document, "TRQ-XFER-MAR"),
     aprilTorque,
   );
+  assert.ok(Math.abs(pressureBias - -2.1) < 1e-9, `pressure control bias ${pressureBias}`);
+  assert.ok(Math.abs(torqueBias - -0.45) < 1e-9, `torque control bias ${torqueBias}`);
   const rows = [
     { id: "PRS-CTRL-01", value: 98.0, bias: pressureBias },
     { id: "PRS-CTRL-02", value: 98.6, bias: pressureBias },
@@ -901,10 +903,6 @@ test("two independent reference failures each flag the shared shipped lot while 
       `${expected.id} plan value`,
     );
     const spec = LOTS[row.lot].specs[row.instrumentId];
-    assert.ok(
-      Math.abs(row.value - expected.bias - expected.corrected) < 1e-9,
-      `${expected.id} corrected arithmetic`,
-    );
     assert.equal(
       judgeFirst(row.value, row.value, spec),
       "conforms",
