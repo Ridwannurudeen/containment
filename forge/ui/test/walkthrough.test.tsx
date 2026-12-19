@@ -494,7 +494,7 @@ test("a saved 14 July onset replaces the hero step header with the saved-onset e
   const headline = rail.querySelector(".walkthrough-action")!.textContent!;
   assert.match(headline, /^Saved-onset exercise: The 14 July onset is saved\. Next action: Continue the saved-onset exercise\. Use Edit lab, CSV import, Load corrected export, then Preview import/);
   assert.doesNotMatch(headline, /^Step \d of 7:/);
-  assert.equal(rail.querySelector('[aria-current="step"]'), null);
+  assert.ok(rail.querySelector('[aria-current="step"]') === null);
   fireEvent.click(within(rail).getByText("Show all steps"));
   assert.ok(!states(rail).includes("current"), "no hero step is marked as the current step under a saved onset");
   assert.match(rail.querySelector('[data-deviation="different-onset"]')!.textContent!, /The 14 July onset is saved\. Still possible: The saved-onset exercise/);
