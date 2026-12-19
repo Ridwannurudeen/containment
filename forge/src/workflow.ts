@@ -71,9 +71,12 @@ export interface ReleaseObservation {
 
 class WorkflowResponseError extends Error {}
 
+const WORKFLOW_ACTION =
+  "Retry the workflow check or open the workflow editor to review the release gate.";
+
 function fail(path: string, problem: string): never {
   throw new WorkflowResponseError(
-    `Jira returned an invalid workflow response: ${path} ${problem}. Retry the workflow check or open the workflow editor to review the release gate.`,
+    `Jira returned an invalid workflow response: ${path} ${problem}. ${WORKFLOW_ACTION}`,
   );
 }
 
@@ -98,8 +101,8 @@ function mutableStatus(status: JsonObject, reference: string, path: string): Jso
     statusCategory: read.text(status.statusCategory, `${path}.statusCategory`),
     statusReference: reference,
   };
-  const description = read.optionalText(status.description, `${path}.description`);
-  if (description !== undefined) result.description = description;
+  if (status.description !== undefined)
+    result.description = read.textOrNull(status.description, `${path}.description`);
   return result;
 }
 
@@ -558,7 +561,9 @@ export class WorkflowSetup {
       }
       if (!preflight) throw error;
       const detail =
-        error instanceof WorkflowResponseError ? ` ${error.message}` : "";
+        error instanceof WorkflowResponseError
+          ? ` ${error.message.replace(` ${WORKFLOW_ACTION}`, "")}`
+          : "";
       return {
         kind: "blocked", workflowId,
         message: `Jira returned no valid response for ${subject}. Retry the workflow check or open the workflow editor to review the release gate.${detail}`,
@@ -760,7 +765,7 @@ export class WorkflowSetup {
       }),
       "validation",
     );
-    if (read.optionalObjects(validation.errors, "validation.errors").length > 0)
+    if (read.objects(validation.errors, "validation.errors").length > 0)
       throw new Error(
         "Workflow validation returned warnings or errors. Review the workflow in Jira before adding the release gate; nothing was changed.",
       );

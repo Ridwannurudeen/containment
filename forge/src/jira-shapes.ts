@@ -69,6 +69,13 @@ export class ShapeReader {
     return this.text(value, path);
   }
 
+  /** A string as Jira sent it (an empty string is valid) or null, returned unchanged. */
+  textOrNull(value: unknown, path: string): string | null {
+    if (value === null) return null;
+    if (typeof value !== "string") this.fail(path, describeShape(value));
+    return value;
+  }
+
   /** A Jira id: a non-empty string or a positive whole number, returned as a string. */
   identifier(value: unknown, path: string): string {
     if (typeof value === "string") {

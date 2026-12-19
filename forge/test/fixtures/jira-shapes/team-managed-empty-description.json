@@ -1,0 +1,137 @@
+{
+  "kind": "workflow",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 workflow shapes (POST /rest/api/3/workflows, GET /rest/api/3/workflow/{workflowId}/projectUsages, GET /rest/api/3/workflows/capabilities, POST /rest/api/3/workflows/update/validation, POST /rest/api/3/workflows/update) and the live team-managed observations in codex-runs/w2/BRIEF-nulltoken.md and INSTALL-TEST-1-RESULTS.md. No recorded payload was available on disk.",
+  "description": "Team-managed space: project-scoped workflow, GLOBAL transitions with no links, version 0, nextPageToken null. Every status description is an empty string.",
+  "input": {
+    "appId": "fictional-app",
+    "environmentId": "fictional-environment",
+    "moduleKey": "asfound-release-gate",
+    "projectId": "10000",
+    "issueTypeId": "10001",
+    "releaseStatus": "Done"
+  },
+  "inventory": {
+    "statuses": [
+      {
+        "id": "11",
+        "name": "To Do",
+        "statusCategory": "TODO",
+        "statusReference": "11",
+        "scope": {
+          "type": "PROJECT"
+        },
+        "description": ""
+      },
+      {
+        "id": "12",
+        "name": "Done",
+        "statusCategory": "DONE",
+        "statusReference": "12",
+        "scope": {
+          "type": "PROJECT"
+        },
+        "description": ""
+      }
+    ],
+    "workflows": [
+      {
+        "id": "workflow-team-managed-1",
+        "name": "Software workflow for project KAN",
+        "description": null,
+        "scope": {
+          "type": "PROJECT"
+        },
+        "isEditable": true,
+        "taskId": null,
+        "statuses": [
+          {
+            "statusReference": "11",
+            "properties": {},
+            "layout": {
+              "x": 0,
+              "y": 0
+            },
+            "deprecated": false
+          },
+          {
+            "statusReference": "12",
+            "properties": {},
+            "layout": {
+              "x": 1,
+              "y": 0
+            },
+            "deprecated": false
+          }
+        ],
+        "transitions": [
+          {
+            "id": "21",
+            "name": "To Do",
+            "description": null,
+            "toStatusReference": "11",
+            "type": "GLOBAL",
+            "actions": [],
+            "conditions": {
+              "operation": "ALL",
+              "conditions": []
+            },
+            "validators": [],
+            "triggers": [],
+            "links": [],
+            "properties": {},
+            "transitionScreen": null
+          },
+          {
+            "id": "31",
+            "name": "Done",
+            "description": null,
+            "toStatusReference": "12",
+            "type": "GLOBAL",
+            "actions": [],
+            "conditions": {
+              "operation": "ALL",
+              "conditions": []
+            },
+            "validators": [],
+            "triggers": [],
+            "links": [],
+            "properties": {},
+            "transitionScreen": null
+          }
+        ],
+        "version": {
+          "id": "version-team-0",
+          "versionNumber": 0
+        }
+      }
+    ]
+  },
+  "usages": {
+    "": {
+      "workflowId": "workflow-team-managed-1",
+      "projects": {
+        "values": [
+          {
+            "id": "10000"
+          }
+        ],
+        "nextPageToken": null
+      }
+    }
+  },
+  "capabilities": {
+    "editorScope": "PROJECT",
+    "forgeRules": [
+      {
+        "id": "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate",
+        "name": "Containment",
+        "ruleType": "Validator",
+        "ruleKey": "forge:expression-validator"
+      }
+    ]
+  },
+  "validation": {
+    "errors": []
+  }
+}

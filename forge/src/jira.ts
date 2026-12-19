@@ -573,37 +573,51 @@ export class Jira {
     const fields = read.object(raw.fields, "issue.fields");
     const project = read.optionalObject(fields.project, "issue.fields.project");
     const status = read.optionalObject(fields.status, "issue.fields.status");
-    const labels = read
-      .optionalArray(fields.labels, "issue.fields.labels")
-      .map((label, index) => read.text(label, `issue.fields.labels[${index}]`));
-    const issuelinks = read
-      .optionalArray(fields.issuelinks, "issue.fields.issuelinks")
-      .map((value, index) => {
-        const path = `issue.fields.issuelinks[${index}]`;
-        const link = read.object(value, path);
-        const type = read.optionalObject(link.type, `${path}.type`);
-        const outward = read.optionalObject(link.outwardIssue, `${path}.outwardIssue`);
-        const inward = read.optionalObject(link.inwardIssue, `${path}.inwardIssue`);
-        return {
-          type: {
-            id: type === undefined ? "" : read.identifier(type.id, `${path}.type.id`),
-          },
-          ...(outward === undefined
-            ? {}
-            : { outwardIssue: { id: read.identifier(outward.id, `${path}.outwardIssue.id`) } }),
-          ...(inward === undefined
-            ? {}
-            : { inwardIssue: { id: read.identifier(inward.id, `${path}.inwardIssue.id`) } }),
-        };
-      });
+    const statusName =
+      status === undefined
+        ? undefined
+        : read.optionalText(status.name, "issue.fields.status.name");
+    const labels =
+      fields.labels === undefined || fields.labels === null
+        ? undefined
+        : read
+            .array(fields.labels, "issue.fields.labels")
+            .map((label, index) => read.text(label, `issue.fields.labels[${index}]`));
+    const issuelinks =
+      fields.issuelinks === undefined || fields.issuelinks === null
+        ? undefined
+        : read
+            .array(fields.issuelinks, "issue.fields.issuelinks")
+            .map((value, index) => {
+              const path = `issue.fields.issuelinks[${index}]`;
+              const link = read.object(value, path);
+              const type = read.optionalObject(link.type, `${path}.type`);
+              const outward = read.optionalObject(link.outwardIssue, `${path}.outwardIssue`);
+              const inward = read.optionalObject(link.inwardIssue, `${path}.inwardIssue`);
+              return {
+                ...(type === undefined
+                  ? {}
+                  : { type: { id: read.identifier(type.id, `${path}.type.id`) } }),
+                ...(outward === undefined
+                  ? {}
+                  : { outwardIssue: { id: read.identifier(outward.id, `${path}.outwardIssue.id`) } }),
+                ...(inward === undefined
+                  ? {}
+                  : { inwardIssue: { id: read.identifier(inward.id, `${path}.inwardIssue.id`) } }),
+              };
+            });
     const properties = read.optionalObject(raw.properties, "issue.properties");
     const issueId = raw.id === undefined ? undefined : read.identifier(raw.id, "issue.id");
+    const remainingFields: Record<string, unknown> = { ...fields };
+    delete remainingFields.status;
+    delete remainingFields.labels;
+    delete remainingFields.issuelinks;
     const normalized = {
       ...raw,
       ...(issueId === undefined ? {} : { id: issueId }),
       key: read.optionalText(raw.key, "issue.key") ?? "",
       fields: {
-        ...fields,
+        ...remainingFields,
         ...(project === undefined
           ? {}
           : {
@@ -612,15 +626,16 @@ export class Jira {
                 id: read.identifier(project.id, "issue.fields.project.id"),
               },
             }),
-        status: {
-          ...(status ?? {}),
-          name:
-            status === undefined
-              ? ""
-              : (read.optionalText(status.name, "issue.fields.status.name") ?? ""),
-        },
-        labels,
-        issuelinks,
+        ...(status === undefined
+          ? {}
+          : {
+              status: {
+                ...status,
+                ...(statusName === undefined ? {} : { name: statusName }),
+              },
+            }),
+        ...(labels === undefined ? {} : { labels }),
+        ...(issuelinks === undefined ? {} : { issuelinks }),
       },
       ...(properties === undefined ? {} : { properties }),
     };
@@ -650,7 +665,7 @@ export class Jira {
       ),
       "search",
     );
-    const issues = read.optionalObjects(result.issues, "search.issues");
+    const issues = read.objects(result.issues, "search.issues");
     if (issues.length > 1)
       throw new Error(
         "Duplicate sample records were found. Resolve the duplicate before retrying setup.",
@@ -979,7 +994,7 @@ export class Jira {
       ),
       "search",
     );
-    const issues = read.optionalObjects(result.issues, "search.issues");
+    const issues = read.objects(result.issues, "search.issues");
     if (issues.length > 1)
       throw new Error("Multiple Jira work items match this review claim.");
     if (!issues[0]) return undefined;

@@ -23,7 +23,7 @@
       {
         "id": "2",
         "name": "In Progress",
-        "statusCategory": "INDETERMINATE",
+        "statusCategory": "IN_PROGRESS",
         "statusReference": "2",
         "description": null
       },

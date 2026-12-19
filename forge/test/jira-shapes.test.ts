@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
+import { CALCULATION_SEMANTICS_VERSION } from "../../shared/engine.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
+import { ContainmentService } from "../src/containment.ts";
 import { createReleaseValidator } from "../src/index.ts";
-import { Jira, JiraError, type JiraResponse, type JiraTransport } from "../src/jira.ts";
-import { parseSettings, type SiteSettings } from "../src/records.ts";
-import { LabService } from "../src/service.ts";
+import { Jira, JiraError, SAMPLE_LABEL, type JiraResponse, type JiraTransport } from "../src/jira.ts";
+import { parseSettings, type LabRecord, type SiteSettings } from "../src/records.ts";
+import { LabService, sampleRecords } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
 
@@ -199,6 +202,7 @@ test("team-managed workflow passes preflight, install and inspect", async () => 
   const updates = updateRequests(app.calls);
   assert.equal(updates.length, 1);
   const payload = bodyPayload(updates[0]);
+  assert.deepEqual(payload.statuses.map((status) => status.description), [null, null]);
   assert.equal(validationRequests(app.calls).length, 1);
   assert.deepEqual(
     (validationRequests(app.calls)[0].body as { payload: unknown }).payload,
@@ -223,6 +227,7 @@ test("company-managed workflow preserves every field and guards the Done transit
   assert.equal(installed.installed, true);
   assert.equal(installed.transitionCount, 1);
   const payload = bodyPayload(updateRequests(app.calls)[0]);
+  assert.deepEqual(payload.statuses.map((status) => status.description), [null, null, null]);
   const workflow = payload.workflows[0];
   assert.equal(workflow.id, "ari:cloud:jira:12345678-1234-1234-1234-123456789012:workflow/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
   assert.equal(workflow.description, "Keep this description");
@@ -251,6 +256,20 @@ test("company-managed workflow preserves every field and guards the Done transit
     .digest("hex");
   assert.equal(inspected.coverage?.id, expected);
 });
+
+for (const file of ["team-managed-empty-description.json", "company-managed-empty-description.json"])
+  test(`${file} installs and sends empty-string status descriptions unchanged`, async () => {
+    const data = workflowFixture(file);
+    const app = workflowHarness(data);
+    const preflight = await app.setup.preflight(data.input);
+    assert.equal(preflight.compatible, true);
+    const installed = await app.setup.install(data.input);
+    assert.equal(installed.installed, true);
+    const payload = bodyPayload(updateRequests(app.calls)[0]);
+    assert.ok(payload.statuses.length > 0);
+    assert.ok(payload.statuses.every((status) => status.description === ""));
+    assert.equal(validationRequests(app.calls).length, 1);
+  });
 
 test("a workflow shared through a scheme across two usage pages is refused with copy guidance and zero writes", async () => {
   const data = workflowFixture("shared-scheme-workflow.json");
@@ -487,25 +506,117 @@ test("a release status with no incoming transition is refused with a field-speci
   assert.equal(writeRequests(app.calls).length, 0);
 });
 
-test("statusReference absent falls back to the status id through preflight, install and inspect", async () => {
+test("a workflow status without statusReference or id fails closed through preflight and install", async () => {
   const data = workflowFixture("absent-status-reference.json");
   const app = workflowHarness(data);
   const preflight = await app.setup.preflight(data.input);
-  assert.equal(preflight.compatible, true);
-  const installed = await app.setup.install(data.input);
-  assert.equal(installed.installed, true);
-  assert.equal(installed.transitionCount, 1);
-  const payload = bodyPayload(updateRequests(app.calls)[0]);
-  assert.deepEqual(
-    payload.statuses.map(({ id, statusReference }) => ({ id, statusReference })),
-    [
-      { id: "11", statusReference: "11" },
-      { id: "12", statusReference: "12" },
-    ],
+  assert.equal(preflight.compatible, false);
+  assert.ok(
+    preflight.message.includes("workflow.statuses[0].statusReference was missing"),
+    preflight.message,
   );
+  await assert.rejects(
+    app.setup.install(data.input, (update) => update()),
+    /workflow\.statuses\[0\]\.statusReference was missing/,
+  );
+  assert.equal(writeRequests(app.calls).length, 0);
+  assert.equal(validationRequests(app.calls).length, 0);
+});
+
+test("inspect names the unresolved destination field path", async () => {
+  const data = workflowFixture("unresolved-destinations.json");
+  const app = workflowHarness(data);
+  const inspected = await app.setup.inspect(data.input);
+  assert.equal(inspected.installed, false);
+  assert.equal(
+    inspected.message,
+    "Jira returned missing or conflicting destination status details (workflow.transitions[].toStatusReference against statuses[].statusReference). Open the workflow editor to verify every release transition, then retry.",
+  );
+  assert.equal(writeRequests(app.calls).length, 0);
+});
+
+test("preflight names the unresolved destination field path", async () => {
+  const data = workflowFixture("unresolved-destinations.json");
+  const app = workflowHarness(data);
+  const preflight = await app.setup.preflight(data.input);
+  assert.equal(preflight.compatible, false);
+  assert.ok(preflight.message.includes("incomplete destination details"), preflight.message);
+  assert.ok(
+    preflight.message.includes(
+      "(workflow.transitions[].toStatusReference against statuses[].statusReference)",
+    ),
+    preflight.message,
+  );
+  const installed = await app.setup.install(data.input, () => assert.fail("No write lease expected"));
+  assert.equal(installed.installed, false);
+  assert.equal(installed.message, preflight.message);
+  assert.equal(writeRequests(app.calls).length, 0);
+});
+
+test("inspect names the transition inventory version fields when the version id is missing", async () => {
+  const data = workflowFixture("inspect-version-id-missing.json");
+  const app = workflowHarness(data);
   const inspected = await app.setup.inspect(data.input);
   assert.equal(inspected.installed, true);
-  assert.deepEqual(inspected.coverage?.transitions, [{ id: "31", statusId: "12" }]);
+  assert.ok(
+    inspected.message.includes(
+      "(workflow.version.id, workflow.version.versionNumber, workflow.transitions[].id)",
+    ),
+    inspected.message,
+  );
+  assert.equal(writeRequests(app.calls).length, 0);
+});
+
+test("a changed projectUsages workflowId names the field in preflight and install", async () => {
+  const data = workflowFixture("team-managed-workflow.json");
+  (data.usages[""] as { workflowId: string }).workflowId = "workflow-other";
+  const app = workflowHarness(data);
+  const preflight = await app.setup.preflight(data.input);
+  assert.equal(preflight.compatible, false);
+  assert.ok(
+    preflight.message.includes("the workflow identity changed (projectUsages.workflowId)"),
+    preflight.message,
+  );
+  assert.equal(
+    preflight.message.split(
+      "Retry the workflow check or open the workflow editor to review the release gate",
+    ).length - 1,
+    1,
+    preflight.message,
+  );
+  await assert.rejects(
+    app.setup.install(data.input, (update) => update()),
+    /the workflow identity changed \(projectUsages\.workflowId\)/,
+  );
+  assert.equal(writeRequests(app.calls).length, 0);
+});
+
+test("preflight names the incomplete status details field path", async () => {
+  const data = workflowFixture("incomplete-status-details.json");
+  const app = workflowHarness(data);
+  const preflight = await app.setup.preflight(data.input);
+  assert.equal(preflight.compatible, false);
+  assert.ok(preflight.message.includes("incomplete status details"), preflight.message);
+  assert.ok(
+    preflight.message.includes(
+      "(statuses.name for workflow.statuses[2].statusReference)",
+    ),
+    preflight.message,
+  );
+  const installed = await app.setup.install(data.input, () => assert.fail("No write lease expected"));
+  assert.equal(installed.installed, false);
+  assert.equal(installed.message, preflight.message);
+  assert.equal(writeRequests(app.calls).length, 0);
+});
+
+test("preflight repeats the retry action once when it wraps a workflow response error", async () => {
+  const data = workflowFixture("invalid-inventory-array.json");
+  const app = workflowHarness(data);
+  const preflight = await app.setup.preflight(data.input);
+  assert.equal(preflight.compatible, false);
+  const action = "Retry the workflow check or open the workflow editor to review the release gate";
+  assert.equal(preflight.message.split(action).length - 1, 1, preflight.message);
+  assert.match(preflight.message, /inventory was an array\.$/);
 });
 
 test("numeric workflow, version, status, transition and project ids pass as strings", async () => {
@@ -761,6 +872,8 @@ const invalidWorkflowCases: {
   { file: "invalid-capabilities-rules.json", message: "capabilities.forgeRules was a string" },
   { file: "invalid-capabilities-entry.json", message: "capabilities.forgeRules[0] was a number" },
   { file: "invalid-validation-errors.json", message: "validation.errors was a string", preflightCompatible: true },
+  { file: "invalid-validation-errors-missing.json", message: "validation.errors was missing", preflightCompatible: true },
+  { file: "invalid-status-description.json", message: "statuses[1].description was a number", preflightCompatible: true },
   { file: "invalid-validation-array.json", message: "validation was an array", preflightCompatible: true },
   { file: "invalid-validators-string.json", message: "workflow.transitions[1].validators was a string" },
   { file: "invalid-validator-parameters.json", message: "workflow.transitions[1].validators[0].parameters was a string" },
@@ -1130,26 +1243,44 @@ test("projects accepts numeric ids and a null isLast, stopping by total", async 
   assert.equal(paths.length, 1);
 });
 
-test("issue normalises numeric ids and treats null labels, links and properties as absent", async () => {
+test("issue normalises numeric ids and keeps null labels and properties absent", async () => {
   const jira = jiraWith(() => payloadFixture("payload-issue-numeric.json"));
   const issue = await jira.issue("50001");
   assert.equal(issue.id, "50001");
   assert.equal(issue.key, "OPS-7");
   assert.equal(issue.fields.project.id, "10000");
   assert.equal(issue.fields.status.name, "Held");
-  assert.deepEqual(issue.fields.labels, []);
+  assert.equal(issue.fields.labels, undefined);
   assert.deepEqual(issue.fields.issuelinks, [
     { type: { id: "10004" }, outwardIssue: { id: "50000" } },
   ]);
   assert.equal(issue.properties ?? undefined, undefined);
 });
 
-test("issue treats missing optional labels, links and status as empty", async () => {
+test("issue leaves absent status, labels and issuelinks absent for fail-closed reads", async () => {
   const jira = jiraWith(() => ({ id: "50002", key: "OPS-8", fields: { project: { id: "10000" } } }));
   const issue = await jira.issue("50002");
-  assert.deepEqual(issue.fields.labels, []);
-  assert.deepEqual(issue.fields.issuelinks, []);
-  assert.equal(issue.fields.status.name, "");
+  assert.equal(issue.fields.status, undefined);
+  assert.equal(issue.fields.labels, undefined);
+  assert.equal(issue.fields.issuelinks, undefined);
+  assert.equal("status" in issue.fields, false);
+  assert.equal("labels" in issue.fields, false);
+  assert.equal("issuelinks" in issue.fields, false);
+});
+
+test("issue keeps null status, labels and issuelinks absent", async () => {
+  const jira = jiraWith(() => ({
+    id: "50002",
+    key: "OPS-8",
+    fields: { project: { id: "10000" }, status: null, labels: null, issuelinks: null },
+  }));
+  const issue = await jira.issue("50002");
+  assert.equal(issue.fields.status, undefined);
+  assert.equal(issue.fields.labels, undefined);
+  assert.equal(issue.fields.issuelinks, undefined);
+  assert.equal("status" in issue.fields, false);
+  assert.equal("labels" in issue.fields, false);
+  assert.equal("issuelinks" in issue.fields, false);
 });
 
 test("issue names a missing fields object", async () => {
@@ -1190,6 +1321,19 @@ test("findSample normalises a numeric search result id", async () => {
   });
   const found = await jira.findSample("10000", "asfound-label");
   assert.equal(found?.id, "50001");
+});
+
+test("a search response without issues fails closed for samples and review claims", async () => {
+  const samples = jiraWith(() => ({}));
+  await assert.rejects(
+    samples.findSample("10000", "asfound-label"),
+    /search\.issues was missing/,
+  );
+  const reviews = jiraWith(() => ({}));
+  await assert.rejects(
+    reviews.findCaseReview("10000", "asfound-case-review-12345678-1234-1234-1234-123456789012"),
+    /search\.issues was missing/,
+  );
 });
 
 test("requirePermission accepts a numeric project echo and names a missing permissions map", async () => {
@@ -1390,4 +1534,125 @@ test("parseSettings still rejects invalid numeric ids and empty release statuses
     () => parseSettings({ ...settings, additionalReleaseStatuses: null, refusalStatuses: [""] }),
     /Invalid refusalStatuses/,
   );
+});
+
+const consumerSettings: SiteSettings = {
+  projectId: "10000",
+  issueTypeId: "10001",
+  linkTypeId: "10002",
+  policy: "step",
+  writeBack: "none",
+  recordsMode: "forge-storage",
+};
+
+test("an absent issue status makes the release revert guard refuse instead of skipping the release check", async () => {
+  let completed = 0;
+  const jira = jiraWith(() => ({ id: "50002", key: "OPS-8", fields: { project: { id: "10000" } } }));
+  const db = {
+    async acquireLease() { return true; },
+    async releaseLease() {},
+    async getSettings() { return { ...consumerSettings, writeBack: "system", releaseStatus: "Done" }; },
+    async completeReleaseGuard() { completed += 1; },
+  };
+  const containment = new ContainmentService(
+    db as never,
+    jira,
+    { panelUnderLease: async () => { throw new Error("Unexpected panel read."); } } as never,
+  );
+  await assert.rejects(
+    containment.revertRelease("site-a", "50002", { id: "9001", from: "41" }, () => "/lab"),
+  );
+  assert.equal(completed, 0);
+});
+
+test("an absent lot status fails the containment view closed instead of leaving the lot not released", async () => {
+  const lotRecord = sampleRecords(SAMPLES["mass-v2"]).find((record) => record.kind === "lot")!;
+  assert.equal(lotRecord.kind, "lot");
+  const lotId = lotRecord.data.id;
+  const revision = "a".repeat(64);
+  const hash = "b".repeat(64);
+  const settings: SiteSettings = { ...consumerSettings, writeBack: "system", releaseStatus: "Done" };
+  const state = {
+    version: 1,
+    lotId,
+    lotIssueId: "50002",
+    hold: {
+      calibrationIssueId: "calibration-issue-1",
+      hash,
+      revision,
+      by: "fictional-holder",
+      ready: false,
+      calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+    },
+  };
+  const panel = {
+    revision,
+    settings,
+    lab: { instruments: [], calibrations: [], measurements: [], checks: [] },
+    records: [],
+    failures: [],
+    report: { hash, held: [], customers: [], lots: [], results: [] },
+    reports: null,
+    lots: [{ id: lotId, issueId: "50002", issueKey: "OPS-8" }],
+  };
+  const db = {
+    async acquireLease() { return true; },
+    async releaseLease() {},
+    async getContainment(_site: string, id: string) { return id === "50002" ? state : undefined; },
+  };
+  const lotPayload = (status: object | undefined) => ({
+    id: "50002",
+    key: "OPS-8",
+    fields: {
+      project: { id: "10000" },
+      ...(status === undefined ? {} : { status }),
+      labels: [SAMPLE_LABEL],
+      issuelinks: [],
+    },
+    properties: { asfound: lotRecord },
+  });
+  const containmentFor = (status: object | undefined) => new ContainmentService(
+    db as never,
+    jiraWith(() => lotPayload(status)),
+    { panelUnderLease: async () => panel } as never,
+  );
+  const released = await containmentFor({ name: "Done" }).snapshot(
+    "site-a",
+    "calibration-issue-1",
+    "actor",
+  );
+  assert.equal(released.holds[0].released, true);
+  await assert.rejects(
+    containmentFor(undefined).snapshot("site-a", "calibration-issue-1", "actor"),
+  );
+});
+
+test("an absent calibration status is not read as a clean failed-calibration check", async () => {
+  const calibration: LabRecord = {
+    version: 1,
+    kind: "calibration",
+    sample: true,
+    data: {
+      id: "CAL-1",
+      instrumentId: "TM-1",
+      at: "2026-01-01T00:00:00.000Z",
+      link: "relative",
+      result: "pass",
+      asFound: 0.1,
+      asFoundU: 0.02,
+    },
+  };
+  const db = {
+    async acquireLease() { return true; },
+    async releaseLease() {},
+    async getSettings() { return consumerSettings; },
+    async isResetting() { return false; },
+    async isSampleCreating() { return false; },
+    async listRecords() {
+      return [{ record: calibration, issueId: "50003", issueKey: "LAB-3", ready: true }];
+    },
+  };
+  const jira = jiraWith(() => ({ id: "50003", key: "LAB-3", fields: { project: { id: "10000" } } }));
+  const lab = new LabService(db as never, jira);
+  await assert.rejects(lab.run("site-a", "50003"));
 });

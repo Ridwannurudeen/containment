@@ -37,7 +37,7 @@ Type classes: R = required, O = optional (absent or null is the same), ID = stri
 | statuses[] | `name` | R string | bare catch-all in update payload | field-named |
 | statuses[] | `statusCategory` | R string | bare catch-all in update payload | field-named |
 | statuses[] | `statusReference` | ID, falls back to `id` | string only, required | same fallback rule as workflow statuses |
-| statuses[] | `description` | O nullable string | copied even when null | null omitted |
+| statuses[] | `description` | O string or null | copied even when null or `""` | copied unchanged, including `""` and null; another type is field-named |
 | projectUsages | response object | R object | bare catch-all | field-named |
 | projectUsages | `workflowId` | R ID | strict string equality | normalised; mismatch keeps the identity-changed message and names the field |
 | projectUsages.projects | object | R object | bare catch-all | field-named |
@@ -46,7 +46,7 @@ Type classes: R = required, O = optional (absent or null is the same), ID = stri
 | projectUsages.projects.nextPageToken | O nullable string | absent or null ends; number and empty string threw | absent, null or empty string ends; any other non-string is field-named |
 | capabilities | response object, `forgeRules` | O array (null as absent) | bare catch-all | field-named |
 | capabilities.forgeRules[] | `ruleKey` | R string when matched | text() | constant after exact match |
-| validation | response object, `errors` | O array (null as absent means no errors) | bare catch-all | field-named |
+| validation | response object, `errors` | R array | bare catch-all | required: absent or null fails closed with the field named, zero updates |
 | update | response object, `taskId` | O nullable string | truthy | unchanged |
 | verify read | inventory shape again | same as inventory | bare catch-all | same readers |
 | issue (refusal check) | `id` | R ID | strict string equality | normalised |
@@ -57,7 +57,7 @@ Type classes: R = required, O = optional (absent or null is the same), ID = stri
 | transitions.transitions[] | `id`, `to.id` | R ID | string only | numeric or string, normalised |
 | transitions.transitions[] | `name` | R string | string only | field-named |
 
-Only the `statusReference` fallback to `id` and the null and empty `nextPageToken` handling and the numeric id normalisation change what is accepted. The update payload is still built from validated reads only, keeps the same fields and values as before for string-shaped responses, and still runs `/workflows/update/validation` and the fresh reread before `/workflows/update`.
+Only the `statusReference` fallback to `id` (defensive, for inventory status entries that omit it) and the null and empty `nextPageToken` handling and the numeric id normalisation change what is accepted. The update payload is still built from validated reads only, keeps the same fields and values as before for string-shaped responses (including `description: null` and `description: ""`), and still runs `/workflows/update/validation` and the fresh reread before `/workflows/update`. A validation response with a missing or null `errors` field is refused before any update.
 
 ### forge/src/records.ts (14 `text(` matches: definition plus 13 reads)
 
@@ -80,10 +80,11 @@ Only the `statusReference` fallback to `id` and the null and empty `nextPageToke
 | `requireAdmin()` | `permissions.ADMINISTER` | optional | missing map is a field-named error instead of a TypeError |
 | `issue()` | `id`, `fields.project.id` | id ID when present; project O object (absent kept absent for existing minimal fixtures) | numeric or string, normalised; present project without id is field-named |
 | `issue()` | `key`, `fields.description`, `summary`, `duedate`, `created` | O | null as absent |
-| `issue()` | `fields.status.name` | O string | null or absent becomes empty name; present wrong type is field-named |
-| `issue()` | `fields.labels`, `fields.issuelinks` | O arrays | null or absent becomes `[]`; type ids and linked issue ids normalised |
+| `issue()` | `fields.status` | O object | absent or null stays absent (fail closed); present wrong type is field-named; a present `name` keeps only a non-empty string, wrong type is field-named |
+| `issue()` | `fields.labels`, `fields.issuelinks` | O arrays | absent or null stays absent (fail closed, never `[]`); present wrong type is field-named; type ids and linked issue ids normalised, and a link without `type` stays without it |
 | `transitions()` | `transitions[].id`, `name`, `to.id`, `to.name` | R | field-named, numeric ids normalised |
 | `status()` | `name` | R string | field-named, numeric id tolerated |
+| `findSample()`, `findCaseReview()` | `issues` | R array | field-named; a search response without `issues` fails closed instead of reading as no match |
 
 All normalisation happens at the `Jira` class boundary so callers (`setup.ts`, `service.ts`, `containment.ts`, `read-auth.ts`) compare strings consistently without changing their equality checks.
 
@@ -116,8 +117,9 @@ No recorded workflow, project usage, transition or validator payload from stagin
 
 | Variant | Fixture | Label | Expected |
 | --- | --- | --- | --- |
-| team-managed workflow | `team-managed-workflow.json` | synthesized | preflight compatible, install updates once, inspect installed |
-| company-managed workflow | `company-managed-workflow.json` | synthesized | preflight compatible, install updates once |
+| team-managed workflow | `team-managed-workflow.json` | synthesized | preflight compatible, install updates once (sends `description: null` unchanged), inspect installed |
+| company-managed workflow | `company-managed-workflow.json` | synthesized | preflight compatible, install updates once (sends `description: null` unchanged); uses `statusCategory: IN_PROGRESS` |
+| empty-string status descriptions | `team-managed-empty-description.json`, `company-managed-empty-description.json` | synthesized | preflight compatible, install updates once, payload keeps `description: ""` |
 | shared through a workflow scheme | `shared-scheme-usages.json` | synthesized | not gated: shared refusal, zero writes; gated: installed with only inventory read |
 | read-only system workflow | `read-only-system-workflow.json` | synthesized | copy-and-associate guidance from preflight, install and inspect, zero writes |
 | several Done-category statuses | `several-done-statuses.json` | synthesized | configured names guarded; unlisted Done status untouched |
@@ -126,11 +128,14 @@ No recorded workflow, project usage, transition or validator payload from stagin
 | release status with no incoming transition | `no-incoming-transition.json` | synthesized | no-transition guidance, zero writes |
 | nextPageToken absent, null, empty | `usage-pages.json` | synthesized | all three end pagination; empty page with token still refused |
 | numeric ids and string ids | `numeric-ids-workflow.json` | synthesized | preflight, install, inspect pass; coverage ids are strings |
-| statusReference absent | `absent-status-reference.json` | synthesized | falls back to status id; preflight, install, inspect pass |
+| statusReference absent | `absent-status-reference.json` | synthesized | defensive tolerance: inventory status entries without `statusReference` use their `id`; the workflow status entries carry neither, so preflight and install fail closed with `workflow.statuses[0].statusReference was missing` and zero writes |
+| unresolved transition destination | `unresolved-destinations.json` | synthesized | inspect returns the missing-or-conflicting destination message naming `workflow.transitions[].toStatusReference against statuses[].statusReference`; preflight and install name the same field path in the incomplete destination details message |
+| gated workflow without version id | `inspect-version-id-missing.json` | synthesized | inspect names `workflow.version.id, workflow.version.versionNumber, workflow.transitions[].id` in the transition inventory message |
+| missing release transition and status details | `incomplete-status-details.json` | synthesized | preflight and install name `statuses.name for workflow.statuses[2].statusReference` in the incomplete status details message |
 | missing or renamed Relates link type | `link-types-without-relates.json` | synthesized | Configure can save another existing link type; self-test uses the configured id |
 | work type not Task | `non-task-work-types.json` | synthesized | configure, preflight, install and self-test pass |
 
-Invalid variants (each must return a field-named `WorkflowResponseError` message, never the bare catch-all): non-object inventory, non-array `workflows`, missing `workflow.id`, non-integer `workflow.version.versionNumber`, non-array `workflow.transitions`, non-object transition, non-array `workflow.statuses`, status entry with neither `statusReference` nor `id`, non-object `projectUsages`, missing `projects.values`, non-string non-null `nextPageToken`, numeric `nextPageToken`, non-array `capabilities.forgeRules`, non-array `validation.errors`, non-object issue, missing `fields.project.id`, non-numeric transition id, non-array transitions. HTTP 429 and 503 are simulated at every workflow step: inventory, projectUsages, capabilities, validation, update, verify read, issue read, transitions read and transition post.
+Invalid variants (each must return a field-named `WorkflowResponseError` message, never the bare catch-all): non-object inventory, non-array `workflows`, missing `workflow.id`, non-integer `workflow.version.versionNumber`, non-array `workflow.transitions`, non-object transition, non-array `workflow.statuses`, status entry with neither `statusReference` nor `id`, non-object `projectUsages`, missing `projects.values`, non-string non-null `nextPageToken`, numeric `nextPageToken`, non-array `capabilities.forgeRules`, non-array or missing `validation.errors`, non-object issue, missing `fields.project.id`, non-string non-null `statuses[].description`, non-numeric transition id, non-array transitions. HTTP 429 and 503 are simulated at every workflow step: inventory, projectUsages, capabilities, validation, update, verify read, issue read, transitions read and transition post.
 
 ## Still unverified live (for Install Test 2)
 
@@ -152,15 +157,15 @@ Invalid variants (each must return a field-named `WorkflowResponseError` message
 
 ## Implementation notes
 
-- New module `forge/src/jira-shapes.ts`: `ShapeReader` (object, array, text, identifier, boolean and non-negative integer readers with absent or null options), `describeShape`, and the release validator payload reader (`ReleaseValidatorPayloadError`, `releaseValidatorIds`).
-- `forge/src/workflow.ts` uses one `ShapeReader` whose failure builds `WorkflowResponseError` with `Jira returned an invalid workflow response: <path> <problem>.` plus the retry or editor action. The two pre-existing messages that existing tests match exactly (workflow identity changed, incomplete or repeated usage page) keep their original leading sentence and add the field path in parentheses.
-- `forge/src/jira.ts` normalises ids and optional fields at the boundary for `projects`, `project`, `linkTypes`, `issue`, `transitions`, `status`, `findSample`, `findCaseReview`, `requirePermission` and `requireAdmin`. `issue()` keeps an absent `id` and an absent `fields.project` absent when the response omits them, preserving existing minimal fixtures; a present wrong type is still field-named.
+- New module `forge/src/jira-shapes.ts`: `ShapeReader` (object, array, text, textOrNull, identifier, boolean and non-negative integer readers with absent or null options), `describeShape`, and the release validator payload reader (`ReleaseValidatorPayloadError`, `releaseValidatorIds`). `textOrNull` accepts any string including the empty string and null, so status descriptions are copied as Jira sent them.
+- `forge/src/workflow.ts` uses one `ShapeReader` whose failure builds `WorkflowResponseError` with `Jira returned an invalid workflow response: <path> <problem>.` plus the retry or editor action. The two pre-existing messages that existing tests match exactly (workflow identity changed, incomplete or repeated usage page) keep their original leading sentence and add the field path in parentheses. Preflight strips that trailing action sentence from the wrapped detail so the admin-facing message states the action once.
+- `forge/src/jira.ts` normalises ids and optional fields at the boundary for `projects`, `project`, `linkTypes`, `issue`, `transitions`, `status`, `findSample`, `findCaseReview`, `requirePermission` and `requireAdmin`. `issue()` keeps an absent or null `id`, `fields.project`, `fields.status`, `fields.labels` and `fields.issuelinks` absent when the response omits them, so consumers fail closed; a present wrong type is still field-named. `findSample` and `findCaseReview` require `search.issues`.
 - `forge/src/records.ts`: `parseSettings` reads `projectId`, `issueTypeId` and `linkTypeId` through `jiraId` (numeric or string, normalised) and treats null optional settings fields as absent.
 - `forge/src/index.ts`: `validatorId` is removed; `createReleaseValidator` calls `releaseValidatorIds(input)` at step `ids`; `validatorErrorDetail` returns the fixed `ReleaseValidatorPayloadError` message (field name only, never a payload value) and keeps every other rule unchanged.
 
 ## Verification
 
-- `forge/test/jira-shapes.test.ts` has 96 tests. 52 fixture files in `forge/test/fixtures/jira-shapes/`, all labelled `synthesized`.
+- `forge/test/jira-shapes.test.ts` has 111 tests after fix round 1. 59 fixture files in `forge/test/fixtures/jira-shapes/`, all labelled `synthesized`.
 - Temporary mutations in the emitted `dist/forge/src/*.js` (source untouched) were each killed by the new tests:
   - empty `nextPageToken` no longer ends pagination: `usage-token-empty` test fails (1 failure).
   - numeric ids rejected by `ShapeReader.identifier`: 21 tests fail, including the numeric workflow, Configure and self-test tests.
