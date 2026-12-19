@@ -27,7 +27,7 @@ The rules list these items. The form itself has not been opened, so its exact fi
 
 **Name:** Containment [OWNER: confirm final product name]
 
-**Elevator pitch (one line, 183 characters):** Totals unchanged, decision changed. When calibration evidence moves, Containment shows which lots and customers moved with it and has Jira refuse any release approved on the old numbers.
+**Elevator pitch (one line, 186 characters):** Totals unchanged, decision changed. When calibration evidence moves, Containment shows which lots and customers moved with it and has Jira refuse any release approved on the old numbers.
 
 [VERIFY LIVE: "refuse" stays gated until the validator refusal is recorded on the judged build.] [OWNER: check the form's real tagline limit.] Alternative: "A correction can leave every total the same and still change which customers need review and which approvals still count. Containment re-checks it in Jira and refuses stale releases."
 
