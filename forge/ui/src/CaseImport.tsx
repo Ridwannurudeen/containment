@@ -21,6 +21,8 @@ const EXAMPLES = [
   { name: "pressure", label: "Load pressure example", data: pressureExample },
   { name: "torque", label: "Load torque example", data: torqueExample },
 ] as const;
+const isExampleCase = (caseId: string) =>
+  EXAMPLES.some((example) => example.data.caseId === caseId);
 
 type AmendmentRow = Pick<
   Measurement,
@@ -785,7 +787,7 @@ export function CaseImport({
         value.existingCase === "same-source"
           ? `This fictional example is already saved. Open saved ${value.title} to review it.`
           : value.existingCase === "different-source"
-            ? `A saved case with this title differs from this fictional example. Nothing new is saved.`
+            ? `A saved case with this case id has different data from this fictional example. Nothing new is saved.`
             : `Fictional example previewed. Nothing is saved until you choose Import ${value.title}.`,
       );
     });
@@ -1042,6 +1044,9 @@ export function CaseImport({
                     Open {entry.title}
                   </button>
                   <code>{entry.caseId}</code>
+                  {isExampleCase(entry.caseId) && (
+                    <span className="case-example-tag">Fictional example</span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -1070,9 +1075,7 @@ export function CaseImport({
         {saved && (
           <div className="case-saved">
             <h2>Imported case: {saved.title}</h2>
-            {EXAMPLES.some(
-              (example) => example.data.caseId === saved.caseId,
-            ) && (
+            {isExampleCase(saved.caseId) && (
               <p className="field-note">
                 Fictional example data. This saved case was imported from a
                 built-in example.

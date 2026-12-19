@@ -2950,6 +2950,7 @@ export class LabService {
     let correctionJobs: CorrectionJob[] = [];
     let correctionReady = false;
     let correctionStaged = false;
+    let correctionReplace = false;
     if (correctionBatch && rows && store && initialReports) {
       try {
         const lab = this.proposedMeasurementLab(current, rows);
@@ -3104,6 +3105,7 @@ export class LabService {
           if (correctionReady) {
             // Replace the phase-one staged batch so a failed confirmation or a
             // later reconcile never stores the pre-change record.
+            correctionReplace = true;
             try {
               await replacePendingCorrections(
                 site,
@@ -3111,8 +3113,10 @@ export class LabService {
                 correctionBatch,
                 jobs,
               );
+              correctionReplace = false;
               correctionStaged = jobs.length > 0;
             } catch (error: unknown) {
+              correctionStaged = false;
               console.error(
                 "Staged correction rewrite failed; confirmation will try again:",
                 errorSummary(error),
@@ -3124,12 +3128,22 @@ export class LabService {
           checkDeadline();
           if (!correctionStaged && jobs.length) {
             try {
-              await enqueuePendingCorrections(
-                site,
-                store,
-                correctionBatch,
-                jobs,
-              );
+              if (correctionReplace) {
+                await replacePendingCorrections(
+                  site,
+                  store,
+                  correctionBatch,
+                  jobs,
+                );
+                correctionReplace = false;
+              } else {
+                await enqueuePendingCorrections(
+                  site,
+                  store,
+                  correctionBatch,
+                  jobs,
+                );
+              }
               correctionStaged = true;
             } catch (error: unknown) {
               // Confirmation still writes the record itself.
