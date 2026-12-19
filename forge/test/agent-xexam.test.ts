@@ -1367,6 +1367,157 @@ test("xexam stale hold no longer flagged by its source offers Clear stale hold, 
   assert(!action.summary.includes("choose Repair hold"));
 });
 
+test("xexam a hold whose source has no current report is a Clear stale hold target, and a hold whose source still flags stays Repair hold", async () => {
+  // The additional hold's source no longer fails and drops out of the
+  // snapshot, so its flagsLot is undefined rather than false.
+  const dropSecondSource = (app: TwoCause) => {
+    const item = app.items.get("202")!;
+    (item.properties!.asfound as { data: Calibration }).data.result = "pass";
+    item.fields.status.name = "Passed";
+  };
+
+  // Primary hold is stale and its source no longer flags (flagsLot false);
+  // the additional hold has no current report (flagsLot undefined). Both are
+  // clear targets and neither offers Repair hold.
+  {
+    const app = twoCauseFixture({ clearLimit: "BAL-01" });
+    const run2 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    dropSecondSource(app);
+    const run1 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    assert.deepEqual(run1.report.held, []);
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId: "LOT-1",
+      lotIssueId: "301",
+      hold: {
+        calibrationIssueId: "201",
+        hash: "0".repeat(64),
+        revision: run1.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g1",
+        by: "holder-one",
+        signer: "signer-one",
+        ready: true,
+      },
+      additionalHolds: [
+        {
+          calibrationIssueId: "202",
+          hash: run2.report.hash,
+          revision: run2.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g2",
+          by: "holder-two",
+          signer: "signer-two",
+          ready: true,
+        },
+      ],
+    };
+    setTwoCauseHold(app, state, "LAB-3");
+    const explained = success<ExplainedValue>(
+      await app.invoke("explain_verdict", {
+        issueId: "LAB-3",
+        hash: run1.continuationHash,
+        lotId: "LOT-1",
+      }),
+    );
+    const { release } = explained;
+    assert.equal(release.approvalState, "expired");
+    assert.deepEqual(
+      release.holds.map(({ flagsLot }) => flagsLot),
+      [false, undefined],
+    );
+    const action = release.requiredAction;
+    assert.equal(action.code, "clear-stale-hold");
+    assert.equal(action.outstanding, true);
+    assert.equal(action.whoMayApprove, null);
+    assert(
+      action.steps.some((step) =>
+        step.includes("Clear stale hold under source calibration LAB-3"),
+      ),
+    );
+    assert(
+      action.steps.some((step) =>
+        step.includes("Clear stale hold under source calibration LAB-4"),
+      ),
+    );
+    assert(!action.steps.join(" ").includes("Repair hold"));
+    assert.match(action.where, /Clear stale hold under source calibration LAB-3, LAB-4/);
+    assert(!action.where.includes("Repair hold"));
+    assert(!action.summary.includes("choose Repair hold"));
+  }
+
+  // The stale primary hold's source still flags the lot (flagsLot true), so
+  // it stays a Repair hold target while the dropped additional hold is cleared.
+  {
+    const app = twoCauseFixture();
+    const run2 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    dropSecondSource(app);
+    const run1 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    assert.deepEqual(run1.report.held, ["LOT-1"]);
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId: "LOT-1",
+      lotIssueId: "301",
+      hold: {
+        calibrationIssueId: "201",
+        hash: "0".repeat(64),
+        revision: run1.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g1",
+        by: "holder-one",
+        signer: "signer-one",
+        ready: true,
+      },
+      additionalHolds: [
+        {
+          calibrationIssueId: "202",
+          hash: run2.report.hash,
+          revision: run2.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g2",
+          by: "holder-two",
+          signer: "signer-two",
+          ready: true,
+        },
+      ],
+    };
+    setTwoCauseHold(app, state, "LAB-3");
+    const explained = success<ExplainedValue>(
+      await app.invoke("explain_verdict", {
+        issueId: "LAB-3",
+        hash: run1.continuationHash,
+        lotId: "LOT-1",
+      }),
+    );
+    const { release } = explained;
+    assert.equal(release.approvalState, "expired");
+    assert.deepEqual(
+      release.holds.map(({ flagsLot }) => flagsLot),
+      [true, undefined],
+    );
+    const action = release.requiredAction;
+    assert.equal(action.code, "repair-hold-and-reapprove");
+    assert.equal(action.outstanding, true);
+    assert(
+      action.steps.some((step) =>
+        step.includes("Repair hold under source calibration LAB-3"),
+      ),
+    );
+    assert(
+      action.steps.some((step) =>
+        step.includes("Clear stale hold under source calibration LAB-4"),
+      ),
+    );
+    assert(
+      !action.steps.some((step) =>
+        step.includes("Repair hold under source calibration LAB-4"),
+      ),
+    );
+    assert.match(action.where, /Repair hold under source calibration LAB-3/);
+    assert.match(action.where, /Clear stale hold under source calibration LAB-4/);
+  }
+});
+
 test("xexam revoked approver access: revoked Browse or hidden evidence refuses with no leak, and a configured QA group names who may approve", async () => {
   for (const denial of ["browse", "lot-hidden", "calibration-hidden", "lot-moved"] as const) {
     const { app, after } = await heroState();

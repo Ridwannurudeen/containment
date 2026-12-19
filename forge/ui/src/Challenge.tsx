@@ -675,11 +675,8 @@ export function Challenge({
     customerMath !== undefined && customerChoice === customerMath.key;
 
   return (
-    <details
-      className="challenge"
-      role="region"
-      aria-labelledby={label("title")}
-    >
+    <section className="challenge" aria-labelledby={label("title")}>
+    <details>
       <summary>
         <SectionHeading id={label("title")}>Test yourself</SectionHeading>
       </summary>
@@ -944,5 +941,6 @@ export function Challenge({
         </ol>
       </div>
     </details>
+    </section>
   );
 }
