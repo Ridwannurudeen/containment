@@ -889,6 +889,10 @@ async function correctionViews(
   return { corrections, ...(truncated ? { truncated } : {}) };
 }
 
+function errorSummary(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : typeof error;
+}
+
 /** Appends confirmed records per correction row, keeping the newest 50. */
 async function writeCorrectionRecords(
   site: string,
@@ -935,16 +939,30 @@ export async function reconcilePendingCorrections(
   const pending = outbox?.pendingCorrections;
   if (!outbox || !pending?.length) return;
   const readings = new Map(snapshot.lab.measurements.map((row) => [row.id, row]));
-  const landed = pending.flatMap((job) => {
-    const reached =
-      job.afterRevision === snapshot.revision ||
-      (job.landed.length > 0 &&
+  const batches = new Map<string, PendingCorrection[]>();
+  for (const job of pending) {
+    const list = batches.get(job.batchId);
+    if (list) list.push(job);
+    else batches.set(job.batchId, [job]);
+  }
+  const landed: CorrectionRecord[] = [];
+  for (const jobs of batches.values()) {
+    // A rebuilt batch confirms only the records built at the current revision.
+    const exact = jobs.filter((job) => job.afterRevision === snapshot.revision);
+    if (exact.length) {
+      landed.push(...exact.map((job) => job.record));
+      continue;
+    }
+    for (const job of jobs) {
+      const reached =
+        job.landed.length > 0 &&
         job.landed.every((expected) => {
           const row = readings.get(expected.id);
           return row?.value === expected.value && row.at === expected.at;
-        }));
-    return reached ? [job.record] : [];
-  });
+        });
+      if (reached) landed.push(job.record);
+    }
+  }
   await writeCorrectionRecords(site, db, landed);
   const cleared: ContainmentRecord = { ...outbox };
   delete cleared.pendingCorrections;
@@ -972,6 +990,32 @@ export async function enqueuePendingCorrections(
       ...jobs.map((job) => ({ batchId, ...job })),
     ],
   });
+}
+
+/**
+ * Rewrites a save's staged corrections after validation recomputed during the
+ * write, so a failed confirmation or a later reconcile stores only the record
+ * built from the confirmed snapshot.
+ */
+export async function replacePendingCorrections(
+  site: string,
+  db: CorrectionStore,
+  batchId: string,
+  jobs: readonly CorrectionJob[],
+): Promise<void> {
+  const key = correctionOutboxKey();
+  const outbox = await db.getContainment(site, key);
+  const pending = outbox?.pendingCorrections ?? [];
+  const hasBatch = pending.some((job) => job.batchId === batchId);
+  if (!jobs.length && (!outbox || !hasBatch)) return;
+  const remaining = pending.filter((job) => job.batchId !== batchId);
+  const next: ContainmentRecord = outbox
+    ? { ...outbox }
+    : { version: 1, lotId: "correction-outbox", lotIssueId: key };
+  const staged = [...remaining, ...jobs.map((job) => ({ batchId, ...job }))];
+  if (staged.length) next.pendingCorrections = staged;
+  else delete next.pendingCorrections;
+  await db.putContainment(site, next);
 }
 
 /**
@@ -1110,8 +1154,12 @@ export class ContainmentService {
         };
       try {
         await reconcilePendingCorrections(site, this.db, snapshot);
-      } catch {
+      } catch (error: unknown) {
         // A saved correction is secondary to showing the panel; the outbox keeps it.
+        console.error(
+          "Pending correction reconcile on panel load failed; the outbox keeps the record:",
+          errorSummary(error),
+        );
       }
       const states = new Map<string, ContainmentRecord>();
       const lots = await Promise.all(

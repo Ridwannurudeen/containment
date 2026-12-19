@@ -49,6 +49,7 @@ import {
   finishFixtureHold,
   placeFixtureOnsetProposal,
   reconcilePendingCorrections,
+  replacePendingCorrections,
   startFixtureHold,
   HELD_LABEL,
   approvedLotEvidence,
@@ -101,6 +102,10 @@ export const SAMPLE_FAILURE_ID = DEFAULT_SAMPLE.failureId;
  * within 25 s, so a crashed holder frees the lab within a minute.
  */
 export const WRITE_LEASE_SECONDS = 60;
+
+function errorSummary(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : typeof error;
+}
 
 /** Version of the settings shown in Configure; null identifies a new installation. */
 export function settingsVersion(settings: SiteSettings | undefined): string | null {
@@ -2874,6 +2879,7 @@ export class LabService {
     beforeChecks?: () => Promise<void>,
     onMeasurementsSaved?: () => MeasurementConfirmation,
     proposedValidation?: MeasurementValidation,
+    correctionReports?: ReadonlyMap<string, LookBackReport>,
   ): Promise<LabSnapshot> {
     await verifySnapshot?.(snapshot);
     await beforeChecks?.();
@@ -2889,8 +2895,12 @@ export class LabService {
     if (store) {
       try {
         await reconcilePendingCorrections(site, store, current);
-      } catch {
+      } catch (error: unknown) {
         // The outbox keeps the record for the next save or panel load.
+        console.error(
+          "Pending correction reconcile failed; the outbox keeps the record:",
+          errorSummary(error),
+        );
       }
     }
     if (record) {
@@ -2928,13 +2938,15 @@ export class LabService {
           mapped.ready,
         );
     }
+    const initialReports = proposedValidation?.reports ?? correctionReports;
     const correctionBatch =
-      rows && onMeasurementsSaved && proposedValidation && store
+      rows && onMeasurementsSaved && initialReports && store
         ? randomUUID()
         : undefined;
     let correctionJobs: CorrectionJob[] = [];
     let correctionReady = false;
-    if (correctionBatch && rows && store && proposedValidation) {
+    let correctionStaged = false;
+    if (correctionBatch && rows && store && initialReports) {
       try {
         const lab = this.proposedMeasurementLab(current, rows);
         correctionJobs = await this.correctionJobs(
@@ -2942,7 +2954,7 @@ export class LabService {
           store,
           current,
           { ...current, lab, revision: "" },
-          proposedValidation.reports,
+          initialReports,
           () =>
             snapshotRevision({
               settings: current.settings,
@@ -2955,16 +2967,30 @@ export class LabService {
             }),
         );
         correctionReady = true;
-        if (correctionJobs.length)
+      } catch (error: unknown) {
+        // The save proceeds without the secondary correction record.
+        console.error(
+          "Correction record build failed; the save proceeds without it:",
+          errorSummary(error),
+        );
+        correctionJobs = [];
+      }
+      if (correctionJobs.length) {
+        try {
           await enqueuePendingCorrections(
             site,
             store,
             correctionBatch,
             correctionJobs,
           );
-      } catch {
-        // The save proceeds without the secondary correction record.
-        correctionJobs = [];
+          correctionStaged = true;
+        } catch (error: unknown) {
+          // Confirmation retries the stage write and still writes the record.
+          console.error(
+            "Correction outbox stage failed; confirmation will retry it:",
+            errorSummary(error),
+          );
+        }
       }
     }
     if (rows) {
@@ -3046,6 +3072,12 @@ export class LabService {
         ) {
           // An authoritative change during the write made validation recompute:
           // build the record from the confirmed snapshot instead.
+          const stagedIds = new Map(
+            correctionJobs.map((job) => [
+              job.record.calibrationIssueId,
+              job.record.id,
+            ]),
+          );
           try {
             jobs = await this.correctionJobs(
               site,
@@ -3054,20 +3086,67 @@ export class LabService {
               fresh,
               confirmation.validation?.reports ?? new Map(),
             );
-          } catch {
+            for (const job of jobs) {
+              const id = stagedIds.get(job.record.calibrationIssueId);
+              if (id) job.record.id = id;
+            }
+          } catch (error: unknown) {
+            console.error(
+              "Correction rebuild failed; the staged record stays for reconcile:",
+              errorSummary(error),
+            );
             jobs = [];
+          }
+          if (correctionReady) {
+            // Replace the phase-one staged batch so a failed confirmation or a
+            // later reconcile never stores the pre-change record.
+            try {
+              await replacePendingCorrections(
+                site,
+                store,
+                correctionBatch,
+                jobs,
+              );
+              correctionStaged = jobs.length > 0;
+            } catch (error: unknown) {
+              console.error(
+                "Staged correction rewrite failed; confirmation will try again:",
+                errorSummary(error),
+              );
+            }
           }
         }
         const confirm = async () => {
           checkDeadline();
+          if (!correctionStaged && jobs.length) {
+            try {
+              await enqueuePendingCorrections(
+                site,
+                store,
+                correctionBatch,
+                jobs,
+              );
+              correctionStaged = true;
+            } catch (error: unknown) {
+              // Confirmation still writes the record itself.
+              console.error(
+                "Correction outbox stage failed before confirmation:",
+                errorSummary(error),
+              );
+            }
+          }
           await completePendingCorrections(site, store, correctionBatch, jobs);
         };
         confirmation.correctionWrite = (
           confirmation.cacheWrite ?? Promise.resolve()
         )
           .then(confirm)
-          .catch(() => {
+          .catch((error: unknown) => {
             // The outbox keeps the staged record for reconcile.
+            console.error(
+              "Correction confirmation failed; the outbox keeps the staged record:",
+              errorSummary(error),
+            );
           });
       }
       return confirmed;
@@ -3570,6 +3649,7 @@ export class LabService {
       }
       for (const row of rows) proposed.set(row.id, row);
       snapshot.lab.measurements = [...proposed.values()];
+      let correctionReports: ReadonlyMap<string, LookBackReport> | undefined;
       try {
         // Match notebook order so validation produces the exact reports the
         // saved snapshot needs, including its order-sensitive report hashes.
@@ -3581,14 +3661,16 @@ export class LabService {
         // Report the original first refusal if several readings fail.
         console.error(
           "Measurement validation preflight failed; retrying in proposal order:",
-          error instanceof Error ? `${error.name}: ${error.message}` : typeof error,
+          errorSummary(error),
         );
-        validateLabEdit(snapshot);
+        // The fallback reports still let a correction be staged for this save.
+        correctionReports = validateLabEdit(snapshot);
       }
       const confirmed = await Promise.race([
         this.persistEdit(
           site, snapshot, verifySnapshot, undefined, rows,
           undefined, undefined, undefined, acknowledge, confirmation.validation,
+          correctionReports,
         ),
         timeout,
       ]);
