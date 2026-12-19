@@ -1230,6 +1230,104 @@ test("N2: a policy change during the save with a failed outbox clear reconciles 
   assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
 });
 
+test("R2-1: a failed staged rewrite and correction row write reconcile to one record from the saved snapshot", async () => {
+  const control = heroFixture();
+  const controlInitial = await control.service.readSnapshot(SITE);
+  const controlPutMeasurements = control.db.putMeasurements.bind(control.db);
+  let controlSwitched = false;
+  control.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!controlSwitched) {
+      controlSwitched = true;
+      control.settings.policy = "linear";
+    }
+    await controlPutMeasurements(site, rows);
+  };
+  const controlSaved = (await control.service.saveMeasurements(
+    SITE,
+    controlInitial.revision,
+    exchange(controlInitial, "GP-BAL01-03", "GP-BAL01-20"),
+  )) as LabSnapshot;
+  assert.equal(controlSaved.settings.policy, "linear");
+
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const putMeasurements = f.db.putMeasurements.bind(f.db);
+  let switched = false;
+  f.db.putMeasurements = async (
+    site: string,
+    rows: { row: Measurement }[],
+  ) => {
+    if (!switched) {
+      switched = true;
+      f.settings.policy = "linear";
+    }
+    await putMeasurements(site, rows);
+  };
+  const outboxKey = correctionOutboxKey();
+  const correctionRow = correctionKey(f.failureIssueId);
+  const putContainment = f.db.putContainment.bind(f.db);
+  let outboxStages = 0;
+  let rewriteFails = 1;
+  f.db.putContainment = async (site: string, state: ContainmentRecord) => {
+    if (state.lotIssueId === outboxKey && state.pendingCorrections?.length) {
+      outboxStages++;
+      if (outboxStages === 2 && rewriteFails > 0) {
+        rewriteFails--;
+        throw new Error("outbox rewrite unavailable");
+      }
+    }
+    if (state.lotIssueId === correctionRow && state.corrections?.length)
+      throw new Error("correction row unavailable");
+    await putContainment(site, state);
+  };
+  const { result: saved, messages } = await captureConsoleError(() =>
+    f.service.saveMeasurements(
+      SITE,
+      initial.revision,
+      exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+    ),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const savedSnapshot = saved as LabSnapshot;
+  assert.equal(switched, true);
+  assert.equal(rewriteFails, 0);
+  assert.equal(JSON.stringify(saved), JSON.stringify(controlSaved));
+  assert.equal(outboxStages, 3);
+  assert.ok(
+    messages.some((message) => message.includes("outbox rewrite unavailable")),
+    "the failed staged rewrite is logged",
+  );
+  assert.ok(
+    messages.some((message) => message.includes("correction row unavailable")),
+    "the failed confirmation is logged",
+  );
+  assert.ok(
+    !messages.some(
+      (message) =>
+        message.includes(JUDGE) || message.includes(FIXTURE_HOLDER),
+    ),
+    "the log carries no account id",
+  );
+  assert.equal(f.states.get(correctionRow)?.corrections, undefined);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections?.length, 1);
+  assert.equal(
+    f.states.get(outboxKey)?.pendingCorrections?.[0].afterRevision,
+    savedSnapshot.revision,
+  );
+  f.db.putContainment = putContainment;
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const records = f.states.get(correctionRow)?.corrections ?? [];
+  assert.equal(records.length, 1);
+  assert.equal(view.corrections?.length, 1);
+  assert.equal(records[0].policy, "linear");
+  assert.equal(records[0].after.revision, savedSnapshot.revision);
+  assert.equal(records[0].after.hash, snapshotReport(savedSnapshot).hash);
+  assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
+});
+
 test("N3: a failed panel-load correction reconcile is logged and keeps the outbox for the next attempt", async () => {
   const f = heroFixture();
   const initial = await f.service.readSnapshot(SITE);
