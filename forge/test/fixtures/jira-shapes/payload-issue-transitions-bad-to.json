@@ -1,0 +1,15 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Issue transitions entry with a null destination.",
+  "payload": {
+    "transitions": [
+      {
+        "id": "31",
+        "name": "Done",
+        "to": null
+      }
+    ]
+  }
+}

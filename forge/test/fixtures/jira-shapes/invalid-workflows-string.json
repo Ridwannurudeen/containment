@@ -1,0 +1,60 @@
+{
+  "kind": "workflow",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 workflow shapes (POST /rest/api/3/workflows, GET /rest/api/3/workflow/{workflowId}/projectUsages, GET /rest/api/3/workflows/capabilities, POST /rest/api/3/workflows/update/validation, POST /rest/api/3/workflows/update) and the live team-managed observations in codex-runs/w2/BRIEF-nulltoken.md and INSTALL-TEST-1-RESULTS.md. No recorded payload was available on disk.",
+  "description": "workflows is a string.",
+  "input": {
+    "appId": "fictional-app",
+    "environmentId": "fictional-environment",
+    "moduleKey": "asfound-release-gate",
+    "projectId": "10000",
+    "issueTypeId": "10001",
+    "releaseStatus": "Done"
+  },
+  "inventory": {
+    "statuses": [
+      {
+        "id": "1",
+        "name": "Open",
+        "statusCategory": "TODO",
+        "statusReference": "1",
+        "description": null
+      },
+      {
+        "id": "2",
+        "name": "Done",
+        "statusCategory": "DONE",
+        "statusReference": "2",
+        "description": null
+      }
+    ],
+    "workflows": "invalid"
+  },
+  "usages": {
+    "": {
+      "workflowId": "workflow-bad",
+      "projects": {
+        "values": [
+          {
+            "id": "10000"
+          }
+        ],
+        "nextPageToken": null
+      }
+    }
+  },
+  "capabilities": {
+    "editorScope": "GLOBAL",
+    "forgeRules": [
+      {
+        "id": "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate",
+        "name": "Containment",
+        "ruleType": "Validator",
+        "ruleKey": "forge:expression-validator"
+      }
+    ]
+  },
+  "validation": {
+    "errors": []
+  }
+}

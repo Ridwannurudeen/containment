@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { JiraError, type JiraTransport } from "./jira.ts";
+import { ShapeReader, describeShape, type JsonObject } from "./jira-shapes.ts";
 import { releaseStatusesOf } from "./records.ts";
-
-type JsonObject = Record<string, unknown>;
 
 export interface WorkflowSetupInput {
   projectId: string;
@@ -32,6 +31,17 @@ export interface WorkflowPreflight {
   message: string;
 }
 
+interface ReleaseTarget {
+  transition: JsonObject;
+  index: number;
+  statusId: string;
+}
+
+interface ReleaseCoverage {
+  targets: ReleaseTarget[];
+  missing: string[];
+}
+
 interface InstallationPlan {
   kind: "update";
   workflowId: string;
@@ -40,7 +50,7 @@ interface InstallationPlan {
   selection: { projectAndIssueTypes: { projectId: string; issueTypeId: string }[] };
   statuses: JsonObject[];
   releaseStatuses: string[];
-  targets: JsonObject[];
+  targets: ReleaseTarget[];
   extension: string;
   ruleKey: string;
   sharedMessage: string;
@@ -61,41 +71,35 @@ export interface ReleaseObservation {
 
 class WorkflowResponseError extends Error {}
 
+function fail(path: string, problem: string): never {
+  throw new WorkflowResponseError(
+    `Jira returned an invalid workflow response: ${path} ${problem}. Retry the workflow check or open the workflow editor to review the release gate.`,
+  );
+}
+
+const read = new ShapeReader(fail);
+
+const RULE_KEY = "forge:expression-validator";
+
 const configuredMessage = (count: number) =>
   `Validator configured on all ${count} release transition${count === 1 ? "" : "s"}. A recorded Jira refusal is required to verify workflow protection.`;
 
-function object(value: unknown): JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new WorkflowResponseError(
-      "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
-    );
-  return value as JsonObject;
+/** A status reference: its statusReference when present, else its own id. */
+function statusReference(entry: JsonObject, path: string): string {
+  if (entry.statusReference !== undefined && entry.statusReference !== null)
+    return read.identifier(entry.statusReference, `${path}.statusReference`);
+  return read.identifier(entry.id, `${path}.statusReference`);
 }
 
-function objects(value: unknown): JsonObject[] {
-  if (!Array.isArray(value))
-    throw new WorkflowResponseError(
-      "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
-    );
-  return value.map(object);
-}
-
-function text(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0)
-    throw new WorkflowResponseError(
-      "Jira returned an invalid workflow response. Open the workflow editor to configure the release gate manually.",
-    );
-  return value;
-}
-
-function mutableStatus(status: JsonObject): JsonObject {
+function mutableStatus(status: JsonObject, reference: string, path: string): JsonObject {
   const result: JsonObject = {
-    id: text(status.id),
-    name: text(status.name),
-    statusCategory: text(status.statusCategory),
-    statusReference: text(status.statusReference),
+    id: read.identifier(status.id, `${path}.id`),
+    name: read.text(status.name, `${path}.name`),
+    statusCategory: read.text(status.statusCategory, `${path}.statusCategory`),
+    statusReference: reference,
   };
-  if (status.description !== undefined) result.description = status.description;
+  const description = read.optionalText(status.description, `${path}.description`);
+  if (description !== undefined) result.description = description;
   return result;
 }
 
@@ -112,7 +116,7 @@ function mutableWorkflow(workflow: JsonObject): JsonObject {
   ]) {
     if (workflow[key] !== undefined) result[key] = workflow[key];
   }
-  result.statuses = objects(workflow.statuses).map((status) => {
+  result.statuses = read.objects(workflow.statuses, "workflow.statuses").map((status) => {
     const result = { ...status };
     delete result.deprecated;
     return result;
@@ -125,32 +129,57 @@ function releaseTransitions(
   statuses: JsonObject[],
   releaseStatuses: string[],
   requireIncoming = false,
-): { targets: JsonObject[]; missing: string[] } | undefined {
+): ReleaseCoverage | undefined {
   const releaseNames = releaseStatuses.map((status) => status.trim().toLowerCase());
   const reached = new Set<string>();
   const references = new Set(
-    objects(workflow.statuses ?? []).map((status) => text(status.statusReference)),
+    read.objects(workflow.statuses, "workflow.statuses").map((status, index) =>
+      statusReference(status, `workflow.statuses[${index}]`),
+    ),
   );
-  const targets: JsonObject[] = [];
-  for (const transition of objects(workflow.transitions)) {
-    const reference = transition.toStatusReference;
-    if (typeof reference !== "string" || !references.has(reference)) return;
-    const [status, ...duplicates] = statuses.filter(
-      (entry) => entry.statusReference === reference,
+  const statusEntries = statuses.map((status, index) => ({
+    status,
+    index,
+    reference: statusReference(status, `statuses[${index}]`),
+  }));
+  const targets: ReleaseTarget[] = [];
+  const transitions = read.objects(workflow.transitions, "workflow.transitions");
+  for (let index = 0; index < transitions.length; index += 1) {
+    const transition = transitions[index];
+    const path = `workflow.transitions[${index}]`;
+    const reference = read.identifier(
+      transition.toStatusReference,
+      `${path}.toStatusReference`,
     );
+    if (!references.has(reference)) return;
+    const matches = statusEntries.filter((entry) => entry.reference === reference);
+    const [first, ...duplicates] = matches;
+    if (!first) return;
+    const statusId = read.identifier(first.status.id, `statuses[${first.index}].id`);
+    const statusName = read.text(first.status.name, `statuses[${first.index}].name`);
     if (
-      !status ||
-      typeof status.id !== "string" || !status.id ||
-      typeof status.name !== "string" || !status.name ||
-      duplicates.some((entry) => entry.id !== status.id || entry.name !== status.name)
+      duplicates.some(
+        (entry) =>
+          read.identifier(entry.status.id, `statuses[${entry.index}].id`) !== statusId ||
+          read.text(entry.status.name, `statuses[${entry.index}].name`) !== statusName,
+      )
     )
       return;
-    const name = status.name.trim().toLowerCase();
+    const name = statusName.trim().toLowerCase();
     if (releaseNames.includes(name)) {
-      targets.push(transition);
-      if (!requireIncoming || transition.type !== "DIRECTED" ||
-          objects(transition.links ?? []).some(({ fromStatusReference }) =>
-            typeof fromStatusReference === "string" && fromStatusReference !== reference && references.has(fromStatusReference)))
+      targets.push({ transition, index, statusId });
+      const links = read.optionalObjects(transition.links, `${path}.links`);
+      if (
+        !requireIncoming ||
+        transition.type !== "DIRECTED" ||
+        links.some((link, linkIndex) => {
+          const from = read.optionalIdentifier(
+            link.fromStatusReference,
+            `${path}.links[${linkIndex}].fromStatusReference`,
+          );
+          return from !== undefined && from !== reference && references.has(from);
+        })
+      )
         reached.add(name);
     }
   }
@@ -164,18 +193,20 @@ const partialCoverage = (missing: string[]) =>
   `No transition reaches the configured release status${missing.length === 1 ? "" : "es"} ${missing.map((status) => `"${status.trim()}"`).join(", ")}. Every configured release status needs a guarded transition; choose existing statuses and check again.`;
 
 const unresolvedDestinations =
-  "Jira returned missing or conflicting destination status details. Open the workflow editor to verify every release transition, then retry.";
+  "Jira returned missing or conflicting destination status details (workflow.transitions[].toStatusReference against statuses[].statusReference). Open the workflow editor to verify every release transition, then retry.";
 
-function gatePresent(transition: JsonObject, extension: string): boolean {
-  return objects(transition.validators ?? []).some((rule) => {
-    const parameters =
-      rule.parameters == null ? {} : object(rule.parameters);
-    return (
-      rule.ruleKey === "forge:expression-validator" &&
-      parameters.key === extension &&
-      (parameters.disabled === undefined || parameters.disabled === "false")
-    );
-  });
+function gatePresent(transition: JsonObject, extension: string, path: string): boolean {
+  return read
+    .optionalObjects(transition.validators, `${path}.validators`)
+    .some((rule, index) => {
+      const parameters =
+        read.optionalObject(rule.parameters, `${path}.validators[${index}].parameters`) ?? {};
+      return (
+        rule.ruleKey === RULE_KEY &&
+        parameters.key === extension &&
+        (parameters.disabled === undefined || parameters.disabled === "false")
+      );
+    });
 }
 
 function validateInput(input: WorkflowSetupInput): void {
@@ -199,14 +230,15 @@ export class WorkflowSetup {
 
   async inspect(input: WorkflowSetupInput): Promise<WorkflowSetupResult> {
     validateInput(input);
-    const read = object(
+    const inventory = read.object(
       await this.json("/rest/api/3/workflows", "POST", {
         projectAndIssueTypes: [
           { projectId: input.projectId, issueTypeId: input.issueTypeId },
         ],
       }),
+      "inventory",
     );
-    const workflows = objects(read.workflows);
+    const workflows = read.objects(inventory.workflows, "inventory.workflows");
     if (workflows.length !== 1)
       return {
         installed: false,
@@ -215,7 +247,7 @@ export class WorkflowSetup {
           "The configured work-item type does not identify one workflow. Open its workflow editor and verify the release gate manually.",
       };
     const workflow = workflows[0];
-    const workflowId = text(workflow.id);
+    const workflowId = read.identifier(workflow.id, "workflow.id");
     if (workflow.taskId)
       return {
         installed: false,
@@ -227,7 +259,7 @@ export class WorkflowSetup {
     const releaseStatuses = releaseStatusesOf(input);
     const found = releaseTransitions(
       workflow,
-      objects(read.statuses ?? []),
+      read.optionalObjects(inventory.statuses, "statuses"),
       releaseStatuses,
       true,
     );
@@ -243,7 +275,9 @@ export class WorkflowSetup {
     const installed =
       targets.length > 0 &&
       missing.length === 0 &&
-      targets.every((transition) => gatePresent(transition, extension));
+      targets.every((target) =>
+        gatePresent(target.transition, extension, `workflow.transitions[${target.index}]`),
+      );
     const result = { installed, transitionCount: targets.length, workflowId };
     if (!installed) {
       if (!targets.length && releaseStatuses.length === 1)
@@ -260,22 +294,30 @@ export class WorkflowSetup {
           : `${coverageMessage} This workflow is shared or its exclusive use could not be established. A Jira administrator must copy it for this space or review and configure the shared workflow manually.`,
       };
     }
-    const statuses = objects(read.statuses);
-    const version = workflow.version == null ? undefined : object(workflow.version);
-    const transitions = targets.map((transition) => ({
-      id: text(transition.id),
-      statusId: text(statuses.find(({ statusReference }) =>
-        statusReference === transition.toStatusReference,
-      )?.id),
-    })).sort((a, b) => a.id.localeCompare(b.id));
+    const version = read.optionalObject(workflow.version, "workflow.version");
+    const versionId =
+      version === undefined
+        ? undefined
+        : read.optionalIdentifier(version.id, "workflow.version.id");
+    const versionNumber = version?.versionNumber;
+    const transitions = targets
+      .map((target) => ({
+        id: read.identifier(
+          target.transition.id,
+          `workflow.transitions[${target.index}].id`,
+        ),
+        statusId: target.statusId,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
     if (
-      typeof version?.id !== "string" || !version.id ||
-      !Number.isSafeInteger(version.versionNumber) || Number(version.versionNumber) < 0 ||
+      versionId === undefined ||
+      !Number.isSafeInteger(versionNumber) ||
+      Number(versionNumber) < 0 ||
       new Set(transitions.map(({ id }) => id)).size !== transitions.length
     )
       return {
         ...result,
-        message: `${configuredMessage(targets.length)} Jira did not return a unique, versioned transition inventory for a proof check.`,
+        message: `${configuredMessage(targets.length)} Jira did not return a unique, versioned transition inventory (workflow.version.id, workflow.version.versionNumber, workflow.transitions[].id) for a proof check.`,
       };
     return {
       ...result,
@@ -286,7 +328,7 @@ export class WorkflowSetup {
           releaseStatuses.length === 1
             ? releaseStatuses[0].toLowerCase()
             : releaseStatuses.map((status) => status.toLowerCase()),
-          extension, workflowId, version.id, version.versionNumber, transitions,
+          extension, workflowId, versionId, Number(versionNumber), transitions,
         ])).digest("hex"),
         transitions,
       },
@@ -301,36 +343,61 @@ export class WorkflowSetup {
   ): Promise<ReleaseObservation | string> {
     const issueSegment = encodeURIComponent(lotIssueId);
     const readStatus = async () => {
-      const item = object(await this.json(
-        `/rest/api/3/issue/${issueSegment}?fields=project,issuetype,status`, "GET",
-      ));
-      const fields = object(item.fields);
+      const item = read.object(
+        await this.json(
+          `/rest/api/3/issue/${issueSegment}?fields=project,issuetype,status`, "GET",
+        ),
+        "issue",
+      );
+      const fields = read.object(item.fields, "issue.fields");
+      const project = read.object(fields.project, "issue.fields.project");
+      const issuetype = read.object(fields.issuetype, "issue.fields.issuetype");
       if (
-        item.id !== lotIssueId ||
-        object(fields.project).id !== input.projectId ||
-        object(fields.issuetype).id !== input.issueTypeId
+        read.identifier(item.id, "issue.id") !== lotIssueId ||
+        read.identifier(project.id, "issue.fields.project.id") !== input.projectId ||
+        read.identifier(issuetype.id, "issue.fields.issuetype.id") !== input.issueTypeId
       )
         throw new Error("The fictional lot no longer uses the configured space and work-item type.");
-      const status = object(fields.status);
-      return { id: text(status.id), name: text(status.name) };
+      const status = read.object(fields.status, "issue.fields.status");
+      return {
+        id: read.identifier(status.id, "issue.fields.status.id"),
+        name: read.text(status.name, "issue.fields.status.name"),
+      };
     };
     const before = await readStatus();
     if (releaseStatusesOf(input).some((status) => status.toLowerCase() === before.name.trim().toLowerCase()))
       return "The fictional lot is already in the release status. Put it back on hold before checking protection.";
-    const available = object(await this.json(`/rest/api/3/issue/${issueSegment}/transitions`, "GET"));
-    const transition = objects(available.transitions).find(({ id, to }) =>
-      coverage.transitions.some((entry) => entry.id === id && entry.statusId === object(to).id),
+    const available = read.object(
+      await this.json(`/rest/api/3/issue/${issueSegment}/transitions`, "GET"),
+      "transitions",
+    );
+    const offered = read
+      .objects(available.transitions, "transitions.transitions")
+      .map((candidate, index) => {
+        const path = `transitions.transitions[${index}]`;
+        const id = read.identifier(candidate.id, `${path}.id`);
+        const name = read.text(candidate.name, `${path}.name`);
+        const to = read.object(candidate.to, `${path}.to`);
+        return {
+          id,
+          name,
+          statusId: read.identifier(to.id, `${path}.to.id`),
+        };
+      });
+    const transition = offered.find(({ id, statusId }) =>
+      coverage.transitions.some((entry) => entry.id === id && entry.statusId === statusId),
     );
     if (!transition)
       return "Jira offers no covered release transition from the fictional lot's current status. Check the workflow and your transition permission.";
-    const transitionId = text(transition.id);
-    const transitionName = text(transition.name);
-    const statusId = text(object(transition.to).id);
-    const expectedRefusal = await beforePost({ id: transitionId, name: transitionName, statusId });
+    const expectedRefusal = await beforePost({
+      id: transition.id,
+      name: transition.name,
+      statusId: transition.statusId,
+    });
     const response = await this.request(`/rest/api/3/issue/${issueSegment}/transitions`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ transition: { id: transitionId } }),
+      body: JSON.stringify({ transition: { id: transition.id } }),
     });
     if (response.status === 408 || response.status >= 500)
       throw new Error("Jira did not acknowledge whether the release transition ran.");
@@ -344,15 +411,18 @@ export class WorkflowSetup {
     const content = await response.text();
     let failure: JsonObject;
     try {
-      failure = object(JSON.parse(content));
+      const parsed: unknown = JSON.parse(content);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        return "The status is unchanged, but Jira did not return a readable validator refusal.";
+      failure = parsed as JsonObject;
     } catch {
       return "The status is unchanged, but Jira did not return a readable validator refusal.";
     }
     if (!Array.isArray(failure.errorMessages) || !failure.errorMessages.includes(expectedRefusal))
       return "The status is unchanged, but Jira did not confirm a Containment validator refusal.";
     return {
-      transitionId,
-      transition: transitionName,
+      transitionId: transition.id,
+      transition: transition.name,
       status: after.name,
       checkedAt: new Date().toISOString(),
     };
@@ -392,28 +462,39 @@ export class WorkflowSetup {
       const query = new URLSearchParams({ maxResults: "200" });
       if (nextPageToken !== undefined)
         query.set("nextPageToken", nextPageToken);
-      const page = object(
+      const page = read.object(
         await this.json(
           `/rest/api/3/workflow/${encodeURIComponent(workflowId)}/projectUsages?${query}`,
           "GET",
         ),
+        "projectUsages",
       );
-      if (page.workflowId !== workflowId)
+      const returnedId = read.optionalIdentifier(
+        page.workflowId,
+        "projectUsages.workflowId",
+      );
+      if (returnedId !== workflowId)
         throw new WorkflowResponseError(
-          "Jira returned an invalid workflow usage response: the workflow identity changed.",
+          "Jira returned an invalid workflow usage response: the workflow identity changed (projectUsages.workflowId). Retry the workflow check or open the workflow editor to review the release gate.",
         );
-      const usage = object(page.projects);
-      const values = objects(usage.values);
-      for (const project of values) projects.add(text(project.id));
-      if (usage.nextPageToken === undefined || usage.nextPageToken === null)
-        break;
-      const token = text(usage.nextPageToken);
-      if (values.length === 0 || tokens.has(token))
+      const usage = read.object(page.projects, "projectUsages.projects");
+      const values = read.objects(usage.values, "projectUsages.projects.values");
+      values.forEach((project, index) => {
+        projects.add(
+          read.identifier(project.id, `projectUsages.projects.values[${index}].id`),
+        );
+      });
+      const next = usage.nextPageToken;
+      if (next === undefined || next === null) break;
+      if (typeof next !== "string")
+        fail("projectUsages.nextPageToken", describeShape(next));
+      if (next.length === 0) break;
+      if (values.length === 0 || tokens.has(next))
         throw new WorkflowResponseError(
-          "Jira returned an incomplete or repeated workflow usage page. Nothing was changed.",
+          "Jira returned an incomplete or repeated workflow usage page (projectUsages.projects.nextPageToken). Nothing was changed.",
         );
-      tokens.add(token);
-      nextPageToken = token;
+      tokens.add(next);
+      nextPageToken = next;
     }
     return projects.size ? projects.size === 1 && projects.has(projectId) : undefined;
   }
@@ -444,18 +525,21 @@ export class WorkflowSetup {
     let workflowId: string | undefined;
     let workflowName: string | undefined;
     try {
-      const read = object(await this.json("/rest/api/3/workflows", "POST", selection));
-      const workflows = objects(read.workflows);
+      const inventory = read.object(
+        await this.json("/rest/api/3/workflows", "POST", selection),
+        "inventory",
+      );
+      const workflows = read.objects(inventory.workflows, "inventory.workflows");
       if (workflows.length !== 1)
         return {
           kind: "blocked",
           message: `Jira did not identify one workflow for work-item type ${input.issueTypeId} in space ${input.projectId} (release destinations: ${destinations}). Check the workflow assigned to that work-item type in Jira.`,
         };
       const workflow = workflows[0];
-      workflowId = text(workflow.id);
+      workflowId = read.identifier(workflow.id, "workflow.id");
       workflowName = typeof workflow.name === "string" && workflow.name ? workflow.name : workflowId;
       return await this.readInstallation(input, {
-        workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations,
+        workflowId, workflow, read: inventory, selection, releaseStatuses, workflowName, destinations,
       }, preflight);
     } catch (error: unknown) {
       const label = workflowName ? `workflow "${workflowName}"` : "the configured workflow";
@@ -490,23 +574,29 @@ export class WorkflowSetup {
     },
     preflight: boolean,
   ): Promise<InstallationCheck> {
-    const { workflowId, workflow, read, selection, releaseStatuses, workflowName, destinations } = inventory;
+    const { workflowId, workflow, read: inventoryRead, selection, releaseStatuses, workflowName, destinations } = inventory;
     const label = `Workflow "${workflowName}"`;
     const installOnly = (message: string) => ({ kind: "install-only" as const, workflowId, message });
     const blocked = (message: string) => ({ kind: "blocked" as const, workflowId, message });
     if (workflow.taskId)
       return blocked(`${label} has an update pending (release destinations: ${destinations}). Wait for Jira to finish, then check again.`);
-    const statuses = objects(read.statuses ?? []);
+    const statuses = read.optionalObjects(inventoryRead.statuses, "statuses");
     const found = releaseTransitions(workflow, statuses, releaseStatuses, true);
-    if (!found) return blocked(`${label} has incomplete destination details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
+    if (!found) return blocked(`${label} has incomplete destination details for ${destinations}. Check its release status mappings in the Jira workflow editor (workflow.transitions[].toStatusReference against statuses[].statusReference).`);
     const { targets, missing } = found;
     if (missing.length) {
       const names = new Set<string>();
-      for (const { statusReference } of objects(workflow.statuses)) {
-        const details = statuses.filter((status) => status.statusReference === statusReference);
-        if (!details.length || details.some(({ name }) => typeof name !== "string" || name !== details[0].name))
-          return blocked(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor.`);
-        names.add(text(details[0].name).trim().toLowerCase());
+      const workflowStatuses = read.objects(workflow.statuses, "workflow.statuses");
+      for (let index = 0; index < workflowStatuses.length; index += 1) {
+        const reference = statusReference(workflowStatuses[index], `workflow.statuses[${index}]`);
+        const details = statuses.filter((status, statusIndex) =>
+          statusReference(status, `statuses[${statusIndex}]`) === reference);
+        if (
+          !details.length ||
+          details.some(({ name }) => typeof name !== "string" || name !== (details[0].name as string))
+        )
+          return blocked(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor (statuses.name for workflow.statuses[${index}].statusReference).`);
+        names.add(read.text(details[0].name, `statuses.name`).trim().toLowerCase());
       }
       const unresolved = missing.filter((status) => !names.has(status.toLowerCase()));
       if (unresolved.length)
@@ -515,7 +605,12 @@ export class WorkflowSetup {
     }
 
     const extension = `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/${input.moduleKey}`;
-    if (targets.length > 0 && targets.every((transition) => gatePresent(transition, extension)))
+    if (
+      targets.length > 0 &&
+      targets.every((target) =>
+        gatePresent(target.transition, extension, `workflow.transitions[${target.index}]`),
+      )
+    )
       return {
         kind: "installed", workflowId, transitionCount: targets.length,
         message: configuredMessage(targets.length),
@@ -538,25 +633,22 @@ export class WorkflowSetup {
       : undefined;
     if (!preflight && usageMessage) return installOnly(usageMessage);
 
-    const version = object(workflow.version);
-    text(version.id);
-    if (
-      !Number.isSafeInteger(version.versionNumber) ||
-      Number(version.versionNumber) < 0
-    )
-      throw new WorkflowResponseError(
-        "Jira returned an invalid workflow response: missing workflow version.",
-      );
+    const version = read.object(workflow.version, "workflow.version");
+    read.identifier(version.id, "workflow.version.id");
+    read.nonNegativeInteger(version.versionNumber, "workflow.version.versionNumber");
     const query = new URLSearchParams({ workflowId });
-    const capabilities = object(
+    const capabilities = read.object(
       await this.json(`/rest/api/3/workflows/capabilities?${query}`, "GET"),
+      "capabilities",
     );
-    const rule = objects(capabilities.forgeRules == null ? [] : capabilities.forgeRules).find(
-      (candidate) =>
-        candidate.id === extension &&
-        candidate.ruleType === "Validator" &&
-        candidate.ruleKey === "forge:expression-validator",
-    );
+    const rule = read
+      .optionalObjects(capabilities.forgeRules, "capabilities.forgeRules")
+      .find(
+        (candidate) =>
+          candidate.id === extension &&
+          candidate.ruleType === "Validator" &&
+          candidate.ruleKey === RULE_KEY,
+      );
     const installOnlyMessage = editabilityMessage ?? usageMessage;
     if (installOnlyMessage) return installOnly(installOnlyMessage);
     if (!rule)
@@ -564,8 +656,8 @@ export class WorkflowSetup {
         `${label} does not expose this installation's release validator for ${destinations} through Jira's workflow API. In the Jira workflow editor, select each release transition, add this app's release gate validator, and save the workflow.`,
       );
     return {
-      kind: "update", workflowId, workflow, read, selection, statuses, releaseStatuses, targets,
-      extension, ruleKey: text(rule.ruleKey), sharedMessage,
+      kind: "update", workflowId, workflow, read: inventoryRead, selection, statuses, releaseStatuses, targets,
+      extension, ruleKey: RULE_KEY, sharedMessage,
       message: `${label} is ready for setup. Each configured release status has an incoming transition: ${destinations}.`,
     };
   }
@@ -591,111 +683,135 @@ export class WorkflowSetup {
   }
 
   private async update(projectId: string, plan: InstallationPlan): Promise<WorkflowSetupResult> {
-    const { workflowId, workflow, read, selection, statuses, releaseStatuses, targets, extension, ruleKey, sharedMessage } = plan;
+    const { workflowId, workflow, read: inventoryRead, selection, statuses, releaseStatuses, targets, extension, ruleKey, sharedMessage } = plan;
     const manual = (message: string): WorkflowSetupResult => ({
       installed: false, transitionCount: 0, workflowId, message,
     });
     const changed = mutableWorkflow(workflow);
-    const targetTransitions = new Set(targets);
-    changed.transitions = objects(workflow.transitions).map((transition) => {
-      if (!targetTransitions.has(transition)) return transition;
-      const validators = objects(transition.validators ?? []);
-      const present = validators.find(
-        (candidate) =>
-          candidate.ruleKey === ruleKey &&
-          candidate.parameters != null &&
-          object(candidate.parameters).key === extension,
-      );
-      if (present) {
+    const targetTransitions = new Set(targets.map(({ transition }) => transition));
+    changed.transitions = read
+      .objects(workflow.transitions, "workflow.transitions")
+      .map((transition, index) => {
+        if (!targetTransitions.has(transition)) return transition;
+        const path = `workflow.transitions[${index}]`;
+        const validators = read.optionalObjects(transition.validators, `${path}.validators`);
+        const presentIndex = validators.findIndex(
+          (candidate, validatorIndex) =>
+            candidate.ruleKey === ruleKey &&
+            candidate.parameters != null &&
+            read.object(candidate.parameters, `${path}.validators[${validatorIndex}].parameters`).key === extension,
+        );
+        if (presentIndex >= 0) {
+          return {
+            ...transition,
+            validators: validators.map((candidate, validatorIndex) =>
+              validatorIndex === presentIndex
+                ? {
+                    ...candidate,
+                    parameters: {
+                      ...read.object(candidate.parameters, `${path}.validators[${validatorIndex}].parameters`),
+                      disabled: "false",
+                    },
+                  }
+                : candidate,
+            ),
+          };
+        }
         return {
           ...transition,
-          validators: validators.map((candidate) =>
-            candidate === present
-              ? {
-                  ...candidate,
-                  parameters: {
-                    ...object(candidate.parameters),
-                    disabled: "false",
-                  },
-                }
-              : candidate,
-          ),
-        };
-      }
-      return {
-        ...transition,
-        validators: [
-          ...validators,
-          {
-            ruleKey,
-            parameters: {
-              key: extension,
-              config: "{}",
-              id: randomUUID(),
-              disabled: "false",
-              tag: "asfound-release-gate",
+          validators: [
+            ...validators,
+            {
+              ruleKey,
+              parameters: {
+                key: extension,
+                config: "{}",
+                id: randomUUID(),
+                disabled: "false",
+                tag: "asfound-release-gate",
+              },
             },
-          },
-        ],
-      };
-    });
+          ],
+        };
+      });
     const statusReferences = new Set(
-      objects(workflow.statuses).map((status) => text(status.statusReference)),
+      read.objects(workflow.statuses, "workflow.statuses").map((status, index) =>
+        statusReference(status, `workflow.statuses[${index}]`)),
     );
+    const payloadStatuses: JsonObject[] = [];
+    statuses.forEach((status, index) => {
+      const path = `statuses[${index}]`;
+      const reference = statusReference(status, path);
+      if (!statusReferences.has(reference)) return;
+      payloadStatuses.push(mutableStatus(status, reference, path));
+    });
     const payload = {
-      statuses: statuses
-        .filter((status) => statusReferences.has(text(status.statusReference)))
-        .map(mutableStatus),
+      statuses: payloadStatuses,
       workflows: [changed],
     };
     if (payload.statuses.length !== statusReferences.size)
-      throw new Error(
-        "Jira returned an invalid workflow response: incomplete workflow statuses.",
+      throw new WorkflowResponseError(
+        "Jira returned an invalid workflow response: statuses did not resolve every workflow.statuses[].statusReference. Retry the workflow check or open the workflow editor to review the release gate.",
       );
-    const validation = object(
+    const validation = read.object(
       await this.json("/rest/api/3/workflows/update/validation", "POST", {
         payload,
         validationOptions: { levels: ["ERROR", "WARNING"] },
       }),
+      "validation",
     );
-    if (objects(validation.errors).length > 0)
+    if (read.optionalObjects(validation.errors, "validation.errors").length > 0)
       throw new Error(
         "Workflow validation returned warnings or errors. Review the workflow in Jira before adding the release gate; nothing was changed.",
       );
-    const fresh = object(
+    const fresh = read.object(
       await this.json("/rest/api/3/workflows", "POST", selection),
+      "inventory",
     );
-    const current = objects(fresh.workflows);
+    const current = read.objects(fresh.workflows, "inventory.workflows");
     if (
       current.length !== 1 ||
       current[0].taskId ||
       !isDeepStrictEqual(current[0], workflow) ||
-      !isDeepStrictEqual(fresh.statuses, read.statuses)
+      !isDeepStrictEqual(fresh.statuses, inventoryRead.statuses)
     )
       throw new Error(
         "The workflow changed during release-gate validation. Nothing was changed; reload and retry from its current version.",
       );
     if (!(await this.exclusiveProject(workflowId, projectId)))
       return manual(sharedMessage);
-    const updated = object(
+    const updated = read.object(
       await this.json("/rest/api/3/workflows/update", "POST", payload),
+      "update",
     );
     if (updated.taskId)
       return manual(
         "The release-gate workflow update is pending. Wait for Jira to finish, then check the release gate again.",
       );
-    const verified = object(
+    const verified = read.object(
       await this.json("/rest/api/3/workflows", "POST", selection),
+      "inventory",
     );
-    const after = objects(verified.workflows);
+    const after = read.objects(verified.workflows, "inventory.workflows");
+    const verifiedId =
+      after.length === 1
+        ? read.optionalIdentifier(after[0].id, "inventory.workflows[0].id")
+        : undefined;
     const verifiedTargets =
-      after.length === 1 && after[0].id === workflowId && !after[0].taskId
-        ? releaseTransitions(after[0], objects(verified.statuses ?? []), releaseStatuses, true)
+      verifiedId === workflowId && after.length === 1 && !after[0].taskId
+        ? releaseTransitions(
+            after[0],
+            read.optionalObjects(verified.statuses, "statuses"),
+            releaseStatuses,
+            true,
+          )
         : undefined;
     if (
       !verifiedTargets || verifiedTargets.missing.length ||
       verifiedTargets.targets.length !== targets.length ||
-      !verifiedTargets.targets.every((transition) => gatePresent(transition, extension))
+      !verifiedTargets.targets.every((target) =>
+        gatePresent(target.transition, extension, `workflow.transitions[${target.index}]`),
+      )
     )
       return manual(
         "The workflow update was accepted, but the release gate was not verified. Check it again after Jira finishes, or open the workflow editor; do not assume release is protected.",

@@ -1,0 +1,24 @@
+{
+  "kind": "payload",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 shapes for projects, issue link types, issues, issue transitions, statuses and /mypermissions. No recorded payload was available on disk.",
+  "description": "Site whose link types have no Relates entry; one link type id is numeric.",
+  "payload": {
+    "issueLinkTypes": [
+      {
+        "id": "10000",
+        "name": "Blocks",
+        "inward": "is blocked by",
+        "outward": "blocks",
+        "self": "https://fictional.invalid/rest/api/3/issueLinkType/10000"
+      },
+      {
+        "id": 10001,
+        "name": "Relacionado",
+        "inward": "se relaciona con",
+        "outward": "se relaciona con",
+        "self": "https://fictional.invalid/rest/api/3/issueLinkType/10001"
+      }
+    ]
+  }
+}

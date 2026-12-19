@@ -1,0 +1,136 @@
+{
+  "kind": "workflow",
+  "label": "synthesized",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 workflow shapes (POST /rest/api/3/workflows, GET /rest/api/3/workflow/{workflowId}/projectUsages, GET /rest/api/3/workflows/capabilities, POST /rest/api/3/workflows/update/validation, POST /rest/api/3/workflows/update) and the live team-managed observations in codex-runs/w2/BRIEF-nulltoken.md and INSTALL-TEST-1-RESULTS.md. No recorded payload was available on disk.",
+  "description": "The Done status entry has statusReference but no id.",
+  "input": {
+    "appId": "fictional-app",
+    "environmentId": "fictional-environment",
+    "moduleKey": "asfound-release-gate",
+    "projectId": "10000",
+    "issueTypeId": "10001",
+    "releaseStatus": "Done"
+  },
+  "inventory": {
+    "statuses": [
+      {
+        "id": "1",
+        "name": "Open",
+        "statusCategory": "TODO",
+        "statusReference": "1",
+        "description": null
+      },
+      {
+        "name": "Done",
+        "statusCategory": "DONE",
+        "statusReference": "2",
+        "description": null
+      }
+    ],
+    "workflows": [
+      {
+        "id": "workflow-bad",
+        "name": "Paged workflow",
+        "description": null,
+        "scope": {
+          "type": "GLOBAL"
+        },
+        "isEditable": true,
+        "taskId": null,
+        "statuses": [
+          {
+            "statusReference": "1",
+            "properties": {},
+            "layout": {
+              "x": 0,
+              "y": 0
+            },
+            "deprecated": false
+          },
+          {
+            "statusReference": "2",
+            "properties": {},
+            "layout": {
+              "x": 1,
+              "y": 0
+            },
+            "deprecated": false
+          }
+        ],
+        "transitions": [
+          {
+            "id": "11",
+            "name": "Create",
+            "description": null,
+            "toStatusReference": "1",
+            "type": "INITIAL",
+            "actions": [],
+            "conditions": {
+              "operation": "ALL",
+              "conditions": []
+            },
+            "validators": [],
+            "triggers": [],
+            "links": [],
+            "properties": {},
+            "transitionScreen": null
+          },
+          {
+            "id": "12",
+            "name": "Complete",
+            "description": null,
+            "toStatusReference": "2",
+            "type": "DIRECTED",
+            "actions": [],
+            "conditions": {
+              "operation": "ALL",
+              "conditions": []
+            },
+            "validators": [],
+            "triggers": [],
+            "links": [
+              {
+                "fromStatusReference": "1",
+                "fromPort": 0,
+                "toPort": 1
+              }
+            ],
+            "properties": {},
+            "transitionScreen": null
+          }
+        ],
+        "version": {
+          "id": "version-workflow-bad",
+          "versionNumber": 1
+        }
+      }
+    ]
+  },
+  "usages": {
+    "": {
+      "workflowId": "workflow-bad",
+      "projects": {
+        "values": [
+          {
+            "id": "10000"
+          }
+        ],
+        "nextPageToken": null
+      }
+    }
+  },
+  "capabilities": {
+    "editorScope": "GLOBAL",
+    "forgeRules": [
+      {
+        "id": "ari:cloud:ecosystem::extension/fictional-app/fictional-environment/static/asfound-release-gate",
+        "name": "Containment",
+        "ruleType": "Validator",
+        "ruleKey": "forge:expression-validator"
+      }
+    ]
+  },
+  "validation": {
+    "errors": []
+  }
+}

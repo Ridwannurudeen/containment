@@ -183,6 +183,13 @@ function id(input: unknown, field: string): string {
   return value;
 }
 
+/** A Jira id from the Configure payload: a string or a positive whole number. */
+function jiraId(input: unknown, field: string): string {
+  if (typeof input === "number" && Number.isSafeInteger(input) && input > 0)
+    return String(input);
+  return id(input, field);
+}
+
 function number(input: unknown, field: string, minimum?: number): number {
   if (
     typeof input !== "number" ||
@@ -728,9 +735,9 @@ export function parseSettings(input: unknown): SiteSettings {
     "refusalStatuses",
   ]);
   return {
-    projectId: id(value.projectId, "projectId"),
-    issueTypeId: id(value.issueTypeId, "issueTypeId"),
-    linkTypeId: id(value.linkTypeId, "linkTypeId"),
+    projectId: jiraId(value.projectId, "projectId"),
+    issueTypeId: jiraId(value.issueTypeId, "issueTypeId"),
+    linkTypeId: jiraId(value.linkTypeId, "linkTypeId"),
     policy: choice(value.policy, ["step", "linear", "bounded"], "policy"),
     writeBack: choice(value.writeBack, ["system", "none"], "writeBack"),
     recordsMode: choice(
@@ -738,12 +745,12 @@ export function parseSettings(input: unknown): SiteSettings {
       ["jira", "forge-storage"],
       "recordsMode",
     ),
-    ...(value.releaseStatus === undefined
+    ...(value.releaseStatus == null
       ? {}
       : {
           releaseStatus: text(value.releaseStatus, "releaseStatus", 255).trim(),
         }),
-    ...(value.additionalReleaseStatuses === undefined
+    ...(value.additionalReleaseStatuses == null
       ? {}
       : {
           additionalReleaseStatuses: statusList(
@@ -751,12 +758,12 @@ export function parseSettings(input: unknown): SiteSettings {
             "additionalReleaseStatuses",
           ),
         }),
-    ...(value.approverGroup === undefined
+    ...(value.approverGroup == null
       ? {}
       : {
           approverGroup: text(value.approverGroup, "approverGroup", 255).trim(),
         }),
-    ...(value.refusalStatuses === undefined
+    ...(value.refusalStatuses == null
       ? {}
       : {
           refusalStatuses: statusList(value.refusalStatuses, "refusalStatuses"),
