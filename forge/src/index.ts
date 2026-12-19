@@ -572,6 +572,40 @@ function contextId(value: unknown): string | undefined {
     : undefined;
 }
 
+/** The numeric issue or destination ID from the release validator payload. */
+function validatorId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("id" in value)) return undefined;
+  const id = value.id;
+  if (typeof id === "string" && /^\d{1,32}$/.test(id)) return id;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    ? String(id)
+    : undefined;
+}
+
+const validatorMessages = new Set([
+  "Invalid request.",
+  "Invalid workflow invocation",
+  "The Jira installation context could not be verified. Reload the page and retry.",
+  "The requested evidence is unavailable.",
+  "Lab setup or another operation is running; retry shortly.",
+]);
+const storagePendingMessage =
+  /^(Preparing lab storage for first use: \d+ of \d+ steps are ready\. Retry continues setup\.|Finishing lab storage setup\. Retry continues setup\.)( Forge SQL DDL cooldown active \(\d+ s\)\.)?$/;
+
+/** Allow only fixed app messages or a Jira HTTP status; withhold all other text. */
+function validatorErrorDetail(error: unknown): string {
+  if (error instanceof JiraError) return `HTTP ${error.status}`;
+  if (error instanceof Error) {
+    if (validatorMessages.has(error.message)) return error.message;
+    if (
+      error instanceof StoragePendingError &&
+      storagePendingMessage.test(error.message)
+    )
+      return error.message;
+  }
+  return "message withheld";
+}
+
 export function createLabResolver(dependencies: LabDependencies) {
   const handlers: Record<
     string,
@@ -1387,13 +1421,18 @@ export function createReleaseValidator(dependencies: {
   return async (
     event: unknown,
   ): Promise<{ result: boolean; errorMessage?: string }> => {
+    let step = "payload";
     try {
       const input = payloadObject(event);
+      step = "site";
       const site = trustedSite(input.context, dependencies.appContext());
-      const issueId = contextId(input.issue);
-      const targetId = contextId(payloadObject(input.transition).to);
+      step = "ids";
+      const issueId = validatorId(input.issue);
+      const targetId = validatorId(payloadObject(input.transition).to);
       if (!issueId || !targetId) throw new Error("Invalid workflow invocation");
+      step = "status";
       const target = await dependencies.jira.status(targetId);
+      step = "validate";
       let setupRefusal: string | undefined;
       const result = await dependencies.containment.validateRelease(
         site,
@@ -1410,7 +1449,27 @@ export function createReleaseValidator(dependencies: {
             result: false,
             errorMessage: setupRefusal ?? RELEASE_APPROVAL_REQUIRED,
           };
-    } catch {
+    } catch (error: unknown) {
+      const keys = (value: unknown) => {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          return "";
+        return Object.keys(value).join(", ");
+      };
+      const record =
+        event && typeof event === "object" && !Array.isArray(event)
+          ? (event as Context)
+          : {};
+      const transition =
+        record.transition && typeof record.transition === "object" &&
+            !Array.isArray(record.transition)
+          ? (record.transition as Context)
+          : {};
+      const summary = `${
+        error instanceof Error ? error.name : typeof error
+      }: ${validatorErrorDetail(error)}`;
+      console.error(
+        `release validator failed at ${step}: ${summary} [event keys: ${keys(event)}; issue keys: ${keys(record.issue)}; transition keys: ${keys(record.transition)}; transition.to keys: ${keys(transition.to)}]`,
+      );
       return {
         result: false,
         errorMessage:
