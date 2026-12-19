@@ -29,7 +29,7 @@ import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
-import { consequence, date, needsReview, number, ONSETS } from "./lookback.ts";
+import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
   useInvestigation,
@@ -1101,6 +1101,7 @@ export function LookBack({
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
         <p className="consequence">{consequence(report)}</p>
+        <p className="model-agreement">{modelAgreement(report)}</p>
         {intro}
         <p>
           Failed {date(report.failure.at)} · as-found{" "}
