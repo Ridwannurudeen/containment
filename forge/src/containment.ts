@@ -187,7 +187,7 @@ async function noticeCustomer(
 function matchesEvidence(
   identity: EvidenceIdentity | undefined,
   calibrationIssueId: string,
-  snapshot: PanelSnapshot,
+  snapshot: { report: LookBackReport | null; revision: string },
 ): boolean {
   return (
     identity?.calibrationIssueId === calibrationIssueId &&
@@ -196,10 +196,10 @@ function matchesEvidence(
   );
 }
 
-function matchesHoldEvidence(
+export function matchesHoldEvidence(
   hold: HoldIdentity | undefined,
   calibrationIssueId: string,
-  snapshot: PanelSnapshot,
+  snapshot: { report: LookBackReport | null; revision: string },
 ): boolean {
   return (
     hold?.calculationSemanticsVersion === CALCULATION_SEMANTICS_VERSION &&
@@ -214,10 +214,10 @@ export function calculationUpgradeReason(hold: HoldIdentity): string {
     : `Calculation semantics changed from version ${version} to version ${CALCULATION_SEMANTICS_VERSION}. Review the recalculated evidence. `;
 }
 
-function changedEvidence(
+export function changedEvidence(
   reviewed: EvidenceIdentity,
   calibrationIssueId: string,
-  snapshot: PanelSnapshot,
+  snapshot: { report: LookBackReport | null; revision: string },
 ): string {
   return [
     "The evidence changed.",
@@ -325,6 +325,71 @@ export function holdForSource(state: ContainmentRecord | undefined, source: stri
   return state?.hold?.calibrationIssueId === source
     ? state.hold
     : state?.additionalHolds?.find((hold) => hold.calibrationIssueId === source);
+}
+
+type RecordedHold = NonNullable<ContainmentRecord["hold"]>;
+
+/** True when a hold carries a completed second-person approval. */
+export function holdApprovalRecorded(
+  hold: Pick<RecordedHold, "ready" | "by" | "signer">,
+): boolean {
+  return hold.ready && !!hold.signer && hold.signer !== hold.by;
+}
+
+/** True when a hold needs repair: an interrupted write or a self-approval. */
+export function holdNeedsRepair(
+  hold: Pick<RecordedHold, "ready" | "by" | "signer">,
+): boolean {
+  return !hold.ready || (!!hold.signer && hold.signer === hold.by);
+}
+
+/**
+ * The failed Calibration sources whose current report flags the lot and that
+ * have no recorded hold on it. `reports` is keyed by calibration issue id.
+ */
+export function causesFlaggingWithoutHold(
+  state: ContainmentRecord | undefined,
+  lotId: string,
+  reports: ReadonlyMap<string, LookBackReport>,
+): string[] {
+  const sources: string[] = [];
+  for (const [source, report] of reports)
+    if (flaggedLots(report).has(lotId) && !holdForSource(state, source))
+      sources.push(source);
+  return sources;
+}
+
+export type OtherHoldIssue =
+  | "missing-from-report"
+  | "stale"
+  | "not-ready"
+  | "unsigned"
+  | "self-approved"
+  | "fictional-holder"
+  | "duplicate-source";
+
+/**
+ * Why a hold recorded for another failed Calibration on the lot cannot
+ * support release, or undefined when it does. Same checks and order as the
+ * release validator's secondary-hold loop.
+ */
+export function otherHoldIssue(
+  cause: RecordedHold,
+  lotId: string,
+  report: LookBackReport | undefined,
+  revision: string,
+  duplicateSource = false,
+): OtherHoldIssue | undefined {
+  if (!report?.lots.some(({ lot }) => lot === lotId))
+    return "missing-from-report";
+  if (!matchesHoldEvidence(cause, cause.calibrationIssueId, { report, revision }))
+    return "stale";
+  if (!cause.ready) return "not-ready";
+  if (!cause.signer) return "unsigned";
+  if (cause.by === cause.signer) return "self-approved";
+  if (cause.by === FIXTURE_HOLDER) return "fictional-holder";
+  if (duplicateSource) return "duplicate-source";
+  return undefined;
 }
 
 const hasLotHoldMarker = (issue: JiraIssue) =>
@@ -2073,7 +2138,7 @@ export class ContainmentService {
       return !confirmed?.hold && !confirmed?.additionalHolds?.length;
     }
     const hold = state.hold;
-    if (!hold.ready || !hold.signer || hold.by === hold.signer) return false;
+    if (!holdApprovalRecorded(hold)) return false;
     const mappings = await this.db.listRecords(site);
     if (
       !mappings.some(
@@ -2121,20 +2186,20 @@ export class ContainmentService {
       return false;
     }
     const reports = lotCauseReports(snapshot, hold.calibrationIssueId);
-    for (const [source, report] of reports) {
-      if (flaggedLots(report).has(state.lotId) && !holdForSource(state, source)) {
-        onStale?.(unapprovedFlagged);
-        return false;
-      }
+    if (causesFlaggingWithoutHold(state, state.lotId, reports).length) {
+      onStale?.(unapprovedFlagged);
+      return false;
     }
     for (const cause of state.additionalHolds ?? []) {
       const report = reports.get(cause.calibrationIssueId);
       if (
-        !report?.lots.some(({ lot }) => lot === state.lotId) ||
-        !matchesHoldEvidence(cause, cause.calibrationIssueId, { ...snapshot, report }) ||
-        !cause.ready || !cause.signer || cause.by === cause.signer ||
-        cause.by === FIXTURE_HOLDER ||
-        cause.calibrationIssueId === hold.calibrationIssueId
+        otherHoldIssue(
+          cause,
+          state.lotId,
+          report,
+          snapshot.revision,
+          cause.calibrationIssueId === hold.calibrationIssueId,
+        )
       ) {
         onStale?.(unapprovedFlagged);
         return false;
@@ -2594,12 +2659,22 @@ export class ContainmentService {
     const base = await this.lab.panelUnderLease(site, lotIssueId);
     if ((await unavailableOnsets(base, (id) => this.jira.issue(id))).length)
       throw new EvidenceUnavailable();
-    return [...lotCauseReports(base).values()].some((report) =>
-      flaggedLots(report).has(mapped.record.data.id));
+    return (
+      causesFlaggingWithoutHold(
+        undefined,
+        mapped.record.data.id,
+        lotCauseReports(base),
+      ).length > 0
+    );
   }
 }
 
-export function lotCauseReports(snapshot: PanelSnapshot, loadedSource?: string) {
+export function lotCauseReports(
+  snapshot: Pick<PanelSnapshot, "failures" | "lab" | "settings"> & {
+    report?: LookBackReport | null;
+  },
+  loadedSource?: string,
+) {
   return new Map(snapshot.failures.map((failure) => {
     const calibration = snapshot.lab.calibrations.find(({ id }) => id === failure.id);
     if (!calibration) throw new EvidenceUnavailable();
