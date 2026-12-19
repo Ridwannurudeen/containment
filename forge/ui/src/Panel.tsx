@@ -1255,6 +1255,7 @@ export function LookBack({
                     {mapped?.issueKey ? (
                       <button
                         className="text-button"
+                        aria-label={`Open lot ${lot.lot}`}
                         onClick={() => openIssue(mapped.issueKey!)}
                       >
                         {lot.lot}

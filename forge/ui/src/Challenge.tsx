@@ -676,11 +676,10 @@ export function Challenge({
 
   return (
     <section className="challenge" aria-labelledby={label("title")}>
-    <details>
-      <summary>
-        <SectionHeading id={label("title")}>Test yourself</SectionHeading>
-      </summary>
-      <div className="challenge-body">
+      <SectionHeading id={label("title")}>Test yourself</SectionHeading>
+      <details>
+        <summary>Show the challenge</summary>
+        <div className="challenge-body">
         <div className="challenge-toolbar">
           <p className="challenge-intro">
             Three quick predictions about this look-back. Pick an answer, reveal

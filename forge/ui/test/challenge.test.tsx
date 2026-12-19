@@ -1281,7 +1281,10 @@ test("Test yourself is a collapsed disclosure after containment and evidence, an
   );
   assert.ok(disclosure);
   assert.equal(disclosure.open, false, "collapsed by default");
-  assert.equal(disclosure.querySelector("summary")!.textContent, "Test yourself");
+  assert.equal(disclosure.querySelector("summary")!.textContent, "Show the challenge");
+  const heading = view.getByRole("heading", { name: "Test yourself" });
+  assert.ok(heading.closest("summary") === null, "the heading sits outside the summary control");
+  assert.ok(disclosure.querySelector("summary h2, summary h3") === null);
   const containment = view.getByRole("heading", { name: "Lots and customers" });
   const evidence = view.getByText("Evidence and assumptions");
   const impact = view.getByRole("heading", {
@@ -1310,11 +1313,10 @@ test("Challenge heading levels follow the panel heading context", () => {
     />,
   );
   const disclosure = view.container.querySelector("details")!;
+  const heading = view.getByRole("heading", { name: "Test yourself" });
+  assert.equal(heading.tagName, "H3");
+  assert.ok(heading.closest("details") === null, "the heading precedes the disclosure, not inside it");
   fireEvent.click(disclosure.querySelector("summary")!);
-  assert.equal(
-    view.getByRole("heading", { name: "Test yourself" }).tagName,
-    "H3",
-  );
   for (const title of [
     "1. Move the onset to 14 July",
     "2. Swap two readings",
@@ -1364,10 +1366,7 @@ test("the challenge styling sits on the labelled section, not the inner details"
   const summary = css.match(/\.challenge > details > summary\s*\{([^}]*)\}/);
   assert.ok(summary, "missing .challenge > details > summary rule");
   assert.match(summary[1], /color:\s*var\(--ink\)/);
-  assert.match(
-    css,
-    /\.challenge > details > summary h2,\s*\.challenge > details > summary h3\s*\{[^}]*display:\s*inline/,
-  );
+  assert.doesNotMatch(css, /\.challenge > details > summary h2/);
   assert.doesNotMatch(css, /\.challenge > summary/);
 });
 

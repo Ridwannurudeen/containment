@@ -336,6 +336,87 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.ok(document.activeElement === summary);
 });
 
+test("lot buttons in Lots and customers name the lot they open and keep the visible lot id", () => {
+  const app = fixture("mass-v3");
+  const opened: string[] = [];
+  const data = app.snapshot();
+  const view = render(
+    <Panel data={data} openIssue={(key) => opened.push(key)} />,
+  );
+  const section = view.getByRole("heading", { name: "Lots and customers" }).closest("section")!;
+  for (const lot of ["GP-26Q1", "GP-26Q2", "GP-26Q3", "GP-26Q4"]) {
+    const button = within(section).getByRole("button", { name: `Open lot ${lot}` });
+    assert.ok(button.textContent!.includes(lot), "the accessible name keeps the visible lot id");
+  }
+  fireEvent.click(within(section).getByRole("button", { name: "Open lot GP-26Q2" }));
+  const mapped = data.records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === "GP-26Q2",
+  )!;
+  assert.deepEqual(opened, [mapped.issueKey]);
+});
+
+test("first-three-minute styles keep strip bars at 3:1, non-colour selection cues and legible disabled controls", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
+  const bar = css.match(/\.strip-bar\s*\{([^}]*)\}/)![1];
+  assert.match(bar, /opacity:\s*0?\.85\b/);
+  assert.match(bar, /border:\s*1px solid currentColor/);
+  assert.match(
+    css,
+    /button:disabled,\s*button\[aria-disabled="true"\],\s*fieldset:disabled button\s*\{[^}]*opacity:\s*0?\.7\b/,
+  );
+  assert.match(
+    adminCss,
+    /button:disabled,\s*select:disabled,\s*input:disabled,\s*textarea:disabled\s*\{[^}]*opacity:\s*0?\.7\b/,
+  );
+  const tokens = (block: string) =>
+    Object.fromEntries(
+      [...block.matchAll(/--fallback-([a-z-]+):\s*(#[0-9a-f]{3,6})/gi)].map(([, name, hex]) => [name, hex]),
+    ) as Record<string, string>;
+  const light = tokens(css.match(/:root\s*\{([^}]*)\}/)![1]);
+  const dark = tokens(css.match(/html\[data-color-mode="dark"\]\s*\{([^}]*)\}/)![1]);
+  const rgb = (hex: string) => {
+    const full = hex.length === 4
+      ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+      : hex;
+    return [1, 3, 5].map((i) => parseInt(full.slice(i, i + 2), 16));
+  };
+  const luminance = (value: number[]) => {
+    const [r, g, b] = value.map((channel) => {
+      const c = channel / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: number[], b: number[]) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  const blend = (fg: number[], bg: number[], alpha: number) =>
+    fg.map((value, index) => value * alpha + bg[index] * (1 - alpha));
+  for (const [palette, name] of [[light, "light"], [dark, "dark"]] as const) {
+    const background = rgb(palette.selected);
+    for (const role of ["success", "danger", "warning"]) {
+      const measure = ratio(blend(rgb(palette[role]), background, 0.85), background);
+      assert.ok(measure >= 3, `${name} ${role} strip bar contrast ${measure.toFixed(2)}`);
+    }
+  }
+  for (const cue of [
+    /\.walkthrough li\[aria-current="step"\]\s*\{[^}]*border-inline-start:\s*4px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.onset label\.selected\s*\{[^}]*border-inline-start:\s*3px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.model-table tr\.explored > \*\s*\{[^}]*font-weight:\s*600/s,
+    /\.model-table tr\.explored > :first-child\s*\{[^}]*box-shadow:\s*inset 4px 0 0 var\(--ink\)/s,
+    /\.strip-row\.explored\s*\{[^}]*border-inline-start:\s*4px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+    /\.record-kinds \[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 0 -3px 0 var\(--ink\)/s,
+    /\.case-list button\[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 0 -3px 0 var\(--ink\)/s,
+    /\.amend-list button\[aria-pressed="true"\]\s*\{[^}]*box-shadow:\s*inset 3px 0 0 var\(--ink\)/s,
+    /\.measurement-dot\[aria-pressed="true"\]\s*\{[^}]*border:\s*2px solid var\(--ink\)/s,
+    /\.candidate-marker\[aria-pressed="true"\]\s*\{[^}]*border:\s*2px solid var\(--ink\)/s,
+    /\.challenge-option\.selected\s*\{[^}]*border-inline-start:\s*3px solid var\(--ink\)[^}]*font-weight:\s*600/s,
+  ])
+    assert.match(css, cue);
+});
+
 test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
   const app = fixture("mass-v3");
   const data = app.snapshot();
