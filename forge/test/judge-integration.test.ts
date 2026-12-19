@@ -51,6 +51,8 @@ import {
 } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { decisionDelta, type DecisionDeltaSummary, type CurrentEvidence } from "../ui/src/DecisionDelta.tsx";
+import { App } from "../ui/src/App.tsx";
+import type { Client } from "../ui/src/client.ts";
 import { correctedExport } from "../ui/src/corrected-export.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 import {
@@ -61,6 +63,24 @@ import {
 import { Panel, type PanelData } from "../ui/src/Panel.tsx";
 import { reviewScope, type ReviewScope } from "../ui/src/review-scope.ts";
 import { Walkthrough } from "../ui/src/Walkthrough.tsx";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://judge-integration.test",
+});
+class TestResizeObserver implements ResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  FormData: { value: dom.window.FormData, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, fireEvent, render, waitFor } = await import("@testing-library/react");
 
 const SITE = "site-judge-integration";
 const PROJECT_ID = "10000";
@@ -200,6 +220,7 @@ function createWorld() {
   let currentActor = "account-admin";
   let failCreateAfter: number | undefined;
   let createdCount = 0;
+  let validateRelease: ReturnType<typeof createReleaseValidator>;
 
   const json = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -381,6 +402,14 @@ function createWorld() {
       }
       if (method === "POST") {
         const id = (body?.transition as { id: string }).id;
+        if (id === "31") {
+          const verdict = await validateRelease({
+            issue: { id: issue.id, key: issue.key },
+            transition: { id, name: "Done", to: { id: "10001", name: "Done" } },
+            context: { cloudId: SITE },
+          });
+          if (!verdict.result) return json(400, { errorMessages: [verdict.errorMessage] });
+        }
         issue.fields.status = { name: id === "21" ? "Held" : "Done" };
         return json(204, undefined);
       }
@@ -406,7 +435,7 @@ function createWorld() {
     installed: true,
     transitionCount: 1,
   }));
-  const validateRelease = createReleaseValidator({
+  validateRelease = createReleaseValidator({
     appContext,
     jira: appJira,
     containment,
@@ -923,6 +952,19 @@ async function completeTransition(w: World, lotIssueId: string) {
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, "Done");
 }
 
+async function refusedTransition(w: World, lotIssueId: string) {
+  const recorded = w.issues.get(lotIssueId)!.fields.status.name;
+  const response = await w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transition: { id: "31" } }),
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual(JSON.parse(await response.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.equal(w.issues.get(lotIssueId)!.fields.status.name, recorded);
+  assert.notEqual(w.issues.get(lotIssueId)!.fields.status.name, "Done");
+}
+
 async function importCorrectedExport(w: World) {
   const snap = await labSnapshot(w);
   const csv = correctedExport(snap.lab);
@@ -1051,6 +1093,8 @@ describe("seven-step judge journey integration", () => {
     const baseRev = panel.revision;
     assert.equal(baseHash, baselineRun.hash);
     assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
+    assert.equal(panel.lab.measurements.length, 71);
+    assert.equal(panel.report.results.length, 65);
     assert.equal(panel.report.results.filter(flagged).length, 16);
     assert.deepEqual(customers(panel.report), ["Fictional Customer B", "Fictional Customer C"]);
     assert.deepEqual(flaggedByLot(panel.report), { "GP-26Q2": 1, "GP-26Q3": 8, "GP-26Q4": 7 });
@@ -1107,7 +1151,13 @@ describe("seven-step judge journey integration", () => {
     assert.ok(noticeState?.notice);
     assert.equal(noticeState.notice.hash, baseHash);
     assert.equal(noticeState.notice.revision, baseRev);
-    const expectedNoticeText = draftNoticeText(panel.report, "GP-26Q2", evidenceLinkOf(failureKey));
+    const expectedNoticeText = draftNoticeText(
+      panel.report,
+      "GP-26Q2",
+      evidenceLinkOf(failureKey),
+      panel.lab.instruments.find(({ id }) => id === panel.report.failure.instrumentId)!.unit,
+    );
+    assert.ok(expectedNoticeText.includes("As-found 80 mg, U 0.1 mg, k 2."));
     assert.equal(noticeState.notice.text, expectedNoticeText);
     const noticeLines = noticeState.notice.text.split("\n");
     assert.match(noticeLines[0], /^DRAFT CUSTOMER NOTICE . human review and sending required\.$/);
@@ -1118,6 +1168,11 @@ describe("seven-step judge journey integration", () => {
     const noticeHash = /Look-back ([0-9a-f]{64})\./.exec(noticeState.notice.text)?.[1];
     assert.equal(noticeHash, baseHash);
     assert.ok(JSON.stringify(noticeIssue.fields.description).includes(baseHash));
+
+    const earlyWithdrawal = await w.invokeLab("withdrawNotice", { lotId: "GP-26Q2", noticeIssueId: noticeId, hash: baseHash, revision: baseRev }, ext);
+    assert.equal(earlyWithdrawal.ok, false);
+    assert.equal(earlyWithdrawal.error, "This draft's shipment still needs review on the current evidence.");
+    assert.ok(!noticeIssue.fields.labels.includes("asfound-notice-withdrawn"));
 
     panel = await panelSnapshot(w, ext);
     assert.equal(panel.report.hash, baseHash);
@@ -1230,6 +1285,7 @@ describe("seven-step judge journey integration", () => {
       result: false,
       errorMessage: RELEASE_APPROVAL_REQUIRED,
     });
+    await refusedTransition(w, lotQ4.issueId!);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,current,next,next");
     assert.equal(railState(panel).current, "refused");
     assert.match(railState(panel).action!, /^Step 5 of 7: Verify the refusal and withdraw the draft\. Next action: Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
@@ -1299,6 +1355,7 @@ describe("seven-step judge journey integration", () => {
       result: false,
       errorMessage: RELEASE_APPROVAL_REQUIRED,
     });
+    await refusedTransition(w, lotQ4.issueId!);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,done,current,next");
     assert.equal(railState(panel).current, "reapproved");
     assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Under its source calibration, choose Repair hold, then Approve release\.$/);
@@ -1530,6 +1587,33 @@ describe("seven-step judge journey integration", () => {
         }],
       },
     });
+
+    const requested: string[] = [];
+    const client: Client = {
+      request: async <T,>(name: string, payload?: Record<string, unknown>) => {
+        requested.push(name);
+        const reply = await w.invokeLab(name, payload ?? {}, ext);
+        if (!reply.ok) throw new Error(reply.error);
+        return reply.value as T;
+      },
+      watch: async () => async () => {},
+      notify: async () => {},
+      openIssue: async () => {},
+      openLab: async () => {},
+    };
+    const view = render(createElement(App, { mode: "panel", client }));
+    try {
+      fireEvent.click(await view.findByRole("button", { name: `Pin onset to ${julyCandidate.issueKey}` }));
+      const clearPreview = await view.findByRole("button", { name: "Clear preview" });
+      assert.match(view.container.textContent!, /Requiring review: 16 to 11/);
+      fireEvent.click(clearPreview);
+      await waitFor(() => assert.ok(!view.queryByRole("button", { name: "Clear preview" })));
+      assert.doesNotMatch(view.container.textContent!, /Requiring review: 16 to 11/);
+      assert.ok(requested.includes("whatIf"));
+      assert.ok(!requested.some((name) => ["saveMeasurements", "proposeOnset", "approveOnset"].includes(name)));
+    } finally {
+      cleanup();
+    }
   });
 
   test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval", async () => {
@@ -1634,6 +1718,7 @@ describe("seven-step judge journey integration", () => {
       result: false,
       errorMessage: RELEASE_APPROVAL_REQUIRED,
     });
+    await refusedTransition(w, lotQ4.issueId!);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,next,next,next");
     assert.equal(railState(panel).current, "refused");
     await assertAgreement(w, ext, failureKey, panel, {
