@@ -1,0 +1,513 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { JSDOM } from "jsdom";
+import {
+  MASS_V3_CORRECTIONS,
+  MASS_V3_JULY_ONSET,
+  MASS_V3_ONSET_CORRECTIONS,
+  SAMPLE_V3_EVENTS,
+  SAMPLES,
+} from "../../../shared/sample-lab.ts";
+import type { LotContainmentView } from "../../src/containment.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
+import type { CorrectionView } from "../../src/reversal.ts";
+import { labView, sampleRecords, type LabView, type LotContext } from "../../src/service.ts";
+import { App } from "../src/App.tsx";
+import type { Client } from "../src/client.ts";
+import type { PanelData } from "../src/Panel.tsx";
+import { walkthroughState, type Deviation } from "../src/walkthrough-state.ts";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://walkthrough-recovery.test" });
+class TestResizeObserver implements ResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, render, waitFor, within } = await import("@testing-library/react");
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.clear();
+});
+
+type Frame = PanelData & LabView;
+type Source = LotContext["sources"][number];
+type Result = NonNullable<ReturnType<typeof walkthroughState>>;
+const sample = SAMPLES["mass-v3"];
+const original = sample.lab();
+const initial = (id: string) => original.measurements.find((row) => row.id === id)!;
+const other = original.measurements.find(({ id }) =>
+  ![...MASS_V3_CORRECTIONS, ...MASS_V3_ONSET_CORRECTIONS].some(([pairId]) => pairId === id))!;
+
+function snapshot(gate: LotContainmentView["gate"] = "no-hold", corrected = false): Frame {
+  const records = sampleRecords(sample).map((record, index) => ({
+    record,
+    issueId: String(10000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const lab = sample.lab();
+  lab.calibrations = records.flatMap(({ record }) =>
+    record.kind === "calibration" ? [record.data] : [],
+  );
+  if (corrected)
+    for (const [id, value] of MASS_V3_CORRECTIONS)
+      lab.measurements.find((row) => row.id === id)!.value = value;
+  const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
+  const view = labView({
+    lab,
+    records,
+    revision: (corrected ? "b" : "a").repeat(64),
+    settings: {
+      projectId: "10000",
+      issueTypeId: "10001",
+      linkTypeId: "10002",
+      policy: "step",
+      writeBack: "system",
+      recordsMode: "jira",
+    },
+    failures: [{ id: sample.failureId, issueId: failure.issueId, issueKey: failure.issueKey }],
+  });
+  const lookback = view.lookBacks[0];
+  assert.ok("report" in lookback);
+  return {
+    ...view,
+    calibrationId: sample.failureId,
+    report: lookback.report,
+    reports: null,
+    lots: [],
+    evidence: [],
+    containment: {
+      holds: [{
+        lotId: "GP-26Q2", held: false, approved: false, maySign: false,
+        noticeIssueId: "10099", noticeIssueKey: "LAB-99",
+      }, {
+        lotId: "GP-26Q4",
+        held: gate !== "no-hold",
+        approved: gate === "approved",
+        maySign: gate === "awaiting-approval",
+        gate,
+        fictionalHolder: true,
+      }],
+    },
+  };
+}
+
+/** A saved correction record as the failed Calibration panel receives it. */
+function correction(changes: (readonly [string, number])[], staleLots: string[] = []): CorrectionView {
+  const side = {
+    hash: "a".repeat(64), revision: "a".repeat(64),
+    counts: { "still conforms": 49, "now fails": 8, indeterminate: 8, "not made worse": 0, "not accepted at release": 0 },
+    needingReview: 16, customers: [], held: [], lots: [],
+  };
+  return {
+    id: `correction-${changes.map(([id, value]) => `${id}-${value}`).join("-")}`,
+    recordedAt: "2026-12-01T09:00:00.000Z",
+    calibrationId: sample.failureId,
+    calibrationIssueId: "10000",
+    policy: "step",
+    changes: changes.map(([id, after]) => ({ id, lot: initial(id).lot, unit: "mg", before: initial(id).value, after })),
+    before: side,
+    after: { ...side, hash: "b".repeat(64), revision: "b".repeat(64) },
+    staleApprovals: staleLots.map((lotId) => ({
+      lotId, calibrationId: sample.failureId, generation: "generation-1",
+      approvedHash: "a".repeat(64), approvedRevision: "a".repeat(64),
+      holder: "fictional" as const, approver: "account" as const,
+    })),
+    notices: { drafted: [], withdrawn: [] },
+  };
+}
+const hero = (staleLots = ["GP-26Q4"]) => correction([...MASS_V3_CORRECTIONS], staleLots);
+const identity = { calibrationIssueId: "10000", hash: "a".repeat(64), revision: "a".repeat(64) };
+
+function withRecords(frame: Frame, ...records: CorrectionView[]) {
+  frame.containment!.corrections = records;
+  return frame;
+}
+function withoutDraft(frame: Frame) {
+  delete frame.containment!.holds[0].noticeIssueId;
+  delete frame.containment!.holds[0].noticeIssueKey;
+  return frame;
+}
+function withObsoleteDraft(frame: Frame) {
+  withoutDraft(frame).containment!.holds[0].obsoleteNotice = { issueId: "10099", issueKey: "LAB-99", mayWithdraw: true };
+  return frame;
+}
+function withWithdrawal(frame: Frame) {
+  withoutDraft(frame).containment!.holds[0].withdrawals = [{
+    issueId: "10099", issueKey: "LAB-99", customer: "B", original: identity,
+    superseding: { ...identity, revision: "b".repeat(64) },
+  }];
+  return frame;
+}
+function setReading<T extends Frame | LabView>(frame: T, id: string, value: number) {
+  frame.lab.measurements.find((row) => row.id === id)!.value = value;
+  return frame;
+}
+function saveOnset<T extends Frame | LabView>(frame: T, date: string) {
+  const entry = frame.lab.calibrations.find(({ id }) => id === sample.failureId) as OnsetCalibration;
+  entry.savedOnset = {
+    date, issueId: "10042", issueKey: "LAB-42",
+    proposedBy: "asfound-fixture-technician", approvedBy: "judge",
+  };
+  if ("report" in frame && frame.report) frame.report.pinnedOnset = date;
+  return frame;
+}
+function lotView(frame: Frame, approval: LotContext["approval"], extra: Partial<Source> = {}) {
+  frame.report = null;
+  delete frame.calibrationId;
+  delete frame.containment;
+  frame.lotContext = {
+    lotId: "GP-26Q4", status: "Held", held: true, approval,
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: approval !== "current",
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: sample.failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true,
+      approvedSource: approval === "current", approval, ...extra,
+    }],
+  };
+  return frame;
+}
+function lotOnly(frame: Frame, approval: LotContext["approval"], extra: Partial<Source> = {}) {
+  lotView(frame, approval, extra);
+  frame.lab = { instruments: [], calibrations: [], measurements: [] };
+  frame.records = [];
+  frame.failures = [];
+  return frame;
+}
+function labOnly(frame: Frame): LabView {
+  const { containment: _containment, report: _report, calibrationId: _calibrationId, ...lab } = frame;
+  return lab;
+}
+
+type Context = "calibration" | "lot" | "lot-only" | "lab";
+const IMPORT = "Use Edit lab, CSV import, Load corrected export, Preview import, then Import 2 measurements.";
+const REFUSAL = "Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
+const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release.";
+const WITHDRAW = "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft.";
+const RELEASE = "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
+const APPROVE = "Choose Approve release under the held source calibration.";
+const REPAIR = "Under its source calibration, choose Repair hold, then Approve release.";
+const REIMPORT = /Import 2 measurements|Load corrected export, Preview import/;
+
+function run(context: Context, frame: Frame | LabView): Result {
+  const result = walkthroughState(frame, context === "lab" ? "lab" : "panel");
+  assert.ok(result, `${context}: the hero walkthrough applies`);
+  return result;
+}
+
+/** Checks that hold for every frame, scripted or not. */
+function invariants(label: string, frame: Frame | LabView, result: Result) {
+  const state = (id: string) => result.steps.find((step) => step.id === id)!.state;
+  const reading = (id: string) => frame.lab.measurements.find((row) => row.id === id)?.value;
+  const saved = frame.lab.calibrations.some((entry) => (entry as OnsetCalibration).savedOnset);
+  const heroApplied = !saved && MASS_V3_CORRECTIONS.every(([id, value]) => reading(id) === value);
+  const onsetApplied = MASS_V3_ONSET_CORRECTIONS.every(([id, value]) => reading(id) === value);
+  const texts = [
+    ...result.steps.map(({ action }) => action),
+    ...result.recoveries.flatMap(({ title, possible, next, unknown }) => [title, possible, next, unknown]),
+  ];
+  if (heroApplied || onsetApplied)
+    for (const text of texts)
+      assert.doesNotMatch(text, REIMPORT, `${label}: an applied correction is never imported again`);
+  assert.equal(state("refused"), "check", `${label}: the Jira refusal stays Check in Jira`);
+  assert.equal(state("preview"), "next", `${label}: Preview 14 July waits for the release`);
+  const holds = "containment" in frame ? frame.containment?.holds : undefined;
+  if (!holds?.[0].withdrawals?.length)
+    assert.notEqual(result.withdrawalState, "done", `${label}: no withdrawal is invented`);
+  if (!holds?.[0].noticeIssueId)
+    assert.notEqual(state("drafted"), "done", `${label}: no draft is invented`);
+  if (heroApplied)
+    assert.notEqual(state("approved"), "done", `${label}: no approval of the original evidence is invented`);
+  for (const text of texts) assert.ok(!text.includes("\u2014"), `${label}: no em dash`);
+  for (const recovery of result.recoveries)
+    assert.ok(recovery.title && recovery.possible && recovery.next && recovery.unknown, `${label}: every recovery is complete`);
+}
+
+test("every normal step keeps its scripted action and adds no recovery in calibration, lot and Lab contexts", () => {
+  const rows: { context: Context; name: string; build: () => Frame | LabView; active: string; action: string }[] = [
+    { context: "calibration", name: "step 1 before the look-back", active: "lookback",
+      build: () => { const frame = snapshot(); frame.report = null; return frame; },
+      action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back." },
+    { context: "calibration", name: "step 2 draft", active: "drafted",
+      build: () => withoutDraft(snapshot("awaiting-approval")),
+      action: "In the failed Calibration's Look-back, choose Review containment, then Draft notice on GP-26Q2. Open the Jira draft and leave it unsent." },
+    { context: "calibration", name: "step 3 unheld", active: "approved", build: () => snapshot("no-hold"),
+      action: "If GP-26Q4 is not yet held, return to the Configure page and choose Finish optional sample setup." },
+    { context: "calibration", name: "step 3 awaiting", active: "approved", build: () => snapshot("awaiting-approval"), action: APPROVE },
+    { context: "calibration", name: "step 4", active: "corrected", build: () => snapshot("approved"), action: IMPORT },
+    { context: "calibration", name: "step 5 draft open", active: "refused",
+      build: () => withRecords(snapshot("stale", true), hero()), action: `${REFUSAL} ${REVIEW_DRAFT}` },
+    { context: "calibration", name: "step 5 withdraw", active: "refused",
+      build: () => withRecords(withObsoleteDraft(snapshot("stale", true)), hero()), action: `${REFUSAL} ${WITHDRAW}` },
+    { context: "calibration", name: "step 6 repair", active: "reapproved",
+      build: () => withRecords(withWithdrawal(snapshot("repair", true)), hero()), action: REPAIR },
+    { context: "calibration", name: "step 6 approve", active: "reapproved",
+      build: () => withRecords(withWithdrawal(snapshot("awaiting-approval", true)), hero()), action: APPROVE },
+    { context: "calibration", name: "step 6 release", active: "reapproved",
+      build: () => withRecords(withWithdrawal(snapshot("approved", true)), hero()), action: RELEASE },
+    { context: "lot", name: "step 3", active: "approved",
+      build: () => lotView(snapshot("awaiting-approval"), "awaiting"), action: APPROVE },
+    { context: "lot", name: "step 4", active: "corrected", build: () => lotView(snapshot("approved"), "current"), action: IMPORT },
+    { context: "lot", name: "step 5", active: "refused",
+      build: () => lotView(snapshot("stale", true), "stale"), action: `${REFUSAL} ${REVIEW_DRAFT}` },
+    { context: "lot", name: "step 6 repair", active: "reapproved", build: () => lotView(snapshot("repair", true), "repair"), action: REPAIR },
+    { context: "lot", name: "step 6 release", active: "reapproved", build: () => lotView(snapshot("approved", true), "current"), action: RELEASE },
+    { context: "lot-only", name: "step 5", active: "refused",
+      build: () => lotOnly(snapshot("stale", true), "stale"), action: `${REFUSAL} ${REVIEW_DRAFT}` },
+    { context: "lab", name: "step 1 before the look-back", active: "lookback",
+      build: () => {
+        const frame = labOnly(snapshot());
+        frame.lookBacks = [{ failureId: sample.failureId, error: "Evidence unavailable." }];
+        return frame;
+      },
+      action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back." },
+    { context: "lab", name: "step 4", active: "corrected", build: () => labOnly(snapshot()), action: IMPORT },
+    { context: "lab", name: "step 4 after import", active: "corrected", build: () => labOnly(snapshot("no-hold", true)),
+      action: "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira." },
+  ];
+  for (const row of rows) {
+    const label = `${row.context} ${row.name}`;
+    const frame = row.build();
+    const result = run(row.context, frame);
+    assert.equal(result.active, row.active, label);
+    assert.equal(result.current.action, row.action, `${label}: scripted text unchanged`);
+    assert.deepEqual(result.recoveries, [], `${label}: the scripted path is not a deviation`);
+    invariants(label, frame, result);
+  }
+});
+
+test("each deviation names what is still possible, the next action and what cannot be established, per context", () => {
+  const julyApplied = () =>
+    MASS_V3_ONSET_CORRECTIONS.reduce((frame, [id, value]) => setReading(frame, id, value), saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET));
+  const rows: {
+    context: Context;
+    deviation: Deviation | "none";
+    name: string;
+    build: () => Frame | LabView;
+    expected: Deviation[];
+    action?: string | RegExp;
+    check?: (result: Result) => void;
+  }[] = [
+    { context: "calibration", deviation: "corrected-before-approval", name: "awaiting approval",
+      build: () => withRecords(snapshot("awaiting-approval", true), hero([])),
+      expected: ["corrected-before-approval"], action: APPROVE,
+      check: ({ recoveries: [recovery] }) => {
+        assert.match(recovery.possible, /Jira's refusal on GP-26Q4 without a current approval/);
+        assert.match(recovery.next, /^Try the release transition on GP-26Q4 in Jira to see the refusal\. Choose Approve release/);
+        assert.match(recovery.next, /use a fresh sample and approve GP-26Q4 before you correct/);
+        assert.match(recovery.unknown, /lists none for GP-26Q4/);
+      } },
+    { context: "calibration", deviation: "corrected-before-approval", name: "approved after correcting",
+      build: () => withRecords(withWithdrawal(snapshot("approved", true)), hero([])),
+      expected: ["corrected-before-approval"], action: RELEASE,
+      check: ({ recoveries: [recovery] }) => assert.match(recovery.possible, /GP-26Q4 has a current approval/) },
+    { context: "lot", deviation: "corrected-before-approval", name: "not visible from the lot",
+      build: () => lotView(snapshot("awaiting-approval", true), "awaiting"), expected: [], action: APPROVE,
+      check: ({ steps }) => assert.equal(steps[2].state, "earlier") },
+    { context: "lab", deviation: "corrected-before-approval", name: "not visible from Lab",
+      build: () => labOnly(snapshot("awaiting-approval", true)), expected: [],
+      check: ({ steps }) => assert.equal(steps[2].state, "elsewhere") },
+    { context: "calibration", deviation: "skipped-notice", name: "corrected without a draft",
+      build: () => withRecords(withoutDraft(snapshot("stale", true)), hero()),
+      expected: ["skipped-notice"], action: `${REFUSAL} ${REVIEW_DRAFT}`,
+      check: ({ recoveries: [recovery], withdrawalState }) => {
+        assert.equal(withdrawalState, "next");
+        assert.match(recovery.next, /^Leave Withdraw draft aside\. Continue with step 5: Verify the refusal and withdraw the draft\./);
+        assert.match(recovery.unknown, /Whether B's notice was ever drafted/);
+      } },
+    { context: "calibration", deviation: "skipped-notice", name: "with correcting before approval",
+      build: () => withRecords(withoutDraft(snapshot("awaiting-approval", true)), hero([])),
+      expected: ["corrected-before-approval", "skipped-notice"], action: APPROVE },
+    { context: "lot", deviation: "skipped-notice", name: "not visible from the lot",
+      build: () => lotView(snapshot("stale", true), "stale"), expected: [],
+      check: ({ steps }) => assert.equal(steps[1].state, "elsewhere") },
+    { context: "lab", deviation: "skipped-notice", name: "not visible from Lab",
+      build: () => labOnly(snapshot("stale", true)), expected: [],
+      check: ({ steps }) => assert.equal(steps[1].state, "elsewhere") },
+    { context: "calibration", deviation: "none", name: "an onset proposal alone",
+      build: () => {
+        const frame = snapshot("awaiting-approval");
+        frame.containment!.onset = { proposal: {
+          generation: "proposal", date: MASS_V3_JULY_ONSET, issueKey: "LAB-42", summary: "Asset tag",
+          fictionalProposer: true, proposedByYou: false, maySign: true,
+          effect: { reviewBefore: 16, reviewAfter: 11, customersBefore: ["B", "C"], customersAfter: ["C"],
+            heldBefore: ["GP-26Q4"], heldAfter: ["GP-26Q4"] },
+        } };
+        return frame;
+      },
+      expected: [], action: APPROVE },
+    { context: "calibration", deviation: "different-onset", name: "14 July saved",
+      build: () => saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET), expected: ["different-onset"],
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.equal(recovery.title, "The 14 July onset is saved");
+        assert.match(recovery.possible, /saved-onset exercise: 11 results need review/);
+        assert.match(recovery.next, /^Choose Propose restoring the unpinned assessment\. A different person then chooses Approve restoration/);
+        assert.match(recovery.unknown, /before the onset was saved/);
+        assert.equal(steps[3].action, IMPORT, "the saved-onset exchange is still on offer");
+      } },
+    { context: "calibration", deviation: "different-onset", name: "14 July saved and its exchange applied",
+      build: julyApplied, expected: ["different-onset"],
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.match(recovery.possible, /^The saved-onset exchange is applied: GP-BAL03-03 reads 99964 mg and GP-BAL03-06 reads 100055 mg\./);
+        assert.match(steps[3].action, /^Applied under the saved onset: .* Do not import the corrected export again\.$/);
+      } },
+    { context: "calibration", deviation: "different-onset", name: "another date saved",
+      build: () => saveOnset(snapshot("stale"), SAMPLE_V3_EVENTS[0].at), expected: ["different-onset"],
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.equal(recovery.title, "A different onset is saved");
+        assert.match(recovery.possible, /The hero figures assume the unpinned assessment/);
+        assert.match(steps[3].action, /^Load corrected export is not offered under the saved onset/);
+      } },
+    { context: "lot", deviation: "different-onset", name: "onset needs re-approval",
+      build: () => lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }), expected: ["different-onset"],
+      check: ({ recoveries: [recovery] }) => assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/) },
+    { context: "lot-only", deviation: "different-onset", name: "onset needs re-approval without readings",
+      build: () => lotOnly(snapshot("stale"), "stale", { onsetNeedsReapproval: true }), expected: ["different-onset"],
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.match(recovery.possible, /^A current hold, a second-person approval and the release on the saved onset's evidence/);
+        assert.match(steps[3].action, /^This view cannot see the readings/);
+      } },
+    { context: "lab", deviation: "different-onset", name: "14 July saved",
+      build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET), expected: ["different-onset"],
+      check: ({ recoveries: [recovery] }) => assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/) },
+    { context: "calibration", deviation: "newer-correction", name: "a later saved record",
+      build: () => withRecords(snapshot("stale", true), hero(), correction([[other.id, other.value]])),
+      expected: ["newer-correction"],
+      check: ({ recoveries: [recovery] }) => {
+        assert.match(recovery.possible, /one made before the newer correction is stale/);
+        assert.equal(recovery.next, "Continue with step 5: Verify the refusal and withdraw the draft.");
+        assert.match(recovery.unknown, /and the saved correction records\.$/);
+      } },
+    { context: "calibration", deviation: "newer-correction", name: "another reading edited after the hero exchange",
+      build: () => withRecords(setReading(snapshot("stale", true), other.id, other.value + 1), hero(), correction([[other.id, other.value + 1]])),
+      expected: ["newer-correction"],
+      check: ({ recoveries: [recovery] }) =>
+        assert.match(recovery.next, new RegExp(`^To match the guide's figures, use Edit lab, CSV import to restore ${other.id} to the sample values\\.`)) },
+    { context: "calibration", deviation: "newer-correction", name: "one of the pair edited otherwise",
+      build: () => setReading(snapshot("awaiting-approval"), "GP-BAL01-03", 100016),
+      expected: ["newer-correction"], action: APPROVE,
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.match(steps[3].action, new RegExp(`^Load corrected export is offered only while GP-BAL01-03 reads ${initial("GP-BAL01-03").value} mg and GP-BAL01-20 reads ${initial("GP-BAL01-20").value} mg\\.`));
+        assert.match(recovery.next, /then Load corrected export\.$/);
+        assert.equal(steps[3].state, "unknown");
+      } },
+    { context: "calibration", deviation: "newer-correction", name: "the hero exchange undone",
+      build: () => withRecords(snapshot("stale"), hero(), correction(MASS_V3_CORRECTIONS.map(([id]) => [id, initial(id).value]))),
+      expected: ["newer-correction"],
+      check: ({ recoveries: [recovery] }) => {
+        assert.match(recovery.possible, /Load corrected export is offered again/);
+        assert.equal(recovery.next, IMPORT, "the undone exchange may be imported again");
+      } },
+    { context: "lot", deviation: "newer-correction", name: "another reading edited",
+      build: () => lotView(setReading(snapshot("stale", true), other.id, other.value + 1), "stale"),
+      expected: ["newer-correction"],
+      check: ({ recoveries: [recovery] }) => assert.match(recovery.next, new RegExp(`restore ${other.id}`)) },
+    { context: "lot-only", deviation: "newer-correction", name: "readings not visible",
+      build: () => lotOnly(setReading(snapshot("stale", true), other.id, other.value + 1), "stale"), expected: [] },
+    { context: "lab", deviation: "newer-correction", name: "one of the pair edited otherwise",
+      build: () => setReading(labOnly(snapshot()), "GP-BAL01-03", 100016), expected: ["newer-correction"],
+      action: /^Load corrected export is offered only while GP-BAL01-03 reads/ },
+    { context: "calibration", deviation: "reopened-corrected", name: "no correction record loaded",
+      build: () => snapshot("stale", true), expected: ["reopened-corrected"], action: `${REFUSAL} ${REVIEW_DRAFT}`,
+      check: ({ recoveries: [recovery], steps }) => {
+        assert.equal(recovery.next, "Do not import the corrected export again. Continue with step 5: Verify the refusal and withdraw the draft.");
+        assert.match(recovery.unknown, /no saved correction record is loaded/);
+        assert.equal(steps[3].action, "Applied: GP-BAL01-03 reads 100015 mg and GP-BAL01-20 reads 100034 mg. Do not import the corrected export again.");
+      } },
+    { context: "calibration", deviation: "reopened-corrected", name: "records truncated",
+      build: () => { const frame = snapshot("approved", true); frame.containment!.correctionsTruncated = 3; return frame; },
+      expected: ["reopened-corrected"], action: RELEASE,
+      check: ({ recoveries: [recovery] }) => {
+        assert.match(recovery.possible, /GP-26Q4 has a current approval/);
+        assert.match(recovery.unknown, /no saved correction record is still stored/);
+      } },
+    { context: "lot", deviation: "reopened-corrected", name: "lot resumes from evidence",
+      build: () => lotView(snapshot("approved", true), "current"), expected: [], action: RELEASE,
+      check: ({ steps }) => assert.match(steps[3].action, /^Applied: /) },
+    { context: "lot-only", deviation: "reopened-corrected", name: "lot without readings",
+      build: () => lotOnly(snapshot("approved", true), "current"), expected: [],
+      action: "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything." },
+    { context: "lab", deviation: "reopened-corrected", name: "Lab resumes from evidence",
+      build: () => labOnly(snapshot("approved", true)), expected: [],
+      action: "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira." },
+  ];
+  const covered = new Set(rows.map(({ context, deviation }) => `${deviation}:${context === "lot-only" ? "lot" : context}`));
+  for (const deviation of ["corrected-before-approval", "skipped-notice", "different-onset", "newer-correction", "reopened-corrected"])
+    for (const context of ["calibration", "lot", "lab"])
+      assert.ok(covered.has(`${deviation}:${context}`), `${deviation} is exercised in ${context}`);
+  for (const row of rows) {
+    const label = `${row.context} ${row.deviation} ${row.name}`;
+    const frame = row.build();
+    const result = run(row.context, frame);
+    assert.deepEqual(result.recoveries.map(({ deviation }) => deviation), row.expected, label);
+    if (typeof row.action === "string") assert.equal(result.current.action, row.action, `${label}: next action`);
+    else if (row.action) assert.match(result.current.action, row.action, `${label}: next action`);
+    row.check?.(result);
+    invariants(label, frame, result);
+  }
+});
+
+function harness(stored: Frame | LabView) {
+  const requests: string[] = [];
+  const client: Client = {
+    async request<T>(name: string) {
+      requests.push(name);
+      if (name === "panelSnapshot" || name === "labSnapshot") return stored as T;
+      if (name === "onsetCandidates") return { onsetCandidates: [], checkProposals: [] } as T;
+      if (name === "listCases") return { cases: [] } as T;
+      assert.fail(`Unexpected request: ${name}`);
+    },
+    async watch() {
+      return async () => {};
+    },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  return { client, requests };
+}
+
+test("the rendered rail shows each recovery beside an unchanged headline without new requests", async () => {
+  const cases: {
+    mode: "panel" | "lab";
+    stored: Frame | LabView;
+    deviations: Deviation[];
+    headline: RegExp;
+    requests: string[];
+  }[] = [
+    { mode: "panel", stored: withRecords(withoutDraft(snapshot("awaiting-approval", true)), hero([])),
+      deviations: ["corrected-before-approval", "skipped-notice"],
+      headline: /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/,
+      requests: ["panelSnapshot", "onsetCandidates"] },
+    { mode: "panel", stored: lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }),
+      deviations: ["different-onset"], headline: /^Step 5 of 7: /, requests: ["panelSnapshot"] },
+    { mode: "lab", stored: setReading(labOnly(snapshot()), "GP-BAL01-03", 100016),
+      deviations: ["newer-correction"], headline: /^Step 4 of 7: Correct two values\. Next action: Load corrected export is offered only while/,
+      requests: ["labSnapshot", "onsetCandidates"] },
+    { mode: "panel", stored: snapshot("awaiting-approval"), deviations: [],
+      headline: /^Step 3 of 7: Approve the original hold\. Next action: Choose Approve release under the held source calibration\.$/,
+      requests: ["panelSnapshot", "onsetCandidates"] },
+  ];
+  for (const entry of cases) {
+    const app = harness(entry.stored);
+    const view = render(<App mode={entry.mode} client={app.client} />);
+    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    assert.match(within(rail).getByText(/^Step \d of 7:/).textContent!, entry.headline);
+    const shown = [...rail.querySelectorAll("[data-deviation]")];
+    assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
+    for (const node of shown) {
+      assert.match(node.textContent!, /Still possible: /);
+      assert.match(node.textContent!, /Next: /);
+      assert.match(node.textContent!, /Not established by this view: /);
+    }
+    await waitFor(() => assert.deepEqual(app.requests, entry.requests));
+    view.unmount();
+  }
+});
