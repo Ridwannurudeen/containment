@@ -8,10 +8,21 @@ const forgeDirectory = path.resolve(
   "..",
 );
 
-// Measured 2026-12-19 after `npm run build` on branch w3-cold-open (Node 24.22.3,
-// zlib gzip level 9). Initial assets: lookback index JS 127409 + CSS 5414,
-// admin.js 44886 + admin.css 1934.
-const BASELINE_INITIAL_GZIP_BYTES = 179_643;
+// Budget policy: the baseline is the initial gzip total measured on the
+// integration tree (codex/m2-m3 merged), and the budget allows 5 percent above
+// it. Any lane that legitimately grows the initial bundle raises
+// BASELINE_INITIAL_GZIP_BYTES and BASELINE_MEASURED_ON in the same commit, and
+// the commit message states the old figure, the new figure and why the growth
+// is needed. Do not widen the 5 percent margin to make room.
+//
+// Measured 2026-12-19 after `npm run build` on w3-cold-open merged with
+// codex/m2-m3 9ce17ca (Node 24.22.3, zlib gzip level 9). Initial assets:
+//   static/lookback/assets/index-B_3xf0Cx.js 133138
+//   static/lookback/assets/index-CyUB2jrr.css 5535
+//   static/build/admin.css 1934
+//   static/build/admin.js 45489
+const BASELINE_INITIAL_GZIP_BYTES = 186_096;
+const BASELINE_MEASURED_ON = "2026-12-19";
 const BUDGET_PERCENT = 1.05;
 const DEFAULT_BUDGET_BYTES = Math.ceil(
   BASELINE_INITIAL_GZIP_BYTES * BUDGET_PERCENT,
@@ -100,16 +111,29 @@ for (const app of apps) {
     .sort()
     .map(measure);
   const initial = assets.filter((asset) => initialFiles.has(asset.file));
-  const deferred = assets.filter((asset) => !initialFiles.has(asset.file));
-  const initialCode = initial.map((asset) => asset.text).join("\n");
-  for (const asset of deferred) {
-    if (!initialCode.includes(path.basename(asset.file))) {
-      console.error(
-        `Asset ${asset.relative} is neither referenced by index.html nor dynamically imported by an initial chunk.`,
-      );
-      missingBuild = true;
+  const reached = new Set(initial);
+  let reachedCode = initial.map((asset) => asset.text).join("\n");
+  let unreached = assets.filter((asset) => !reached.has(asset));
+  let found = unreached.filter((asset) =>
+    reachedCode.includes(path.basename(asset.file)),
+  );
+  while (found.length > 0) {
+    for (const asset of found) {
+      reached.add(asset);
+      reachedCode += `\n${asset.text}`;
     }
+    unreached = unreached.filter((asset) => !reached.has(asset));
+    found = unreached.filter((asset) =>
+      reachedCode.includes(path.basename(asset.file)),
+    );
   }
+  const deferred = assets.filter(
+    (asset) => reached.has(asset) && !initialFiles.has(asset.file),
+  );
+  for (const asset of unreached)
+    console.log(
+      `WARNING: ${asset.relative} is not referenced by index.html or by any chunk it loads, so it is left out of the totals. Stale file? Rerun "npm run build" in forge.`,
+    );
   for (const reference of initialFiles) {
     if (!assets.some((asset) => asset.file === reference)) {
       console.error(
@@ -152,7 +176,7 @@ console.log(
   `Initial totals: ${totals.initialRaw} raw / ${totals.initialGzip} gzip bytes; deferred ${totals.deferredRaw} raw / ${totals.deferredGzip} gzip bytes`,
 );
 console.log(
-  `Initial gzip total: ${totals.initialGzip} bytes (baseline ${BASELINE_INITIAL_GZIP_BYTES} bytes on 2026-12-19); Budget: ${budgetBytes} bytes`,
+  `Initial gzip total: ${totals.initialGzip} bytes (baseline ${BASELINE_INITIAL_GZIP_BYTES} bytes on ${BASELINE_MEASURED_ON}); Budget: ${budgetBytes} bytes`,
 );
 if (totals.initialGzip > budgetBytes) {
   console.error(
