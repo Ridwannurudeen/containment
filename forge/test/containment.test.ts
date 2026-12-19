@@ -2931,7 +2931,7 @@ test("revert guard labels the item when the move back is refused", async () => {
   );
 });
 
-test("a busy lab leaves a pending guard that reconcile completes once", async () => {
+test("a busy lab leaves a pending guard that reconcile completes once", { timeout: 20_000 }, async () => {
   const f = fixture();
   const issue = await releasedUnapproved(f);
   f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });

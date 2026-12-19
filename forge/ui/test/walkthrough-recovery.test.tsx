@@ -622,13 +622,57 @@ test("the rendered rail shows each recovery with its headline without new reques
     assert.match(within(rail).getByText(/^(?:Step \d of 7:|Saved onset:)/).textContent!, entry.headline);
     const shown = [...rail.querySelectorAll("[data-deviation]")];
     assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
+    const headline = rail.querySelector(".walkthrough-action")!.textContent!;
     for (const node of shown) {
       assert.equal(node.getAttribute("role"), "note");
       assert.match(node.textContent!, /Still possible: /);
-      assert.match(node.textContent!, /Next: /);
+      const repeated = node.getAttribute("data-deviation") === "different-onset" && headline.includes("Next action: ");
+      if (repeated) assert.doesNotMatch(node.textContent!, /Next: /, `${entry.mode}: the saved-onset body does not repeat the header's next action`);
+      else assert.match(node.textContent!, /Next: /);
       assert.match(node.textContent!, /Not established by this view: /);
     }
     await waitFor(() => assert.deepEqual(app.requests, entry.requests));
+    view.unmount();
+  }
+});
+
+test("the saved-onset header says the next action once and every other line stays in the body", async () => {
+  const julyApplied = () => MASS_V3_ONSET_CORRECTIONS.reduce(
+    (frame, [id, value]) => setReading(frame, id, value),
+    saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET),
+  );
+  const cases: { name: string; mode: "panel" | "lab"; stored: Frame | LabView }[] = [
+    { name: "panel saved-onset exercise", mode: "panel",
+      stored: saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET) },
+    { name: "lab saved-onset exercise", mode: "lab",
+      stored: saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET) },
+    { name: "panel saved-onset exchange applied", mode: "panel", stored: julyApplied() },
+    { name: "panel another onset saved", mode: "panel",
+      stored: saveOnset(snapshot("stale"), SAMPLE_V3_EVENTS[0].at) },
+    { name: "panel onset needs re-approval", mode: "panel",
+      stored: lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }) },
+    { name: "panel lot without readings", mode: "panel",
+      stored: lotOnly(snapshot("stale"), "stale", { onsetNeedsReapproval: true }) },
+  ];
+  for (const entry of cases) {
+    const frame = entry.stored;
+    const result = run(entry.mode === "lab" ? "lab" : "calibration", frame);
+    const app = harness(frame);
+    const view = render(<App mode={entry.mode} client={app.client} />);
+    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+    assert.ok(headline.startsWith("Saved onset: ") || headline.startsWith("Saved-onset exercise: "), entry.name);
+    const marker = "Next action: ";
+    assert.ok(headline.includes(marker), `${entry.name}: the header carries the next action`);
+    const next = headline.slice(headline.indexOf(marker) + marker.length);
+    assert.equal(next, result.recoveries[0].next, `${entry.name}: the header uses the saved-onset next action`);
+    assert.equal(rail.textContent!.split(next).length - 1, 1, `${entry.name}: the next action is said once`);
+    const recovery = rail.querySelector('[data-deviation="different-onset"]')!;
+    const body = recovery.textContent!;
+    assert.ok(body.includes(`${result.recoveries[0].title}. Still possible: ${result.recoveries[0].possible}`), entry.name);
+    assert.ok(body.includes(`Not established by this view: ${result.recoveries[0].unknown}`), entry.name);
+    assert.doesNotMatch(body, /Next: /, `${entry.name}: the body does not repeat the next action`);
+    assert.ok(within(rail).getByText("Show all steps"), entry.name);
     view.unmount();
   }
 });
