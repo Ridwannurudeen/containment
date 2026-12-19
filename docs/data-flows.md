@@ -1,6 +1,6 @@
 ﻿# As-Found data flows
 
-Source inventory for the native-only candidate. The judged application uses native Forge, Jira, native Rovo and optional Atlassian integrations. The retained `remote/` source is outside the release. This inventory matches the code at `codex/m2-m3` commit `6a9f1cc`, including the merged reversal, leftovers, Teamwork Graph (`w3-graph-value`), decision-delta, impact-baseline, impact-verifier, notice-brief and swap-atlas lanes. Match it to the exact tested build and installed environment before publication.
+Source inventory for the native-only candidate. The judged application uses native Forge, Jira, native Rovo and optional Atlassian integrations. The retained `remote/` source is outside the release. This inventory matches the code at `codex/m2-m3` commit `6a9f1cc`, including the merged reversal, leftovers, Teamwork Graph (`w3-graph-value`), decision-delta, impact-baseline and impact-verifier lanes; the notice-brief and swap-atlas rows are checked against `codex/m2-m3` commit `fee92d0`. Match it to the exact tested build and installed environment before publication.
 
 ## Browser, Forge and Jira
 
