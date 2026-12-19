@@ -1297,6 +1297,93 @@ footer {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Swap census explorer */
+.table-scroll {
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+.swap-atlas {
+  margin-block: 16px 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.swap-atlas > summary {
+  color: var(--ink);
+}
+.swap-atlas > summary h3 {
+  display: inline;
+  margin: 0;
+  font-size: 16px;
+}
+.swap-atlas-body {
+  margin-top: 12px;
+}
+.swap-atlas-note {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--warning);
+  border-radius: 3px;
+}
+.swap-atlas-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.swap-atlas-filter legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-weight: 600;
+}
+.swap-atlas-filter label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.swap-atlas-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.swap-atlas-table caption {
+  margin-bottom: 8px;
+  text-align: left;
+  color: var(--muted);
+}
+.swap-atlas-table th,
+.swap-atlas-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  white-space: nowrap;
+}
+.swap-atlas-table th:first-child {
+  font-weight: 400;
+}
+.swap-atlas-table button {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.swap-atlas-table tr.swap-atlas-active > * {
+  background: var(--selected);
+}
+.swap-atlas-preview {
+  margin-top: 16px;
+}
+.swap-atlas-preview .amendment {
+  margin-bottom: 0;
+}
+@media (max-width: 480px) {
+  .swap-atlas-filter label {
+    min-height: 44px;
+  }
+}
 .correction-record {
   margin-top: 28px;
   border-top: 1px solid var(--line);

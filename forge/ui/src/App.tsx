@@ -21,6 +21,7 @@ import { MeasurementSaveOutcomeUnknown, type Client } from "./client.ts";
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
+import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
 
@@ -1039,6 +1040,7 @@ export function App({
         aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
         onKeyDown={dismissDisclosure}
       >
+        {panel?.lotContext && <ReleaseBlockers lot={panel.lotContext} />}
         {panel ? (
           <Panel
             data={panel}

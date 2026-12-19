@@ -344,6 +344,29 @@ test("the hero swap keeps identical 49/8/8 totals but a different customer conse
   assert.equal(proposedVerdict(hero), "still conforms");
 });
 
+test("a customer name containing a comma stays one name in the exchange consequence", async () => {
+  const app = fixture();
+  const q2 = app.snapshot.records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === "GP-26Q2",
+  )!;
+  assert.equal(q2.record.kind, "lot");
+  if (q2.record.kind !== "lot") throw new Error("expected the GP-26Q2 lot record");
+  q2.record.data.customer = "Fictional Customer B, Inc.";
+  const { articles } = await showOutcomes(app);
+  const lines = articles.map(
+    (article) =>
+      article.querySelector(".three-outcome-customers-line")!.textContent,
+  );
+  assert.equal(
+    lines[0],
+    "No customer enters or leaves review. Fictional Customer B, Inc. and Fictional Customer C stay in review.",
+  );
+  assert.equal(
+    lines[2],
+    "Fictional Customer B, Inc. leaves review. Fictional Customer C stays in review.",
+  );
+});
+
 test("previewing all three outcomes sends only read-only preview requests", async () => {
   const app = fixture();
   const { challenge, articles } = await showOutcomes(app);

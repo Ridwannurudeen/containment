@@ -404,7 +404,9 @@ test("Lab before correction keeps CSV import as the active next action", async (
   assert.equal(states(rail)[2], "elsewhere");
   assert.equal(states(rail)[6], "next");
   assert.equal(within(rail).queryAllByText("Earlier").length, 0);
-  assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]);
+  await waitFor(() =>
+    assert.deepEqual(app.requests, ["labSnapshot", "onsetCandidates"]),
+  );
 });
 
 test("full-access lot uses the matching source hash and current approval, even when maySign is false", async () => {

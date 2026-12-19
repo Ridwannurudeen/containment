@@ -489,3 +489,54 @@ test("run_lookback, list_suspect_results, explain_verdict, and check_fit_for_use
     unavailable,
   );
 });
+
+test("imported-case next steps name the case: target for run_lookback, never a Jira key, and carry no release determination", async () => {
+  const { actions } = await makeCaseParityFixture();
+  for (const caseId of ["pressure-torque-01", "org:pressure-01"]) {
+    const fit = (await actions(
+      "check_fit_for_use",
+      { instrumentId: `case:${caseId}:PT-101`, at: "2026-09-15T00:00:00.000Z" },
+      SITE,
+    )) as { refused: boolean; nextStep: string };
+    assert.equal(fit.refused, true);
+    assert.equal(
+      fit.nextStep,
+      `Run run_lookback with issueId case:${caseId}:CAL-PT-FAIL for the failed Calibration to review affected results.`,
+    );
+    assert.doesNotMatch(fit.nextStep, /Jira key/);
+    const target = /issueId (case:\S+) for/.exec(fit.nextStep)![1];
+    const run = (await actions("run_lookback", { issueId: target }, SITE)) as {
+      caseId: string;
+      calibrationId: string;
+      continuationHash: string;
+      nextStep: string;
+    };
+    assert.equal(run.caseId, caseId);
+    assert.equal(run.calibrationId, "CAL-PT-FAIL");
+    assert.match(run.nextStep, /^Pass continuationHash to list_suspect_results or explain_verdict/);
+    assert.match(run.nextStep, /read-only and carries no release authority/);
+    const measurement = (await actions(
+      "explain_verdict",
+      { issueId: target, hash: run.continuationHash, measurementId: "M-PT-1" },
+      SITE,
+    )) as { release?: unknown; nextStep: string };
+    assert.equal(measurement.release, undefined);
+    assert.match(measurement.nextStep, /no release determination and cannot confirm release status/);
+    assert.match(measurement.nextStep, /explain_verdict with lotId LOT-PT-1/);
+    const lot = (await actions(
+      "explain_verdict",
+      { issueId: target, hash: run.continuationHash, lotId: "LOT-PT-1" },
+      SITE,
+    )) as { release?: unknown; nextStep: string };
+    assert.equal(lot.release, undefined);
+    assert.match(lot.nextStep, /no release determination or release authority/);
+    assert.match(lot.nextStep, /case review in Jira/);
+  }
+  const pass = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "case:pressure-torque-01:TW-202", at: "2026-09-15T00:00:00.000Z" },
+    SITE,
+  )) as { refused: boolean; nextStep: string };
+  assert.equal(pass.refused, false);
+  assert.doesNotMatch(pass.nextStep, /run_lookback|failed Calibration/);
+});

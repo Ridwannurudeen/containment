@@ -1092,8 +1092,8 @@ function correctionLines(
   );
   lines.push(
     reviewChange({
-      saved: customerList(before),
-      proposed: customerList(after),
+      saved: before.customers.map((group) => group.customer),
+      proposed: after.customers.map((group) => group.customer),
     }).line,
   );
   for (const { lot } of before.lots) {
