@@ -135,12 +135,14 @@ function sampleEvent(input: unknown): SampleEvent {
     "at",
     "kind",
     "summary",
+    "linkedTo",
   ]);
+  const identifier = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   if (
     typeof value.id !== "string" ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.id) ||
+    !identifier.test(value.id) ||
     typeof value.instrumentId !== "string" ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.instrumentId) ||
+    !identifier.test(value.instrumentId) ||
     typeof value.at !== "string" ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
       value.at,
@@ -151,7 +153,11 @@ function sampleEvent(input: unknown): SampleEvent {
       value.kind !== "deviation") ||
     typeof value.summary !== "string" ||
     !value.summary.trim() ||
-    value.summary.length > 255
+    value.summary.length > 255 ||
+    (value.linkedTo !== undefined &&
+      (typeof value.linkedTo !== "string" ||
+        !identifier.test(value.linkedTo) ||
+        value.linkedTo === value.id))
   )
     throw new Error("The sample event ledger contains an invalid event.");
   return value as unknown as SampleEvent;
@@ -575,6 +581,11 @@ export class Jira {
     if (
       new Set(requested.map((event) => event.id)).size !== requested.length ||
       requested.some((event) => event.instrumentId !== setup.instrumentId) ||
+      requested.some(
+        (event) =>
+          event.linkedTo !== undefined &&
+          !requested.some((target) => target.id === event.linkedTo),
+      ) ||
       setup.events.some(
         (entry) =>
           entry.removed ||
@@ -676,7 +687,16 @@ export class Jira {
       }
       const issue = await this.issue(entry.issueId);
       assertEventOwnership(issue, setup, entry);
-      const linked = await this.link(issue, standardIssueId, linkTypeId);
+      const linkTarget =
+        event.linkedTo === undefined
+          ? standardIssueId
+          : setup.events.find((target) => target.event.id === event.linkedTo)
+              ?.issueId;
+      if (!linkTarget)
+        throw new Error(
+          "The linked sample event has no work item. Retry sample setup.",
+        );
+      const linked = await this.link(issue, linkTarget, linkTypeId);
       if (!hadIssue || linked) return event;
     }
   }
