@@ -147,13 +147,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   > = {};
   function define<T>(
     name: string,
-    operation: (site: string, payload: unknown) => Promise<T>,
+    operation: (site: string, payload: unknown, started: number) => Promise<T>,
   ) {
     handlers[name] = async ({ context, payload }) => {
+      const started = Date.now();
       try {
         await dependencies.user.requireAdmin();
         const site = trustedSite(context, dependencies.appContext());
-        const value = await operation(site, payload);
+        const value = await operation(site, payload, started);
         return { ok: true, value };
       } catch (error: unknown) {
         return failureReply(error);
@@ -330,7 +331,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       issueTypes: (project.issueTypes ?? []).filter((entry) => !entry.subtask),
     };
   });
-  define("saveSettings", async (site, input) => {
+  define("saveSettings", async (site, input, started) => {
     const { settingsVersion: expectedVersion, ...payload } = payloadObject(input);
     if (typeof payload.projectId !== "string" || !/^\d+$/.test(payload.projectId))
       throw new Error("Choose a software space.");
@@ -350,6 +351,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       { ...payload, recordsMode: dependencies.recordsMode },
       dependencies.recordsMode,
       expectedVersion,
+      started,
     );
     return { message: "Settings saved." };
   });
@@ -502,7 +504,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       );
     return resetSample(site, { generation });
   });
-  define("runLookBack", async (site) => {
+  define("runLookBack", async (site, _input, started) => {
     const { records, verifySnapshot } = await configuredAccess(site);
     const failure = records.find(
       (entry) =>
@@ -512,14 +514,20 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     );
     if (!failure?.issueId)
       throw new Error("Create the sample lab before running its look-back.");
-    const report = await dependencies.service.run(site, failure.issueId, verifySnapshot);
+    const report = await dependencies.service.run(
+      site,
+      failure.issueId,
+      verifySnapshot,
+      false,
+      started,
+    );
     if (!report)
       throw new Error(
         "The sample calibration is not ready for look-back. Finish creating the sample and retry.",
       );
     return { counts: report.counts, policy: report.policy, hash: report.hash };
   });
-  define("legacyLotCustomer", async (site, input) => {
+  define("legacyLotCustomer", async (site, input, started) => {
     const { issueId, use, version } = payloadObject(input);
     if (typeof issueId !== "string" || !/^\d{1,20}$/.test(issueId)) throw new EvidenceUnavailable();
     if (!dependencies.legacyLotCustomer) throw new Error("Legacy lot customer review is unavailable.");
@@ -529,10 +537,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       return dependencies.user.issue(id);
     };
     if (use === undefined && version === undefined)
-      return (await dependencies.legacyLotCustomer(site, issueId, authorize)) ?? null;
+      return (
+        (await dependencies.legacyLotCustomer(site, issueId, authorize, undefined, started)) ?? null
+      );
     if ((use !== "jira" && use !== "sql") || typeof version !== "string" || !/^[a-f0-9]{64}$/.test(version))
       throw new Error("Choose a customer source from the current lot customer conflict.");
-    await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version });
+    await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version }, started);
     return { resolved: true };
   });
   return makeResolver(handlers);
@@ -792,7 +802,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             if (!dependencies.containment.clearStaleHold)
               throw new Error("Clearing a stale hold is unavailable.");
             const value = await dependencies.containment.clearStaleHold(
-              site, panelIssueId!, source.issueId, actor, authorizeTarget, access, revision,
+              site, panelIssueId!, source.issueId, actor, authorizeTarget, access, revision, started,
             );
             return { ok: true, value };
           }
@@ -801,7 +811,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             throw new Error("The evidence changed. Refresh the lot panel before continuing.");
           if (name === "signRelease") await requireApprover();
           const { lotId, held, approved } = await dependencies.containment[name === "holdLot" ? "hold" : "sign"](
-            site, source.issueId, lot.record.data.id, input.hash, actor, authorizeTarget, revision, access,
+            site, source.issueId, lot.record.data.id, input.hash, actor, authorizeTarget, revision, access, started,
           );
           return { ok: true, value: { lotId, held, approved } };
         }
@@ -920,6 +930,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.checkStability,
             authorize,
             verifySnapshot,
+            started,
           );
           return { ok: true, value };
         }
@@ -970,6 +981,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               input.rationale.trim(),
               input.restore,
               typeof input.fingerprint === "string" ? input.fingerprint : undefined,
+              started,
             );
             return { ok: true, value };
           }
@@ -989,6 +1001,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             revision,
             access,
             settings.approverGroup,
+            started,
           );
           return { ok: true, value };
         }
@@ -1019,6 +1032,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               revision,
               authorizeTarget,
               access,
+              started,
             );
             return { ok: true, value };
           }
@@ -1042,6 +1056,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               },
               access,
               resumeRevision,
+              started,
             );
             return { ok: true, value };
           }
@@ -1066,6 +1081,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             authorizeTarget,
             revision,
             access,
+            started,
           );
           if (value.noticeIssueId)
             await authorizeTarget(value.noticeIssueId, "edit");
@@ -1135,6 +1151,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               actor,
               value.revision,
               access,
+              started,
             );
             for (const hold of snapshot.holds) {
               if (!hold.noticeIssueId) continue;
@@ -1244,6 +1261,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   );
                 },
                 verifySnapshot,
+                started,
               )
             : await dependencies.service.saveMeasurements(
                 site,
@@ -1323,7 +1341,7 @@ export const handler = createAdminResolver({
   prepareStorage: () => storagePreparation.ensureSchema(),
   preflightWorkflow: (settings) => workflows.preflight(workflowInput(settings)),
   selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
-  legacyLotCustomer: (site, issueId, authorize, resolution) => service.legacyLotCustomer(site, issueId, authorize, resolution),
+  legacyLotCustomer: (site, issueId, authorize, resolution, started) => service.legacyLotCustomer(site, issueId, authorize, resolution, started),
   async verifyGate(site, access, target) {
     return containment.verifyWorkflowProtection(
       site, target, access,
@@ -1420,6 +1438,7 @@ export function createReleaseValidator(dependencies: {
   return async (
     event: unknown,
   ): Promise<{ result: boolean; errorMessage?: string }> => {
+    const started = Date.now();
     let step = "payload";
     try {
       const input = payloadObject(event);
@@ -1441,6 +1460,7 @@ export function createReleaseValidator(dependencies: {
           if (context === "setup-check") setupRefusal = reason;
         },
         targetId,
+        started,
       );
       return result
         ? { result: true }
@@ -1490,6 +1510,17 @@ export const releaseValidator = createReleaseValidator({
  * changelog may be an object with `items` or a bare list. The app's own events
  * are skipped; the guard's state checks also stop a loop without this.
  */
+function changelogItems(input: Context): unknown[] {
+  const changelog = input.changelog;
+  return Array.isArray(changelog)
+    ? changelog
+    : changelog &&
+        typeof changelog === "object" &&
+        Array.isArray((changelog as Context).items)
+      ? ((changelog as Context).items as unknown[])
+      : [];
+}
+
 function statusChange(
   event: unknown,
 ): { id?: string; from: string; to: string } | undefined {
@@ -1497,13 +1528,7 @@ function statusChange(
   const input = event as Context;
   if (input.selfGenerated === true) return undefined;
   const changelog = input.changelog;
-  const items = Array.isArray(changelog)
-    ? changelog
-    : changelog &&
-        typeof changelog === "object" &&
-        Array.isArray((changelog as Context).items)
-      ? ((changelog as Context).items as unknown[])
-      : [];
+  const items = changelogItems(input);
   const id =
     changelog && typeof changelog === "object" && !Array.isArray(changelog)
       ? (changelog as Context).id
@@ -1533,6 +1558,31 @@ function statusChange(
     from: item.from,
     to,
   };
+}
+
+/**
+ * Whether an issue update can change what the look-back reads. The app's own
+ * writes and updates to fields the look-back never reads take no lease.
+ */
+function lookBackUpdate(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  const input = event as Context;
+  if (input.selfGenerated === true) return false;
+  return changelogItems(input).some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const item = entry as Context;
+    return [item.field, item.fieldId].some((value) => {
+      if (typeof value !== "string") return false;
+      const field = value.trim().toLowerCase();
+      return (
+        field === "status" ||
+        field === "project" ||
+        field === "issuelink" ||
+        field === "issuelinks" ||
+        field === "link"
+      );
+    });
+  });
 }
 
 function eventProjectId(event: unknown): string | undefined {
@@ -1599,8 +1649,9 @@ export function createIssueUpdated(dependencies: {
           }
         }
     }
+    if (!lookBackUpdate(event)) return;
     try {
-      await dependencies.service.run(site, issueId);
+      await dependencies.service.run(site, issueId, undefined, true);
     } catch (error: unknown) {
       if (!(error instanceof StoragePendingError)) throw error;
     }
@@ -1632,6 +1683,7 @@ export async function reconcile(
   _event: unknown,
   context: unknown,
 ): Promise<{ statusCode: number }> {
+  const started = Date.now();
   const site = trustedSite(context, getAppContext());
   try {
     await db.ensureSchema();
@@ -1648,7 +1700,7 @@ export async function reconcile(
   try {
     await containment.reconcileReleases(site, labPath);
   } finally {
-    await service.reconcile(site);
+    await service.reconcile(site, started);
   }
   try {
     await db.ensureSchema("cases");

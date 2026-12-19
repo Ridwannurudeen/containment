@@ -90,8 +90,9 @@ function fixture(settings: SiteSettings | undefined) {
       if (storagePending > 0) throw new StoragePendingError("Preparing storage.");
     },
     service: {
-      async run(site, issueId) {
+      async run(site, issueId, _verify, background) {
         calls.push(["run", site, issueId]);
+        assert.equal(background, true);
         return undefined;
       },
     },
@@ -231,12 +232,12 @@ test("the guard follows the saved release status", async () => {
 });
 
 test("the guard is idle for other statuses, other updates, other spaces, unconfigured sites and the app's own events", async () => {
-  for (const [event, settings] of [
-    [statusEvent("In Progress"), SETTINGS],
-    [statusEvent("Held"), SETTINGS],
-    [statusEvent("Done", { selfGenerated: true }), SETTINGS],
-    [statusEvent("Done", {}, "10099"), SETTINGS],
-    [statusEvent("Done"), undefined],
+  for (const [event, settings, lookBack] of [
+    [statusEvent("In Progress"), SETTINGS, true],
+    [statusEvent("Held"), SETTINGS, true],
+    [statusEvent("Done", { selfGenerated: true }), SETTINGS, false],
+    [statusEvent("Done", {}, "10099"), SETTINGS, true],
+    [statusEvent("Done"), undefined, true],
     [
       {
         issue: { id: "20001" },
@@ -255,15 +256,46 @@ test("the guard is idle for other statuses, other updates, other spaces, unconfi
         },
       },
       SETTINGS,
+      false,
     ],
-    [{ issue: { id: "20001" } }, SETTINGS],
-    [{ issue: { id: "20001" }, changelog: { id: "779" } }, SETTINGS],
+    [{ issue: { id: "20001" } }, SETTINGS, false],
+    [{ issue: { id: "20001" }, changelog: { id: "779" } }, SETTINGS, false],
   ] as const) {
     const f = fixture(settings);
     await f.run(event);
     assert.equal(guards(f.calls).length, 0, JSON.stringify(event));
-    assert.deepEqual(f.calls.at(-1), ["run", "site-a", "20001"]);
+    assert.equal(
+      f.calls.some((call) => call[0] === "run"),
+      lookBack,
+      JSON.stringify(event),
+    );
+    if (lookBack)
+      assert.deepEqual(f.calls.at(-1), ["run", "site-a", "20001"]);
   }
+});
+
+test("a self-write or an update the look-back ignores takes no lease", async () => {
+  const f = fixture(SETTINGS);
+  await f.run(statusEvent("Done", { selfGenerated: true }));
+  await f.run({
+    issue: { id: "20001" },
+    changelog: {
+      id: "778",
+      items: [
+        {
+          field: "labels",
+          fieldId: "labels",
+          from: null,
+          fromString: "asfound-held",
+          to: null,
+          toString: "asfound-held asfound-release-unapproved",
+        },
+      ],
+    },
+  });
+  await f.run({ issue: { id: "20001" } });
+  await f.run({ issue: { id: "20001" }, changelog: { id: "779" } });
+  assert.deepEqual(f.calls, []);
 });
 
 test("a busy lab is retried before the error propagates, and an error never runs the look-back", async () => {

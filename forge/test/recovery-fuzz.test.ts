@@ -889,8 +889,8 @@ function buildWorld(
   const userTransport = faultedTransport(core(false), faults);
   const appJira = new Jira(appTransport);
   const userJira = new Jira(userTransport);
-  const service = new LabService(db, appJira, SAMPLE);
-  const containment = new ContainmentService(db, appJira, service);
+  const service = new LabService(db, appJira, SAMPLE, undefined, 0);
+  const containment = new ContainmentService(db, appJira, service, undefined, 0);
   const workflows = new WorkflowSetup(userTransport);
   const appContext = () =>
     ({ installation: { contexts: [{ cloudId: SITE }] } }) as never;
@@ -937,7 +937,7 @@ function buildWorld(
   const lab = createLabResolver({
     db,
     readDb,
-    readService: new LabService(readDb, userJira, SAMPLE),
+    readService: new LabService(readDb, userJira, SAMPLE, undefined, 0),
     user: userJira,
     service,
     appContext,
@@ -2539,7 +2539,7 @@ async function verifyInvariants(
   const failureIssueId = failureEntry!.issueId!;
   const freshDb = new Database(world.sql);
   const freshJira = new Jira(world.coreTransport(true));
-  const freshService = new LabService(freshDb, freshJira, SAMPLE);
+  const freshService = new LabService(freshDb, freshJira, SAMPLE, undefined, 0);
   const freshSnapshot = await freshService.readSnapshot(SITE);
   const freshCalibration = freshSnapshot.lab.calibrations.find((entry) => entry.id === FAILURE_ID);
   assert(freshCalibration, "the failed calibration is missing from the fresh rebuild");
