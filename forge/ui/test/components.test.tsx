@@ -336,6 +336,36 @@ test("the mass-v3 issue leads through the Lab amendment and back to containment 
   assert.ok(document.activeElement === summary);
 });
 
+test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const counts = view.container.querySelector(".verdict-counts")!;
+  const text = counts.textContent!.replace(/\s+/g, " ").trim();
+  assert.equal(data.lab.measurements.length, 71);
+  assert.equal(data.report!.results.length, 65);
+  assert.match(text, /^71 measurements, 65 in scope\./);
+  assert.match(text, /Saved policy, Step change:/);
+  assert.match(text, /49 still conforms/);
+  assert.match(text, /8 now fails/);
+  assert.match(text, /8 indeterminate/);
+  assert.deepEqual(
+    [...counts.querySelectorAll("span")].slice(0, 2).map((span) => span.textContent!.replace(/\s+/g, " ").trim()),
+    ["71 measurements, 65 in scope.", "Saved policy, Step change:"],
+  );
+  view.unmount();
+
+  const other = fixture();
+  const otherData = other.snapshot();
+  const otherView = render(<Panel data={otherData} openIssue={() => {}} />);
+  const otherText = otherView.container.querySelector(".verdict-counts")!.textContent!.replace(/\s+/g, " ").trim();
+  assert.match(
+    otherText,
+    new RegExp(`^${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope\.`),
+    "the measurement and scope counts come from the loaded lab and report",
+  );
+});
+
 test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
   const app = fixture("mass-v3");
   const view = render(<App mode="panel" client={app.client} />);

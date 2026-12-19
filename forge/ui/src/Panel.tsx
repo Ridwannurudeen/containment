@@ -1120,6 +1120,9 @@ export function LookBack({
           {instrument.unit} · k = {report.failure.k ?? 2}
         </p>
         <p className="verdict-counts">
+          <span>
+            {lab.measurements.length} measurements, {report.results.length} in scope.
+          </span>
           <span className="saved-policy">
             Saved policy, {ONSETS[report.policy]}:
           </span>
