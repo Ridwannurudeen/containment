@@ -3,7 +3,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "test": "node --test serial.test.ts"
+    "test": "node --test --test-force-exit serial.test.ts"
   },
   "dependencies": {
     "@serialport/bindings-cpp": "13.0.0",
