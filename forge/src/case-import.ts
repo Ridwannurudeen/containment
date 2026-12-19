@@ -35,7 +35,7 @@ import {
   parseTimestamp,
   type Lot,
 } from "./records.ts";
-import { assertFiniteEvidence } from "./service.ts";
+import { assertFiniteEvidence, SETUP_REQUIRED } from "./service.ts";
 
 const MAX_INSTRUMENTS = 128;
 const MAX_CALIBRATIONS = 256;
@@ -970,10 +970,7 @@ export function createCaseHandlers({
           const site = trustedSite(context, appContext());
           const projectId = context.extension?.project?.id;
           const settings = (await readDb.getSettingsSnapshot(site))?.settings;
-          if (!settings)
-            throw new Error(
-              "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.",
-            );
+          if (!settings) throw new Error(SETUP_REQUIRED);
           if (
             projectId !== settings.projectId ||
             typeof context.accountId !== "string" ||
