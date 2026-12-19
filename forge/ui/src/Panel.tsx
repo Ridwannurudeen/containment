@@ -111,6 +111,15 @@ const range = (values: [number, number], format = number) =>
     ? format(values[0])
     : `${format(values[0])} to ${format(values[1])}`;
 
+function onsetSourceLabel(candidate: OnsetCandidate): string {
+  if (candidate.source === "jira-link") return "Direct Jira link";
+  if (candidate.graphSource === "same-parent")
+    return "Teamwork Graph: same parent";
+  if (candidate.graphSource === "two-hops")
+    return "Teamwork Graph: two links away";
+  return "Teamwork Graph: linked";
+}
+
 export function correctedValue(
   row: MeasurementResult,
   result: ModelResult,
@@ -202,8 +211,10 @@ function Timeline({
   onSelect,
   candidates = [],
   graph,
+  graphHierarchyUnavailable,
+  graphTwoHopsPartial,
   graphSkipped,
-  pinnedOnset,
+  pinned,
   onPin,
   saved,
   proposed,
@@ -215,9 +226,12 @@ function Timeline({
   selectedId: string;
   onSelect(id: string): void;
   candidates?: OnsetCandidate[];
-  graph?: "read" | "unavailable" | "unchecked";
+  graph?: "read" | "empty" | "unavailable" | "unchecked";
+  graphHierarchyUnavailable?: boolean;
+  graphTwoHopsPartial?: boolean;
   graphSkipped?: number;
-  pinnedOnset?: string;
+  /** The candidate whose marker produced the current preview, if any. */
+  pinned?: Pick<OnsetCandidate, "issueKey" | "date">;
   onPin?(candidate: OnsetCandidate): void;
   /** The ticket and date of the saved onset, if one is saved. */
   saved?: { issueKey: string; date: string };
@@ -254,6 +268,10 @@ function Timeline({
   const instruments = [
     ...new Set(report.exposures.map((entry) => entry.instrumentId)),
   ];
+  const graphCount = candidates.filter(
+    (entry) => entry.source === "teamwork-graph",
+  ).length;
+  const directCount = candidates.length - graphCount;
   return (
     <section className="timeline" aria-labelledby={headingId}>
       <h2 id={headingId}>Measurement timeline</h2>
@@ -269,24 +287,39 @@ function Timeline({
         )}
       </div>
       <div ref={ref}>
-        {(candidates.length > 0 || graph) && (
+        {(candidates.length > 0 ||
+          graph ||
+          graphHierarchyUnavailable ||
+          graphTwoHopsPartial) && (
           <div className="onset-events">
             <h3>Linked onset candidates</h3>
             {graph && (
               <p className="muted">
                 {graph === "read"
-                  ? `Jira links read. Teamwork Graph added ${
-                      candidates.filter(
-                        (entry) => entry.source === "teamwork-graph",
-                      ).length
-                    }${
+                  ? `Jira links read. Teamwork Graph found ${graphCount} candidate${
+                      graphCount === 1 ? "" : "s"
+                    } that direct links did not.${
                       graphSkipped
-                        ? `; ${graphSkipped} graph items not checked`
+                        ? ` ${graphSkipped} graph items not checked.`
                         : ""
-                    }; it can omit items without saying so.`
-                  : graph === "unchecked"
-                    ? "Teamwork Graph items could not be checked; Jira links only."
-                    : "Teamwork Graph unavailable; Jira links only."}
+                    } It can omit items without saying so.`
+                  : graph === "empty"
+                    ? `Teamwork Graph returned nothing, possibly because consent is missing. ${
+                        directCount
+                          ? "Direct Jira links still show."
+                          : "No direct Jira link candidates are shown."
+                      }`
+                    : graph === "unchecked"
+                      ? "Teamwork Graph items could not be checked; Jira links only."
+                      : "Teamwork Graph unavailable; Jira links only."}
+              </p>
+            )}
+            {graphHierarchyUnavailable && (
+              <p className="muted">Graph hierarchy not available.</p>
+            )}
+            {graphTwoHopsPartial && (
+              <p className="muted">
+                Some Graph items two links away were not read.
               </p>
             )}
             <div
@@ -303,7 +336,10 @@ function Timeline({
                     top: index * 44,
                   }}
                   aria-label={`Pin onset to ${candidate.issueKey}`}
-                  aria-pressed={pinnedOnset === candidate.date}
+                  aria-pressed={
+                    pinned?.issueKey === candidate.issueKey &&
+                    pinned.date === candidate.date
+                  }
                   disabled={!onPin}
                   onClick={() => onPin?.(candidate)}
                 >
@@ -325,9 +361,7 @@ function Timeline({
                   : {candidate.summary}
                   <p className="muted">
                     <time dateTime={candidate.date}>{candidate.date}</time> ·{" "}
-                    {candidate.dateSource}
-                    {candidate.source === "teamwork-graph" &&
-                      " · Teamwork Graph"}
+                    {candidate.dateSource} · {onsetSourceLabel(candidate)}
                   </p>
                   {saved?.issueKey === candidate.issueKey &&
                   saved.date === candidate.date ? (
@@ -1133,8 +1167,12 @@ export function LookBack({
           onSelect={setSelectedId}
           candidates={investigationState.context?.onsetCandidates}
           graph={investigationState.graph}
+          graphHierarchyUnavailable={
+            investigationState.graphHierarchyUnavailable
+          }
+          graphTwoHopsPartial={investigationState.graphTwoHopsPartial}
           graphSkipped={investigationState.context?.graphSkipped}
-          pinnedOnset={investigationState.preview?.report.pinnedOnset}
+          pinned={investigationState.preview?.citation}
           saved={savedOnset}
           proposed={onset?.proposal}
           onPropose={

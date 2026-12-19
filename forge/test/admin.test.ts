@@ -764,7 +764,7 @@ describe("admin invocation boundary", () => {
     assert.match(inventory, /`mass-v3` is the recommended default/);
     assert.match(inventory, /`mass-v2` remains selectable/);
     assert.match(inventory, /Existing thermal sites retain their sample/);
-    assert.match(inventory, /three fictional dated Jira work items/);
+    assert.match(inventory, /four fictional dated Jira work items/);
     for (const event of SAMPLES["mass-v3"].events)
       assert.ok(inventory.includes(event.kind), event.kind);
   });

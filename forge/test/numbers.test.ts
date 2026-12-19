@@ -5,7 +5,7 @@ import { flagged, type LookBackReport } from "../../shared/engine.ts";
 import { SAMPLE_V3_ONSET_AMENDMENT, SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
 import type { OnsetCalibration } from "../src/records.ts";
-import { sampleRecords } from "../src/service.ts";
+import { orderForCalculation, sampleRecords } from "../src/service.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 
 const doc = readFileSync(
@@ -251,6 +251,66 @@ describe("authoritative mass-v3 numbers", () => {
       ).length,
       2,
     );
+  });
+
+  test("the extra Teamwork Graph clue leaves every hero figure and evidence hash unchanged", () => {
+    const clues = sample.events.filter((entry) => entry.linkedTo !== undefined);
+    assert.equal(clues.length, 1);
+    const clue = clues[0];
+    assert.equal(clue.at, event.at);
+    assert.equal(clue.linkedTo, event.id);
+    assert.equal(event.linkedTo, undefined);
+    const baseLab = sample.lab();
+    orderForCalculation(baseLab);
+    const base = reportForCalibration(baseLab, failure.data, policy);
+    const preview = reportForCalibration(baseLab, failure.data, policy, {
+      pinnedOnset: event.at,
+    });
+    const amendedLab = corrected().lab;
+    orderForCalculation(amendedLab);
+    const correctedReport = reportForCalibration(amendedLab, failure.data, policy);
+    assert.equal(
+      base.hash,
+      "054dcd29d3942b943cd35800f0279d401660c7f912d99b9e31b2516afb0e521f",
+    );
+    assert.equal(
+      preview.hash,
+      "8660c075fa2dd9f738fd32fc09bc3417660786f9f5fde520caa7d02f92736856",
+    );
+    assert.equal(
+      correctedReport.hash,
+      "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72",
+    );
+    assert.deepEqual(figures(base, baseLab.measurements.length), [
+      "71",
+      "65",
+      "49",
+      "8",
+      "8",
+      "0",
+      "16",
+      "0",
+      "1",
+      "8",
+      "7",
+      "B, C",
+      "GP-26Q4",
+    ]);
+    assert.deepEqual(figures(preview, baseLab.measurements.length), [
+      "71",
+      "65",
+      "54",
+      "4",
+      "7",
+      "0",
+      "11",
+      "0",
+      "0",
+      "5",
+      "6",
+      "C",
+      "GP-26Q4",
+    ]);
   });
 });
 
