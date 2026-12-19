@@ -527,6 +527,8 @@ export function CaseImport({
   const [status, setStatus] = useState("");
   const sequence = useRef(0);
   const listing = useRef(0);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const focusPreview = useRef(false);
   const lastRefresh = useRef(refreshVersion);
   useLayoutEffect(() => {
     setExpanded(false);
@@ -544,11 +546,18 @@ export function CaseImport({
     setRefreshError("");
     setAmendmentError("");
     setStatus("");
+    focusPreview.current = false;
     return () => {
       sequence.current++;
       listing.current++;
     };
   }, [client]);
+
+  useEffect(() => {
+    if (!preview || !focusPreview.current) return;
+    focusPreview.current = false;
+    previewHeading.current?.focus();
+  }, [preview]);
 
   useEffect(() => {
     let active = true;
@@ -770,11 +779,16 @@ export function CaseImport({
     setJson(source);
     setPreview(undefined);
     setError("");
-    previewJson(source, (value) =>
+    previewJson(source, (value) => {
+      focusPreview.current = true;
       setStatus(
-        `Fictional example previewed. Nothing is saved until you choose Import ${value.title}.`,
-      ),
-    );
+        value.existingCase === "same-source"
+          ? `This fictional example is already saved. Open saved ${value.title} to review it.`
+          : value.existingCase === "different-source"
+            ? `A saved case with this title differs from this fictional example. Nothing new is saved.`
+            : `Fictional example previewed. Nothing is saved until you choose Import ${value.title}.`,
+      );
+    });
   }
 
   function previewMeasurements() {
@@ -927,7 +941,7 @@ export function CaseImport({
         </div>
         {preview && (
           <div className="case-preview">
-            <h3>Preview {preview.title}</h3>
+            <h3 tabIndex={-1} ref={previewHeading}>Preview {preview.title}</h3>
             <p>
               <code>{preview.caseId}</code>
             </p>
@@ -1056,6 +1070,14 @@ export function CaseImport({
         {saved && (
           <div className="case-saved">
             <h2>Imported case: {saved.title}</h2>
+            {EXAMPLES.some(
+              (example) => example.data.caseId === saved.caseId,
+            ) && (
+              <p className="field-note">
+                Fictional example data. This saved case was imported from a
+                built-in example.
+              </p>
+            )}
             <p className="muted">
               {saved.caseId}. Sample reset preserves imported cases. Jira
               release checks use the sample workflow.

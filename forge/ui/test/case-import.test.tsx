@@ -1612,6 +1612,7 @@ function expectedRows(plan: ExamplePlan) {
       lot: row.lot,
       customer: lot.customer,
       shipped: lot.shipped,
+      bias,
       biasLow,
       biasHigh,
       stepCorrected,
@@ -1692,7 +1693,7 @@ function assertEngineMatchesFirstPrinciples(
       const result = actual.models[model];
       const bias =
         model === "step"
-          ? [row.biasLow, row.biasLow]
+          ? [row.bias, row.bias]
           : [row.biasLow, row.biasHigh];
       const corrected =
         model === "step" ? row.stepCorrected : row.boundedCorrected;
@@ -1919,9 +1920,46 @@ async function loadExample(name: "pressure" | "torque") {
   assert.equal(document.activeElement === button, true);
   fireEvent.click(button);
   const plan = name === "pressure" ? PRESSURE_PLAN : TORQUE_PLAN;
-  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  const heading = await view.findByRole("heading", {
+    name: `Preview ${plan.title}`,
+  });
+  assert.equal(heading.getAttribute("tabindex"), "-1");
+  await waitFor(() => assert.equal(document.activeElement === heading, true));
+  assert.equal(document.activeElement === document.body, false);
   return { app, view, plan };
 }
+
+const FIXTURE_EXPECTATIONS: Record<
+  "pressure" | "torque",
+  {
+    counts: Record<Overall, number>;
+    customers: { customer: string; lots: string[] }[];
+    held: string[];
+  }
+> = {
+  pressure: {
+    counts: {
+      "still conforms": 1,
+      "now fails": 2,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 0,
+    },
+    customers: [{ customer: "Harbor Components", lots: ["SEAL-2605-A"] }],
+    held: ["SEAL-2606-B"],
+  },
+  torque: {
+    counts: {
+      "still conforms": 1,
+      "now fails": 1,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 0,
+    },
+    customers: [{ customer: "Northline Drives", lots: ["BOLT-2608-C"] }],
+    held: [],
+  },
+};
 
 for (const example of [
   { name: "pressure", plan: PRESSURE_PLAN, fixture: pressureFixture },
@@ -1936,6 +1974,8 @@ for (const example of [
       [{ name: "previewCase", payload: { json: json.value } }],
     );
     const oracle = expectedRows(plan);
+    const summary = expectedSummary(oracle);
+    assert.deepEqual(summary, FIXTURE_EXPECTATIONS[example.name]);
     assertEngineMatchesFirstPrinciples(json.value, oracle);
     assert.deepEqual(
       displayedConsequences(view, plan.calibrationId),
@@ -1957,6 +1997,11 @@ for (const example of [
     await view.findByRole("heading", {
       name: `Imported case: ${plan.title}`,
     });
+    const fictionalNote = view.getByText(
+      "Fictional example data. This saved case was imported from a built-in example.",
+    );
+    assert.equal(fictionalNote.tagName, "P");
+    assert.equal(fictionalNote.closest(".case-saved") !== null, true);
     const imports = app.calls.filter((call) => call.name === "importCase");
     assert.equal(imports.length, 1);
     assert.equal(imports[0].payload?.json, loadedJson);
@@ -1965,6 +2010,99 @@ for (const example of [
     assert.equal(app.stored.size, 1);
   });
 }
+
+test("loading a pressure example that is already saved says so and offers no second import", async () => {
+  const { app, view, plan } = await loadExample("pressure");
+  fireEvent.click(
+    view.getByRole("button", { name: `Import ${plan.title}` }),
+  );
+  await view.findByRole("heading", {
+    name: `Imported case: ${plan.title}`,
+  });
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  const group = view.getByRole("group", { name: "Fictional examples" });
+  const loadAgain = within(group).getByRole("button", {
+    name: "Load pressure example",
+  });
+  await waitFor(() =>
+    assert.equal((loadAgain as HTMLButtonElement).disabled, false),
+  );
+  fireEvent.click(loadAgain);
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  await waitFor(() =>
+    assert.equal(
+      view.getByRole("status").textContent,
+      `This fictional example is already saved. Open saved ${plan.title} to review it.`,
+    ),
+  );
+  assert.equal(
+    view.queryByRole("button", { name: `Import ${plan.title}` }) === null,
+    true,
+  );
+  assert.equal(
+    view.getByRole("button", { name: `Open saved ${plan.title}` }).tagName,
+    "BUTTON",
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    1,
+  );
+});
+
+test("loading an example whose saved case differs reports that nothing new is saved", async () => {
+  const { app, view, plan } = await loadExample("torque");
+  const json = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const edited = JSON.parse(json.value) as {
+    measurements: { value: number }[];
+  };
+  edited.measurements[1].value = 49.5;
+  fireEvent.change(json, {
+    target: { value: JSON.stringify(edited, null, 2) },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  fireEvent.click(
+    view.getByRole("button", { name: `Import ${plan.title}` }),
+  );
+  await view.findByRole("heading", {
+    name: `Imported case: ${plan.title}`,
+  });
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  const group = view.getByRole("group", { name: "Fictional examples" });
+  const loadAgain = within(group).getByRole("button", {
+    name: "Load torque example",
+  });
+  await waitFor(() =>
+    assert.equal((loadAgain as HTMLButtonElement).disabled, false),
+  );
+  fireEvent.click(loadAgain);
+  await view.findByRole("heading", { name: `Preview ${plan.title}` });
+  await waitFor(() =>
+    assert.equal(
+      view.getByRole("status").textContent,
+      "A saved case with this title differs from this fictional example. Nothing new is saved.",
+    ),
+  );
+  assert.equal(
+    view.queryByRole("button", { name: `Import ${plan.title}` }) === null,
+    true,
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+  assert.equal(
+    app.calls.filter((call) => call.name === "importCase").length,
+    1,
+  );
+});
+
+test("a saved case that is not a built-in example has no fictional example note", async () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("heading", { name: "Imported case: Pressure review" });
+  assert.equal(view.queryByText(/Fictional example data/) === null, true);
+});
 
 test("editing the loaded pressure reading invalidates the old preview and the real preview shows changed verdicts", async () => {
   const { app, view, plan } = await loadExample("pressure");
