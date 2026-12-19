@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
+  Lab,
   MeasurementResult,
   Model,
   Overall,
@@ -12,6 +13,7 @@ import type {
   ComparisonRow,
   SideResult,
 } from "../../src/amend.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
 import type { Client } from "./client.ts";
 import { reviewChange } from "./lookback.ts";
 import { correctedValue, number, ONSETS } from "./Panel.tsx";
@@ -128,15 +130,19 @@ function Detail({
   entry,
   policy,
   incomplete,
+  nested,
 }: {
   entry: ChangedMeasurement;
   policy: Model;
   incomplete: boolean;
+  nested: boolean;
 }) {
   const { unit, lower, upper, U, k, decisionRule } = entry.recorded;
+  const Heading = nested ? "h5" : "h4";
+  const Subheading = nested ? "h6" : "h5";
   return (
     <div className="amend-detail">
-      <h4>{entry.id}</h4>
+      <Heading>{entry.id}</Heading>
       <dl className="measurement-facts">
         <div>
           <dt>Original reading</dt>
@@ -192,7 +198,7 @@ function Detail({
       ) : (
         entry.results.map((result) => (
           <section key={result.failureId}>
-            <h5>Failed calibration {result.failureId}</h5>
+            <Subheading>Failed calibration {result.failureId}</Subheading>
             <Arithmetic
               saved={result.saved?.result}
               proposed={result.proposed?.result}
@@ -239,8 +245,17 @@ function Consequences({
 }
 
 /** Saved evidence against proposed evidence, before anything is saved. */
-export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
+export function Amendment({
+  comparison,
+  nested = false,
+}: {
+  comparison: AmendmentComparison;
+  /** Renders every heading one level lower, under an enclosing h3. */
+  nested?: boolean;
+}) {
   const id = useId();
+  const Title = nested ? "h4" : "h3";
+  const Subheading = nested ? "h5" : "h4";
   const [selected, setSelected] = useState<string>();
   const { policy, changed, exchanged } = comparison;
   const readings = exchanged ?? changed;
@@ -288,7 +303,9 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
     comparators.find((entry) => entry.key === selected)?.entry;
   const readingDetails = (readings.length > 0 || comparators.length > 0) && (
     <>
-      <h4>{exchanged ? "Exchanged readings" : "Changed measurements"}</h4>
+      <Subheading>
+        {exchanged ? "Exchanged readings" : "Changed measurements"}
+      </Subheading>
       <ul className="amend-list">
         {readings.map((entry) => {
           const first = exchanged
@@ -344,14 +361,19 @@ export function Amendment({ comparison }: { comparison: AmendmentComparison }) {
       </ul>
       <div id={`${id}-detail`} aria-live="polite">
         {chosen && (
-          <Detail entry={chosen} policy={policy} incomplete={incomplete} />
+          <Detail
+            entry={chosen}
+            policy={policy}
+            incomplete={incomplete}
+            nested={nested}
+          />
         )}
       </div>
     </>
   );
   return (
     <section className="amendment" aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`}>Saved evidence vs Proposed evidence</h3>
+      <Title id={`${id}-title`}>Saved evidence vs Proposed evidence</Title>
       <p className="muted">
         {exchanged
           ? "Read-only exchange preview."
@@ -818,14 +840,9 @@ type SwapCensusPair = {
   right: string;
   lots: string;
   category: string;
-  sameTotals: boolean;
   verdictsChanged: boolean;
   reviewChanged: boolean;
   customersChanged: boolean;
-  removedFlagged: string[];
-  addedFlagged: string[];
-  removedCustomers: string[];
-  addedCustomers: string[];
 };
 
 type SwapFilter = "all" | "flagged" | "customers" | "none";
@@ -863,6 +880,36 @@ const SWAP_FILTERS: {
   },
 ];
 
+/**
+ * Whether the saved evidence still matches the original mass-v3 sample the
+ * census describes: every original reading unchanged (compared as
+ * correctedExport does), no extra readings, the Step policy and no saved onset.
+ */
+function matchesOriginalSample(lab: Lab, policy: Model) {
+  const sample = SAMPLES["mass-v3"];
+  const savedOnset = (
+    lab.calibrations.find((row) => row.id === sample.failureId) as
+      | OnsetCalibration
+      | undefined
+  )?.savedOnset;
+  const original = sample.lab().measurements;
+  return (
+    policy === "step" &&
+    !savedOnset &&
+    lab.measurements.length === original.length &&
+    original.every((reading) => {
+      const row = lab.measurements.find((entry) => entry.id === reading.id);
+      return (
+        row !== undefined &&
+        row.instrumentId === reading.instrumentId &&
+        row.value === reading.value &&
+        row.at === reading.at &&
+        row.lot === reading.lot
+      );
+    })
+  );
+}
+
 const atlasKey = (pair: { left: string; right: string }) =>
   `${pair.left} ↔ ${pair.right}`;
 
@@ -872,20 +919,26 @@ type AtlasState =
   | { kind: "ready"; key: string; comparison: AmendmentComparison };
 
 /**
- * A collapsed, read-only census of every cross-lot BAL-01 exchange that keeps
- * the verdict totals. Choosing a pair reuses the engine-backed exchange
- * preview; nothing is saved, held or released.
+ * A collapsed, read-only census of every cross-lot exchange between in-scope
+ * BAL-01 readings of the original mass-v3 sample; each keeps the verdict
+ * totals. Choosing a pair reuses the engine-backed exchange preview on the
+ * saved evidence; nothing is saved, held or released.
  */
 export function SwapAtlas({
   client,
   revision,
+  lab,
+  policy,
   busy,
 }: {
   client: Client;
   revision: string;
+  lab: Lab;
+  policy: Model;
   busy: boolean;
 }) {
   const id = useId();
+  const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<SwapFilter>("all");
   const [selected, setSelected] = useState<string>();
   const [state, setState] = useState<AtlasState>();
@@ -939,115 +992,135 @@ export function SwapAtlas({
   const change = customerRow ? reviewChange(customerRow) : undefined;
 
   return (
-    <details className="swap-atlas">
+    <details
+      className="swap-atlas"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>
         <h3>How often do totals hide the wrong decision?</h3> Of all{" "}
-        {SWAP_TOTAL} total-preserving reading exchanges, {SWAP_FLAGGED_CHANGED}{" "}
-        change which readings need review and {SWAP_CUSTOMERS_CHANGED} change
-        which shipped customers need review.
+        {SWAP_TOTAL} cross-lot exchanges between in-scope BAL-01 readings,
+        every one keeps the verdict totals; {SWAP_FLAGGED_CHANGED} change which
+        readings need review and {SWAP_CUSTOMERS_CHANGED} change which shipped
+        customers need review.
       </summary>
-      <div className="swap-atlas-body">
-        <p className="muted">
-          Census of the original fictional mass-v3 sample under the Step
-          policy. Each exchange swaps two recorded BAL-01 readings from
-          different lots and keeps the verdict totals at 49 conforming, 8
-          failing and 8 indeterminate. Pick a pair to preview it against the
-          current saved evidence. Read-only: nothing is saved, held or
-          released.
-        </p>
-        <fieldset className="swap-atlas-filter">
-          <legend>Filter exchanges</legend>
-          {SWAP_FILTERS.map(({ value, label }) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name={`${id}-filter`}
-                value={value}
-                checked={filter === value}
-                disabled={busy}
-                onChange={() => setFilter(value)}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-        <p className="muted" role="status">
-          Showing {visible.length} of {SWAP_TOTAL} exchanges.
-        </p>
-        <div className="table-scroll">
-          <table className="swap-atlas-table">
-            <caption>
-              Fictional cross-lot BAL-01 reading exchanges that keep the
-              verdict totals
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Exchange</th>
-                <th scope="col">Lots</th>
-                <th scope="col">Consequence</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((pair) => {
-                const key = atlasKey(pair);
-                const active = selected === key;
-                return (
-                  <tr
-                    key={key}
-                    className={active ? "swap-atlas-active" : undefined}
-                  >
-                    <th scope="row">
-                      <button
-                        type="button"
-                        aria-pressed={active}
-                        aria-controls={`${id}-preview`}
-                        disabled={busy}
-                        onClick={() => void preview(pair)}
-                      >
-                        {key}
-                      </button>
-                    </th>
-                    <td>{pair.lots}</td>
-                    <td>{pair.category}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <div id={`${id}-preview`} className="swap-atlas-preview">
-          <div role="status">
-            {state?.kind === "pending" && (
-              <p className="muted">Comparing with the saved evidence…</p>
-            )}
-            {state?.kind === "ready" && (
-              <p className="sr-only">Exchange preview ready.</p>
-            )}
-          </div>
-          {state?.kind === "error" && (
-            <p className="problem" role="alert">
-              {state.message}
+      {open && (
+        <div className="swap-atlas-body">
+          {!matchesOriginalSample(lab, policy) && (
+            <p className="swap-atlas-note">
+              Your saved evidence differs from the original sample. The
+              consequence column and filters describe the original sample; each
+              preview runs on your saved evidence, so the two can disagree. To
+              see the original consequences, open this explorer on a freshly
+              created sample before any correction, onset or policy change is
+              saved.
             </p>
           )}
-          {state?.kind === "ready" && (
-            <>
-              {change && (
-                <div
-                  className={`three-outcome-customers${change.changed ? " three-outcome-customers-changed" : ""}`}
-                >
-                  <p className="three-outcome-customers-label">
-                    {change.changed
-                      ? "Customer review list changes"
-                      : "Customer review list unchanged"}
-                  </p>
-                  <p className="three-outcome-customers-line">{change.line}</p>
-                </div>
+          <p className="muted">
+            Census of the original fictional mass-v3 sample under the Step
+            policy. Each exchange swaps the recorded values of two in-scope
+            BAL-01 readings from different lots and keeps the verdict totals at
+            49 conforming, 8 failing and 8 indeterminate. Pick a pair to preview
+            it against the current saved evidence. Read-only: nothing is saved,
+            held or released.
+          </p>
+          <fieldset className="swap-atlas-filter">
+            <legend>Filter exchanges</legend>
+            {SWAP_FILTERS.map(({ value, label }) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name={`${id}-filter`}
+                  value={value}
+                  checked={filter === value}
+                  disabled={busy}
+                  onChange={() => setFilter(value)}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          <p className="muted" role="status">
+            Showing {visible.length} of {SWAP_TOTAL} exchanges.
+          </p>
+          <div className="table-scroll">
+            <table className="swap-atlas-table">
+              <caption>
+                Fictional cross-lot exchanges between in-scope BAL-01 readings,
+                each keeping the verdict totals on the original sample
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Exchange</th>
+                  <th scope="col">Lots</th>
+                  <th scope="col">Consequence on the original sample</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((pair) => {
+                  const key = atlasKey(pair);
+                  const active = selected === key;
+                  return (
+                    <tr
+                      key={key}
+                      className={active ? "swap-atlas-active" : undefined}
+                    >
+                      <th scope="row">
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          aria-controls={`${id}-preview`}
+                          disabled={busy}
+                          onClick={() => void preview(pair)}
+                        >
+                          {key}
+                        </button>
+                      </th>
+                      <td>{pair.lots}</td>
+                      <td>{pair.category}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div id={`${id}-preview`} className="swap-atlas-preview">
+            <div role="status">
+              {state?.kind === "pending" && (
+                <p className="muted">Comparing with the saved evidence…</p>
               )}
-              <Amendment key={state.key} comparison={state.comparison} />
-            </>
-          )}
+              {state?.kind === "ready" && (
+                <p className="sr-only">Exchange preview ready.</p>
+              )}
+            </div>
+            {state?.kind === "error" && (
+              <p className="problem" role="alert">
+                {state.message}
+              </p>
+            )}
+            {state?.kind === "ready" && (
+              <>
+                {change && (
+                  <div
+                    className={`three-outcome-customers${change.changed ? " three-outcome-customers-changed" : ""}`}
+                  >
+                    <p className="three-outcome-customers-label">
+                      {change.changed
+                        ? "Customer review list changes"
+                        : "Customer review list unchanged"}
+                    </p>
+                    <p className="three-outcome-customers-line">{change.line}</p>
+                  </div>
+                )}
+                <Amendment
+                  key={state.key}
+                  comparison={state.comparison}
+                  nested
+                />
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </details>
   );
 }

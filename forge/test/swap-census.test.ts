@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { Measurement } from "../../shared/engine.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
+import { compareAmendment } from "../src/amend.ts";
+import type { MappedRecord } from "../src/database.ts";
+import {
+  sampleRecords,
+  snapshotRevision,
+  type LabSnapshot,
+} from "../src/service.ts";
 import census from "../ui/src/swap-census.json" with { type: "json" };
 
 interface ReferencePair {
@@ -44,14 +53,9 @@ test("the swap atlas census matches the reference script pair for pair", () => {
       right: pair.right,
       lots: pair.lots,
       category: pair.category,
-      sameTotals: pair.sameTotals,
       verdictsChanged: pair.verdictsChanged,
       reviewChanged: pair.reviewChanged,
       customersChanged: pair.customersChanged,
-      removedFlagged: pair.removedFlagged,
-      addedFlagged: pair.addedFlagged,
-      removedCustomers: pair.removedCustomers,
-      addedCustomers: pair.addedCustomers,
     })),
   );
   for (const pair of reference)
@@ -61,7 +65,7 @@ test("the swap atlas census matches the reference script pair for pair", () => {
     );
 });
 
-test("the swap atlas totals are 151 total-preserving exchanges, 52 flagged-reading changes and 16 shipped-customer changes", () => {
+test("the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes", () => {
   const totals = (
     list: { reviewChanged: boolean; customersChanged: boolean }[],
   ) => [
@@ -95,4 +99,83 @@ test("the swap atlas totals are 151 total-preserving exchanges, 52 flagged-readi
     "Different flagged IDs, same customers": 36,
     "Different shipped customers": 16,
   });
+});
+
+/** The original mass-v3 notebook, as readSnapshot returns it. */
+function v3Snapshot(): LabSnapshot {
+  const V3 = SAMPLES["mass-v3"];
+  const records: MappedRecord[] = sampleRecords(V3).map((record, index) => ({
+    record,
+    ready: true,
+    issueId: String(20000 + index),
+    issueKey: `LAB-${index + 1}`,
+  }));
+  const base = V3.lab();
+  const byTime = (a: Measurement, b: Measurement) =>
+    a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const value = {
+    settings: {
+      projectId: "10000",
+      issueTypeId: "10001",
+      linkTypeId: "10002",
+      policy: "step" as const,
+      writeBack: "system" as const,
+      recordsMode: "jira" as const,
+    },
+    records,
+    lab: {
+      instruments: records.flatMap(({ record }) =>
+        record.kind === "instrument" ? [record.data] : [],
+      ),
+      calibrations: records.flatMap(({ record }) =>
+        record.kind === "calibration" ? [record.data] : [],
+      ),
+      measurements: [...base.measurements].sort(byTime),
+      checks: base.checks,
+    },
+    failures: [
+      {
+        id: V3.failureId,
+        issueId: records.find((entry) => entry.record.data.id === V3.failureId)!
+          .issueId!,
+      },
+    ],
+  };
+  return { ...value, revision: snapshotRevision(value) };
+}
+
+test("every swap atlas label matches the engine exchange preview on the original sample", () => {
+  const snapshot = v3Snapshot();
+  const failureId = SAMPLES["mass-v3"].failureId;
+  for (const pair of pairs) {
+    const name = `${pair.left} ↔ ${pair.right}`;
+    const comparison = compareAmendment(
+      snapshot,
+      [pair.left, pair.right],
+      new Map(),
+      undefined,
+      "exchange",
+    );
+    const failure = comparison.failures.find(
+      (entry) => entry.failureId === failureId,
+    );
+    assert.ok(failure && "rows" in failure, name);
+    assert.ok(failure.review !== undefined, name);
+    assert.equal(failure.consequence, pair.verdictsChanged, `${name} verdicts`);
+    assert.equal(
+      failure.review.saved.join() !== failure.review.proposed.join(),
+      pair.reviewChanged,
+      `${name} flagged readings`,
+    );
+    const customers = failure.rows.find(
+      (row) => row.label === "Shipped customers needing review",
+    );
+    assert.ok(customers !== undefined, name);
+    assert.equal(customers.changed, pair.customersChanged, `${name} customers`);
+    assert.equal(
+      customers.saved !== customers.proposed,
+      pair.customersChanged,
+      `${name} customer lists`,
+    );
+  }
 });

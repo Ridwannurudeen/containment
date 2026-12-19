@@ -3,10 +3,15 @@ import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import type { Measurement } from "../../../shared/engine.ts";
-import { SAMPLES } from "../../../shared/sample-lab.ts";
+import {
+  MASS_V3_CORRECTIONS,
+  MASS_V3_JULY_ONSET,
+  SAMPLES,
+} from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import type { ContainmentRecord } from "../../src/containment.ts";
 import type { MappedRecord } from "../../src/database.ts";
+import type { OnsetCalibration } from "../../src/records.ts";
 import {
   labView,
   sampleRecords,
@@ -44,10 +49,14 @@ afterEach(cleanup);
 
 const V3 = SAMPLES["mass-v3"];
 const SUMMARY =
-  "How often do totals hide the wrong decision? Of all 151 total-preserving reading exchanges, 52 change which readings need review and 16 change which shipped customers need review.";
+  "How often do totals hide the wrong decision? Of all 151 cross-lot exchanges between in-scope BAL-01 readings, every one keeps the verdict totals; 52 change which readings need review and 16 change which shipped customers need review.";
+const NOTE = /^Your saved evidence differs from the original sample\./;
 
-/** The mass-v3 notebook with a current second-person approval on GP-26Q4. */
-function fixture() {
+/**
+ * The mass-v3 notebook with a current second-person approval on GP-26Q4; with
+ * `corrected`, the walkthrough's saved GP-BAL01-03 and GP-BAL01-20 correction.
+ */
+function fixture(corrected = false) {
   const records: MappedRecord[] = sampleRecords(V3).map((record, index) => ({
     record,
     ready: true,
@@ -73,7 +82,14 @@ function fixture() {
       calibrations: records.flatMap(({ record }) =>
         record.kind === "calibration" ? [record.data] : [],
       ),
-      measurements: base.measurements,
+      measurements: corrected
+        ? base.measurements.map((row) => {
+            const correction = MASS_V3_CORRECTIONS.find(
+              ([id]) => id === row.id,
+            );
+            return correction ? { ...row, value: correction[1] } : row;
+          })
+        : base.measurements,
       checks: base.checks,
     },
     failures: [
@@ -153,14 +169,23 @@ function fixture() {
   return { snapshot, data, calls, saved, props, holds, writes: () => writes };
 }
 
-function openAtlas(app: ReturnType<typeof fixture>) {
-  const view = render(<Lab {...app.props()} />);
+function openAtlas(
+  app: ReturnType<typeof fixture>,
+  props: ReturnType<ReturnType<typeof fixture>["props"]> = app.props(),
+) {
+  const view = render(<Lab {...props} />);
   fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
   const details = view.container.querySelector("details.swap-atlas");
   assert.ok(details !== null, "the swap atlas details is rendered");
   (details as HTMLDetailsElement).open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
   return { view, details: details as unknown as HTMLElement };
 }
+
+const note = (details: HTMLElement) =>
+  [...details.querySelectorAll("p")].find((node) =>
+    NOTE.test(node.textContent ?? ""),
+  );
 
 const rowCount = (details: HTMLElement) =>
   details.querySelectorAll("tbody tr").length;
@@ -196,14 +221,23 @@ test("the swap atlas is a collapsed native details with the census result in its
       name: "How often do totals hide the wrong decision?",
     }) !== null,
   );
-  const text = details.textContent ?? "";
-  assert.match(text, /Read-only: nothing is saved, held or released\./);
-  assert.match(text, /fictional mass-v3 sample/);
-  assert.ok(!/[\u2013\u2014]/.test(text), "no em or en dashes in the copy");
+  assert.ok(
+    details.querySelector(".swap-atlas-body") === null,
+    "the census table renders only once the explorer is open",
+  );
+  assert.equal(details.querySelectorAll("tbody tr").length, 0);
   assert.equal(app.calls.length, 0, "collapsed at first and nothing computed");
   (details as HTMLDetailsElement).open = true;
   fireEvent(details, new dom.window.Event("toggle"));
   assert.equal(app.calls.length, 0, "opening the explorer computes nothing");
+  assert.equal(details.querySelectorAll("tbody tr").length, 151);
+  const text = details.textContent ?? "";
+  assert.match(text, /Read-only: nothing is saved, held or released\./);
+  assert.match(text, /fictional mass-v3 sample/);
+  assert.ok(!/[\u2013\u2014]/.test(text), "no em or en dashes in the copy");
+  (details as HTMLDetailsElement).open = false;
+  fireEvent(details, new dom.window.Event("toggle"));
+  assert.equal(details.querySelectorAll("tbody tr").length, 0);
 });
 
 test("the filter uses labelled native radios and narrows the 151 exchanges to 52, 16 and 97", async () => {
@@ -280,8 +314,16 @@ test("selecting a pair previews through the existing resolver, keeps focus and r
   assert.ok(document.activeElement === button);
   fireEvent.click(button);
   await within(details).findByRole("heading", {
+    level: 4,
     name: "Saved evidence vs Proposed evidence",
   });
+  assert.ok(
+    within(details).getByRole("heading", {
+      level: 5,
+      name: "Exchanged readings",
+    }) !== null,
+    "the reused comparison nests under the explorer's h3",
+  );
   assert.ok(document.activeElement === button, "focus stays on the chosen pair");
   assert.equal(button.getAttribute("aria-pressed"), "true");
   assert.deepEqual(
@@ -417,12 +459,7 @@ test("a failed swap atlas preview shows an alert and keeps the census list", asy
       throw new Error(`Unexpected ${name}`);
     },
   };
-  const view = render(<Lab {...app.props({ client: broken })} />);
-  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
-  const details = view.container.querySelector(
-    "details.swap-atlas",
-  ) as unknown as HTMLElement;
-  assert.ok(details !== null);
+  const { view, details } = openAtlas(app, app.props({ client: broken }));
   fireEvent.click(
     view.getByRole("button", { name: "GP-BAL01-01 ↔ GP-BAL01-04" }),
   );
@@ -448,11 +485,7 @@ test("only the latest swap atlas selection shows its preview", async () => {
       return request<T>(name, payload);
     },
   };
-  const view = render(<Lab {...props} />);
-  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
-  const details = view.container.querySelector(
-    "details.swap-atlas",
-  ) as unknown as HTMLElement;
+  const { view, details } = openAtlas(app, props);
   fireEvent.click(
     view.getByRole("button", { name: "GP-BAL01-03 ↔ GP-BAL01-20" }),
   );
@@ -484,4 +517,93 @@ test("only the latest swap atlas selection shows its preview", async () => {
     ) !== null,
   );
   assert.equal(app.calls.length, 2);
+});
+
+test("the original sample shows the census labels with no drift note", () => {
+  const app = fixture();
+  const { details } = openAtlas(app);
+  assert.equal(rowCount(details), 151, "the explorer is open");
+  assert.ok(note(details) === undefined, "no drift note on the original");
+  assert.ok(
+    within(details).getByRole("columnheader", {
+      name: "Consequence on the original sample",
+    }) !== null,
+  );
+});
+
+test("after the saved 03 and 20 correction the explorer says the labels describe the original sample", async () => {
+  const app = fixture(true);
+  const { view, details } = openAtlas(app);
+  const shown = note(details);
+  assert.ok(shown !== undefined, "the drift note appears");
+  assert.ok(
+    details.querySelector(".swap-atlas-note") === shown,
+    "the note is the styled callout",
+  );
+  assert.ok(
+    shown.compareDocumentPosition(details.querySelector("table")!) &
+      dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "the note sits above the table",
+  );
+  assert.match(
+    shown.textContent ?? "",
+    /each preview runs on your saved evidence, so the two can disagree\. To see the original consequences, open this explorer on a freshly created sample before any correction, onset or policy change is saved\./,
+  );
+  fireEvent.click(view.getByLabelText("No change (negative controls)"));
+  fireEvent.click(
+    view.getByRole("button", { name: "GP-BAL01-01 ↔ GP-BAL01-20" }),
+  );
+  await within(details).findByRole("heading", {
+    name: "Saved evidence vs Proposed evidence",
+  });
+  assert.ok(
+    within(details).getByText("Customer review list changes") !== null,
+    "the preview on corrected evidence disagrees with the original label",
+  );
+});
+
+test("a saved onset or another policy also shows the drift note", () => {
+  const app = fixture();
+  const { view, details } = openAtlas(app);
+  assert.ok(note(details) === undefined);
+  view.rerender(
+    <Lab
+      {...app.props({
+        data: {
+          ...app.data,
+          settings: { ...app.data.settings, policy: "linear" },
+        },
+      })}
+    />,
+  );
+  assert.ok(note(details) !== undefined, "a non-Step policy");
+  view.rerender(
+    <Lab
+      {...app.props({
+        data: {
+          ...app.data,
+          lab: {
+            ...app.data.lab,
+            calibrations: app.data.lab.calibrations.map((row) =>
+              row.id === V3.failureId
+                ? ({
+                    ...row,
+                    savedOnset: {
+                      date: MASS_V3_JULY_ONSET,
+                      issueId: "30000",
+                      issueKey: "LAB-900",
+                      proposedBy: "person-a",
+                      approvedBy: "person-b",
+                    },
+                  } satisfies OnsetCalibration)
+                : row,
+            ),
+          },
+        },
+      })}
+    />,
+  );
+  assert.ok(note(details) !== undefined, "a saved onset");
+  view.rerender(<Lab {...app.props()} />);
+  assert.ok(note(details) === undefined, "back to the original sample");
 });

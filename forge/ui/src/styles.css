@@ -1292,6 +1292,13 @@ footer {
 .swap-atlas-body {
   margin-top: 12px;
 }
+.swap-atlas-note {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--warning);
+  border-radius: 3px;
+}
 .swap-atlas-filter {
   display: flex;
   flex-wrap: wrap;

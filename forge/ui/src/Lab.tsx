@@ -852,6 +852,8 @@ function SampleLab({
                 key={`swap-atlas:${data.revision}:${epoch}:${exchangeRefreshVersion}`}
                 client={client}
                 revision={data.revision}
+                lab={data.lab}
+                policy={data.settings.policy}
                 busy={busy}
               />
             </>
