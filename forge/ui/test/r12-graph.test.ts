@@ -74,6 +74,7 @@ test("R12 graph discovery uses curated queries as the user and pages linked item
       { issueId: "30003", relation: "linked" },
     ],
     hierarchyUnavailable: false,
+    twoHopsPartial: false,
   });
   assert.deepEqual(
     calls.slice(0, 2).map((call) => call.variables),
@@ -127,6 +128,7 @@ test("R12 graph discovery finds same-parent siblings and two-hop links with sour
     [
       ["30001", "linked"],
       ["30002", "linked"],
+      ["40001", "same-parent"],
       ["30010", "same-parent"],
       ["30011", "same-parent"],
       ["30020", "two-hops"],
@@ -248,7 +250,93 @@ test("R12 graph hierarchy errors are caught while linked and two-hop results rem
   assert.equal(result.hierarchyUnavailable, true);
   assert.deepEqual(
     result.candidates.map(({ issueId, relation }) => [issueId, relation]),
-    [["30001", "linked"]],
+    [
+      ["30001", "linked"],
+      ["40001", "same-parent"],
+    ],
+  );
+});
+
+test("R12 graph discovery offers the standard's parent itself, after direct links", async () => {
+  const { value } = graph((query, variables) => {
+    const id = issueOf(variables.id);
+    if (query === LINKED_WORK_ITEMS && id === "10005")
+      return page(["30001"]);
+    if (query === PARENT_WORK_ITEMS && id === "10005")
+      return page(["40001", "30001", "10005"]);
+    return empty();
+  });
+  const result = await discoverIssueIds(value, "10005");
+  assert.deepEqual(
+    result.candidates.map(({ issueId, relation }) => [issueId, relation]),
+    [
+      ["30001", "linked"],
+      ["40001", "same-parent"],
+    ],
+  );
+});
+
+test("R12 a refused second-hop query keeps every item already found and marks the result partial", async () => {
+  for (const refusal of [
+    () => ({ errors: [{ message: "Fictional second-hop refusal" }] }),
+    () => {
+      throw new Error("Fictional second-hop outage");
+    },
+  ]) {
+    const { value } = graph((query, variables) => {
+      const id = issueOf(variables.id);
+      if (query === LINKED_WORK_ITEMS) {
+        if (id === "10005") return page(["2", "3"]);
+        if (id === "2") return page(["20"]);
+        if (id === "3") return refusal();
+      }
+      if (query === PARENT_WORK_ITEMS) return page(["40001"]);
+      if (query === CHILD_WORK_ITEMS) return page(["30010"]);
+      return empty();
+    });
+    const result = await discoverIssueIds(value, "10005");
+    assert.deepEqual(result, {
+      candidates: [
+        { issueId: "2", relation: "linked" },
+        { issueId: "3", relation: "linked" },
+        { issueId: "40001", relation: "same-parent" },
+        { issueId: "30010", relation: "same-parent" },
+        { issueId: "20", relation: "two-hops" },
+      ],
+      hierarchyUnavailable: false,
+      twoHopsPartial: true,
+    });
+  }
+  let secondPage = false;
+  const { value, calls } = graph((query, variables) => {
+    const id = issueOf(variables.id);
+    if (query !== LINKED_WORK_ITEMS) return empty();
+    if (id === "10005") return page(["2", "3"]);
+    if (id === "2") {
+      if (variables.after === undefined) return page(["20"], "cursor-2");
+      secondPage = true;
+      return { data: null };
+    }
+    if (id === "3") return page(["30"]);
+    return empty();
+  });
+  const result = await discoverIssueIds(value, "10005");
+  assert.ok(secondPage);
+  assert.equal(result.twoHopsPartial, true);
+  assert.deepEqual(
+    result.candidates.map(({ issueId, relation }) => [issueId, relation]),
+    [
+      ["2", "linked"],
+      ["3", "linked"],
+      ["20", "two-hops"],
+      ["30", "two-hops"],
+    ],
+  );
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.query === LINKED_WORK_ITEMS && call.variables.id === ARI("3"),
+    ),
   );
 });
 
@@ -257,6 +345,7 @@ test("R12 graph empty success is not an error and still queries as the user", as
   assert.deepEqual(await discoverIssueIds(value, "10005"), {
     candidates: [],
     hierarchyUnavailable: false,
+    twoHopsPartial: false,
   });
   assert.deepEqual(
     calls.map((call) => call.query),

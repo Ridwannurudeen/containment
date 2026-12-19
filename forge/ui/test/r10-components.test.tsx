@@ -1238,7 +1238,7 @@ function graphPage(ids: string[], next?: string) {
 }
 
 function testGraph(handlers: {
-  linked?: (id: string) => string[];
+  linked?: (id: string) => string[] | "error";
   parent?: (id: string) => string[] | "error";
   child?: (id: string) => string[];
 }) {
@@ -1250,8 +1250,12 @@ function testGraph(handlers: {
     async query(query, variables = {}) {
       queries.push({ query, variables });
       const id = String(variables.id).split(":issue/")[1];
-      if (query === LINKED_WORK_ITEMS)
-        return graphPage(handlers.linked?.(id) ?? []);
+      if (query === LINKED_WORK_ITEMS) {
+        const values = handlers.linked?.(id) ?? [];
+        return values === "error"
+          ? { errors: [{ message: "Fictional second-hop error" }] }
+          : graphPage(values);
+      }
       if (query === PARENT_WORK_ITEMS) {
         const values = handlers.parent?.(id) ?? [];
         return values === "error"
@@ -1500,6 +1504,93 @@ test("R12 an empty Graph success reports that consent may be missing and keeps d
     app.calls.filter((call) => call.name === "graphContext").length,
     0,
   );
+});
+
+test("R12 an empty Graph success without direct candidates does not claim direct links still show", async () => {
+  const app = fixture();
+  app.flags.failContext = true;
+  const { graph } = testGraph({});
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph)} />,
+  );
+  await view.findByText(
+    "Teamwork Graph returned nothing, possibly because consent is missing. No direct Jira link candidates are shown.",
+  );
+  await view.findByText("Linked context permission denied");
+  assert.ok(view.queryByText(/Direct Jira links still show/) === null);
+  assert.ok(view.queryByText(/· Direct Jira link/) === null);
+});
+
+test("R12 a refused second-hop query keeps the Graph candidates and says some two-link items were not read", async () => {
+  const app = fixture();
+  const standard = standardIssueId(app);
+  const { graph } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : "error"),
+  });
+  const extra: OnsetCandidate = {
+    issueKey: "LAB-950",
+    date: app.tag.date,
+    dateSource: "created",
+    summary: "Fictional linked clue despite second-hop error",
+    source: "teamwork-graph",
+    graphSource: "linked",
+  };
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph, extra)} />,
+  );
+  await view.findByText(/Fictional linked clue despite second-hop error/);
+  await view.findByText("Some Graph items two links away were not read.");
+  assert(
+    view.getByText(
+      "Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.",
+    ),
+  );
+  assert.ok(view.queryByText("Graph hierarchy not available.") === null);
+  assert.equal(view.getAllByText(/· Direct Jira link/).length, 3);
+  assert.deepEqual(
+    app.calls.find((call) => call.name === "graphContext")!.payload,
+    {
+      graphIssueIds: ["30950"],
+      graphIssueSources: { "30950": "linked" },
+    },
+  );
+});
+
+test("R12 two onset markers on the same date are pressed one at a time", async () => {
+  const app = fixture();
+  const standard = standardIssueId(app);
+  const { graph } = testGraph({
+    linked: (id) => (id === standard ? ["30950"] : []),
+  });
+  const extra: OnsetCandidate = {
+    issueKey: "LAB-950",
+    date: app.tag.date,
+    dateSource: "asfound-event",
+    summary: "Fictional same-day graph clue",
+    source: "teamwork-graph",
+    graphSource: "two-hops",
+  };
+  const view = render(
+    <App mode="panel" client={graphClient(app, graph, extra)} />,
+  );
+  await view.findByText(/Fictional same-day graph clue/);
+  const pressed = () =>
+    [app.tag.issueKey, "LAB-950"].map((key) =>
+      view
+        .getByRole("button", { name: `Pin onset to ${key}` })
+        .getAttribute("aria-pressed"),
+    );
+  assert.deepEqual(pressed(), ["false", "false"]);
+  await act(async () => {
+    fireEvent.click(
+      view.getByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }),
+    );
+  });
+  await waitFor(() => assert.deepEqual(pressed(), ["true", "false"]));
+  await act(async () => {
+    fireEvent.click(view.getByRole("button", { name: "Pin onset to LAB-950" }));
+  });
+  await waitFor(() => assert.deepEqual(pressed(), ["false", "true"]));
 });
 
 test("R12 the graph status reports graph items not checked after a linked result", async () => {

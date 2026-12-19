@@ -77,6 +77,8 @@ export interface GraphCandidate {
 export interface GraphDiscovery {
   candidates: GraphCandidate[];
   hierarchyUnavailable: boolean;
+  /** A second-hop query failed; items found before it are kept. */
+  twoHopsPartial: boolean;
 }
 
 type GraphReply = Awaited<ReturnType<TeamworkGraph["query"]>>;
@@ -118,14 +120,16 @@ function hierarchyPage(reply: GraphReply): HierarchyPage {
 
 /**
  * Numeric ids the graph relates to `issueId`, as the current user: linked
- * items, children of the standard's parent (siblings) and items linked to
- * those linked items. A missing or disabled linked scope returns success with
- * rows omitted, so an empty or short result never means no other context.
- * Hierarchy errors are contained and reported without hiding linked results.
+ * items, the standard's parent and its other children (siblings) and, unless
+ * `secondHop` is false, items linked to those linked items. A missing or
+ * disabled linked scope returns success with rows omitted, so an empty or
+ * short result never means no other context. Hierarchy and second-hop errors
+ * are contained and reported without hiding results already found.
  */
 export async function discoverIssueIds(
   graph: TeamworkGraph,
   issueId: string,
+  { secondHop = true }: { secondHop?: boolean } = {},
 ): Promise<GraphDiscovery> {
   const cloudId = await graph.cloudId();
   const ari = (id: string) => `ari:cloud:jira:${cloudId}:issue/${id}`;
@@ -183,7 +187,11 @@ export async function discoverIssueIds(
       ) {
         const reply = await read(PARENT_WORK_ITEMS, issueId, parentAfter);
         if (!reply) break;
-        for (const id of reply.ids) if (id !== issueId) parents.add(id);
+        for (const id of reply.ids) {
+          if (id === issueId) continue;
+          parents.add(id);
+          take(id, "same-parent");
+        }
         if (reply.next === undefined) break;
         parentAfter = reply.next;
       }
@@ -207,19 +215,24 @@ export async function discoverIssueIds(
     }
   }
 
-  for (const seed of linkedSeeds) {
+  let twoHopsPartial = false;
+  for (const seed of secondHop ? linkedSeeds : []) {
     if (found.size >= GRAPH_ITEMS || pages >= GRAPH_QUERY_LIMIT) break;
     let seedAfter: string | undefined;
-    for (
-      let page = 0;
-      page < GRAPH_PAGES && found.size < GRAPH_ITEMS;
-      page++
-    ) {
-      const reply = await read(LINKED_WORK_ITEMS, seed, seedAfter);
-      if (!reply) break;
-      for (const id of reply.ids) take(id, "two-hops");
-      if (reply.next === undefined) break;
-      seedAfter = reply.next;
+    try {
+      for (
+        let page = 0;
+        page < GRAPH_PAGES && found.size < GRAPH_ITEMS;
+        page++
+      ) {
+        const reply = await read(LINKED_WORK_ITEMS, seed, seedAfter);
+        if (!reply) break;
+        for (const id of reply.ids) take(id, "two-hops");
+        if (reply.next === undefined) break;
+        seedAfter = reply.next;
+      }
+    } catch {
+      twoHopsPartial = true;
     }
   }
 
@@ -229,5 +242,6 @@ export async function discoverIssueIds(
       relation,
     })),
     hierarchyUnavailable,
+    twoHopsPartial,
   };
 }

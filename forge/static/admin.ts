@@ -440,6 +440,7 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
           query: requestTeamworkGraph,
         },
         failure.id,
+        { secondHop: false },
       ),
       new Promise<never>((_, reject) => {
         timer = window.setTimeout(
@@ -451,23 +452,20 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
     const linked = discovery.candidates.filter(
       (candidate) => candidate.relation === "linked",
     );
-    if (discovery.hierarchyUnavailable)
-      return {
-        name: check.name,
-        ok: false,
-        message: `Live browser probe: the Teamwork Graph answered as you with ${discovery.candidates.length} related work item${discovery.candidates.length === 1 ? "" : "s"} for ${target}, but Graph hierarchy not available. ${GRAPH_PREVIEW}`,
-      };
+    const hierarchy = discovery.hierarchyUnavailable
+      ? " Graph hierarchy not available, so same-parent items are not read; linked items still are."
+      : "";
     return discovery.candidates.length
       ? {
           name: check.name,
           ok: true,
-          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length || discovery.candidates.length} work item${(linked.length || discovery.candidates.length) === 1 ? "" : "s"} ${linked.length ? "linked to" : "related to"} ${target}. ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length || discovery.candidates.length} work item${(linked.length || discovery.candidates.length) === 1 ? "" : "s"} ${linked.length ? "linked to" : "related to"} ${target}.${hierarchy} ${GRAPH_PREVIEW}`,
         }
       : {
           name: check.name,
           ok: false,
           inconclusive: true,
-          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to the reference standard it calibrates in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed. ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to the reference standard it calibrates in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed.${hierarchy} ${GRAPH_PREVIEW}`,
         };
   } catch (error: unknown) {
     return {

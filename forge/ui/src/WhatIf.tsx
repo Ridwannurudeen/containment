@@ -52,6 +52,7 @@ export function useInvestigation(
   >();
   const [graphHierarchyUnavailable, setGraphHierarchyUnavailable] =
     useState(false);
+  const [graphTwoHopsPartial, setGraphTwoHopsPartial] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [comparison, setComparison] = useState<{ issueKey: string; report: LookBackReport }>();
   const [error, setError] = useState("");
@@ -83,6 +84,7 @@ export function useInvestigation(
     setContextError("");
     setGraph(undefined);
     setGraphHierarchyUnavailable(false);
+    setGraphTwoHopsPartial(false);
     if (config) {
       const payload = config.issueId ? { issueId: config.issueId } : undefined;
       void config.client
@@ -133,6 +135,7 @@ export function useInvestigation(
             }
             setGraph(value ? "read" : "empty");
             setGraphHierarchyUnavailable(discovery.hierarchyUnavailable);
+            setGraphTwoHopsPartial(discovery.twoHopsPartial);
           },
           () => {
             if (!cancelled) setGraph("unavailable");
@@ -198,6 +201,7 @@ export function useInvestigation(
     contextError,
     graph,
     graphHierarchyUnavailable,
+    graphTwoHopsPartial,
     preview,
     comparison,
     error,

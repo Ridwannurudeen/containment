@@ -212,8 +212,9 @@ function Timeline({
   candidates = [],
   graph,
   graphHierarchyUnavailable,
+  graphTwoHopsPartial,
   graphSkipped,
-  pinnedOnset,
+  pinned,
   onPin,
   saved,
   proposed,
@@ -227,8 +228,10 @@ function Timeline({
   candidates?: OnsetCandidate[];
   graph?: "read" | "empty" | "unavailable" | "unchecked";
   graphHierarchyUnavailable?: boolean;
+  graphTwoHopsPartial?: boolean;
   graphSkipped?: number;
-  pinnedOnset?: string;
+  /** The candidate whose marker produced the current preview, if any. */
+  pinned?: Pick<OnsetCandidate, "issueKey" | "date">;
   onPin?(candidate: OnsetCandidate): void;
   /** The ticket and date of the saved onset, if one is saved. */
   saved?: { issueKey: string; date: string };
@@ -268,6 +271,7 @@ function Timeline({
   const graphCount = candidates.filter(
     (entry) => entry.source === "teamwork-graph",
   ).length;
+  const directCount = candidates.length - graphCount;
   return (
     <section className="timeline" aria-labelledby={headingId}>
       <h2 id={headingId}>Measurement timeline</h2>
@@ -283,7 +287,10 @@ function Timeline({
         )}
       </div>
       <div ref={ref}>
-        {(candidates.length > 0 || graph || graphHierarchyUnavailable) && (
+        {(candidates.length > 0 ||
+          graph ||
+          graphHierarchyUnavailable ||
+          graphTwoHopsPartial) && (
           <div className="onset-events">
             <h3>Linked onset candidates</h3>
             {graph && (
@@ -297,7 +304,11 @@ function Timeline({
                         : ""
                     } It can omit items without saying so.`
                   : graph === "empty"
-                    ? "Teamwork Graph returned nothing, possibly because consent is missing. Direct Jira links still show."
+                    ? `Teamwork Graph returned nothing, possibly because consent is missing. ${
+                        directCount
+                          ? "Direct Jira links still show."
+                          : "No direct Jira link candidates are shown."
+                      }`
                     : graph === "unchecked"
                       ? "Teamwork Graph items could not be checked; Jira links only."
                       : "Teamwork Graph unavailable; Jira links only."}
@@ -305,6 +316,11 @@ function Timeline({
             )}
             {graphHierarchyUnavailable && (
               <p className="muted">Graph hierarchy not available.</p>
+            )}
+            {graphTwoHopsPartial && (
+              <p className="muted">
+                Some Graph items two links away were not read.
+              </p>
             )}
             <div
               className="timeline-track"
@@ -320,7 +336,10 @@ function Timeline({
                     top: index * 44,
                   }}
                   aria-label={`Pin onset to ${candidate.issueKey}`}
-                  aria-pressed={pinnedOnset === candidate.date}
+                  aria-pressed={
+                    pinned?.issueKey === candidate.issueKey &&
+                    pinned.date === candidate.date
+                  }
                   disabled={!onPin}
                   onClick={() => onPin?.(candidate)}
                 >
@@ -1151,8 +1170,9 @@ export function LookBack({
           graphHierarchyUnavailable={
             investigationState.graphHierarchyUnavailable
           }
+          graphTwoHopsPartial={investigationState.graphTwoHopsPartial}
           graphSkipped={investigationState.context?.graphSkipped}
-          pinnedOnset={investigationState.preview?.report.pinnedOnset}
+          pinned={investigationState.preview?.citation}
           saved={savedOnset}
           proposed={onset?.proposal}
           onPropose={
