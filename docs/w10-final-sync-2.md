@@ -346,9 +346,9 @@ Source pin: `22b7c92`, the `codex/m2-m3` head. `app/.git/MERGE_HEAD` was absent;
 
 ### What the first-load lane proves, and where it is stated
 
-- Slow first open: `forge/ui/src/App.tsx:236-241` sets one 8 s mount timer. After 8 s with no data the status paragraph reads `Still loading. The first open after install or an update can take up to 30 seconds.` Backoff and automatic retries do not reset it; `Loading Look-back…`, `Loading lab…` and `Updating evidence…` are the earlier status strings (`:216,219,230`). It clears on data, terminal failure or unmount. Tests: `forge/ui/test/first-load.test.tsx:421-447` (appears at 8 s and clears on data), `:535-571` (appears during platform backoff for panel and Lab), `:635-719` (mixed lease and platform retry sequence, and terminal failure).
-- Automatic read retry only: `forge/ui/src/App.tsx:549-583` retries a `PlatformReplyError` for `panelSnapshot` and `labSnapshot` at most three attempts in total (2 s then 4 s). Writes never take that path. Responses with `ok: false` keep their refusal text and stop immediately. Tests: `forge/ui/test/first-load.test.tsx:294-324` (one rejection recovers through `Updating evidence…` with no alert), `:326-352` (three attempts then the fixed read sentence), `:354-384` (rejected `holdLot` shows the fixed write sentence and never retries), `:386-416` (Lab first open), `:576-601` (resolved refusal stops immediately).
-- Fixed sentences: read and write client sentences at `forge/ui/src/platform-reply.ts:1-4`; server sentence at `forge/src/reply-sanitizer.ts:65-78`, with only a fixed class label from `diagnosticLabel` (`:36-63`). Tests: `forge/test/error-surface.test.ts:708-736` (built-in engine classes), `:738-775` (Forge SQL and API classes), `:1356-1393` (listed deliberate messages unchanged), `:1681-1744` (source-enumerated deliberate engine and setup messages unchanged).
+- Slow first open: `forge/ui/src/App.tsx:235-242` sets one 8 s mount timer. After 8 s with no data for a still-pending ordinary load (including platform backoff) the status paragraph reads `Still loading. The first open after install or an update can take up to 30 seconds.` Backoff and automatic retries do not reset it; `Loading Look-back…`, `Loading lab…` and `Updating evidence…` are the earlier status strings (`:216,219,230`). It clears on data, terminal failure or unmount, and cold storage recovery cancels the timer at `:609` and shows its own storage message and `Retrying in N s…` countdown at `:651-667`. Tests: `forge/ui/test/first-load.test.tsx:421-447` (appears at 8 s and clears on data), `:535-571` (appears during platform backoff for panel and Lab), `:635-679` (survives a mixed lease and platform retry sequence), `:681-719` (terminal failure clears it), `forge/ui/test/components.test.tsx:3323-3377` (storage recovery countdown runs through seconds 8 and 9 without the slow line).
+- Automatic read retry only: `forge/ui/src/App.tsx:549-583` retries a `PlatformReplyError` for `panelSnapshot` and `labSnapshot` at most three attempts in total (2 s then 4 s) and clears the alert while it waits. Writes never take that path. A resolved `ok: false` reply keeps its text and stops immediately, unless it is the Look-back panel busy lease reply `Lab setup or another operation is running; retry shortly.`, which retries at 2, 4 and 8 seconds up to four attempts in total; the platform and busy retries share one counter. A `pending: "storage"` reply enters cold storage recovery instead. Tests: `forge/ui/test/first-load.test.tsx:294-324` (one rejection recovers through `Updating evidence…` with no alert), `:326-352` (three attempts then the fixed read sentence, no further call in 20 s), `:354-384` (rejected `holdLot` shows the fixed write sentence and never retries), `:386-416` (Lab first open), `:449-473` (malformed reply retries three times), `:576-601` (resolved refusal carrying the read sentence stops immediately), `:635-679` (busy lease then platform retry, then pending), `:681-719` (shared counter stops the mixed sequence at three calls), `forge/ui/test/components.test.tsx:3384-3447` (busy retry at 2, 4 and 8 seconds).
+- Fixed sentences: client read and action sentences for rejected or malformed bridge replies at `forge/ui/src/platform-reply.ts:1-4`, chosen in `forge/ui/src/bridge.ts:39-78` (`READ_REQUEST` at `:28`); server sentence for unexpected errors handled on the server at `forge/src/reply-sanitizer.ts:65-78`, with only a fixed class label from `diagnosticLabel` (`:36-63`). Tests: `forge/test/error-surface.test.ts:708-736` (built-in engine classes), `:738-775` (Forge SQL and API classes), `:1356-1393` (listed deliberate messages unchanged), `:1681-1744` (source-enumerated deliberate engine and setup messages unchanged); `forge/ui/test/bridge.test.ts:155-243` (read and action mapping, malformed replies, verbatim resolved refusals) and `forge/ui/test/first-load.test.tsx:326-384,449-500` (the UI distinction).
 - Cold-load cost: pinned at `forge/test/error-surface.test.ts:778-800` for one cold production-configured `panelSnapshot`: 56 SQL statements, 0 DDL, 28 Jira requests (13 as the app, 15 as the user). The read-wave test `:807-854` records 11 mapped reads, the panel issue first and then waves of 6 and 4.
 - Judge-facing docs state only these offline facts and mark the live first open as pending. Residual risks remain only in `docs/w10-first-load.md`.
 
@@ -382,7 +382,7 @@ Retry | forge/ui/src/App.tsx:1304
 - The fixed sentence with a label is composed at `forge/src/reply-sanitizer.ts:73` from `diagnosticLabel` cases such as `TypeError` at `:37` and `ForgeSQLAPIError` at `:45`; `forge/test/error-surface.test.ts:540-542` builds the expected labelled sentence and `:708-775` asserts the engine and SQL/API classes.
 - `Release requirements are outstanding.` is the first sentence of `RELEASE_APPROVAL_REQUIRED` at `forge/src/containment.ts:75`.
 - `Look-back: REF-100G` is composed at `forge/ui/src/Panel.tsx:1115` from the fixture instrument id; rendered assertions include `forge/ui/test/components.test.tsx:236`.
-- `Open failed calibration <KEY>` remains composed at `forge/static/admin.ts:301` as logged in Phase B2.
+- `Open failed calibration <KEY>` remains composed at `forge/static/admin.ts:324`, where `openFailure.textContent` is set from `state.failure.key`; the button label is at `forge/static/index.html:219`, and `forge/test/admin-ui.test.ts:1935` asserts `Open failed calibration DEMO-4`.
 
 ### Locked gates
 
@@ -398,3 +398,54 @@ One run under this lane's own `gate.lock`, created with `mkdir` at 2026-12-20T08
 | Bench-bridge tests | Pass. 20 passed, 0 failed. |
 
 Raw gate logs are in `codex-runs/w2/final-sync-2-b3-*.log`. No push, deploy, submission or live check was performed.
+
+## Phase B3 fix
+
+Source: branch `w3-final-sync-2` on top of the phase B3 commit `333ce97`; app source, tests, static assets, manifest and shared code are unchanged from the source pin `22b7c92`, so every source citation above still applies. Documentation only: `docs/release/judge-guide-final.md`, `docs/release/judge-guide.md`, `docs/release/judge-guide-final-owner-checklist.md`, `docs/release/devpost-draft.md`, `docs/release/readme-proposed-changes.md` and this note. `README.md`, `scripts/verify-site.md`, code and `manifest.yml` were not edited. No live check was run; live-only results and counts stay pending the owner live check.
+
+### What changed, by finding
+
+- FS2-B3-1 (retry guidance): both judge guides, the owner checklist, the Devpost draft, both proposed replacement blocks and the Phase B3 note now say to wait while the status reads `Updating evidence…` and click **Retry** once the read alert appears. The three-attempt rule (2 and 4 seconds apart) is limited to rejected or malformed `panelSnapshot` and `labSnapshot` replies, which clear the alert and show `Updating evidence…` while retrying (`forge/ui/src/App.tsx:549-583`). An ordinary resolved refusal stops at once and keeps its own text, even when that text equals the read sentence. On the Look-back panel a resolved busy lease reply `Lab setup or another operation is running; retry shortly.` retries at 2, 4 and 8 seconds, up to four attempts in total, sharing one retry counter with the rejected-reply retry (`App.tsx:44-47,550-572`). A `pending: "storage"` reply enters cold storage recovery. Tests: `forge/ui/test/first-load.test.tsx:294-324,326-352,354-384,386-416,449-473,576-601,635-719`; `forge/ui/test/components.test.tsx:3384-3447`.
+- FS2-B3-2 (slow-load timing): the judge guides, owner checklist, Devpost draft, both proposed blocks and maintainer checks now start the 8-second timer when the Look-back panel or Lab page mounts with no data (`forge/ui/src/App.tsx:235-242`), expect the exact line only for a still-pending ordinary load including platform backoff, and stop on content or a terminal error. Cold storage recovery cancels the timer at `:609` and shows the storage preparation message, with a `Retrying in N s…` countdown while Forge SQL cools down (`:651-667`); terminal failure clears the line (`forge/ui/test/first-load.test.tsx:681-719`; `forge/ui/test/components.test.tsx:3323-3377`). The checklist keeps click-to-content timing separate from observing the mounted panel from its loading status, records storage preparation separately, and treats a wait that ends before 8 seconds as the slow path unobserved.
+- FS2-B3-3 (live log counts): checklist row 33 and the maintainer check in `docs/release/readme-proposed-changes.md` now record the installed build, elapsed time and rendered results live, and keep the 56 SQL statement and 28 Jira request comparison offline. In `forge/test/error-surface.test.ts:91-100,137-159,468-483,778-800` those counts come from the offline fake SQL adapter and Jira transport; production `forge/src` logging is error-only and has no demonstrated per-invocation entry giving both totals for a successful `panelSnapshot`, so no live count is asserted.
+- FS2-B3-4 (error wording): the Containment sentence is scoped to unexpected errors handled on the server (`forge/src/reply-sanitizer.ts:65-78,92-103`). Both judge guides, both proposed blocks and the Devpost text and instructions now give the exact client read sentence `Forge did not return a reply. This can happen on the first open after install or an update.` and action sentence `Forge did not confirm this action. Refresh to see whether it finished before trying again.` for replies that Forge rejects or returns malformed (`forge/ui/src/platform-reply.ts:1-4`; `forge/ui/src/bridge.ts:28,39-78`). Deliberate refusal text is preserved. Tests: `forge/ui/test/first-load.test.tsx:326-384,449-500`; `forge/ui/test/bridge.test.ts:155-243`.
+- FS2-B3-5 (stale citation): the Phase B3 grep log now cites `forge/static/admin.ts:324` for the `Open failed calibration <KEY>` text set from `state.failure.key`, with the button label at `forge/static/index.html:219`; at `22b7c92`, `:301` is reset progress, and `forge/test/admin-ui.test.ts:1935` asserts `Open failed calibration DEMO-4`.
+
+### Phase B3 fix label grep log
+
+Query `git grep -n -F -e <label> 22b7c92 -- forge/ui/src forge/ui/test forge/src forge/test forge/static shared` for each line below. Output is reduced to source definitions and representative test pins.
+
+```text
+Lab setup or another operation is running; retry shortly. | forge/ui/src/App.tsx:45; forge/src/index.ts:635; forge/ui/test/first-load.test.tsx:647
+Retrying in | forge/ui/src/App.tsx:653; forge/static/admin.ts:536
+Still loading. The first open after install or an update can take up to 30 seconds. | forge/ui/src/App.tsx:239; forge/ui/test/first-load.test.tsx:292
+Loading Look-back… | forge/ui/src/App.tsx:216; forge/ui/test/first-load.test.tsx:432
+Updating evidence… | forge/ui/src/App.tsx:230; forge/ui/test/first-load.test.tsx:311
+Retry | forge/ui/src/App.tsx:1304
+Forge did not return a reply. This can happen on the first open after install or an update. | forge/ui/src/platform-reply.ts:2; forge/ui/test/first-load.test.tsx:288; forge/ui/test/bridge.test.ts:57
+Forge did not confirm this action. Refresh to see whether it finished before trying again. | forge/ui/src/platform-reply.ts:4; forge/ui/test/first-load.test.tsx:290; forge/ui/test/bridge.test.ts:59
+Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test. | forge/src/reply-sanitizer.ts:66; forge/test/containment.test.ts:4
+Containment stopped on an unexpected reply from Jira or storage ( | forge/src/reply-sanitizer.ts:73
+Release requirements are outstanding. | forge/src/containment.ts:75
+Open failed calibration | forge/static/admin.ts:324; forge/static/index.html:219; forge/test/admin-ui.test.ts:1935
+```
+
+- `forge/ui/test/first-load.test.tsx:311` asserts `Updating evidence…` during the first rejected read; `:432` asserts `Loading Look-back…` before the slow-load line.
+- `forge/ui/src/App.tsx:45` holds `PANEL_BUSY_RETRY_MESSAGE`; `forge/src/index.ts:635` lists the same fixed text as a deliberate validator message.
+- `forge/ui/test/first-load.test.tsx:647` builds a resolved `ok: false` busy reply carrying the exact text; the mixed sequence in `:635-679` shows `Updating evidence…` after it and the slow line at 8 seconds.
+- `forge/test/admin-ui.test.ts:1935` asserts `Open failed calibration DEMO-4`; `forge/static/admin.ts:324` sets `openFailure.textContent` from the failure key.
+- Production logging check: `git grep -n "console\." 22b7c92 -- forge/src` (excluding generated output) returns only `console.error` sites in `containment.ts:1427`, `index.ts:1546` and `service.ts:3272,3345,3362,3467,3488,3518,3532,4074`; none logs SQL or Jira request totals for a successful `panelSnapshot`.
+
+### Locked gates
+
+One run under this lane's own `gate.lock`, created with `mkdir` at 2026-12-20T09:08:31+01:00 with owner `lane=final-sync-2-b3fix pid=504803 time=2026-12-20T09:08:31+01:00`; the owner file and lock directory were removed after the checks.
+
+| Check | Result |
+| --- | --- |
+| NOTICE | Pass. 143 Forge and 9 bench-bridge runtime entries plus 3 browser helper packages; 84 retained texts. |
+| Submission check in the checkout | Expected exit 1. 34 files, 64 errors: README.md 43 and scripts/verify-site.md 21; 131 warnings, 13 quoted findings suppressed. No other file has an error. |
+| Submission check with readme-proposed-changes applied in a private scratch copy | Exit 0. 34 files, 0 errors, 150 warnings, 13 quoted findings suppressed. Scratch removed. |
+| Judge rehearsal | Pass. 35 passed, 0 failed, 0 cancelled, 0 skipped. |
+| Forge tests (`cd forge && npm test`) | Pass. 2224 passed, 0 failed, 0 cancelled, 0 skipped. |
+
+Raw gate logs are in `codex-runs/w2/final-sync-2-b3fix-notice.log`, `final-sync-2-b3fix-submission.log`, `final-sync-2-b3fix-scratch.log`, `final-sync-2-b3fix-rehearsal.log` and `final-sync-2-b3fix-forge.log`. No push, deploy, submission or live check was performed.
