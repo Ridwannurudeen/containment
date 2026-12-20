@@ -1215,6 +1215,7 @@ const LAB_RESOLVER_NAMES = [
   "amendCaseMeasurements",
   "createCaseReview",
   "checkCaseReview",
+  "resendCaseReview",
   "openCaseReview",
   "syncStaleCaseReview",
 ] as const;

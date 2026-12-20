@@ -18,7 +18,7 @@ import {
 } from "../../shared/engine.ts";
 import { convert } from "../../shared/units.ts";
 import { reportForCalibration } from "./core.ts";
-import { StoragePendingError, type Database } from "./database.ts";
+import { StoragePendingError, type Database, type SqlValue } from "./database.ts";
 import { assertValidEvidenceBody, type AdfNode } from "./evidence-comment.ts";
 import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira, type JiraIssue } from "./jira.ts";
 import {
@@ -144,6 +144,8 @@ export interface CaseReview {
   jiraMarker?: string;
   jiraAdopted?: true;
   jiraReceipt?: true;
+  jiraResendReady?: true;
+  jiraSuperseded?: true;
   jiraStale?: true;
 }
 
@@ -154,8 +156,93 @@ interface CaseReviewView {
   state: "pending" | "current" | "stale";
   hasIssue: boolean;
   canConfirm?: true;
+  canResend?: true;
+  retained?: true;
   jiraStalePending: boolean;
 }
+
+export type CaseReviewLifecycleFlow = "create" | "confirm" | "check";
+
+export interface CaseReviewLifecycleStep {
+  step: string;
+  flows: readonly CaseReviewLifecycleFlow[];
+  matches(statement: string, parameters: readonly SqlValue[]): boolean;
+  recovery: string;
+}
+
+const importedCaseUpdate = (statement: string) =>
+  statement.startsWith("UPDATE asfound_imported_cases");
+const sqlContains = (parameters: readonly SqlValue[], field: string) =>
+  parameters.some((value) => typeof value === "string" && value.includes(field));
+const reviewBindingInsert = (statement: string, parameters: readonly SqlValue[], key: string) =>
+  statement.startsWith("INSERT IGNORE INTO asfound_case_review_bindings") &&
+  typeof parameters[1] === "string" && parameters[1].startsWith(key);
+
+/** The single review lifecycle model consumed by the handlers and the committed matrix. */
+export const CASE_REVIEW_LIFECYCLE: readonly CaseReviewLifecycleStep[] = [
+  {
+    step: "prepare",
+    flows: ["create"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) && sqlContains(parameters.slice(0, 1), '"jiraCreation":"prepared"'),
+    recovery: "Read back this invocation's exact prepared claim; Create may retry before a send is reserved.",
+  },
+  {
+    step: "claim index",
+    flows: ["create", "confirm"],
+    matches: (statement, parameters) => reviewBindingInsert(statement, parameters, "claim:"),
+    recovery: "Rewrite the claim index from the saved case before sending or confirming.",
+  },
+  {
+    step: "reserve send",
+    flows: ["create"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) && sqlContains(parameters.slice(0, 1), '"jiraCreation":"sending"'),
+    recovery: "Only the exact owner token may return its reservation to prepared; a committed send recovers by Check and explicit resend.",
+  },
+  {
+    step: "record receipt",
+    flows: ["create", "confirm"],
+    matches: (statement, parameters) => reviewBindingInsert(statement, parameters, "receipt:"),
+    recovery: "Retry Check to rewrite the receipt and binding from the saved case, or confirm the displayed key.",
+  },
+  {
+    step: "write binding",
+    flows: ["create", "confirm"],
+    matches: (statement) =>
+      statement.startsWith("UPDATE asfound_case_review_bindings SET issue_id"),
+    recovery: "Retry Check to verify and rewrite the binding for the acknowledged or confirmed issue.",
+  },
+  {
+    step: "confirm case",
+    flows: ["create", "confirm"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) && sqlContains(parameters, '"jiraReceipt":true'),
+    recovery: "Retry Check or confirmation to write receipt provenance onto the saved review.",
+  },
+  {
+    step: "adopt flag",
+    flows: ["confirm"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) &&
+      sqlContains(parameters, '"jiraAdopted":true') &&
+      !sqlContains(parameters, '"jiraReceipt":true'),
+    recovery: "Retry confirmation of the displayed key; the retained origin stays refused until the receipt is written.",
+  },
+  {
+    step: "legacy reference",
+    flows: ["check"],
+    matches: (statement, parameters) => reviewBindingInsert(statement, parameters, "legacy:"),
+    recovery: "Retry Check to restore the provisional reference, then confirm the displayed key for closure.",
+  },
+  {
+    step: "case provisional",
+    flows: ["check"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) && sqlContains(parameters, '"jiraIdentityUnverified":true'),
+    recovery: "Retry Check to show the marked candidate as pending; confirm its key to establish the receipt.",
+  },
+];
 
 interface CaseArithmetic {
   instrumentId: string;
@@ -897,13 +984,21 @@ function viewCase(
     ...(visibleReviews.length ? {
       reviews: visibleReviews.reverse().map(({
         revision: reviewed, calibrationId, reportHash, issueId, jiraStale, jiraReceipt, jiraMarker,
+        jiraCreation, jiraIdentityUnverified, jiraResendReady, jiraSuperseded,
       }) => {
         const stale = reviewed !== revision || evaluated.reportHashes.get(calibrationId) !== reportHash;
+        const retained = jiraSuperseded === true;
         return {
           revision: reviewed, calibrationId, reportHash,
           state: stale ? "stale" : issueId && jiraReceipt ? "current" : "pending",
           hasIssue: !!issueId,
-          ...(!stale && issueId && !jiraReceipt && jiraMarker ? { canConfirm: true as const } : {}),
+          ...(!stale && issueId && !jiraReceipt && !retained &&
+            (jiraMarker || (jiraCreation === undefined && jiraIdentityUnverified === undefined))
+            ? { canConfirm: true as const } : {}),
+          ...(!stale && !issueId && !jiraReceipt && !retained &&
+            jiraCreation === "sending" && jiraResendReady === true && jiraMarker
+            ? { canResend: true as const } : {}),
+          ...(retained ? { retained: true as const } : {}),
           jiraStalePending: stale && !jiraStale,
         };
       }),
@@ -1054,6 +1149,7 @@ export function createCaseHandlers({
     "amendCaseMeasurements",
     "createCaseReview",
     "checkCaseReview",
+    "resendCaseReview",
     "openCaseReview",
     "syncStaleCaseReview",
   ] as const;
@@ -1066,6 +1162,7 @@ export function createCaseHandlers({
     amendCaseMeasurements: ["caseId", "calibrationId", "revision", "rows", "digest"],
     createCaseReview: ["caseId", "calibrationId", "revision", "reportHash", "acknowledged"],
     checkCaseReview: ["caseId", "calibrationId", "revision", "reportHash", "confirmIssueKey"],
+    resendCaseReview: ["caseId", "calibrationId", "revision", "reportHash"],
     openCaseReview: ["caseId", "calibrationId", "revision", "reportHash"],
     syncStaleCaseReview: ["caseId", "calibrationId", "revision", "reviewRevision", "reportHash"],
   };
@@ -1116,7 +1213,8 @@ export function createCaseHandlers({
           };
           const write =
             name === "importCase" || name === "amendCaseMeasurements" ||
-            name === "createCaseReview" || name === "checkCaseReview" || name === "syncStaleCaseReview";
+            name === "createCaseReview" || name === "checkCaseReview" ||
+            name === "resendCaseReview" || name === "syncStaleCaseReview";
           await user.requirePermission(projectId, "BROWSE_PROJECTS");
           if (write) await user.requirePermission(projectId, "EDIT_ISSUES");
           const input = field("request", () =>
@@ -1267,9 +1365,11 @@ export function createCaseHandlers({
               value: await viewSavedCase(evaluate(document, saved.policy, calibrationId), saved),
             };
           if (name === "openCaseReview") {
-            const review = saved.reviews.find((entry) =>
+            const matching = saved.reviews.filter((entry) =>
               entry.revision === input.revision && entry.calibrationId === calibrationId &&
               entry.reportHash === input.reportHash);
+            const review = matching.find((entry) => !entry.jiraSuperseded && entry.issueId) ??
+              matching.find((entry) => entry.issueId);
             if (!review?.issueId) throw appError(APP_ERROR_CODE, "This Jira review is unavailable.");
             const issue = await readEvidenceIssue(reviewJira, projectId, review.issueId);
             await verifySpace();
@@ -1294,7 +1394,32 @@ export function createCaseHandlers({
             await verifySpace();
             return current;
           };
-          const recoverReviewIssue = async (review: CaseReview, confirming = false) => {
+          const markResendReady = async (label: string) => {
+            const latest = await refreshSaved();
+            if (latest.revision !== saved.revision)
+              throw appError(APP_ERROR_CODE, "The case changed. Open the saved case again before continuing.");
+            const current = latest.reviews.find((entry) => entry.label === label);
+            if (!current || current.jiraCreation !== "sending" || current.issueId ||
+                current.jiraReceipt || current.jiraSuperseded)
+              throw appError(APP_ERROR_CODE, "The saved Jira review claim changed. Reload the case before continuing.");
+            if (!current.jiraResendReady) {
+              const reviews = latest.reviews.map((entry) =>
+                entry.label === label ? { ...entry, jiraResendReady: true as const } : entry);
+              try {
+                await replace(latest, parseCase(latest.json), latest.revision, reviews);
+              } catch (error: unknown) {
+                const again = await refreshSaved();
+                if (!again.reviews.some((entry) => entry.label === label &&
+                    entry.jiraResendReady === true && entry.jiraCreation === "sending")) throw error;
+              }
+            }
+            return refreshSaved();
+          };
+          const recoverReviewIssue = async (
+            review: CaseReview,
+            confirming = false,
+            prefetched?: Pick<JiraIssue, "id">,
+          ) => {
             if (!db.getVerifiedCaseReviewIssue)
               throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
             const acknowledged = await db.getVerifiedCaseReviewIssue(site, projectId, caseId, review.label) ??
@@ -1308,9 +1433,9 @@ export function createCaseHandlers({
             }
             // Search can restore a provisional reference. Closure requires a
             // create acknowledgement or an explicit association in Lab.
-            const candidate = confirming && review.issueId
+            const candidate = prefetched ?? (confirming && review.issueId
               ? { id: review.issueId }
-              : await reviewJira.findCaseReview(projectId, review.label);
+              : await reviewJira.findCaseReview(projectId, review.label));
             if (!candidate) throw appError(APP_ERROR_CODE, "Jira has yet to confirm this review. Check again if the work item appears.");
             if (typeof candidate.id !== "string" || !/^\d+$/.test(candidate.id))
               throw appError(APP_ERROR_CODE, "The Jira review claim could not be verified.");
@@ -1320,8 +1445,10 @@ export function createCaseHandlers({
               ? jiraReviewMarker(issue) === review.jiraMarker
               : ref?.caseId === caseId && ref.calibrationId === review.calibrationId &&
                 ref.revision === review.revision && ref.reportHash === review.reportHash;
-            if (!matches || (!confirming && (!issue.fields.labels?.includes("asfound-case-review") ||
-                !issue.fields.labels.includes(review.label))))
+            const labelled = Array.isArray(issue.fields.labels) &&
+              issue.fields.labels.includes("asfound-case-review") &&
+              issue.fields.labels.includes(review.label);
+            if (!matches || ((!confirming || !review.jiraMarker) && !labelled))
               throw appError(APP_ERROR_CODE, "The Jira work item does not match the saved review evidence.");
             return issue;
           };
@@ -1341,7 +1468,10 @@ export function createCaseHandlers({
             }
             const reviews = current.reviews.map((entry) => {
               if (entry.label !== label) return entry;
-              const { jiraIdentityUnverified: _unverified, jiraCreation: _creation, jiraSendOwner: _owner, ...previous } = entry;
+              const {
+                jiraIdentityUnverified: _unverified, jiraCreation: _creation,
+                jiraSendOwner: _owner, jiraResendReady: _ready, ...previous
+              } = entry;
               return {
                 ...previous, issueId,
                 ...(verified ? { jiraReceipt: true as const } : { jiraIdentityUnverified: true as const }),
@@ -1380,6 +1510,7 @@ export function createCaseHandlers({
           };
           if (name === "syncStaleCaseReview") {
             const review = saved.reviews.find((entry) =>
+              !entry.jiraSuperseded &&
               entry.revision === input.reviewRevision && entry.calibrationId === calibrationId &&
               entry.reportHash === input.reportHash);
             if (!review || (review.revision === saved.revision &&
@@ -1391,7 +1522,7 @@ export function createCaseHandlers({
               evaluate(parseCase(current.json), current.policy, calibrationId), current,
             ) };
           }
-          if (name === "createCaseReview" || name === "checkCaseReview") {
+          if (name === "createCaseReview" || name === "checkCaseReview" || name === "resendCaseReview") {
             if (name === "createCaseReview" && input.acknowledged !== true)
               throw appError(APP_ERROR_CODE, "Acknowledge this saved evidence before creating a Jira review.");
             if (!calibrationId) throw appError(APP_ERROR_CODE, "Select the failed calibration to review.");
@@ -1399,24 +1530,82 @@ export function createCaseHandlers({
             const { report } = evaluated;
             if (!report || input.reportHash !== report.hash)
               throw appError(APP_ERROR_CODE, "The reviewed evidence changed. Reload the case before acknowledging it.");
-            if (name === "createCaseReview") await user.requirePermission(projectId, "CREATE_ISSUES");
-            let claim = saved.reviews.find((entry) =>
+            if (name === "createCaseReview" || name === "resendCaseReview")
+              await user.requirePermission(projectId, "CREATE_ISSUES");
+            const evidenceReviews = saved.reviews.filter((entry) =>
               entry.revision === saved.revision && entry.calibrationId === calibrationId &&
               entry.reportHash === report.hash);
+            let claim = evidenceReviews.filter((entry) => !entry.jiraSuperseded).at(-1);
             const confirmKey = input.confirmIssueKey === undefined
               ? undefined : parseText(input.confirmIssueKey, "Jira review key", 128);
-            if (claim?.issueId && !confirmKey &&
+            if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&
                 ((claim.jiraReceipt && name === "createCaseReview") ||
                   (!claim.jiraReceipt &&
                     !await db.getVerifiedCaseReviewIssue?.(site, projectId, caseId, claim.label))))
               return { ok: true as const, value: await viewSavedCase(evaluated, saved) };
-            if (confirmKey && (!claim?.issueId || !claim.jiraMarker))
+            if (confirmKey && (!claim?.issueId ||
+                (!claim.jiraMarker && claim.jiraCreation !== undefined)))
               throw appError(APP_ERROR_CODE, "Check the existing Jira review before confirming its key.");
             if (name === "checkCaseReview" && (!claim || claim.jiraCreation === "prepared"))
               throw appError(APP_ERROR_CODE, "This review claim is no longer available. Reload the case before creating a new review.");
             let issueId: string;
-            if (claim && claim.jiraCreation !== "prepared") {
-              const issue = await recoverReviewIssue(claim, !!confirmKey);
+            if (name === "resendCaseReview") {
+              if (!claim || claim.issueId || claim.jiraReceipt || claim.jiraCreation !== "sending" ||
+                  !claim.jiraMarker || claim.jiraSuperseded)
+                throw appError(APP_ERROR_CODE, "Check the Jira review before resending it.");
+              if (!claim.jiraResendReady)
+                throw appError(APP_ERROR_CODE, "Check the existing Jira review before resending it.");
+              const existing = await reviewJira.findCaseReview(projectId, claim.label);
+              if (existing) {
+                // A work item appeared before the resend. Recover it instead of posting a duplicate.
+                const issue = await recoverReviewIssue(claim, false, existing);
+                const current = await confirmReview(claim.label, issue.id, await refreshSaved());
+                return { ok: true as const, value: await viewSavedCase(
+                  current.revision === saved.revision ? evaluated
+                    : evaluate(parseCase(current.json), current.policy, calibrationId),
+                  current,
+                ) };
+              }
+              const retainedLabel = claim.label;
+              const nextClaim: CaseReview = {
+                revision: saved.revision, calibrationId, reportHash: report.hash,
+                label: `asfound-case-review-${randomUUID()}`, jiraCreation: "prepared",
+                jiraMarker: randomUUID(),
+              };
+              const reviews = saved.reviews.map((entry): CaseReview => {
+                if (entry.label !== retainedLabel) return entry;
+                const { jiraResendReady: _ready, jiraSendOwner: _owner, ...retained } = entry;
+                return { ...retained, jiraCreation: "sending", jiraSuperseded: true };
+              });
+              reviews.push(nextClaim);
+              try {
+                await replace(saved, document, saved.revision, reviews);
+              } catch (error: unknown) {
+                const current = await refreshSaved();
+                if (!current.reviews.some((entry) =>
+                    entry.label === nextClaim.label && !entry.jiraSuperseded)) throw error;
+              }
+              claim = nextClaim;
+            }
+            if (name !== "resendCaseReview" && claim && claim.jiraCreation !== "prepared") {
+              let issue: JiraIssue;
+              if (name === "checkCaseReview" && !confirmKey && !claim.issueId &&
+                  !claim.jiraReceipt && claim.jiraCreation === "sending") {
+                const verified = await db.getVerifiedCaseReviewIssue?.(site, projectId, caseId, claim.label);
+                if (verified) {
+                  issue = await recoverReviewIssue(claim, false);
+                } else {
+                  const candidate = await reviewJira.findCaseReview(projectId, claim.label);
+                  if (!candidate) {
+                    await markResendReady(claim.label);
+                    throw appError(APP_ERROR_CODE,
+                      "Jira has yet to confirm this review. Check again if the work item appears, or resend it to create a new work item.");
+                  }
+                  issue = await recoverReviewIssue(claim, false, candidate);
+                }
+              } else {
+                issue = await recoverReviewIssue(claim, !!confirmKey);
+              }
               issueId = issue.id;
               if (confirmKey) {
                 if (issue.key !== confirmKey || claim.issueId !== issueId)
@@ -1434,7 +1623,7 @@ export function createCaseHandlers({
                   // Keep the unresolved create origin even after associating a
                   // specific issue. A different original can still surface.
                   const { label, jiraAdopted } = claim;
-                  if (!jiraAdopted)
+                  if (!jiraAdopted && claim.jiraMarker)
                     await replace(latest, document, latest.revision, latest.reviews.map((entry) =>
                       entry.label === label ? { ...entry, jiraAdopted: true } : entry));
                   await db.writeCaseReviewClaim(site, projectId, caseId, label);
@@ -1584,7 +1773,8 @@ export function createCaseHandlers({
           let current = saved.reviews.some((entry) => entry.revision === saved.revision)
             ? await refreshSaved()
             : { ...saved, revision };
-          for (const { label } of saved.reviews.filter((entry) => entry.revision === saved.revision)) {
+          for (const { label } of saved.reviews.filter((entry) =>
+            !entry.jiraSuperseded && entry.revision === saved.revision)) {
             if (Date.now() - startedAt >= STALE_SYNC_BUDGET_MS) break;
             const review = current.reviews.find((entry) => entry.label === label);
             if (!review || review.jiraStale) continue;

@@ -1269,6 +1269,56 @@ test("Jira review acknowledgement binds the shown revision, displays the key and
   await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
 });
 
+test("an empty Jira review check refreshes the pending entry and offers an explicit resend", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [{
+    revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+    state: "pending", hasIssue: false, jiraStalePending: false,
+  }];
+  const original = app.client.request.bind(app.client);
+  const sent: Array<Record<string, unknown> | undefined> = [];
+  let checked = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "checkCaseReview") {
+      checked = true;
+      throw new Error("Jira has yet to confirm this review. Check again if the work item appears, or resend it to create a new work item.");
+    }
+    if (name === "openCase" && checked) return {
+      ...app.saved,
+      reviews: [{ ...app.saved.reviews![0], canResend: true }],
+    } as T;
+    if (name === "resendCaseReview") {
+      sent.push(payload);
+      return {
+        ...app.saved,
+        reviews: [
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "pending", hasIssue: false, retained: true, jiraStalePending: false },
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "current", hasIssue: true, jiraStalePending: false },
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  fireEvent.click(await view.findByRole("button", { name: "Check Jira review" }));
+  const resend = await view.findByRole("button", { name: "Resend Jira review" });
+  assert.match((await view.findByRole("alert")).textContent!, /yet to confirm/i);
+  fireEvent.click(resend);
+  await waitFor(() => assert.equal(sent.length, 1));
+  assert.deepEqual(sent[0], {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash,
+  });
+  await view.findByRole("button", { name: /Open current Jira review/i });
+  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+  assert.match(view.getByRole("status").textContent!, /Jira review resent/i);
+});
+
 test("an interrupted Jira create reconciles a pending claim and exposes its check", async () => {
   const app = fixture();
   const original = app.client.request.bind(app.client);
@@ -1834,6 +1884,7 @@ const WRITE_RESOLVERS = new Set([
   "amendCaseMeasurements",
   "createCaseReview",
   "checkCaseReview",
+  "resendCaseReview",
   "syncStaleCaseReview",
 ]);
 

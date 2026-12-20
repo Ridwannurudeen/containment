@@ -1,7 +1,7 @@
 ﻿import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CaseView } from "../src/case-import.ts";
-import { Database, type SqlValue } from "../src/database.ts";
+import { CASE_REVIEW_LIFECYCLE, type CaseReview, type CaseView } from "../src/case-import.ts";
+import { Database } from "../src/database.ts";
 import { JiraError } from "../src/jira.ts";
 import { createReviewWorld, type ReviewWorld } from "./case-review-fixture.ts";
 
@@ -30,6 +30,18 @@ function check(world: ReviewWorld, view: CaseView, confirmIssueKey?: string) {
 
 const lostJira = () => { throw new Error("Jira create response timed out"); };
 const bindingRead = "FROM asfound_case_review_bindings WHERE site_id = ? AND issue_id = ?";
+const attempt = async <T>(operation: () => Promise<T>) => {
+  try { return { ok: true as const, value: await operation() }; }
+  catch (error: unknown) {
+    return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+  }
+};
+const resendPayload = (view: CaseView) => ({
+  caseId: view.caseId, revision: view.revision,
+  calibrationId: view.calibrationId, reportHash: view.report!.hash,
+});
+const posts = (world: ReviewWorld) => world.writes.filter(({ method, path }) =>
+  method === "POST" && path === "/rest/api/3/issue").length;
 
 for (const lost of ["Jira acknowledgement", "receipt insert"] as const) {
   for (const field of ["case", "assessment"] as const) {
@@ -129,27 +141,10 @@ test("IE-17 discovery stays pending until same-issue confirmation and never crea
   assert.deepEqual(await closes(world, id), [false, false]);
 });
 
-const caseUpdate = (statement: string) => statement.startsWith("UPDATE asfound_imported_cases");
-const contains = (parameters: SqlValue[], field: string) =>
-  parameters.some((value) => typeof value === "string" && value.includes(field));
-const sqlSteps = [
-  { step: "prepare", matches: (sql: string, args: SqlValue[]) =>
-    caseUpdate(sql) && contains(args.slice(0, 1), '"jiraCreation":"prepared"') },
-  { step: "claim index", matches: (sql: string, args: SqlValue[]) =>
-    sql.startsWith("INSERT IGNORE INTO asfound_case_review_bindings") &&
-    typeof args[1] === "string" && args[1].startsWith("claim:") },
-  { step: "reserve send", matches: (sql: string, args: SqlValue[]) =>
-    caseUpdate(sql) && contains(args.slice(0, 1), '"jiraCreation":"sending"') },
-  { step: "record receipt", matches: (sql: string, args: SqlValue[]) =>
-    sql.startsWith("INSERT IGNORE INTO asfound_case_review_bindings") &&
-    typeof args[1] === "string" && args[1].startsWith("receipt:") },
-  { step: "write binding", matches: (sql: string) =>
-    sql.startsWith("UPDATE asfound_case_review_bindings SET issue_id") },
-  { step: "confirm case", matches: (sql: string, args: SqlValue[]) =>
-    caseUpdate(sql) && contains(args.slice(0, 1), '"jiraReceipt":true') },
-] as const;
+const lifecycleSteps = (flow: "create" | "confirm" | "check") =>
+  CASE_REVIEW_LIFECYCLE.filter(({ flows }) => flows.includes(flow));
 
-for (const { step, matches } of sqlSteps) {
+for (const { step, matches } of lifecycleSteps("create")) {
   for (const fault of ["transient before write", "lost reply", "timeout after commit"] as const) {
     test(`review lifecycle recovers ${step} / ${fault}`, async () => {
       const world = await createReviewWorld();
@@ -186,6 +181,82 @@ for (const { step, matches } of sqlSteps) {
   }
 }
 
+for (const { step, matches } of lifecycleSteps("confirm")) {
+  for (const fault of ["transient before write", "lost reply"] as const) {
+    test(`review confirm recovers ${step} / ${fault}`, async () => {
+      const world = await createReviewWorld();
+      const saved = await world.savePressure();
+      ordinaryIssue(world);
+      world.afterCreate(lostJira);
+      await assert.rejects(world.createReview(saved));
+      const id = world.lastCreatedIssueId()!;
+      await check(world, saved);
+      const execute = world.adapter.execute.bind(world.adapter);
+      let interrupted = false;
+      world.adapter.execute = async (statement, args) => {
+        if (interrupted || !matches(statement, args)) return execute(statement, args);
+        interrupted = true;
+        if (fault !== "transient before write") await execute(statement, args);
+        throw new Error(`confirm ${fault}`);
+      };
+      await attempt(() => check(world, saved, `LAB-${id}`));
+      world.adapter.execute = execute;
+      assert.equal(interrupted, true);
+      const mid = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+      const midAllowed = await closes(world, id);
+      const midLab = mid.reviews?.[0]?.state;
+      assert.equal(midLab === "current" && midAllowed.includes(false), false);
+      assert.deepEqual(await closes(world, "900"), [true, true]);
+      const retry = await attempt(() => mid.reviews?.[0]?.canConfirm
+        ? check(world, saved, `LAB-${id}`) : check(world, saved));
+      assert.equal(retry.ok, true);
+      const end = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+      assert.equal(end.reviews?.[0]?.state, "current");
+      assert.deepEqual(await closes(world, id), [true, true]);
+      assert.deepEqual(await closes(world, "900"), [true, true]);
+      assert.equal(posts(world), 1);
+    });
+  }
+}
+
+for (const { step, matches } of lifecycleSteps("check")) {
+  for (const fault of ["transient before write", "lost reply", "timeout after commit"] as const) {
+    test(`review check recovers ${step} / ${fault}`, async () => {
+      const world = await createReviewWorld();
+      const saved = await world.savePressure();
+      world.afterCreate(lostJira);
+      await assert.rejects(world.createReview(saved));
+      const id = world.lastCreatedIssueId()!;
+      const execute = world.adapter.execute.bind(world.adapter);
+      let interrupted = false;
+      world.adapter.execute = async (statement, args) => {
+        if (interrupted || !matches(statement, args)) return execute(statement, args);
+        interrupted = true;
+        if (fault !== "transient before write") await execute(statement, args);
+        if (fault === "timeout after commit")
+          throw new DOMException("SQL response timed out", "TimeoutError");
+        throw new Error(`check ${fault}`);
+      };
+      const first = await attempt(() => check(world, saved));
+      world.adapter.execute = execute;
+      assert.equal(interrupted, true);
+      assert.equal(first.ok, false);
+      const mid = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+      assert.equal(mid.reviews?.[0]?.state, "pending");
+      assert.deepEqual(await closes(world, id), [false, false]);
+      const again = await check(world, saved);
+      assert.deepEqual(
+        [again.reviews?.[0]?.state, again.reviews?.[0]?.hasIssue, again.reviews?.[0]?.canConfirm],
+        ["pending", true, true],
+      );
+      const confirmed = await check(world, saved, `LAB-${id}`);
+      assert.equal(confirmed.reviews?.[0]?.state, "current");
+      assert.deepEqual(await closes(world, id), [true, true]);
+      assert.equal(posts(world), 1);
+    });
+  }
+}
+
 for (const fault of ["empty", "timeout", "transient"] as const) {
   test(`Jira search ${fault} retains a pending issue until discovery is available`, async () => {
     const world = await createReviewWorld();
@@ -218,21 +289,136 @@ for (const fault of ["empty", "timeout", "transient"] as const) {
   });
 }
 
-test("an uncertain Jira POST without an indexed item cannot send again", async () => {
+for (const failure of ["500", "network", "timeout"] as const) {
+  test(`IE-18 a Jira create ${failure} without an item has an explicit resend exit`, async () => {
+    const world = await createReviewWorld();
+    const saved = await world.savePressure();
+    ordinaryIssue(world);
+    let requests = 0;
+    world.beforeJira((path, request) => {
+      if (request.method !== "POST" || path !== "/rest/api/3/issue" || requests++ !== 0) return;
+      if (failure === "500") throw new JiraError(500, "Internal");
+      if (failure === "network") throw new TypeError("fetch failed");
+      throw new DOMException("Jira POST timed out", "TimeoutError");
+    });
+    await assert.rejects(world.createReview(saved));
+    assert.equal(requests, 1);
+    assert.equal(world.lastCreatedIssueId(), undefined);
+    await assert.rejects(world.createReview(saved));
+    assert.equal(requests, 1);
+    assert.deepEqual(await closes(world, "900"), [true, true]);
+    await assert.rejects(world.invoke("resendCaseReview", resendPayload(saved)),
+      /Check the existing Jira review/i);
+    assert.equal(requests, 1);
+    await assert.rejects(check(world, saved), /yet to confirm/i);
+    const checked = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+    assert.deepEqual(
+      [checked.reviews?.[0]?.state, checked.reviews?.[0]?.hasIssue, checked.reviews?.[0]?.canResend],
+      ["pending", false, true],
+    );
+    assert.deepEqual(await closes(world, "900"), [true, true]);
+    const resent = await world.invoke<CaseView>("resendCaseReview", resendPayload(saved));
+    assert.equal(requests, 2);
+    assert.equal(resent.reviews?.filter(({ state }) => state === "current").length, 1);
+    const retained = resent.reviews?.find(({ retained }) => retained);
+    assert.deepEqual([retained?.state, retained?.hasIssue], ["pending", false]);
+    const created = world.lastCreatedIssueId()!;
+    assert.deepEqual(await closes(world, created), [true, true]);
+    assert.deepEqual(await closes(world, "900"), [true, true]);
+    const original = world.storedReviews(saved.caseId).find(({ jiraSuperseded }) => jiraSuperseded)!;
+    assert.ok(original.jiraMarker);
+    world.issues.set("777", {
+      id: "777", key: "LAB-777",
+      properties: { "asfound-case-review": { marker: original.jiraMarker } },
+      fields: {
+        project: { id: world.settings.projectId }, status: { name: "Open", id: "1" },
+        labels: ["asfound-case-review", original.label], issuelinks: [],
+      },
+    });
+    assert.deepEqual(await closes(world, "777"), [false, false]);
+    assert.deepEqual(await closes(world, "900"), [true, true]);
+    assert.equal(requests, 2);
+  });
+}
+
+test("IE-18 resend checks for an existing review before sending and never duplicates it", async () => {
   const world = await createReviewWorld();
   const saved = await world.savePressure();
+  ordinaryIssue(world);
   let requests = 0;
   world.beforeJira((path, request) => {
-    if (request.method !== "POST" || path !== "/rest/api/3/issue") return;
-    requests++;
-    throw new DOMException("Jira POST timed out", "TimeoutError");
+    if (request.method === "POST" && path === "/rest/api/3/issue") requests++;
   });
+  world.afterCreate(lostJira);
   await assert.rejects(world.createReview(saved));
-  await assert.rejects(world.createReview(saved));
-  await assert.rejects(check(world, saved));
+  const id = world.lastCreatedIssueId()!;
+  const issue = world.issues.get(id)!;
+  const labels = [...issue.fields.labels];
+  issue.fields.labels = [];
+  await assert.rejects(check(world, saved), /yet to confirm/i);
+  assert.deepEqual(await closes(world, id), [false, false]);
+  const checked = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+  assert.deepEqual([checked.reviews?.[0]?.state, checked.reviews?.[0]?.canResend], ["pending", true]);
+  let searchFails = true;
+  world.beforeJira((path, request) => {
+    if (request.method === "POST" && path === "/rest/api/3/issue") requests++;
+    if (searchFails && path === "/rest/api/3/search/jql") {
+      searchFails = false;
+      throw new JiraError(503, "Search unavailable");
+    }
+  });
+  await assert.rejects(world.invoke("resendCaseReview", resendPayload(saved)));
   assert.equal(requests, 1);
-  assert.equal(world.writes.length, 0);
-  assert.equal((await world.invoke<CaseView>("openCase", { caseId: saved.caseId })).reviews?.[0].state, "pending");
+  issue.fields.labels = labels;
+  const adopted = await world.invoke<CaseView>("resendCaseReview", resendPayload(saved));
+  assert.equal(requests, 1);
+  assert.equal(world.storedReviews(saved.caseId).length, 1);
+  const pending = adopted.reviews?.find(({ state }) => state === "pending");
+  assert.deepEqual([pending?.hasIssue, pending?.canConfirm], [true, true]);
+  assert.deepEqual(await closes(world, id), [false, false]);
+  const confirmed = await check(world, saved, `LAB-${id}`);
+  assert.equal(confirmed.reviews?.[0]?.state, "current");
+  assert.deepEqual(await closes(world, id), [true, true]);
+  assert.deepEqual(await closes(world, "900"), [true, true]);
+  assert.equal(requests, 1);
+});
+
+test("a pre-branch review with an issue ID and no provenance can be confirmed in Lab", async () => {
+  const world = await createReviewWorld();
+  const saved = await world.savePressure();
+  ordinaryIssue(world);
+  const { issueId } = await world.createReview(saved);
+  const row = world.storedRow(saved.caseId);
+  const stored = JSON.parse(row.case_json) as { reviews: CaseReview[] };
+  stored.reviews = stored.reviews.map(({ jiraReceipt, jiraMarker, ...rest }) => rest);
+  world.corruptStoredCase(saved.caseId, JSON.stringify(stored));
+  const issue = world.issues.get(issueId)!;
+  delete issue.properties["asfound-case-review"];
+  world.adapter.db.exec("DROP TABLE asfound_case_review_bindings");
+  world.adapter.migrations.delete("asfound_028_case_review_bindings");
+  await new Database(world.adapter).ensureSchema("cases");
+  const view = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+  assert.deepEqual(
+    [view.reviews?.[0]?.state, view.reviews?.[0]?.hasIssue, view.reviews?.[0]?.canConfirm],
+    ["pending", true, true],
+  );
+  assert.deepEqual(await closes(world, issueId), [false, false]);
+  const checked = await check(world, saved);
+  assert.equal(checked.reviews?.[0]?.state, "pending");
+  assert.deepEqual(await closes(world, issueId), [false, false]);
+  const labels = [...issue.fields.labels];
+  issue.fields.labels = ["asfound-case-review"];
+  await assert.rejects(check(world, saved, `LAB-${issueId}`), /does not match/i);
+  issue.fields.labels = labels;
+  const description = issue.fields.description;
+  issue.fields.description = undefined;
+  await assert.rejects(check(world, saved, `LAB-${issueId}`), /does not match/i);
+  issue.fields.description = description;
+  const confirmed = await check(world, saved, `LAB-${issueId}`);
+  assert.equal(confirmed.reviews?.[0]?.state, "current");
+  assert.equal(world.storedReviews(saved.caseId)[0].jiraReceipt, true);
+  assert.deepEqual(await closes(world, issueId), [true, true]);
+  assert.deepEqual(await closes(world, "900"), [true, true]);
 });
 
 test("a confirmed association retains an unresolved origin after rebuilding the index", async () => {
