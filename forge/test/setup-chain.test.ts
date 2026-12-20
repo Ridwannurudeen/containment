@@ -2733,7 +2733,7 @@ const lotConfirmationBundle = build({
           export const view = { theme: { enable: async () => {} }, getContext: window.testBridge.getContext };
           export const router = {}, requestJira = async () => {}, requestTeamworkGraph = async () => {};
           export const Jira = { Project: "project" };
-          export const realtime = { subscribe: async () => ({ async unsubscribe() {} }), publish: async () => ({}) };
+        export const realtime = { subscribe: async (...args) => window.testBridge.subscribe(...args), publish: async () => ({}) };
         `,
       }));
     },
@@ -2768,13 +2768,20 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
     const sourceId = SAMPLES[sample].failureId;
     const holdConfirmed = "Hold recorded for this source. Release needs second-person approval.";
     const approvalConfirmed = "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.";
+    const readFailed = "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.";
 
-    async function open(actor: string, issue?: string, substitute?: { name: string; reply: ResolverReply }) {
+    async function open(actor: string, issue?: string, options: {
+      substitute?: { name: string; reply: ResolverReply };
+      refresh?: (read: number) => Promise<ResolverReply | undefined>;
+    } = {}) {
       const dom = new JSDOM('<div id="root"></div>', { runScripts: "outside-only", url: "http://localhost" });
       windows.push(dom);
       const document = dom.window.document;
       const extension = { project: { id: world.options.projectId }, ...(issue ? { issue: { id: issue } } : {}) };
       const calls: { name: string; payload: Record<string, unknown>; reply: ResolverReply }[] = [];
+      let reads = 0;
+      let invalidate!: () => void;
+      const { substitute } = options;
       if (substitute) {
         const setTimeout = dom.window.setTimeout.bind(dom.window);
         dom.window.setTimeout = (handler, timeout, ...args) =>
@@ -2787,9 +2794,14 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
         },
         testBridge: {
           getContext: async () => ({ extension, moduleKey: issue ? "asfound-lookback" : "asfound-lab" }),
+          async subscribe(_channel: string, onChange: () => void) {
+            invalidate = onChange;
+            return { async unsubscribe() {} };
+          },
           async invoke(name: string, payload: Record<string, unknown> = {}) {
+            const replacement = name === "panelSnapshot" ? await options.refresh?.(++reads) : undefined;
             const reply = substitute?.name === name ? substitute.reply
-              : await world.invokeLab(name, payload, extension, actor);
+              : replacement ?? await world.invokeLab(name, payload, extension, actor);
             calls.push({ name, payload, reply });
             return structuredClone(reply);
           },
@@ -2806,7 +2818,7 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
         }, { container: document.body, timeout: 5000 });
         element.click();
       };
-      return { dom, document, extension, calls, ready, click };
+      return { dom, document, extension, calls, ready, click, invalidate: () => invalidate() };
     }
 
     const source = (reply: ResolverReply) => {
@@ -2821,19 +2833,45 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
       verb: "Hold" | "Repair hold" | "Approve release",
       expected: LotContext["approval"],
       substitute?: ResolverReply,
+      recovery?: "failed" | "delayed",
     ) {
       const approving = verb === "Approve release";
       const action = approving ? "signRelease" : "holdLot";
       const actor = approving ? SIGNER_ACCOUNT : MEMBER_ACCOUNT;
-      const { dom, document, extension, calls, ready, click } = await open(actor, issueId(target),
-        substitute && { name: action, reply: substitute });
+      let finish!: () => void;
+      let started = false;
+      const { dom, document, extension, calls, ready, click } = await open(actor, issueId(target), {
+        substitute: substitute && { name: action, reply: substitute },
+        async refresh(read) {
+          if (read !== 2) return;
+          started = true;
+          if (recovery === "failed") return { ok: false, error: "The requested evidence is unavailable." };
+          if (recovery === "delayed") await new Promise<void>((resolve) => { finish = resolve; });
+        },
+      });
       try {
         const label = `${verb} for ${sourceId} on lot ${target}`;
         await click(label);
-        const message = substitute ? PLATFORM_WRITE_ERROR : approving ? approvalConfirmed : holdConfirmed;
-        await ready(() => assert.match(document.body.textContent!, /Hold recorded for this source|Second-person approval recorded for this source|Saved\. The refreshed lot|Forge did not confirm this action/));
-        assert.deepEqual(calls.map(({ name }) => name), ["panelSnapshot", action, "panelSnapshot"]);
-        const [before, write, after] = calls;
+        const message = substitute ? PLATFORM_WRITE_ERROR
+          : recovery === "failed" ? readFailed : approving ? approvalConfirmed : holdConfirmed;
+        if (recovery === "delayed") {
+          await ready(() => assert.ok(started));
+          assert.ok(!document.body.textContent!.includes(message));
+          assert.deepEqual(calls.map(({ name }) => name), ["panelSnapshot", action]);
+          finish();
+        }
+        await ready(() => assert.match(document.body.textContent!, /Hold recorded for this source|Second-person approval recorded for this source|Saved\. The refreshed lot|Forge did not confirm this action|The change was saved, but the refreshed lot/));
+        const status = document.body.textContent!;
+        const expectedCalls = ["panelSnapshot", action, "panelSnapshot"];
+        if (recovery === "failed") {
+          assert.equal(calls[2].reply.ok, false);
+          await click("Retry");
+          await ready(() => assert.ok(document.body.textContent!.includes("A different person needs to approve this source.")));
+          expectedCalls.push("panelSnapshot");
+        }
+        assert.deepEqual(calls.map(({ name }) => name), expectedCalls);
+        const [before, write] = calls;
+        const after = calls.at(-1)!;
         assert.equal(write.reply.ok, true, write.reply.error);
         const current = source(after.reply);
         assert.equal(current.lot.revision, source(before.reply).lot.revision);
@@ -2849,13 +2887,13 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
           assert.equal(button.getAttribute("aria-disabled"), "false");
           assert.deepEqual(calls.map(({ name }) => name), ["panelSnapshot", action, "panelSnapshot"]);
         }
-        return { receipt: write.reply, hash: write.payload.hash, status: document.body.textContent!, message };
+        return { receipt: write.reply, hash: write.payload.hash, status, message };
       } finally {
         dom.window.close();
       }
     }
 
-    const hold = await step(sample === "mass-v3" ? "GP-26Q2" : lotId, "Hold", "awaiting");
+    const hold = await step(sample === "mass-v3" ? "GP-26Q2" : lotId, "Hold", "awaiting", undefined, "failed");
     const old = await step(lotId, "Approve release", "current");
     assert.deepEqual(old.receipt, { ok: true, value: { lotId, held: true, approved: true } });
     const lab = await open(MEMBER_ACCOUNT);
@@ -2884,15 +2922,12 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
     lab.dom.window.close();
 
     const stale = await step(lotId, "Repair hold", "stale", old.receipt);
-    const repaired = await step(lotId, "Repair hold", "awaiting");
+    const repaired = await step(lotId, "Repair hold", "awaiting", undefined, "delayed");
     const awaiting = await step(lotId, "Approve release", "awaiting", old.receipt);
     const approved = await step(lotId, "Approve release", "current");
     assert.notEqual(stale.hash, old.hash);
     assert.equal(awaiting.hash, stale.hash);
     assert.deepEqual(approved.receipt, old.receipt);
-    const done = secondRunConfig(world).done;
-    assert.equal((await world.releasePost(issueId(lotId), done.id)).status, 204);
-    assert.equal(world.issueStatus(issueId(lotId)).name, "Done");
     assert.deepEqual([stale, awaiting].map(({ status }) =>
       [status.includes(PLATFORM_WRITE_ERROR), status.includes(holdConfirmed),
         status.includes("Saved. The refreshed lot"), status.includes(approvalConfirmed)]),
@@ -2900,6 +2935,71 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
     for (const { status, message } of [hold, old, repaired, approved]) {
       assert.ok(status.includes(message), message);
       assert.ok(!status.includes(PLATFORM_WRITE_ERROR));
+    }
+
+    const target = issueId(lotId);
+    let finishLateRead!: (reply: ResolverReply) => void;
+    const release = await open(MEMBER_ACCOUNT, target, {
+      async refresh(read) {
+        if (read === 2) return { ok: false, error: "The requested evidence is unavailable." };
+        if (read === 3) return new Promise<ResolverReply>((resolve) => { finishLateRead = resolve; });
+      },
+    });
+    try {
+      await release.ready(() => assert.ok(release.document.body.textContent!.includes("Current approval covers this source.")));
+      const done = secondRunConfig(world).done;
+      const start = world.calls.length;
+      assert.equal((await world.releasePost(target, done.id)).status, 204);
+      assert.equal(world.issueStatus(target).name, "Done");
+      await release.click("Refresh");
+      await release.ready(() => assert.ok(release.document.body.textContent!.includes("The requested evidence is unavailable.")));
+      await release.click("Retry");
+      await release.ready(() => assert.ok(finishLateRead));
+      release.invalidate();
+      await release.ready(() => assert.match(release.document.querySelector(".consequence")!.textContent!, /Jira status Done/));
+      finishLateRead(release.calls[0].reply);
+      await release.ready(() => assert.equal(release.calls.length, 4));
+      await release.ready(() => assert.match(release.document.querySelector(".consequence")!.textContent!, /Jira status Done/));
+      assert.deepEqual(release.calls.map(({ name }) => name), Array<string>(4).fill("panelSnapshot"));
+      assert.deepEqual(release.calls.map(({ reply }) => reply.ok ? source(reply).lot.status : "Failed"),
+        [source(release.calls[0].reply).lot.status, "Failed", "Done", source(release.calls[0].reply).lot.status]);
+      assert.notEqual(source(release.calls[0].reply).lot.status, "Done");
+      assert.equal(world.calls.slice(start).filter(({ method, path }) =>
+        method === "POST" && basePath(path) === `/rest/api/3/issue/${target}/transitions`).length, 1);
+    } finally {
+      release.dom.window.close();
+    }
+
+    const failed = records.find(({ record }) => record.data.id === sourceId)!.record;
+    assert.equal(failed.kind, "calibration");
+    const changeCalibration = async (result: typeof failed.data.result, actor: string) => {
+      const current = await world.invokeLab("labSnapshot", {}, undefined, actor);
+      assert.equal(current.ok, true, current.error);
+      const saved = await world.invokeLab("saveRecord", {
+        revision: current.value?.revision, record: { ...failed, data: { ...failed.data, result } },
+      }, undefined, actor);
+      assert.equal(saved.ok, true, saved.error);
+    };
+    await changeCalibration("pass", SIGNER_ACCOUNT);
+    const cleared = await open(MEMBER_ACCOUNT, target, {
+      async refresh(read) {
+        if (read === 2) await changeCalibration(failed.data.result, SIGNER_ACCOUNT);
+        return undefined;
+      },
+    });
+    try {
+      await cleared.click(`Clear stale hold from ${sourceId} on lot ${lotId}`);
+      await cleared.ready(() => assert.ok(cleared.document.body.textContent!.includes("The evidence changed. Review the refreshed lot.")));
+      assert.deepEqual(cleared.calls.map(({ name }) => name), ["panelSnapshot", "clearStaleHold", "panelSnapshot"]);
+      const [before, write, after] = cleared.calls;
+      assert.equal(source(before.reply).entry.clearable, true);
+      assert.deepEqual(write.reply, { ok: true, value: { lotId, held: false } });
+      assert.notEqual(source(after.reply).lot.revision, source(before.reply).lot.revision);
+      assert.equal(source(after.reply).entry.heldSource, false);
+      assert.equal(source(after.reply).entry.approvedSource, false);
+      assert.ok(!cleared.document.body.textContent!.includes(PLATFORM_WRITE_ERROR));
+    } finally {
+      cleared.dom.window.close();
     }
   });
 }

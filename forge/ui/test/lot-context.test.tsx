@@ -10,6 +10,7 @@ import type { Client } from "../src/client.ts";
 import type { ImpactRecordData } from "../src/impact-record.ts";
 import { uncertaintyNotes } from "../src/CaseImport.tsx";
 import { Panel, type PanelData } from "../src/Panel.tsx";
+import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 class TestResizeObserver implements ResizeObserver {
@@ -33,8 +34,8 @@ Object.defineProperties(globalThis, {
 const { act, cleanup, render, fireEvent, waitFor, within } = await import("@testing-library/react");
 afterEach(cleanup);
 
-function data(): PanelData {
-  const sample = SAMPLES["mass-v3"];
+function data(sampleId: "mass-v3" | "thermal" = "mass-v3", lotId = "GP-26Q4"): PanelData {
+  const sample = SAMPLES[sampleId];
   const records = sampleRecords(sample).map((record, index) => ({
     record,
     issueId: String(index + 10000),
@@ -77,7 +78,7 @@ function data(): PanelData {
     reports: null,
     evidence: [],
     lotContext: {
-      lotId: "GP-26Q4",
+      lotId,
       held: true,
       approval: "stale",
       holdRenewalAvailable: true,
@@ -96,7 +97,7 @@ function data(): PanelData {
           approvedSource: false,
           readings: report.results.filter(
             (row) =>
-              row.lot === "GP-26Q4" &&
+              row.lot === lotId &&
               (row.overall === "now fails" || row.overall === "indeterminate"),
           ),
         },
@@ -537,3 +538,132 @@ test("App binds a lot approval to the displayed evidence, shows a stale refusal 
     revision: "e".repeat(64),
   }]);
 });
+
+const lotReadFailed = "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.";
+const lotEvidenceChanged = "The evidence changed. Review the refreshed lot.";
+
+for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] as const) {
+  for (const [verb, action, original, confirmation] of [
+    ["Hold", "holdLot", "none", "Hold recorded for this source. Release needs second-person approval."],
+    ["Repair hold", "holdLot", "stale", "Hold recorded for this source. Release needs second-person approval."],
+    ["Approve release", "signRelease", "awaiting", "Second-person approval recorded for this source. Release needs current approval of every outstanding cause."],
+    ["Clear stale hold", "clearStaleHold", "stale", "Stale hold cleared. No hold remains on this lot."],
+  ] as const) {
+    for (const recovery of ["failed", "exhausted", "delayed", "invalidated", "replaced", "replaced acknowledgment", "changed evidence", "contradicted"] as const) {
+      test(`RC-08 recovery: ${sample} ${verb} with ${recovery} refresh`, async (t) => {
+        const before = data(sample, lotId);
+        const lot = before.lotContext!;
+        const source = lot.sources[0];
+        const clear = action === "clearStaleHold";
+        const approve = action === "signRelease";
+        Object.assign(lot, { held: original !== "none", approval: original, revision: "b".repeat(64) });
+        Object.assign(source, {
+          heldSource: lot.held, approval: original, hash: clear ? undefined : "c".repeat(64),
+          maySign: approve, clearable: clear,
+        });
+        if (clear) source.readings = [];
+
+        const committed = structuredClone(before);
+        const after = committed.lotContext!;
+        const current = approve ? "current" : clear ? "none" : "awaiting";
+        Object.assign(after, { held: !clear, approval: current, changes: [] });
+        Object.assign(after.sources[0], { heldSource: !clear, approval: current, approvedSource: approve, maySign: false });
+        if (clear) after.sources = [];
+        const changed = structuredClone(committed);
+        changed.lotContext!.revision = "e".repeat(64);
+        changed.lotContext!.approval = clear ? "none" : "stale";
+        for (const entry of changed.lotContext!.sources)
+          Object.assign(entry, { hash: "f".repeat(64), approval: "stale", approvedSource: false });
+
+        const calls: string[] = [];
+        let invalidate!: () => void;
+        let finish!: (value: PanelData) => void;
+        let fail!: (cause: Error) => void;
+        let acknowledge!: () => void;
+        const refresh = new Promise<PanelData>((resolve, reject) => { finish = resolve; fail = reject; });
+        let read = Promise.resolve(before);
+        const client: Client = {
+          async request<T>(name: string, payload?: Record<string, unknown>) {
+            calls.push(name);
+            if (name === "panelSnapshot") return (await read) as T;
+            assert.equal(name, action);
+            assert.deepEqual(payload, {
+              lotId, calibrationIssueId: source.issueId, revision: lot.revision,
+              ...(clear ? {} : { hash: source.hash }),
+            });
+            read = refresh;
+            if (recovery === "replaced acknowledgment")
+              await new Promise<void>((resolve) => { acknowledge = resolve; });
+            return { lotId, held: !clear, ...(clear ? {} : { approved: approve }) } as T;
+          },
+          async watch(onChange) { invalidate = onChange; return async () => {}; },
+          async notify() {},
+          async openIssue() {},
+          async openLab() {},
+        };
+        const view = render(<App mode="panel" client={client} />);
+        const button = await view.findByRole("button", { name: new RegExp(`^${verb} `) });
+        if (recovery === "exhausted") t.mock.timers.enable({ apis: ["setTimeout"] });
+        await act(async () => { fireEvent.click(button); fireEvent.click(button); });
+        const expected = ["panelSnapshot", action];
+        if (recovery !== "replaced acknowledgment") expected.push("panelSnapshot");
+        assert.deepEqual(calls, expected);
+        assert.ok(!view.queryByText(confirmation));
+
+        if (recovery === "failed" || recovery === "exhausted") {
+          const warning = clear ? PLATFORM_WRITE_ERROR : lotReadFailed;
+          const failure = recovery === "failed" ? new Error("The requested evidence is unavailable.")
+            : new PlatformReplyError(PLATFORM_READ_ERROR);
+          await act(async () => fail(failure));
+          if (recovery === "exhausted") {
+            for (const delay of [2000, 4000]) {
+              assert.ok(!view.queryByText(warning));
+              await act(async () => t.mock.timers.tick(delay));
+              expected.push("panelSnapshot");
+            }
+            t.mock.timers.reset();
+          }
+          assert.ok(view.getByText(warning));
+          assert.ok(view.getByText(failure.message));
+          assert.ok(!view.queryByText(confirmation));
+          read = Promise.resolve(committed);
+          await act(async () => { fireEvent.click(view.getByRole("button", { name: "Retry" })); });
+          expected.push("panelSnapshot");
+        } else if (recovery === "replaced" || recovery === "replaced acknowledgment") {
+          read = Promise.resolve(changed);
+          let replacementReads = 0;
+          const replacement: Client = {
+            ...client,
+            request<T>(name: string, payload?: Record<string, unknown>) {
+              replacementReads++;
+              return client.request<T>(name, payload);
+            },
+          };
+          await act(async () => { view.rerender(<App mode="panel" client={replacement} />); });
+          await act(async () => invalidate());
+          assert.equal(replacementReads, 2, "the replacement can refresh while the old read is pending");
+          expected.push("panelSnapshot", "panelSnapshot");
+          await act(async () => recovery === "replaced" ? finish(committed) : acknowledge());
+          assert.ok(!view.queryByText(lotReadFailed));
+          assert.ok(!view.queryByText(confirmation));
+          assert.equal((view.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled, false);
+        } else {
+          if (recovery === "invalidated" || recovery === "contradicted") {
+            read = Promise.resolve(recovery === "contradicted" ? before : committed);
+            await act(async () => invalidate());
+            expected.push("panelSnapshot");
+          }
+          await act(async () => finish(recovery === "changed evidence" ? changed
+            : recovery === "invalidated" ? before : committed));
+          assert.ok(view.getByText(recovery === "changed evidence" ? lotEvidenceChanged
+            : recovery === "contradicted" ? PLATFORM_WRITE_ERROR : confirmation));
+        }
+
+        assert.equal(Boolean(view.queryByText(PLATFORM_WRITE_ERROR)), recovery === "contradicted");
+        assert.equal(Boolean(view.queryByText("Current approval covers this source.")),
+          approve && recovery !== "changed evidence" && !recovery.startsWith("replaced") && recovery !== "contradicted");
+        assert.deepEqual(calls, expected);
+      });
+    }
+  }
+}
