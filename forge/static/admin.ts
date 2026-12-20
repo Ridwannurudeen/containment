@@ -632,9 +632,23 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
   sampleChoice.value ||= next.sample.id ?? next.defaultSample;
   sampleState();
   controls();
-  status.textContent = project.value && !issueType.value
-    ? "No work-item types are available to you in the saved space. Retry or choose another space."
-    : "";
+  if (project.value && issueType.options.length <= 1) {
+    const savedSpace = !!next.settings && next.settings.projectId === project.value;
+    const message = `No work-item types are available to you in the ${savedSpace ? "saved" : "selected"} space. Retry or choose another space.`;
+    status.textContent = message;
+    errorText.textContent = message;
+    retry.textContent = "Retry";
+    retryAction = () => action(async () => {
+      const selected = next.settings && next.settings.projectId === project.value
+        ? next.settings.issueTypeId
+        : "";
+      await projectDetails(selected, true);
+      if (selectedRecovery && project.value === selectedRecovery.id)
+        showCreateSpaceStatus(`${selectedRecovery.name} (${selectedRecovery.key}) selected.`);
+      status.textContent = "";
+    }, "Loading work-item types…", () => project);
+    problem.hidden = false;
+  } else status.textContent = "";
   if (
     !preserve &&
     next.sample.operation &&
@@ -665,7 +679,7 @@ async function action(
     if (!state)
       errorText.textContent =
         "Lab settings have not loaded. Choose Retry to load them.";
-    retryAction = undefined;
+    if (problem.hidden) retryAction = undefined;
   } catch (error: unknown) {
     errorText.textContent =
       error instanceof Error
