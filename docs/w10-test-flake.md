@@ -39,3 +39,43 @@ Five consecutive full `npm test` runs passed at default concurrency, outside the
 | 5 | 105.9 | 16 CPU burner processes stayed active through suite completion and used 1,550 aggregate CPU seconds. |
 
 The gate run used `2223324` after `codex/m2-m3` advanced during the repeated runs. The merge left the admin fixture patch applicable as written.
+
+## Round 2
+
+The thermal Reset gate recorded `a user containment action bounds its lease wait by elapsed invocation time` failing at 10,001 ms. The test read the wall clock once to backdate invocation start by 7 seconds and again to seed the fake clock. A 1 ms gap left 2,999 ms until the production deadline, but the test advanced the clock in 250 ms steps and observed settlement 1 ms after the deadline. The fixture now starts the invocation at virtual time zero and begins polling at 7,000 ms on the same clock. The busy refusal and 10,000 ms limit still apply.
+
+### Elapsed-time bounds in Forge tests
+
+| Test | Bound | Clock |
+| --- | ---: | --- |
+| `containment.test.ts`, containment lease refusal | At most 10,000 ms | Fixed. Start and polling use one mock clock. |
+| `service.test.ts`, R12 graph reads | Under 5,000 ms | Fixed. The fixture advances mocked 5 ms response timers in steps and retains the 200-read limit and the parallelism assertions. |
+| `service.test.ts`, native v3 Create steps | Under 25,000 ms | Already mocked. |
+| `service.test.ts`, native sample save | Between 0 and 10,000 ms, exclusive | Already mocked. |
+| `service.test.ts`, user look-back lease refusal | At most 10,000 ms | Already mocked. Invocation starts after the mock clock is enabled. |
+| `service.test.ts`, slow measurement save | Under 25,000 ms | Already mocked. |
+| `service.test.ts`, slow solo approval | Under 25,000 ms | Already mocked. |
+| `setup.test.ts`, mass-v3 self-test resolver | Under 25,000 ms | Already mocked. |
+| `database.test.ts`, storage DDL and preparation | 10,000 ms trigger cutoff and one modeled DDL allowance | Already uses the fixture clock. |
+
+The sweep covered `Date.now()`, `performance.now()`, `hrtime`, and elapsed-time comparisons in the Forge backend and UI test trees. The recovery fuzz timer only emits a diagnostic.
+
+### Regression and mutation probes
+
+A local preload supplied the historical 1 ms gap and reproduced `acquired at 10001 ms`. It also simulated a scheduling pause in the R12 graph test, which failed its wall-clock assertion. The containment, look-back, and graph tests all passed with the revised fixtures.
+
+Extending the lease polling deadline by 1,000 ms in a private copy of the emitted backend made the revised containment test fail at 11,000 ms. The restored file matched its original SHA-256 digest, and the focused test passed again. The full digest is recorded in `codex-runs/w2/REPORT-test-flake-2.md`.
+
+### Verification
+
+Five consecutive full Forge runs at default concurrency, outside the gate lock, passed 2,163 tests each with no failures, cancellations or skips. Run 5 used 16 CPU workers, which stayed active through suite completion and used 1,043.1 aggregate CPU seconds.
+
+| Run | Wall time (s) | Load |
+| --- | ---: | --- |
+| 1 | 55.7 | Regular workload |
+| 2 | 80.0 | Regular workload |
+| 3 | 68.8 | Regular workload |
+| 4 | 60.2 | Regular workload |
+| 5 | 68.7 | 16 CPU workers |
+
+The locked build, manifest, UI budget, Forge suite, bench-bridge suite, and NOTICE gates all passed. The manifest check recorded zero outbound requests.

@@ -1727,8 +1727,7 @@ test("rejects stale clients, missing holds, denied target permission, and concur
 test("a user containment action bounds its lease wait by elapsed invocation time", async (context) => {
   const f = fixture();
   assert.equal(await f.db.acquireLease(SITE, "sample", "background-trigger"), true);
-  const started = Date.now() - 7_000;
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 7_000 });
   let settled = false;
   let error: unknown;
   const running = f.service.hold(
@@ -1740,7 +1739,7 @@ test("a user containment action bounds its lease wait by elapsed invocation time
     undefined,
     undefined,
     undefined,
-    started,
+    0,
   ).then(
     () => {
       settled = true;
@@ -1757,7 +1756,7 @@ test("a user containment action bounds its lease wait by elapsed invocation time
   if (!settled) context.mock.timers.reset();
   assert.equal(settled, true, "the busy wait must end");
   await running;
-  const elapsed = Date.now() - started;
+  const elapsed = Date.now();
   context.mock.timers.reset();
   assert.match(String((error as Error).message), /running/);
   assert.ok(elapsed <= 10_000, `acquired at ${elapsed} ms`);
