@@ -717,7 +717,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
       ["writeBackSelect", "html", "Summary comment", '<label for="write-back">Summary comment</label>'],
       ["releaseStatusInput", "html", "Release status", '<label for="release-status">Release status</label>'],
       ["retryButton", "html", "Retry", '<button id="retry" type="button">Retry</button>'],
-      ["retryButton", "admin", "Reload", 'retry.textContent = staleSettings ? "Reload" : "Retry";'],
+      ["retryButton", "admin", "Reload", 'retry.textContent = reloadOnly ? "Reload" : "Retry";'],
       ["checkWorkflowButton", "html", "Check release workflow", '<button id="check-workflow" type="button">Check release workflow</button>'],
       ["prepareButton", "html", "Run guided setup"],
       ["selfTestButton", "html", "Self-test", '<button id="self-test" type="button" disabled>Self-test</button>'],

@@ -12,20 +12,14 @@ import {
   type Client,
 } from "./client.ts";
 import { ATTACH_FAILED, attachRecord } from "./impact-record.ts";
-import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError, validReply } from "./platform-reply.ts";
+import {
+  decodeReply, replyError, PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR,
+  PlatformReplyError, type Contract,
+} from "./platform-reply.ts";
 
-type Reply<T> =
-  | { ok: true; value: T }
-  | {
-      ok: false;
-      error: string;
-      pending?: "storage";
-      retryAfterSeconds?: number;
-    };
 const CHANNEL = "asfound-notebook";
 const options = { contextOverrides: [Jira.Project] };
 const MEASUREMENT_REPLY_TIMEOUT_MS = 30_000;
-const READ_REQUEST = /Snapshot$|^(?:stored|whatIf|onset|preview|list|openC)/;
 
 const fixed = (message: string) => () => {
   throw new PlatformReplyError(message);
@@ -36,12 +30,12 @@ export const client: Client = {
     name: string,
     payload?: Record<string, unknown>,
   ): Promise<T> {
-    const request = invoke<Reply<T>>(name, payload);
     const save = name === "saveMeasurements";
-    let reply: Reply<T> & { ok?: unknown; error?: unknown; value?: T };
+    let reply: ReturnType<typeof decodeReply>;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await (save
+      const request = Promise.all([invoke<unknown>(name, payload), import("./lab-replies.ts")]);
+      const [response, { labReplies }] = await (save
         ? Promise.race([
             request,
             new Promise<never>((_resolve, reject) => {
@@ -52,23 +46,12 @@ export const client: Client = {
             }),
           ])
         : request);
-      const envelope = response as { body?: unknown } | null | undefined;
-      const body = (envelope?.body ?? envelope) as typeof reply | null | undefined;
-      if (
-        !body ||
-        (body.ok === true
-          ? !("value" in body) ||
-            !validReply(name, (body as { value: unknown }).value, payload)
-          : body.ok !== false || typeof body.error !== "string")
-      )
-        throw 0;
-      reply = body;
+      const contract: Contract = labReplies;
+      reply = decodeReply(contract, name, response, payload);
     } catch (cause: unknown) {
       throw save
         ? new MeasurementSaveOutcomeUnknown(cause)
-        : new PlatformReplyError(
-            READ_REQUEST.test(name) ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR,
-          );
+        : replyError(name, payload);
     } finally {
       clearTimeout(timeout);
     }
@@ -77,7 +60,7 @@ export const client: Client = {
         throw new StoragePendingError(reply.error, reply.retryAfterSeconds);
       throw new Error(reply.error);
     }
-    return reply.value;
+    return reply.value as T;
   },
   async watch(onChange, onError) {
     const subscription = await realtime.subscribe(

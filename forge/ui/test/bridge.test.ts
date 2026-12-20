@@ -59,19 +59,21 @@ const WRITE_SENTENCE =
   "Forge did not confirm this action. Refresh to see whether it finished before trying again.";
 
 test("native bridge replies return values without exposing remote synchronization", async () => {
+  const held = { lotId: "GP-26Q4", held: true, approved: false };
   const replies: unknown[] = [
-    { body: { ok: true, value: { saved: true }, agentSync: "pending" } },
+    { body: { ok: true, value: held, agentSync: "pending" } },
     { ok: true, value: "context" },
     { ok: true, value: "refreshed", agentSync: "ready" },
   ];
   const client = fixture(async () => replies.shift());
   assert.equal("onAgentSync" in client, false);
-  assert.deepEqual(await client.request("saveRecord"), { saved: true });
+  assert.deepEqual(await client.request("holdLot", { lotId: held.lotId }), held);
   assert.equal(await client.request("openCaseReview"), "context");
   assert.equal(await client.request("openCaseReview"), "refreshed");
 });
 
 test("concurrent native bridge replies keep their individual values", async () => {
+  const held = { lotId: "GP-26Q4", held: true, approved: false };
   let finishOld: (value: unknown) => void = () =>
     assert.fail("Old request did not start");
   const client = fixture(async (name) =>
@@ -79,10 +81,10 @@ test("concurrent native bridge replies keep their individual values", async () =
       ? new Promise((resolve) => {
           finishOld = resolve;
         })
-      : { ok: true, value: { saved: true }, agentSync: "pending" },
+      : { ok: true, value: held, agentSync: "pending" },
   );
   const old = client.request("openCaseReview");
-  assert.deepEqual(await client.request("saveRecord"), { saved: true });
+  assert.deepEqual(await client.request("holdLot", { lotId: held.lotId }), held);
   finishOld({ ok: true, value: "snapshot", agentSync: "ready" });
   assert.equal(await old, "snapshot");
 });

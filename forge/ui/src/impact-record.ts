@@ -365,4 +365,16 @@ export async function attachRecord(
     throw new Error(
       `Jira did not attach the record (HTTP ${response.status}). Print or download it instead.`,
     );
+  const uploaded: unknown = await attachCall(() => response.json());
+  if (
+    !Array.isArray(uploaded) ||
+    !uploaded.some(
+      (entry: unknown) =>
+        entry !== null &&
+        typeof entry === "object" &&
+        "filename" in entry &&
+        entry.filename === file.name,
+    )
+  )
+    throw new Error(ATTACH_FAILED);
 }

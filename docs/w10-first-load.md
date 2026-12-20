@@ -162,11 +162,29 @@ The templated workflow fragments (`has no status named`, `has no statuses named`
 - `NoCurrentFailure` is marked deliberate; the remaining plain `new Error` refusals in `service.ts` (earlier-installation/inspection guidance) and `jira.ts` (invalid sample search page) use the explicit app refusal code. Existing refusal semantics, storage-pending metadata and retry schedules are unchanged.
 - Tests: R2-01 final `whatIf` refusal and nested engine refusals; R2-02 app-like Jira body rejection; R2-03 sequential and overlapping same-message calls; R2-04 provider subclass and raw names; source-enumerated main deliberate messages (engine refusals, `RELEASE_APPROVAL_REQUIRED`, guided setup guidance); R2-11 malformed attachment preflight with zero POSTs.
 
+## Closed
+
+The shared invoke decoder checks the success envelope and action-specific contract before returning to Look-back, Lab or Configure. The offline contract test compares decoder names with the registered Custom UI resolver actions.
+
+- R2-05. Panel and Lab show the fixed read guidance for null record rows. The tests also exercise malformed failure, containment hold and Lab look-back rows, plus malformed bootstrap projects, customer conflicts and failure identity.
+- R2-06. Configure refuses string-valued Self-test flags and success that conflicts with a failed core or reference check. Valid readiness and independent optional diagnostics still render.
+- R2-07. Lab treats an empty successful receipt for a two-row measurement import as unconfirmed and reconciles by reading. An empty record-save receipt shows the fixed write guidance. Each regression observes one write.
+- R2-08. An empty success receipt leaves the hold on GP-26Q4 unresolved. The regression checks for the fixed write guidance, one invocation and no saved confirmation.
+- R2-09. Configure gives fixed read guidance for an empty preview report, a null result row or an empty correction report.
+- R2-10. Configure issues zero Create calls for the tested invalid bootstrap operation shapes, invalid token strings, mismatched generation or string-valued creating flag.
+
+### Write receipt follow-up
+
+- RC-01. Hold and approval require a receipt for the requested lot with the expected state. Clearing a stale hold and withdrawing a notice confirm from the refreshed lot and the named source or draft. The regressions cover the unchanged ST-2610 and GP-26Q4 receipts, a refused refresh, and matching results.
+- RC-02. Record edit requires a new revision for changed fields and a returned Lab view containing the submitted record. Unconfirmed outcomes prompt a reconciliation read. The calibration regression covers an unchanged readback, mismatched fields at a different revision, and changed fields returned at the old revision.
+- RC-03. A full measurement save reply must contain every submitted reading with the same id, lot, instrument, timestamp and value. The two-row corrected export regression covers an unchanged snapshot and the saved readings.
+- RC-04. Impact confirms attachment only when the Jira upload reply names the submitted HTML file. The regression exercises an empty upload result, an unrelated filename and the matching filename.
+- RC-05. Record edit also confirms a same-revision save when the parsed record matches the ready record in both the starting snapshot and the returned Lab view. The mass-v3 and thermal tests cover equivalent resolutions, changed resolutions and repeated calibration dates.
+- RC-06. Hold and approval receipts that include an evidence hash must match the submitted hash. Both sample tests reject the earlier approval after a correction and a refused refresh. Matching full and minimal receipts still confirm.
+- RC-07. Draft notice receipts require a current draft id and key. Lots without drafts still load. The mass-v3 and thermal tests exercise the unchanged row and the successful draft receipt with a refused refresh.
+
+The regression tests verify a single write per submission in these cases.
+
 ## Residual risk
 
-- R2-05: nested arrays in successful snapshot and bootstrap replies still accept malformed entries such as `[null]`; the backend never produces these synthetic shapes, so they stay open for UI validation work.
-- R2-06: falsy/string self-test booleans can still claim readiness from a synthetic success reply; the real backend returns booleans and consistent statuses.
-- R2-07: a synthetic malformed `saveMeasurements`/`saveRecord` success value is not reparsed as a full Lab view; the real backend only returns validated views or the reconciling discriminator.
-- R2-08: an empty synthetic action success object can still confirm a lot action instead of taking the unresolved receipt path; the real backend returns lot identity and held/approved booleans.
-- R2-09: a synthetic Configure preview with `{report:{}}` is still rendered without nested report validation; the real backend returns complete report arrays.
-- R2-10: forged state flags or continuation tokens in a synthetic bootstrap reply are not validated before automatic continuation; the real backend rejects malformed operations server-side.
+- RC-08. Hold and approval receipts without an evidence hash carry only lot id, held and approved. If an earlier success receipt were returned for a later Repair hold or Approve release, the lot panel would confirm the action even though the following refresh shows it did not take effect. The review reproduced this only by substituting the earlier receipt at the bridge; there is no evidence the resolver returns an old receipt. Planned hardening: when the post-write refresh succeeds, base the confirmation on the refreshed lot state rather than the receipt.

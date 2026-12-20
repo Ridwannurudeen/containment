@@ -10,7 +10,11 @@ import {
 } from "../../../shared/engine.ts";
 import { SAMPLES } from "../../../shared/sample-lab.ts";
 import { reportForCalibration } from "../../src/core.ts";
+import { createLabResolver } from "../../src/index.ts";
+import { Jira } from "../../src/jira.ts";
+import type { SiteSettings } from "../../src/records.ts";
 import {
+  LabService,
   sampleRecords,
   type FullEvidence,
   type StoredEvidence,
@@ -52,7 +56,6 @@ Object.defineProperties(globalThis, {
   document: { value: dom.window.document, configurable: true },
   navigator: { value: dom.window.navigator, configurable: true },
   HTMLElement: { value: dom.window.HTMLElement, configurable: true },
-  FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
 const { act, cleanup, fireEvent, render, waitFor, within } =
@@ -699,6 +702,7 @@ function jira(
   status = 200,
   existing: string[] = [],
   listed = true,
+  upload?: unknown,
 ) {
   const calls: Call[] = [];
   const request = async (path: string, init?: Call["init"]) => {
@@ -715,7 +719,7 @@ function jira(
         }),
         { status: 200 },
       );
-    if (path.startsWith("/rest/api/3/issue/10011?"))
+    if (path.endsWith("?fields=attachment"))
       return new Response(
         JSON.stringify({
           fields: listed
@@ -724,14 +728,15 @@ function jira(
         }),
         { status: 200 },
       );
-    return new Response("[]", { status });
+    const file = init?.body?.get("file") as File | undefined;
+    return new Response(JSON.stringify(upload ?? [{ id: "10", filename: file?.name }]), { status });
   };
   return { calls, request };
 }
 const recordFile = () =>
-  new dom.window.File(["<!doctype html>"], "impact-record.html", {
+  new File(["<!doctype html>"], "impact-record.html", {
     type: "text/html",
-  }) as File;
+  });
 
 test("R12 impact attach is refused without Create attachments and never posts", async () => {
   const { calls, request } = jira({
@@ -807,11 +812,11 @@ test("R12 impact attach refuses an oversized record before any request", async (
     BROWSE_PROJECTS: true,
     CREATE_ATTACHMENTS: true,
   });
-  const big = new dom.window.File(
+  const big = new File(
     ["x".repeat(MAX_RECORD_BYTES + 1)],
     "impact-record.html",
     { type: "text/html" },
-  ) as File;
+  );
   await assert.rejects(attachRecord(request, "10011", big), /too large/);
   assert.equal(calls.length, 0);
 });
@@ -879,6 +884,106 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
   finish();
   await waitFor(() => assert(record.getByText(/Attached to this work item/)));
   assert.equal(attach.disabled, true, "no second post of the same record");
+});
+
+test("RC-04 Impact confirms only an upload naming the submitted file", async (t) => {
+  const sample = SAMPLES["mass-v3"];
+  const settings: SiteSettings = {
+    projectId: "10000",
+    issueTypeId: "10001",
+    linkTypeId: "10002",
+    policy: "step",
+    writeBack: "none",
+    recordsMode: "forge-storage",
+  };
+  const records = sampleRecords(sample).map((record, index) => ({
+    record,
+    issueId: String(10000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
+  const db = {
+    async getSettings() { return settings; },
+    async listRecords() { return records; },
+    async isResetting() { return false; },
+    async lotCustomerConflicts() { return new Map(); },
+    async listMeasurements() { return sample.lab().measurements; },
+    async listChecks() { return sample.lab().checks ?? []; },
+    async listEvidenceConfirmers() { return []; },
+    async getRun() { return undefined; },
+  };
+  const user = new Jira(async (path, { method }) => {
+    assert.equal(method, "GET");
+    const item = records.find(({ issueId }) => path.startsWith(`/rest/api/3/issue/${issueId}?`));
+    const body = item ? {
+      id: item.issueId,
+      key: item.issueKey,
+      fields: { project: { id: settings.projectId }, status: { name: "Open" }, labels: [], issuelinks: [] },
+    } : path.startsWith("/rest/api/3/mypermissions?") ? {
+      permissions: { BROWSE_PROJECTS: { havePermission: true } },
+    } : path === `/rest/api/3/issue/${failure.issueId}/properties` ? { keys: [] }
+      : assert.fail(`Unexpected Jira read: ${path}`);
+    return new Response(JSON.stringify(body));
+  });
+  const service = new LabService(db as unknown as ConstructorParameters<typeof LabService>[0], user, sample);
+  const resolver = createLabResolver({
+    db,
+    readDb: db,
+    service,
+    readService: service,
+    user,
+    appContext: () => ({}),
+    containment: { async snapshot() { return { holds: [], notices: [] }; } },
+  } as unknown as Parameters<typeof createLabResolver>[0]);
+  const panel = <T,>(payload?: { evidenceCursor: string }) => resolver({
+    call: { functionKey: "panelSnapshot", payload },
+    context: { cloudId: "impact-test", accountId: "reviewer", extension: { issue: { id: failure.issueId } } },
+  }, { principal: { accountId: "reviewer" } }) as Promise<{ ok: boolean; value: T; error?: string }>;
+  const snapshot = await panel<PanelData>();
+  assert.equal(snapshot.ok, true, snapshot.error);
+  assert.ok(snapshot.value.evidenceCursor);
+  const cursor = snapshot.value.evidenceCursor;
+
+  for (const [label, upload] of [
+    ["empty response", []],
+    ["another filename", [{ id: "11", filename: "other.html" }]],
+    ["matching filename", undefined],
+  ] as const) {
+    await t.test(label, async () => {
+      const { calls, request } = jira({ BROWSE_PROJECTS: true, CREATE_ATTACHMENTS: true }, 200, [], true, upload);
+      let pageReads = 0;
+      const view = render(<Panel
+        data={snapshot.value}
+        openIssue={() => {}}
+        evidenceHistory={{
+          controls: null,
+          async loadAll() {
+            pageReads++;
+            const page = await panel<{ evidence: StoredEvidence[] }>({ evidenceCursor: cursor });
+            assert.equal(page.ok, true, page.error);
+            assert.deepEqual(page.value.evidence, []);
+            return page.value.evidence;
+          },
+        }}
+        attachRecord={(file) => attachRecord(request, failure.issueId, file)}
+      />);
+      const record = within(view.getByRole("region", { name: "Impact assessment record" }));
+      fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+      if (upload === undefined) {
+        await record.findByText(/Attached to this work item as an HTML file\./);
+      } else {
+        await record.findByText(ATTACH_FAILED);
+          assert.ok(!record.queryByText(/Attached to this work item/));
+      }
+      assert.equal(pageReads, 1);
+      assert.deepEqual(calls.map(({ path, init }) => [path, init?.method]), [
+        [`/rest/api/3/mypermissions?issueId=${failure.issueId}&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS`, undefined],
+        [`/rest/api/3/issue/${failure.issueId}?fields=attachment`, undefined],
+        [`/rest/api/3/issue/${failure.issueId}/attachments`, "POST"],
+      ]);
+    });
+  }
 });
 
 test("R12 impact attachment hashes the refusal receipt and both withdrawal identities without caller-only detail", async () => {

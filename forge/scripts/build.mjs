@@ -38,15 +38,35 @@ for (const name of ["engine", "units", "sample-lab"]) {
 }
 await mkdir("static/build", { recursive: true });
 await buildUi({ configFile: "ui/vite.config.ts" });
-await build({
-  entryPoints: ["static/admin.ts"],
-  outfile: "static/build/admin.js",
+const adminBuild = {
   bundle: true,
   minify: true,
-  format: "iife",
   target: "es2023",
   legalComments: "none",
-});
+};
+await Promise.all([
+  build({
+    ...adminBuild,
+    entryPoints: ["static/admin.ts"],
+    outfile: "static/build/admin.js",
+    format: "iife",
+    plugins: [{
+      name: "admin-reply-chunk",
+      setup(plugin) {
+        plugin.onResolve({ filter: /\/admin-replies\.ts$/ }, () => ({
+          path: "./admin-replies.js",
+          external: true,
+        }));
+      },
+    }],
+  }),
+  build({
+    ...adminBuild,
+    entryPoints: ["ui/src/admin-replies.ts"],
+    outfile: "static/build/admin-replies.js",
+    format: "esm",
+  }),
+]);
 await Promise.all(
   ["index.html", "admin.css"].map((name) =>
     copyFile(`static/${name}`, `static/build/${name}`),
