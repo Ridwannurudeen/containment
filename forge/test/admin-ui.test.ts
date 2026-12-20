@@ -105,12 +105,21 @@ async function fixture(
   const delays: number[] = [];
   const setTimeout = dom.window.setTimeout.bind(dom.window);
   dom.window.setTimeout = (handler, timeout, ...args) => {
-    if (typeof timeout === "number" && timeout >= 1000) delays.push(timeout);
-    return setTimeout(
-      handler,
-      typeof timeout === "number" && timeout >= 1000 ? 0 : timeout,
-      ...args,
-    );
+    if (typeof timeout === "number" && timeout >= 1000) {
+      delays.push(timeout);
+      // Storage awaits these callbacks without cancelling them. The longest
+      // fixture needs 31 turns. Yield to timers if a retry loop runs past 32.
+      if (
+        (timeout === 1000 || timeout === 3000) &&
+        delays.length <= 32 &&
+        typeof handler === "function"
+      ) {
+        dom.window.queueMicrotask(() => handler(...args));
+        return 0;
+      }
+      return setTimeout(handler, 0, ...args);
+    }
+    return setTimeout(handler, timeout, ...args);
   };
   const calls: string[] = [];
   const navigation = { paths: [] as unknown[], fail: false };
