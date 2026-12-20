@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { APP_ERROR_CODE, appError } from "../src/app-error.ts";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { flagged } from "../../shared/engine.ts";
 import { SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "../src/core.ts";
@@ -108,7 +110,7 @@ function previewResolver(options: { allowAdmin?: boolean } = {}) {
   };
   const resolver = createAdminResolver(dependencies);
   return {
-    invoke: (functionKey: string, payload: unknown = {}, cloudId = "site-a") =>
+    invoke: (functionKey: string, payload?: unknown, cloudId = "site-a") =>
       resolver({
         call: { functionKey, payload },
         context: { cloudId },
@@ -341,5 +343,189 @@ describe("Configure instant preview", () => {
     assert.deepEqual(app.sqlCalls, []);
     assert.deepEqual(app.jiraCalls, []);
     assert.deepEqual(app.reads, ["requireAdmin"]);
+  });
+});
+
+describe("Configure selected reading exchange", () => {
+  const exchange: [string, string] = ["GP-BAL01-03", "GP-BAL01-18"];
+
+  test("an omitted exchange still selects the canonical correction", async () => {
+    const app = previewResolver();
+    const response = await app.invoke("previewInvestigation");
+    assert.equal(response.ok, true, response.error);
+    const { correction } = response.value as InvestigationPreview;
+    assert.deepEqual(correction.exchange, ["GP-BAL01-03", "GP-BAL01-20"]);
+    assert.equal(correction.report.hash, "5598c9158a25d3f3f45492d7f3df1075fdf8dfa7cf74a07cd6d52ad2db10de72");
+  });
+
+  test("all 151 selected exchanges match the independent reference", async () => {
+    const generate = fileURLToPath(
+      new URL("../../../../docs/validation/reference/generate.mjs", import.meta.url),
+    );
+    const reference: {
+      left: string;
+      right: string;
+      report: {
+        counts: { conform: number; fail: number; indeterminate: number; "out of scope": number };
+        flagged: string[];
+        byLot: Record<string, number>;
+        shippedCustomers: string[];
+        rows: { id: string; value: number; lot: string; inScope: boolean; shipped: boolean; customer: string; verdict: "conform" | "fail" | "indeterminate" }[];
+      };
+    }[] = JSON.parse(execFileSync(process.execPath, [generate, "--census"], {
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    }));
+    assert.equal(reference.length, 151);
+    assert.equal(new Set(reference.flatMap(({ left, right }) => [left, right])).size, 23);
+    const verdicts = {
+      conform: "still conforms",
+      fail: "now fails",
+      indeterminate: "indeterminate",
+    };
+    const app = previewResolver();
+    for (const { left, right, report: expected } of reference) {
+      const pair = [left, right];
+      const name = pair.join(" / ");
+      const response = await app.invoke("previewInvestigation", { exchange: pair });
+      assert.equal(response.ok, true, response.error);
+      const { correction, measurements } = response.value as InvestigationPreview;
+      assert.deepEqual(correction.exchange, pair, name);
+      const { report } = correction;
+      assert.equal(report.policy, "step", name);
+      assert.deepEqual(report.counts, {
+        "still conforms": expected.counts.conform,
+        "not made worse": 0,
+        "not accepted at release": 0,
+        indeterminate: expected.counts.indeterminate,
+        "now fails": expected.counts.fail,
+      }, name);
+      assert.equal(measurements - report.results.length, expected.counts["out of scope"], name);
+      const reviewed = report.results.filter(flagged);
+      assert.deepEqual(reviewed.map((row) => row.measurementId).sort(), expected.flagged, name);
+      assert.deepEqual(
+        Object.fromEntries(report.lots.map(({ lot }) => [
+          lot, reviewed.filter((row) => row.lot === lot).length,
+        ])),
+        expected.byLot,
+        name,
+      );
+      const flaggedRows = expected.rows.filter(({ id }) => expected.flagged.includes(id));
+      assert.deepEqual(report.customers, expected.shippedCustomers.map((customer) => ({
+        customer,
+        lots: [...new Set(flaggedRows.filter((row) => row.shipped && row.customer === customer).map(({ lot }) => lot))].sort(),
+      })), name);
+      assert.deepEqual(report.held, [...new Set(flaggedRows.filter((row) => !row.shipped).map(({ lot }) => lot))].sort(), name);
+      assert.deepEqual(
+        new Map(report.results.map(({ measurementId, value, overall, lot }) => [
+          measurementId, { value, overall, lot },
+        ])),
+        new Map(expected.rows.filter(({ inScope }) => inScope).map(({ id, value, verdict, lot }) => [
+          id, { value, overall: verdicts[verdict], lot },
+        ])),
+        name,
+      );
+    }
+  });
+
+  test("reversed selections echo each requested order with equivalent consequences", async () => {
+    const app = previewResolver();
+    const reversed = [exchange[1], exchange[0]];
+    const selected = await app.invoke("previewInvestigation", { exchange });
+    const reverse = await app.invoke("previewInvestigation", { exchange: reversed });
+    assert.equal(selected.ok, true, selected.error);
+    assert.equal(reverse.ok, true, reverse.error);
+    const { correction: forward } = selected.value as InvestigationPreview;
+    const { correction: backward } = reverse.value as InvestigationPreview;
+    assert.deepEqual(forward.exchange, exchange);
+    assert.deepEqual(backward.exchange, reversed);
+    assert.deepEqual(backward.report, forward.report);
+  });
+
+  test("refuses malformed requests and disallowed reading pairs", async () => {
+    const app = previewResolver();
+    const badRequests = [
+      { label: "unknown", payload: { exchange: ["missing", "GP-BAL01-18"] } },
+      { label: "same reading", payload: { exchange: ["GP-BAL01-03", "GP-BAL01-03"] } },
+      { label: "same lot", payload: { exchange: ["GP-BAL01-01", "GP-BAL01-03"] } },
+      { label: "other instrument", payload: { exchange: ["GP-BAL02-01", "GP-BAL01-18"] } },
+      { label: "out of scope", payload: { exchange: ["GP-BAL01-PRE-01", "GP-BAL01-18"] } },
+      { label: "empty tuple", payload: { exchange: [] } },
+      { label: "short tuple", payload: { exchange: ["GP-BAL01-03"] } },
+      { label: "long tuple", payload: { exchange: [...exchange, "GP-BAL01-20"] } },
+      { label: "non-string ID", payload: { exchange: ["GP-BAL01-03", 18] } },
+      { label: "tuple as object", payload: { exchange: { 0: exchange[0], 1: exchange[1] } } },
+      { label: "null exchange", payload: { exchange: null } },
+      { label: "array payload", payload: exchange },
+      { label: "string payload", payload: exchange.join(",") },
+      { label: "settings in request", payload: { exchange, policy: "bounded" } },
+    ];
+    for (const { label, payload } of badRequests) {
+      const response = await app.invoke("previewInvestigation", payload);
+      assert.equal(response.ok, false, label);
+      assert.equal(response.value, undefined, label);
+      assert.match(response.error ?? "", /^(Choose two in-scope BAL-01 readings|Invalid request\.)/, label);
+    }
+    assert.deepEqual(app.sqlCalls, []);
+    assert.deepEqual(app.jiraCalls, []);
+  });
+
+  for (const payload of [null, false, 0, ""]) {
+    test(`FP-03 refuses the explicit body ${JSON.stringify(payload)} at the resolver boundary`, async () => {
+      const app = previewResolver();
+      const response = await app.invoke("previewInvestigation", payload);
+      assert.equal(response.ok, false);
+      assert.equal(response.value === undefined, true);
+      assert.equal(response.error, "Invalid request.");
+      const denied = previewResolver({ allowAdmin: false });
+      assert.deepEqual(await denied.invoke("previewInvestigation", payload), {
+        ok: false,
+        error: "Jira administrator permission is required.",
+      });
+      const wrongSite = await app.invoke("previewInvestigation", payload, "not a site!");
+      assert.equal(wrongSite.ok, false);
+      assert.match(wrongSite.error ?? "", /installation context could not be verified/i);
+      const omitted = await app.invoke("previewInvestigation");
+      const empty = await app.invoke("previewInvestigation", {});
+      assert.equal(omitted.ok, true, omitted.error);
+      assert.deepEqual(empty, omitted);
+      assert.deepEqual(app.reads, Array(4).fill("requireAdmin"));
+      assert.deepEqual([...app.sqlCalls, ...app.jiraCalls, ...denied.sqlCalls, ...denied.jiraCalls], []);
+    });
+  }
+
+  test("selected exchanges require a trusted site and Jira administrator", async () => {
+    const denied = previewResolver({ allowAdmin: false });
+    assert.deepEqual(await denied.invoke("previewInvestigation", { exchange }), {
+      ok: false,
+      error: "Jira administrator permission is required.",
+    });
+
+    const app = previewResolver();
+    const wrongSite = await app.invoke("previewInvestigation", { exchange }, "not a site!");
+    assert.equal(wrongSite.ok, false);
+    assert.match(wrongSite.error ?? "", /installation context could not be verified/i);
+    assert.deepEqual([...denied.reads, ...app.reads], ["requireAdmin", "requireAdmin"]);
+    assert.deepEqual([...denied.sqlCalls, ...app.sqlCalls], []);
+    assert.deepEqual([...denied.jiraCalls, ...app.jiraCalls], []);
+  });
+
+  test("selected exchanges leave the fictional sample unchanged without storage or Jira access", async () => {
+    const app = previewResolver();
+    const before = await app.invoke("previewInvestigation");
+    const selected = await app.invoke("previewInvestigation", { exchange });
+    const after = await app.invoke("previewInvestigation");
+    assert.equal(before.ok, true, before.error);
+    assert.equal(selected.ok, true, selected.error);
+    assert.deepEqual(after, before);
+    const baseline = before.value as InvestigationPreview;
+    const trial = selected.value as InvestigationPreview;
+    assert.deepEqual(trial.report, baseline.report);
+    assert.notEqual(trial.correction.report.hash, baseline.correction.report.hash);
+    assert.deepEqual(trial.correction.report.customers, baseline.report.customers);
+    assert.equal(app.preflightCalls(), 0);
+    assert.deepEqual(app.sqlCalls, []);
+    assert.deepEqual(app.jiraCalls, []);
+    assert.deepEqual(app.reads, ["requireAdmin", "requireAdmin", "requireAdmin"]);
   });
 });

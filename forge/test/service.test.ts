@@ -426,6 +426,13 @@ class MemoryNotebook {
     const key = `${site}:${name}`;
     if (this.leases.get(key)?.owner === owner) this.leases.delete(key);
   }
+  async releaseLeaseAndCheckOwner(site: string, name: string, owner: string) {
+    const lease = this.leases.get(`${site}:${name}`);
+    if (lease?.owner !== owner || lease.expiry <= Math.floor(Date.now() / 1000))
+      return false;
+    lease.expiry = 0;
+    return true;
+  }
   async reset(site: string) {
     this.sampleChoices.delete(site);
     this.sampleOperations.delete(site);

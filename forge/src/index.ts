@@ -72,9 +72,9 @@ const runtimeContext = () => readAppContext(getAppContext);
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-/** The sample look-back after the canonical reading exchange, computed in memory. */
+/** The sample look-back after a reading exchange, computed in memory. */
 export interface CorrectionTrial {
-  /** The two readings whose recorded values are exchanged, in corrected-export order. */
+  /** The two readings whose recorded values are exchanged, in request order when selected. */
   exchange: [string, string];
   report: LookBackReport;
 }
@@ -382,7 +382,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await requireEvidenceBrowse(dependencies.user, settings.projectId);
     return dependencies.preflightWorkflow(settings);
   });
-  define("previewInvestigation", async () => {
+  define("previewInvestigation", async (_site, input) => {
+    const { exchange: requestedExchange, ...rest } = payloadObject(input);
+    if (Object.keys(rest).length !== 0)
+      throw appError(APP_ERROR_CODE, "Invalid request.");
     const sample = SAMPLES["mass-v3"];
     const lab = sample.lab();
     const failure = sampleRecords(sample).find(
@@ -397,10 +400,9 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       (entry) => entry.id === report.failure.instrumentId,
     );
     if (!instrument) throw appError(APP_ERROR_CODE, "The mass-v3 sample instrument is missing.");
-    const exchange: [string, string] = [
-      MASS_V3_CORRECTIONS[0][0],
-      MASS_V3_CORRECTIONS[1][0],
-    ];
+    const exchange = requestedExchange === undefined
+      ? [MASS_V3_CORRECTIONS[0][0], MASS_V3_CORRECTIONS[1][0]]
+      : requestedExchange;
     // The saved sample lab holds its failed calibration; the exchange preview reads it the same way.
     const sourceLab = { ...lab, calibrations: [...lab.calibrations, failure.data] };
     orderForCalculation(sourceLab);
@@ -415,7 +417,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       unit: instrument.unit,
       report,
       correction: {
-        exchange,
+        // exchangedLab validates the two IDs before this reply.
+        exchange: exchange as [string, string],
         report: engineCalculation(reportForCalibration, correctedLab, failure.data, "step"),
       },
     } satisfies InvestigationPreview;
@@ -589,7 +592,15 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version }, started);
     return { resolved: true };
   });
-  return makeResolver(sanitizeHandlerReplies(handlers));
+  const resolve = makeResolver(sanitizeHandlerReplies(handlers));
+  const handle: typeof resolve = (request, runtime) => {
+    const { call } = request;
+    // The Forge resolver normalizes falsy payloads to {} before the admin handler runs.
+    if (call.functionKey === "previewInvestigation" && call.payload !== undefined && !call.payload)
+      return resolve({ ...request, call: { ...call, payload: [] } }, runtime);
+    return resolve(request, runtime);
+  };
+  return handle;
 }
 
 interface LabDependencies {

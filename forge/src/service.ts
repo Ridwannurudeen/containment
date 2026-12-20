@@ -21,6 +21,7 @@ import {
 } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
+  massV3CorrectionPair,
   SAMPLES,
   OPTIONAL_SAMPLES,
   type Sample,
@@ -65,6 +66,7 @@ import {
   holdMarkerMatches,
   lotCauseReports,
   flaggedLots,
+  noticeReviewResolved,
   type ContainmentRecord,
 } from "./containment.ts";
 import {
@@ -577,6 +579,10 @@ export interface LotContext {
     heldSource: boolean;
     approvedSource: boolean;
     onsetNeedsReapproval?: true;
+    /** The authorized sample evidence confirms the unpinned two-reading exchange. */
+    heroCorrectionApplied?: true;
+    /** The authorized sample notice is absent or its latest draft was withdrawn. */
+    heroNoticeResolved?: true;
     approval?: LotContext["approval"];
     readingsUnavailable?: boolean;
     /** The source's saved-policy look-back hash that Hold and Approve bind to. */
@@ -2086,12 +2092,15 @@ export class LabService {
       const holds = [state?.hold, ...(state?.additionalHolds ?? [])].filter((hold) => !!hold);
       const heldLabel = issue.fields.labels.includes(HELD_LABEL);
       const hasMarker = heldLabel || Object.hasOwn(issue.properties ?? {}, "asfound-containment");
-      let validLot = false;
-      try {
-        validLot = matchesLotIssue(issue, snapshot.settings.projectId, lotId);
-      } catch {
-        // A malformed Jira lot marker cannot support approval.
-      }
+      const validMappedLot = (item: JiraIssue | undefined, id: string) => {
+        try {
+          return !!item && matchesLotIssue(item, snapshot.settings.projectId, id);
+        } catch {
+          // A malformed Jira lot marker cannot support evidence claims.
+          return false;
+        }
+      };
+      const validLot = validMappedLot(issue, lotId);
       const marker = !!state && holdMarkerMatches(state, issue, snapshot);
       const fixtureId = state?.hold?.by === FIXTURE_HOLDER ? state.hold.calibrationIssueId : undefined;
       const fixtureIssue = fixtureId
@@ -2163,6 +2172,20 @@ export class LabService {
         if (approval !== "current") releaseBlocked = true;
         const source = await openSource(failure.issueId);
         if (!source || (calibration.savedOnset && hidden.has(calibration.savedOnset.issueId))) continue;
+        const hero = SAMPLES["mass-v3"];
+        const heroCorrectionApplied = lotAccess && !hidden.size && lotId === FIXTURE_HOLD_LOT &&
+          calibration.id === hero.failureId && !calibration.savedOnset && !report.pinnedOnset &&
+          massV3CorrectionPair(snapshot.lab, hero.lab()).corrected === true;
+        const noticeLot = heroCorrectionApplied ? view.lots.find(({ id }) => id === "GP-26Q2") : undefined;
+        let heroNoticeResolved = false;
+        if (lotAccess && noticeLot?.issueId && this.db.getContainment &&
+          validMappedLot(sourceIssues.get(noticeLot.issueId), noticeLot.id)) {
+          const noticeState = await this.db.getContainment(site, noticeLot.issueId);
+          if (!noticeState || (noticeState.lotIssueId === noticeLot.issueId && noticeState.lotId === noticeLot.id))
+            heroNoticeResolved = await noticeReviewResolved(
+              noticeState, failure.issueId, snapshot.settings.projectId, lotAccess.readIssue,
+            );
+        }
         sources.push({
           issueId: source.id,
           issueKey: source.key,
@@ -2171,6 +2194,8 @@ export class LabService {
           ...(hidden.size ? { readingsUnavailable: true } : {}),
           heldSource: !!hold,
           approvedSource: approval === "current",
+          ...(heroCorrectionApplied ? { heroCorrectionApplied: true as const } : {}),
+          ...(heroNoticeResolved ? { heroNoticeResolved: true as const } : {}),
           ...(!hidden.size && snapshot.onsetReapprovalIds?.includes(calibration.id)
             ? { onsetNeedsReapproval: true as const } : {}),
           approval,

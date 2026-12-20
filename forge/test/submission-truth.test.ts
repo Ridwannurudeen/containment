@@ -780,7 +780,11 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(readRepo("forge/ui/test/components.test.tsx").includes(JSON.stringify(savedCorrection)));
     assert.ok(final.includes(`\`${savedCorrection}\``), "judge-guide-final quotes the saved correction status");
     assert.ok(owner.includes(`\`${savedCorrection}\``), "owner checklist quotes the saved correction status");
-    assert.ok(draft.includes(`\`${savedCorrection}\``), "devpost draft quotes the saved correction status");
+    assert.equal(draft.includes(savedCorrection), false, "devpost draft keeps the saved correction status out of the narrative");
+    const recoveryPointer = "Exact confirmation messages, automatic rereads and retry rules are documented in the judge guide, under \"If something goes wrong\" and \"Save confirmations and recovery\" in [judge-guide-final.md](judge-guide-final.md), together with [the troubleshooting table](judge-guide.md).";
+    assert.ok(draft.includes(recoveryPointer), "devpost draft links to the recovery wording in judge-guide-final.md and judge-guide.md");
+    assert.ok(final.includes("## If something goes wrong"), "judge-guide-final carries the troubleshooting section the devpost links to");
+    assert.ok(final.includes("### Save confirmations and recovery"), "judge-guide-final carries the Save confirmations and recovery section the devpost links to");
     for (const message of [
       unconfirmed,
       readBackLookBack,
@@ -810,10 +814,10 @@ describe("submission-truth facts match the engine and sample", () => {
       holdRecorded,
       approvalRecorded,
       drafted,
-      withdrawn,
     ]) {
-      assert.ok(draft.includes(`\`${message}\``), `devpost draft quotes the message in backticks: ${message}`);
+      assert.equal(draft.includes(`\`${message}\``), false, `devpost draft keeps recovery retry detail out of the narrative: ${message}`);
     }
+    assert.ok(draft.includes(`\`${withdrawn}\``), "devpost draft still quotes the withdrawal confirmation used by the walkthrough");
     for (const [label, file] of [
       ["Refresh Look-back", app],
       ["Retry", app],
@@ -917,7 +921,10 @@ describe("submission-truth facts match the engine and sample", () => {
     ])
       assert.ok(readme.includes(text), `readme-proposed-changes carries Fix 1 wording: ${text}`);
     assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
-    assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx:1284`); it scrolls to **Lots and customers**"));
+    const app = readRepo("forge/ui/src/App.tsx");
+    assert.ok(app.includes("Review containment"), "App source carries the Review containment toolbar control");
+    assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx`); it scrolls to **Lots and customers**"), "demo script carries the toolbar instruction without a line-number citation");
+    assert.equal(/`forge\/ui\/src\/App\.tsx:\d+`/.test(demo), false, "demo script does not pin the toolbar instruction to a shifting source line number");
   });
 
   test("judge docs assign the recovery messages to the branches that show them", () => {
@@ -942,9 +949,13 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(final.includes("a rejected, missing or malformed read such as the page load, the workflow check or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**."));
     assert.ok(final.includes("a rejected, missing or malformed read such as the page load, the workflow check or **Self-test** shows this sentence with **Retry**"));
     assert.equal(final.includes("On Configure, a rejected, malformed or non-matching reply shows `Forge did not confirm"), false);
-    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence"));
-    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**"));
-    assert.ok(draft.includes("On Configure, an unconfirmed write shows the write sentence with **Reload**"));
+    for (const removed of [
+      "a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence",
+      "a rejected, missing or malformed Configure read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**",
+      "On Configure, an unconfirmed write shows the write sentence with **Reload**",
+    ]) {
+      assert.equal(draft.includes(removed), false, `devpost draft keeps the Configure recovery wording in the judge guide: ${removed}`);
+    }
     assert.ok(owner.includes("On Configure, a rejected, missing or malformed read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**; an unconfirmed write shows the write sentence with **Reload**."));
 
     // DP-05: only a valid pending approval reply continues; an unconfirmed write is never retried automatically.
@@ -961,9 +972,13 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(final.includes("an unconfirmed write or other action is never retried automatically"));
     assert.ok(final.includes("One save continues on purpose: in the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending"));
     assert.ok(final.includes("a valid pending approval reply continues as above, not as a retry of an unconfirmed write."));
-    assert.ok(draft.includes("an unconfirmed write is never retried automatically"));
-    assert.ok(draft.includes("In the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending."));
-    assert.ok(draft.includes("(a valid pending approval reply in the optional saved-onset exercise is sent again as a continuation)"));
+    for (const removed of [
+      "an unconfirmed write is never retried automatically",
+      "In the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending.",
+      "(a valid pending approval reply in the optional saved-onset exercise is sent again as a continuation)",
+    ]) {
+      assert.equal(draft.includes(removed), false, `devpost draft keeps the retry rule in the judge guide: ${removed}`);
+    }
 
     // DP-01, DP-08, DP-09: immediate and terminal failed reads on the calibration and lot panels.
     assert.ok(app.includes("if (next || pendingInvalidation.current) return;"));
@@ -982,9 +997,13 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(final.includes("which offers **Retry**; a later manual **Retry** rereads evidence without replaying the write."));
     assert.ok(final.includes("If an automatic retry starts, the status reads `Updating evidence…` while it retries and no saved warning appears."));
     assert.ok(final.includes("If retries end without a reading, **Look-back** clears its status and leaves the read error alert, and the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**"));
-    assert.ok(draft.includes("on the Look-back panel **Withdraw draft** shows the unconfirmed sentence instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading."));
-    assert.ok(draft.includes("If the retries end without a reading, the Look-back panel clears its status and leaves the read error alert, while the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write."));
-    assert.ok(draft.includes("with no automatic retry or pending refresh scheduled"));
+    for (const removed of [
+      "on the Look-back panel **Withdraw draft** shows the unconfirmed sentence instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading.",
+      "If the retries end without a reading, the Look-back panel clears its status and leaves the read error alert, while the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write.",
+      "with no automatic retry or pending refresh scheduled",
+    ]) {
+      assert.equal(draft.includes(removed), false, `devpost draft keeps the failed-read recovery wording in the judge guide: ${removed}`);
+    }
     assert.ok(owner.includes("no automatic retry or pending refresh scheduled"));
     assert.ok(owner.includes("on the Look-back panel **Withdraw draft** shows `Forge did not confirm this action. Refresh to see whether it finished before trying again.` instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading."));
     assert.ok(owner.includes("If the retries end without a reading, the failed calibration's Look-back clears its status and leaves the read error alert; the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write."));
@@ -999,7 +1018,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(final.includes("a failed action shows a row alert with its message"));
     assert.ok(final.includes("When the latest authorized refresh shows a different or missing result at the original revision, the status alone shows the unconfirmed sentence and **Refresh** rereads; a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only."));
     assert.equal(final.includes("Refresh with the button shown to see whether it finished before trying again."), false);
-    assert.ok(draft.includes("When the action request succeeds but the latest authorized refresh shows a different or missing result at the original revision, only the status line shows the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+    assert.equal(draft.includes("When the action request succeeds but the latest authorized refresh shows a different or missing result at the original revision, only the status line shows the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."), false, "devpost draft keeps the mismatched-refresh recovery wording in the judge guide");
     assert.ok(owner.includes("When an action request succeeds but the latest refresh shows a different or missing result at the original revision, such as a withdrawal missing from the refreshed row or the same lot at the original revision with missing or mismatched hold evidence, only the status line reads the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
 
     // DP-06: lot confirmation follows the latest accepted authorized read; superseded or discarded reads supply no confirmation.
@@ -1023,7 +1042,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(final.includes("a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only"));
     assert.ok(final.includes("A different revision of the same lot reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
     assert.ok(final.includes("a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only"));
-    assert.ok(draft.includes("If the same lot comes back with a different revision, only the status line reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+    assert.equal(draft.includes("If the same lot comes back with a different revision, only the status line reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."), false, "devpost draft keeps the different-revision recovery wording in the judge guide");
     assert.ok(owner.includes("If the same lot comes back with a different revision, the status reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
     assert.ok(owner.includes("If a same-lot refresh comes back with a different revision, only the status line instead reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
 
@@ -1571,7 +1590,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ["Customer B leaves the review list", "Customer B keeps needing review", "wrong-customer-change"],
         ["Customer B leaves the review list", "Customer B does not leave the review list", "wrong-customer-change"],
         ["Customer B leaves the review list", "Both B and C remain on the review list after the swap", "wrong-customer-change"],
-        ["review falls 16 to 11", "review falls 16 to 12", "stale-figure"],
+        ["review falls from 16 to 11", "review falls from 16 to 12", "stale-figure"],
       ];
       for (const [needle, replacement, rule] of devpostCases) {
         const corrupted = corrupt(devpost, needle, replacement);

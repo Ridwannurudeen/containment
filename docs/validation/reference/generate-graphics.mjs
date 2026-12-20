@@ -170,7 +170,7 @@ function buildCensusData() {
       totalsPreserved,
       flaggedIdsChanged,
       shippedCustomersChanged,
-      caption: `Swapping two readings under the same correction cannot move the totals; ${shippedCustomersChanged} of these ${total} swaps change who must be told`,
+      caption: `Swapping two readings under the same correction cannot move the totals; ${shippedCustomersChanged} of these ${total} swaps change which shipped customers need review`,
       shippedCustomerChange,
       byCategory,
       byLotPairing: lotPairings,
@@ -387,6 +387,9 @@ function cardSubtitleFor(idx, data) {
 
 function renderSwapCensusSvg(data) {
   const { total, totalsPreserved, caption, byCategory, byLotPairing } = data.census;
+  const [captionLine1, captionLine2] = caption.includes("; ")
+    ? caption.split("; ").map((part, idx) => (idx === 0 ? `${part};` : part))
+    : [caption, ""];
   const totalsStr = totalsString(data.ledger.baseline.counts);
   const barX = 64;
   const barY = 178;
@@ -473,8 +476,8 @@ function renderSwapCensusSvg(data) {
       ].join("");
     }),
 
-    `<rect x="64" y="636" width="1072" height="54" rx="10" fill="#172B4D"/>`,
-    `<text x="600" y="669" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">${escapeXml(caption)}</text>`,
+    `<rect x="64" y="624" width="1072" height="72" rx="12" fill="#172B4D"/>`,
+    `<text x="600" y="651" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF"><tspan x="600" y="651">${escapeXml(captionLine1)}</tspan><tspan x="600" dy="26">${escapeXml(captionLine2)}</tspan></text>`,
     `<text x="64" y="714" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" fill="#626F86">Generated from docs/validation/reference/calculate.mjs · Fictional mass-v3 dataset (${data.ledger.baseline.total} measurements)</text>`,
     `</svg>`,
   ].join("\n");

@@ -139,8 +139,8 @@ function ReviewScopeComparison({
 
 /**
  * A printable impact assessment record of the saved-policy look-back, with a
- * SHA-256 evidence hash over its canonical data. Nothing is fetched from
- * outside the app; the download is one self-contained HTML document.
+ * SHA-256 evidence hash over its canonical data. The download is one
+ * self-contained HTML document.
  */
 export function ImpactRecord({
   report,
@@ -383,6 +383,7 @@ export function ImpactRecord({
       <details
         open={open}
         onToggle={(event) => {
+          if (event.target !== event.currentTarget) return;
           setOpen(event.currentTarget.open);
           if (event.currentTarget.open) setRequested(true);
           else setPending(undefined);
@@ -392,7 +393,12 @@ export function ImpactRecord({
         {open && !blocked && (
           <article ref={article} className="impact-document">
             {ready ? (
-              <RecordBody record={ready.record} hash={ready.hash} />
+              <RecordBody
+                key={ready.hash}
+                record={ready.record}
+                hash={ready.hash}
+                downloading={pending?.action === "download"}
+              />
             ) : (
               <>
                 <h2>Impact assessment record</h2>
@@ -423,16 +429,66 @@ export function ImpactRecord({
   );
 }
 
-/** The record's content, rendered only from the hashed data. */
+async function confirmerDisplayName(accountId: string): Promise<string | null> {
+  try {
+    const { requestJira } = await import("@forge/bridge");
+    const response = await requestJira(
+      `/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`,
+    );
+    if (!response.ok) return null;
+    const user: unknown = await response.json();
+    if (
+      user && typeof user === "object" &&
+      "accountId" in user && user.accountId === accountId &&
+      "displayName" in user && typeof user.displayName === "string"
+    ) {
+      return user.displayName.trim() || null;
+    }
+  } catch {
+    // The audit ID remains available when Jira cannot provide a name.
+    return null;
+  }
+  return null;
+}
+
+/** The record's content and current display labels for its stored confirmer IDs. */
 function RecordBody({
   record: { report, unit, holds, evidence, protection, withdrawals },
   hash,
   shared = false,
+  downloading = false,
 }: {
   record: ImpactRecordData;
   hash: string;
   shared?: boolean;
+  downloading?: boolean;
 }) {
+  const [names, setNames] = useState(new Map<string, string | null>());
+  useEffect(() => {
+    if (shared) return;
+    const confirmers = new Set(evidence.flatMap((entry) => entry.confirmers));
+    if (confirmers.size === 0) return;
+    let current = true;
+    const deadline = setTimeout(() => {
+      setNames((names) => {
+        if (names.size === confirmers.size) return names;
+        const fallback = new Map(names);
+        for (const id of confirmers) {
+          if (!fallback.has(id)) fallback.set(id, null);
+        }
+        return fallback;
+      });
+    }, 3_000);
+    for (const id of confirmers) {
+      void confirmerDisplayName(id).then((name) => {
+        if (current) setNames((names) => new Map(names).set(id, name));
+      });
+    }
+    return () => {
+      current = false;
+      clearTimeout(deadline);
+    };
+  }, [evidence, shared]);
   const model = `${ONSETS[report.policy]} (${report.policy})`;
   const shipments = lotShipments(report);
   // Lots with a flagged measurement, shipped or not.
@@ -624,11 +680,27 @@ function RecordBody({
               ))}
               {entry.confirmers.length > 0 && (
                 <>
-                  <p>Confirmed by (Atlassian account ids)</p>
-                  <ul>
-                    {entry.confirmers.map((confirmer) => (
-                      <li key={confirmer}>{confirmer}</li>
-                    ))}
+                  <p>{downloading ? "Confirmed by (Atlassian account IDs)" : "Confirmed by"}</p>
+                  <ul className={downloading ? undefined : "impact-confirmers"} role="list">
+                    {entry.confirmers.map((confirmer) => {
+                      if (downloading)
+                        return <li className="hash" key={confirmer}>{confirmer}</li>;
+                      const name = names.get(confirmer);
+                      const label = name === undefined ? "Looking up Jira name" : name ?? confirmer;
+                      return (
+                        <li key={confirmer}>
+                          <details className="impact-confirmer">
+                            <summary aria-label={`${label}, Atlassian account ID`}>
+                              {label}
+                            </summary>
+                            <div className="hash">Atlassian account ID: {confirmer}</div>
+                          </details>
+                          <span className="impact-confirmer-print hash" hidden>
+                            Atlassian account ID: {confirmer}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </>
               )}
