@@ -23,7 +23,7 @@ export const selectors = {
     problem: { css: "#problem" }, // index.html:13
     errorText: { css: "#error" }, // index.html:14, role=alert
     retryButton: { role: "button", name: /^Retry$|^Reload$/ }, // index.html:15, admin.ts:649
-    checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // admin.ts:137
+    checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // index.html:174
     prepareButton: { role: "button", name: "Run guided setup", exact: true }, // index.html:162-170
     setupRailStates: { css: "#setup-rail .rail-state" }, // index.html:175-186, admin.ts:141
     selfTestButton: { role: "button", name: "Self-test", exact: true }, // index.html:314

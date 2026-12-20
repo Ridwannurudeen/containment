@@ -718,7 +718,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
       ["releaseStatusInput", "html", "Release status", '<label for="release-status">Release status</label>'],
       ["retryButton", "html", "Retry", '<button id="retry" type="button">Retry</button>'],
       ["retryButton", "admin", "Reload", 'retry.textContent = staleSettings ? "Reload" : "Retry";'],
-      ["checkWorkflowButton", "admin", "Check release workflow", 'checkWorkflow.textContent = "Check release workflow";'],
+      ["checkWorkflowButton", "html", "Check release workflow", '<button id="check-workflow" type="button">Check release workflow</button>'],
       ["prepareButton", "html", "Run guided setup"],
       ["selfTestButton", "html", "Self-test", '<button id="self-test" type="button" disabled>Self-test</button>'],
       ["openFailedCalibration", "admin", "Open failed calibration LAB-1", 'openFailure.textContent = `Open failed calibration ${state.failure.key}`;'],
@@ -763,7 +763,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
       ["returnToFailedCalibration", "app", "Return to failed calibration"],
     ],
   };
-  checkSource("guided setup button", "html", 'id="prepare-walkthrough"\nclass="primary"\ntype="button"\naria-describedby="setup-rail-help"\n>\nRun guided setup\n</button>');
+  checkSource("guided setup button", "html", 'id="prepare-walkthrough"\ndata-mass hidden\nclass="primary"\ntype="button"\naria-describedby="setup-rail-help"\n>\nRun guided setup\n</button>');
   const checkMatcher = (context, value, label) => {
     if (value instanceof RegExp) assert.match(label, value, context);
     else assert.equal(value, label, context);
