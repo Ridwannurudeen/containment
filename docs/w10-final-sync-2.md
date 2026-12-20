@@ -231,3 +231,76 @@ Lab | forge/manifest.yml:181; forge/src/index.ts:5,44,58,105,115,120,175
 Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person. | forge/src/containment.ts:74
 The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval. | forge/src/index.ts:1534; forge/test/release-regression.test.ts:1064
 ```
+
+## Phase B2
+
+Source pin: `150b4f3`, the `codex/m2-m3` head on 20 Dec 2026 after the test-only `w3-test-flake-2` merge. The app merge marker was absent, and `git merge codex/m2-m3` fast-forwarded `w3-final-sync-2` from `5d0fa68` to `37850e3` (the main named in the brief). While this lane worked, `codex/m2-m3` advanced to `150b4f3` at 07:59 (it only adds `docs/w10-test-flake.md` and adjusts timing tests in `forge/test/containment.test.ts` and `forge/test/service.test.ts`), so the lane merged again to `150b4f3`. Lanes merged since B1: `w3-thermal-lite` (`62af4b6`), `w3-second-run` (`a6c027a`), `w3-get-started` (`9dc45c0`), `w3-thermal-reset` (`37850e3`) and `w3-test-flake-2` (`150b4f3`). Lane `w3-first-load` is still in review and is not described in any document.
+
+### What the merged lanes prove, and where it is stated
+
+- Thermal sample (design note `docs/w9-thermal-lite.md`; tests `forge/test/thermal-reference.test.ts`, `forge/test/thermal-journey.test.ts`, `forge/test/admin-ui.test.ts:2875-3125`, `forge/test/setup-chain.test.ts:2944-3023`):
+  - Create offers `Sterilisation temperature chain (fictional)` beside `Mass chain v3 (recommended)` and `Mass chain (balances, mg)`. `shared/sample-lab.ts:623,627,635,664`; `forge/static/admin.ts:608-616`; `forge/test/admin-ui.test.ts:1215-1217`.
+  - A thermal Create stores exactly 13 records including `CAL-PRT-OCT-FAILED`: three instruments, five calibrations and five lots. The sample also holds 25 temperature readings and two ice-point checks. `forge/test/setup-chain.test.ts:2957,3005`; `forge/test/thermal-journey.test.ts:592-596`; `forge/test/thermal-reference.test.ts:262-290`.
+  - The Look-back counts and flagged readings agree with the reference calculator: 21 still conform, 4 now fail, none indeterminate, 4 requiring review (AC2-02, AC2-03, AC2-05, AC2-08; ST-2608 2, ST-2609 1, ST-2610 1). The deviation-pinned run has all 25 conforming. `forge/test/thermal-journey.test.ts:573-628`; `forge/test/thermal-reference.test.ts:424-436`; `docs/numbers.md:129-177`.
+  - Configure hides the mass-v3-only surfaces when thermal is selected or saved: preview section and both preview buttons, guided setup button with its help and rail, the Start here guide, and the held-sample verification button with its help. Save, Check release workflow, Install release gate, Manual workflow setup and Self-test stay available. `forge/test/admin-ui.test.ts:2875-2896`.
+  - Self-test on thermal reads `Reference arithmetic: passed` with `Build reference matched.`, shows no mass-v3 or 71 figure, keeps failed-check detail, and the Workflow protection guidance points to `Install release gate` and contains no guided setup wording. `forge/static/admin.ts:993-1010`; `forge/test/admin-ui.test.ts:2975-3008`.
+- Second run (design note `docs/w10-second-run.md`; tests `forge/test/setup-chain.test.ts`):
+  - Reset removes mapped sample records and owned events, keeps settings, and leaves standalone customer-notice drafts intact, including human-edited text and withdrawal history. `forge/test/setup-chain.test.ts:3065-3127,3359-3452`; `forge/static/index.html:225-228`.
+  - Run guided setup again after Reset reaches four steps Done and `Guided setup ready. Open the failed calibration to begin.`, and Self-test shows `Reference arithmetic: passed`, 71 of 71 rows and the 49 / 8 / 8 baseline with 16 needing review. `forge/test/setup-chain.test.ts:3026-3047,3103-3127`.
+  - On a reinstalled site whose space still holds sample work items from the earlier installation, Run guided setup saves settings and stops at Create with `Done, Stopped, Not started, Not started`, zero Jira writes and earlier items unchanged. The alert is `This space holds Containment sample work items from an earlier installation (<count>, for example <KEY>). Delete them or choose an empty software space, then run guided setup again.` `forge/src/service.ts:1526-1536`; `forge/test/setup-chain.test.ts:3131-3355,3294-3357`.
+  - Unverified sample-labeled items are excluded from the count, example and deletion advice. With no stateful verified item the alert is the inspection form at `forge/src/service.ts:1535`; otherwise the appended sentence at `forge/src/service.ts:1530-1531` is added. Standalone notice drafts are exempt and never counted (`:1502-1519`). The classifier controls and inspection cases are in `forge/test/setup-chain.test.ts:3635-3808,3823-4081`.
+- Thermal Reset (`docs/w9-thermal-lite.md`, `REPORT-thermal-reset.md`; `forge/test/setup-chain.test.ts:2944-3023`; `forge/test/admin-ui.test.ts:3010-3036`): after Reset the thermal choice stays selected, guided setup stays hidden, Create sends `{ sample: "thermal" }` and recreates the 13 records including `CAL-PRT-OCT-FAILED`; switching explicitly to mass-v3 makes guided setup appear.
+- Get started (`forge/manifest.yml:192`; `forge/test/admin-ui.test.ts` and schema note): the `jira:adminPage` titled `Containment` with `useAsConfig: true` now also has `useAsGetStarted: true`. After install the app's Get started link is expected to open the Containment admin page (headed `Lab settings`). That live behavior, and acceptance of both flags on one page by cloud lint and the staging deploy, are pending a live check and are marked as such in the guides and the owner checklist. The fallback route `Manage apps > Containment > Configure` is kept in every step.
+
+### Documents synced
+
+- `docs/release/judge-guide-final.md`: Get started in the quickstart and Configure rows; new thermal section; second-run, early-stop, unverified-item, hidden-controls and thermal-reset rows; every Get started claim marked pending the live check. No brackets.
+- `docs/release/judge-guide.md`: the same content with VERIFY LIVE markers on the Get started lines, thermal section, and the pending Get started check in the staging paragraph.
+- `docs/release/judge-guide-final-owner-checklist.md`: dropped-marker rows updated and thermal marker row added; Install Test 2 gains rows for the Get started link, the thermal sample and thermal Reset, and the second run on a used site; the cold first open row now starts from Get started; the reinstall row notes the early-stop alert.
+- `docs/release/devpost-draft.md`: second sample, running it again, thermal reference cross-check, offline-only receipts, Get started in the judge instructions, live checks still open, citations re-pinned to `150b4f3`, sources 42 to 45 added.
+- `docs/release/demo-script.md`, `docs/release/shot-list.md`, `docs/release/bonus-writeups.md`: source pins moved to `150b4f3`; citations to files changed by the merged lanes moved to their current lines (manifest, `jira.ts`, `service.ts`, `admin.ts`, `index.html`, `ui/src/App.tsx`, `shared/sample-lab.ts`).
+- `docs/release/readme-proposed-changes.md`: target candidate `150b4f3`; owner-applied README and site guide blocks cover Get started, the thermal sample and what Self-test shows, Reset retaining drafts, and the reinstall early stop. README.md and scripts/verify-site.md were not edited.
+
+### Phase B2 label grep log
+
+The query was `git grep -n -F -e <label> 150b4f3 -- forge/static/admin.ts forge/static/index.html forge/src/service.ts forge/src/setup.ts shared/sample-lab.ts forge/manifest.yml forge/test/thermal-journey.test.ts forge/test/setup-chain.test.ts forge/test/admin-ui.test.ts forge/test/thermal-reference.test.ts` for each line below. Output is reduced to paths and line numbers.
+
+```text
+Sterilisation temperature chain (fictional) | shared/sample-lab.ts:623; forge/test/thermal-journey.test.ts:770; forge/test/thermal-reference.test.ts:264
+Mass chain (balances, mg) | shared/sample-lab.ts:627
+Mass chain v3 (recommended) | forge/test/admin-ui.test.ts:1215
+Create sample lab | forge/static/index.html:216; forge/static/admin.ts:302; forge/test/admin-ui.test.ts:1934
+Open failed calibration | forge/static/admin.ts:301; forge/static/index.html:219
+CAL-PRT-OCT-FAILED | shared/sample-lab.ts:646; forge/test/setup-chain.test.ts:3005
+Reference arithmetic: passed | forge/test/admin-ui.test.ts:1343,2997; forge/test/setup-chain.test.ts:1602,3125
+Build reference matched. | forge/static/admin.ts:997
+Run guided setup | forge/static/index.html:182; forge/static/admin.ts:1334
+Preview the investigation | forge/static/index.html:21,33
+Preview the correction | forge/static/index.html:40
+Verify on held sample lot | forge/static/index.html:372
+Step-by-step guide (8 steps) | forge/static/index.html:246
+Manual workflow setup | forge/static/index.html:375
+Save settings | forge/static/index.html:173
+Check release workflow | forge/static/index.html:174
+Install release gate | forge/static/index.html:369; forge/static/admin.ts:1009
+Self-test | forge/src/setup.ts:144
+Reset sample lab | forge/static/index.html:224; forge/src/service.ts:1075
+Sample lab reset. Settings retained. | forge/src/service.ts:1483
+Guided setup ready. Open the failed calibration to begin. | forge/static/admin.ts:958
+This space holds Containment sample work items from an earlier installation ( | forge/src/service.ts:1528
+Delete them or choose an empty software space, then run guided setup again. | forge/src/service.ts:1528
+Use Install release gate | forge/static/admin.ts:1009
+Lab settings | forge/static/index.html:6,12
+useAsGetStarted: true | forge/manifest.yml:192
+Customer-notice drafts are retained for human review. | forge/static/index.html:227
+Reference arithmetic | forge/src/setup.ts:128
+needs attention | forge/static/admin.ts:994
+Workflow protection is unverified. | forge/src/setup.ts:320
+```
+
+- `Mass chain v3 (recommended)` is composed in `forge/static/admin.ts:611-614` from the sample name at `shared/sample-lab.ts:635`; the fixture assertion is `forge/test/admin-ui.test.ts:1215`.
+- `Reference arithmetic: passed` is composed in `forge/static/admin.ts:993-994` from the check name at `forge/src/setup.ts:128` and the passed branch; `Build reference matched.` replaces the success message at `forge/static/admin.ts:996-997` when guided setup is hidden on a non-mass-v3 site.
+- `Use Install release gate` is the replacement made at `forge/static/admin.ts:1009`; the thermal Self-test test asserts the row and gate status match unverified and Install release gate and do not contain guided setup (`forge/test/admin-ui.test.ts:3005-3007`).
+- `Sample lab reset. Settings retained.` is the Reset status returned at `forge/src/service.ts:1483` and asserted at `forge/test/setup-chain.test.ts:2940`.
+- The two unverified-item sentences are template strings at `forge/src/service.ts:1530-1531` and `:1535`; the test helpers that build the exact expected messages are `forge/test/setup-chain.test.ts:2509-2517`.
+- `Configure` is a Jira entry name cited from `forge/src/index.ts:75` and `forge/static/index.html:251`; `Get started` is Jira's own link label for `useAsGetStarted` and does not exist in app source. The admin page heading `Lab settings` is `forge/static/index.html:12`.

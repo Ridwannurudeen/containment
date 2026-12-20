@@ -1,6 +1,6 @@
 # Devpost submission draft (for owner review)
 
-**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `5d0fa68`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
+**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `150b4f3`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
 
 All lab, instrument, lot and customer names in this draft come from the fictional `mass-v3` sample. None of them is a real organisation or real data.
 
@@ -102,6 +102,10 @@ Customer notices are Jira drafts for a person to review and send. The draft name
 
 After a fixed three-line header that names the lot with the customer placeholder, each draft carries a short plain-language brief: which calibration failed and by how much, how many of the lot's measurements need attention, and what the recipient must establish before deciding what to do. The customer name still stays in protected Forge SQL.
 
+**A second fictional sample.** Configure's **Sample** picker also offers **Sterilisation temperature chain (fictional)** beside **Mass chain v3 (recommended)**. It is a sterilisation temperature chain in degrees Celsius through the same look-back and release gate: 13 records, including the failed calibration `CAL-PRT-OCT-FAILED`, with 25 temperature readings, 21 still conform, 4 now fail, none indeterminate and 4 requiring review. It starts with no fictional technician hold. On a thermal site, Configure hides the mass-v3-only controls, and **Self-test** shows **Reference arithmetic: passed** with `Build reference matched.` [42]
+
+**Running it again.** On the same space, **Reset sample lab** deletes the sample's work items and measurements while customer-notice drafts stay in Jira with their text, labels and human edits; **Run guided setup** then creates the sample again [43]. After a reinstall, if the Jira space still holds sample work items from the earlier installation, Create stops before any Jira write and names the count and an example item instead of adopting stale state [44].
+
 ## How it is built on Forge
 
 The judged release runs only on Forge and Jira. An earlier version used an external service; it is not part of this release [26]. [VERIFY LIVE: rows marked below are source capability until checked on the installed build; the staging receipts are listed under the verified-live section below.] (checklist row 26)
@@ -156,6 +160,7 @@ Three separate kinds of evidence, kept apart on purpose.
 
 **Reproducible offline (builder-written reference code).**
 - A separate reference calculator in plain Node.js and a spreadsheet workbook with live formulas recompute all four sample scenarios and agree with the app's figures [21]. Both were written by the people who built the app, so they are a cross-check, not independent evidence [24].
+- The same reference calculator and the engine agree row by row on the thermal sample: baseline 21 conform and 4 fail, and 25 conform with the 2 September deviation pinned as a hypothetical onset. The committed thermal artifacts verify byte for byte [42].
 - The app's own reference test compares 10,721 row positions across the 151 exchanges with the reference calculator [9].
 - Moving to calculation semantics version 2 preserved all 213 reference verdicts across the three original scenarios [10].
 - A downloaded impact record can be checked offline: the short Node.js script `scripts/impact-verifier/verify.mjs` with no dependencies recomputes the record's SHA-256 evidence hash and confirms it matches the hash the record states, and can compare two downloaded records [39]. It is builder-written, so it shows the record is intact, not that the method is right.
@@ -172,7 +177,8 @@ Staging receipts from 19 and 20 Dec 2026 are recorded here; each still needs its
 - Adding a label and reloading during the issueUpdated trigger loaded without a lease error; the warm panel load took about 5 seconds after Jira rendered. Verified on staging candidate 7, 19 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - The saved-onset next action appeared once, in the header, and the panel loaded without an error or Retry. Verified on staging candidate 8, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - The Look-back panel loaded normally with the new Jira response readers; the admin preflight and guided setup were not re-run live on this candidate. Verified on staging candidate 9, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
-- Still open on the judged build and production: the fresh-install cold storage path (not yet seen live), Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
+- Still open on the judged build and production: the fresh-install cold storage path (not yet seen live), the **Get started** link opening the Containment admin page (not yet seen live), Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
+- Second run, thermal sample, Get started and the reinstall early stop are verified offline only: the rerun after Reset reaches four steps Done and keeps a human-edited withdrawn notice draft intact; the thermal sample creates its 13 records and resets and recreates them; Create on a reinstalled site refuses with the earlier-installation message before any Jira write [42][43][44]. Their live checks are in Install Test 2 and remain open.
 - Cold reinstall, offline only: with fresh app storage, no saved settings and the retained validator, the local regression suite allows ordinary **Done** on an unheld item and refuses **Done** when Jira retains the `asfound-containment` property or the item read fails. The fixture twins have identical labels without `asfound-held`; only the held twin carries the property [41]. The comparable Jira rehearsal requires owner approval and remains open.
 
 ## Challenges
@@ -217,14 +223,16 @@ Atlassian Forge (Node.js 24 runtime [32]), Jira, Forge SQL, Forge Realtime, Rovo
 Use the [judge guide](judge-guide-final.md) as the final text (about 15 minutes in all):
 
 1. Install from the private link as the site's **organization administrator** (the creator of a free Jira site has that role; the Teamwork Graph scope needs it). Configuration needs **Administer Jira** [20][35]. Use an isolated Jira software space.
-2. Open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8) (path `/jira/settings/apps/configure/<appId>/<envId>`; if the list shows a different app name, open the path directly; the **Configure** entry may still show the registered app name until the owner renames the app in the developer console; the Forge CLI app link returned 404 in the 19 Dec staging install test). Pick the space and types, keep **Step change**, choose **Post as the app** and release status **Done**, then click **Run guided setup**. It saves settings, creates the fictional sample with its fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal on the held lot [20]. All four setup steps reached Done and the walkthrough was verified on staging candidate 3, 19 Dec 2026; re-check on the judged build. [VERIFY LIVE] (checklist row 9)
+2. After install, open the app's **Get started** link; it opens the Containment admin page, the **Configure** page headed `Lab settings` (pending live check on the judged build). You can also open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8) (path `/jira/settings/apps/configure/<appId>/<envId>`; if the list shows a different app name, open the path directly; the **Configure** entry may still show the registered app name until the owner renames the app in the developer console; the Forge CLI app link returned 404 in the 19 Dec staging install test). Pick the space and types, keep **Step change**, choose **Post as the app** and release status **Done**, then click **Run guided setup**. It saves settings, creates the fictional sample with its fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal on the held lot [20]. All four setup steps reached Done and the walkthrough was verified on staging candidate 3, 19 Dec 2026; re-check on the judged build. [VERIFY LIVE] (checklist row 9)
 3. Open the failed calibration's **Look-back**: 71 measurements, 65 in scope, 49 conforming / 8 failing / 8 indeterminate, 16 needing review, customers B and C [2][3].
 4. Draft Customer B's notice from GP-26Q2 and leave it unsent; approve GP-26Q4 as the second person and leave it unreleased; then import the corrected export in **Edit lab** > **CSV import**: **Load corrected export**, **Preview import**, **Import 2 measurements**. After **Preview import** the verdict line reads "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." Totals stay 49 / 8 / 8 with 16 needing review; Customer B leaves review, Customer C stays, GP-26Q2 goes from 1 to 0 and GP-26Q4 goes from 7 to 8 [3][4].
 5. Try the release transition on GP-26Q4: Jira refuses because the approval covers the earlier evidence. Withdraw B's draft, repair the hold, approve again, and release [15]. Verified on staging candidate 3, 19 Dec 2026. [VERIFY LIVE] (checklist row 19)
 6. Preview 14 July in **Measurement timeline** > **Linked onset candidates**; with Teamwork Graph active, the item labelled `Teamwork Graph: two links away` sits under the line `Jira links read. Teamwork Graph found 1 candidate that direct links did not.` and previews review falling from 16 to 11 (54 conforming, 4 failing, 7 indeterminate). Choose **Clear preview** to return to 49 / 8 / 8 and 16 [35]. The Graph clue and reference counts were verified on staging candidate 3, 19 Dec 2026. [VERIFY LIVE] (checklist row 27)
 7. Optional: ask the **Containment look-back** Rovo agent about the failed calibration; enable MCP tools in Connected apps. Observed on staging candidate 4, 19 Dec 2026: no Rovo entry point. [VERIFY LIVE] (checklist row 27)
 
-If **Self-test** shows `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.`, click **Run guided setup** again and rerun **Self-test**. For a second run in the isolated sample space, finish **Reset sample lab** before clicking **Run guided setup** again.
+If **Self-test** shows `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.`, click **Run guided setup** again and rerun **Self-test**. For a second run in the isolated sample space, open **Reset sample lab**, type `RESET`, click **Reset sample lab** and wait for `Sample lab reset. Settings retained.`, then click **Run guided setup** again. Customer-notice drafts, including human edits and withdrawn drafts, stay in Jira. After a reinstall where the space still holds earlier Containment sample work items, **Run guided setup** stops after **Save settings** with `This space holds Containment sample work items from an earlier installation (<count>, for example <KEY>). Delete them or choose an empty software space, then run guided setup again.`; delete those items or choose an empty software space, then run guided setup again.
+
+For a second fictional sample, choose **Sterilisation temperature chain (fictional)** in the **Sample** picker under **Sample lab** and click **Create sample lab** instead of guided setup. The Look-back on `CAL-PRT-OCT-FAILED` shows 25 readings: 21 still conform, 4 now fail, none indeterminate, 4 requiring review. Configure hides the mass-v3-only controls on that sample, and **Self-test** shows **Reference arithmetic: passed** with `Build reference matched.`
 
 One judge can complete the walkthrough alone: the fictional technician places the sample hold, so the judge is the second person [34].
 
@@ -242,9 +250,9 @@ One judge can complete the walkthrough alone: the fictional technician places th
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `5d0fa68`, the merged lane head on 20 Dec 2026, which includes the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `150b4f3`, the merged lane head on 20 Dec 2026, which adds the thermal sample, the second-run checks, the thermal Reset fix and the Get started admin page to the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `5d0fa68`:
+App repository, at commit `150b4f3`:
 
 1. `docs/numbers.md:21-23`: failed standard REF-100G, failed calibration 2026-11-18T09:00Z, as-found error 80 mg.
 2. `docs/numbers.md:33-39`: 71 measurements, 65 in scope, baseline 49 / 8 / 8 with 16 requiring review; saved 14 July onset 54 / 4 / 7 with 11.
@@ -261,11 +269,11 @@ App repository, at commit `5d0fa68`:
 13. `forge/manifest.yml:48-122`: the four `action` modules, each `actionVerb: GET`.
 14. `forge/manifest.yml:14-21`: `rovo:mcp` exposing the four tools.
 15. `forge/manifest.yml:123-130`: `jira:workflowValidator`, "Requires second-person approval of the current evidence ... before a held lot can be released."
-16. `forge/manifest.yml:131-191`: issue panel, issue context, project page, admin page with `useAsConfig`.
-17. `forge/manifest.yml:214-228`: Jira update trigger, five-minute reconcile, hourly privacy report, Forge SQL.
-18. `forge/manifest.yml:249-250`: `read:graph:issue:jira` and `report:personal-data` scopes.
+16. `forge/manifest.yml:131-192`: issue panel, issue context, project page, admin page with `useAsConfig` and `useAsGetStarted`.
+17. `forge/manifest.yml:215-229`: Jira update trigger, five-minute reconcile, hourly privacy report, Forge SQL.
+18. `forge/manifest.yml:250-251`: `read:graph:issue:jira` and `report:personal-data` scopes.
 19. `docs/data-flows.md:17`, `:18`, `:20`, `:21`: Teamwork Graph queried as the user and checked against Jira access; Realtime change flag; workflow enforcement; native Rovo and MCP use four read-only actions.
-20. `docs/release/judge-guide.md:61`, `:68` and `:72`: installer roles; the four steps of Run guided setup; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
+20. `docs/release/judge-guide.md:73-77`, `:83` and `:87`: installer roles; the four steps of Run guided setup; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
 21. `docs/release/checklist.md:9-13`: oracle, graphics and census, unit conversion and notice check ticked as offline, author-run items only.
 22. `docs/release/checklist.md:30`: G3 signed metrologist verdict, practitioner runs and live unseen-case import remain open.
 23. `docs/release/checklist.md:31`: G4 MCP live proof and "Gate the bonus ... on the observed result".
@@ -273,20 +281,24 @@ App repository, at commit `5d0fa68`:
 25. `docs/validation/practitioner-challenge.md:9`, `:113`, `:140`: 8 to 10 practitioners planned; no-session wording.
 26. `docs/release/remote-keep-or-remove.md:3` and `:18`: native-only decision of 15 December 2026; physical acquisition out of release claims.
 27. `docs/release/checklist.md:11-12`: linear unit conversion across mass, pressure, torque, length, force and electrical; live non-mass import still open.
-28. `docs/release/judge-guide.md:86`: fictional pressure and torque case examples.
+28. `docs/release/judge-guide.md:101`: fictional pressure and torque case examples.
 29. `shared/engine.ts:250`: `CALCULATION_SEMANTICS_VERSION = 2`.
-30. `docs/release/judge-guide.md:69`: the notice draft names the lot; the customer name stays in protected Forge SQL.
+30. `docs/release/judge-guide.md:84`: the notice draft names the lot; the customer name stays in protected Forge SQL.
 31. `docs/release/checklist.md:51`: judge build stays link-shared and unlicensed; Marketplace uses a separate identity.
 32. `forge/manifest.yml:3`: `nodejs24.x` runtime.
 33. `forge/package.json:24`: `react` 18.3.1.
-34. `docs/release/judge-guide.md:68` and `:70`: fictional hold on GP-26Q4 placed by the fictional technician; the judge approves as the second person.
-35. Teamwork Graph change: `docs/release/judge-guide.md:61`, `:74` and `:80` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:17` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:116-121` (source labels) and `:388-394` (proposal offered only for direct Jira-link events).
+34. `docs/release/judge-guide.md:83` and `:85`: fictional hold on GP-26Q4 placed by the fictional technician; the judge approves as the second person.
+35. Teamwork Graph change: `docs/release/judge-guide.md:75`, `:89` and `:95` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:17` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:116-121` (source labels) and `:388-394` (proposal offered only for direct Jira-link events).
 36. Decision summary: `forge/ui/src/DecisionDelta.tsx:102-133` and `:221` (`Decision summary`); `forge/ui/test/decision-delta.test.tsx:181-186` pins the sample headline. `forge/ui/src/Reversal.tsx:293` (`What the correction changed`).
 37. Exchange explorer: `forge/ui/src/Amendment.tsx:905-921` (filters including `Changes shipped customers`), `:944-1136` (`SwapAtlas`), and `:1010` (the collapsed heading `How often do totals hide the wrong decision?`).
 38. Review scope: `forge/ui/src/Impact.tsx:76-135` (`ReviewScopeComparison`), `forge/ui/src/review-scope.ts:44-51` (`reviewScope`), `forge/test/judge-integration.test.ts:127-132` (`SCOPE_BLANKET`, `SCOPE_BASELINE`, `SCOPE_CORRECTED`), and `forge/ui/test/review-scope.test.tsx:299-303`. Evidence: the engine computes 65 / 4 lots / 3 shipped customers for blanket review and 16 / 3 / 2 before, 16 / 2 / 1 after the correction.
 39. Impact verifier: `scripts/impact-verifier/verify.mjs:22-35` (canonical JSON and SHA-256) and `scripts/impact-verifier/USAGE.md:4-25` and `:34-45` (no packages or network; check one record or compare two). Test: `scripts/impact-verifier/verify.test.mjs`.
-40. Staging receipts, 19 and 20 Dec 2026: `docs/release/judge-guide.md:20-22` (staging evidence: candidates 3 to 9), `docs/release/judge-guide.md:29` (candidate 5: `Updating evidence…`), `:36` (candidate 4: no Rovo entry point), and `docs/release/devpost-draft.md:167-175` (the receipts listed above).
+40. Staging receipts, 19 and 20 Dec 2026: `docs/release/judge-guide.md:32-34` (staging evidence: candidates 3 to 9 and the pending Get started check), `docs/release/judge-guide.md:41` (candidate 5: `Updating evidence…`), `:51` (candidate 4: no Rovo entry point), and the staged receipts listed above.
 41. `forge/test/release-regression.test.ts:1182-1269` and `forge/src/containment.ts:2446-2457`: offline cold-reinstall comparison of the unheld item, retained hold property and failed item read.
+42. Thermal sample: `shared/sample-lab.ts:623` (`Sterilisation temperature chain (fictional)`), `:646` (`CAL-PRT-OCT-FAILED`); `docs/numbers.md:129-177` (inputs and results); `docs/validation/expected-thermal.md`; `forge/test/thermal-reference.test.ts` (committed artifacts, reference and engine agreement, pinned counts) and `forge/test/thermal-journey.test.ts` (13 records, look-back counts, human hold and gate); `forge/test/admin-ui.test.ts:2875-3125` (Configure hides mass-v3 controls, `Reference arithmetic: passed` with `Build reference matched.`, no mass-v3 wording, Workflow protection points to Install release gate, thermal Reset keeps thermal selected). `docs/release/judge-guide.md:22-30` copies the same figures.
+43. Second run: `forge/test/setup-chain.test.ts:3065-3127` (Reset keeps the human-edited withdrawn notice draft and guided setup reaches four Done steps again), `:3359-3452` (pending notice and three notice revisions survive Reset and rerun); `docs/w10-second-run.md`.
+44. Reinstall early stop: `forge/src/service.ts:1502-1537` (`earlierSampleRefusal`); `forge/test/setup-chain.test.ts:3131-3355` (reinstall after a hero run or setup only stops after Save settings with the earlier-installation message and zero writes), `:3635-3808` and `:3823-4081` (positive triggers and inspection-only messages for unverified items).
+45. Get started: `forge/manifest.yml:192` (`useAsGetStarted: true` on the `jira:adminPage` titled `Containment` at `:185-192`); `docs/release/judge-guide.md:8` and `:34` mark the link as pending a live check.
 
 Rules (planning folder beside the app repository, `research/`):
 
