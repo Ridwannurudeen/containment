@@ -121,6 +121,17 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const newer = records.slice(heroIndex + 1).filter((record) =>
     !(july && record.changes.every(({ id }) => MASS_V3_ONSET_CORRECTIONS.some(([pairId]) => pairId === id)) &&
       changes(record, MASS_V3_ONSET_CORRECTIONS)));
+  const releaseObserved = "GP-26Q4 already reached its Jira release status.";
+  const noticeReview = mayWithdraw
+    ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
+    : "Review B's draft and any withdrawal in the failed Calibration's Look-back.";
+  const releasedNeedsReview = released && (!renewed || Boolean(notice?.obsoleteNotice));
+  const releasedApprovalAction = approved === undefined || approved
+    ? "Open the failed calibration to check the readings and approval."
+    : approvalAction;
+  const holdAndApproval = released
+    ? "A current hold and a second-person approval"
+    : "A current hold, a second-person approval and the release";
   const steps: Step[] = [
     {
       id: "lookback", number: 1, label: "Configure",
@@ -160,27 +171,36 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
                 : `Load corrected export is offered only while ${reads(pair.map(({ before }) => [before.id, before.value]))}. ${editLabImport} to restore them first.`,
     },
     {
-      id: "refused", number: 5, label: "Verify the refusal and withdraw the draft", fact: undefined,
-      action: `${refusalStep} ${mayWithdraw
-        ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
-        : "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release."}`,
+      id: "refused", number: 5, label: released ? "Review Customer B's notice" : "Verify the refusal and withdraw the draft",
+      fact: undefined,
+      action: released
+        ? `${noticeReview}${!mayWithdraw && approved !== true ? ` ${releasedApprovalAction}` : ""}`
+        : `${refusalStep} ${noticeReview}${mayWithdraw
+        ? "" : " Then, under its source calibration, choose Repair hold, then Approve release."}`,
     },
     {
-      id: "reapproved", number: 6, label: "Re-hold, approve and release",
-      fact: released ? true : mode === "lab" && approved === undefined ? false :
+      id: "reapproved", number: 6, label: released && !renewed ? "Review current approval" : "Re-hold, approve and release",
+      fact: mode === "lab" && approved === undefined ? false :
         corrected === undefined || approved === undefined ? undefined : renewed,
       action: released
-        ? "Released in Jira. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+        ? renewed
+          ? "Released in Jira. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+          : releasedApprovalAction
         : renewed
           ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
           : approvalAction,
     },
     {
       id: "preview", number: 7, label: "Preview 14 July", fact: false,
-      action: "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
+      action: releasedNeedsReview
+        ? "Review the current evidence and Customer B's notice before previewing."
+        : "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
     },
   ];
-  const next = inLab ? corrected === true ? "refused" : "corrected" :
+  const next = releasedNeedsReview
+    ? notice?.obsoleteNotice || (corrected !== false && !withdrawn) ? "refused" :
+      approved === true && corrected === false ? "corrected" : "reapproved"
+    : inLab ? corrected === true ? "refused" : "corrected" :
     released ? "preview" :
       (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
         notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
@@ -188,7 +208,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const current = steps.find(({ id }) => id === active)!;
   const resume = `Continue with step ${current.number}: ${current.label}.`;
   const calibrationPanel = mode === "panel" && !lot;
-  const approvalNow = approved === true
+  const approvalNow = released
+    ? approved === true ? "GP-26Q4 has a current approval." : "A current hold and second-person approval on the corrected evidence."
+    : approved === true
     ? "The release on the corrected evidence, because GP-26Q4 has a current approval."
     : "Jira's refusal on GP-26Q4 without a current approval, then a hold and a second-person approval on the corrected evidence, and the release.";
   const restore = `${calibrationPanel ? "" : "open the failed calibration, then "}choose Propose restoring the unpinned assessment. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`;
@@ -199,12 +221,12 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       deviation: "different-onset",
       title: july ? "The 14 July onset is saved" : onsetDate ? "A different onset is saved" : "An onset is saved",
       possible: onsetApplied
-        ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. A current hold, a second-person approval and the release on this evidence remain possible.`
+        ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. ${holdAndApproval} on this evidence remain possible.`
         : exercise
           ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
-          : "A current hold, a second-person approval and the release on the saved onset's evidence. The hero figures assume the unpinned assessment.",
+          : `${holdAndApproval} on the saved onset's evidence. The hero figures assume the unpinned assessment.`,
       next: onsetApplied
-        ? `The saved-onset exchange is applied. Hold, approve and release on this evidence if you want to show it. To return to the hero run, ${restore}`
+        ? `The saved-onset exchange is applied. ${released ? "Hold and approve" : "Hold, approve and release"} on this evidence if you want to show it. To return to the hero run, ${restore}`
         : exercise
           ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
           : `${restore[0].toUpperCase()}${restore.slice(1)}`,
@@ -216,10 +238,10 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       deviation: "newer-correction",
       title: "A correction beyond the hero exchange",
       possible: pairHero
-        ? "A current hold, a second-person approval and the release on the current evidence. Approvals bind to the current evidence, so one made before the newer correction is stale. The guide's figures assume only the hero exchange."
+        ? `${holdAndApproval} on the current evidence. Approvals bind to the current evidence, so one made before the newer correction is stale. The guide's figures assume only the hero exchange.`
         : heroOffered
           ? "The hero exchange, because both readings hold their original values and Load corrected export is offered again."
-          : "A current hold, a second-person approval and the release on the current evidence. The hero exchange is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.",
+          : `${holdAndApproval} on the current evidence. The hero exchange is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.`,
       next: pairHero
         ? edited.length
           ? `To match the guide's figures, ${importSteps} to restore ${list(edited)} to the sample values. Otherwise: ${resume}`
@@ -238,7 +260,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       deviation: "corrected-before-approval",
       title: "Corrected before approval",
       possible: approvalNow,
-      next: `${approved === true
+      next: `${released
+        ? approved === true ? releaseObserved : releasedApprovalAction
+        : approved === true
         ? "Complete the actual Jira release transition, subject to Jira's other workflow rules."
         : `Try the release transition on GP-26Q4 in Jira to see the refusal. ${approvalAction}`} To show a correction making an approval stale, use a fresh sample and approve GP-26Q4 before you correct.`,
       unknown: "An approval of the original evidence that this correction made stale. The saved correction record lists none for GP-26Q4.",
@@ -249,7 +273,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     recoveries.push({
       deviation: "skipped-notice",
       title: "No draft notice for Customer B",
-      possible: "The refusal, re-hold, approval and release on GP-26Q4. After the correction B leaves review, so a draft for B and its withdrawal are not part of this run.",
+      possible: `${released ? "A current hold and approval" : "The refusal, re-hold, approval and release"} on GP-26Q4. After the correction B leaves review, so a draft for B and its withdrawal are not part of this run.`,
       next: `Leave Withdraw draft aside. ${resume} To show the withdrawal, use a fresh sample and draft B's notice before you correct.`,
       unknown: "Whether B's notice was ever drafted. None is visible here, and a deleted or hidden draft would not show.",
     });
@@ -263,9 +287,15 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     });
   const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
   const nextAction = savedOnsetRecovery?.next ?? current.action;
+  const approvalEvidence = stale ? "Approval is stale on the current evidence." :
+    approved === undefined ? "Approval is unknown in this view." :
+      approved ? "Approval is current on the loaded evidence." : "Current evidence has no approval.";
   const headline = savedOnsetRecovery
-    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. Next action: ${nextAction}`
-    : undefined;
+    ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. ${releasedNeedsReview
+      ? `${releaseObserved} ${approvalEvidence} ` : ""}Next action: ${nextAction}`
+    : releasedNeedsReview
+      ? `${releaseObserved} ${approvalEvidence} ${nextAction}`
+      : undefined;
   return {
     steps: steps.map((step) => ({
       ...step,

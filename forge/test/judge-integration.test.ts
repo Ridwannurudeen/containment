@@ -1615,6 +1615,47 @@ describe("seven-step judge journey integration", () => {
     }
   });
 
+  test("an actual early release stays Done when the correction makes its approval stale", async () => {
+    const w = createWorld();
+    await prepareAndConfigure(w);
+    await createSampleFully(w);
+    await runLookBack(w);
+
+    const gate = await w.invokeAdmin("installReleaseGate");
+    assert.equal(gate.ok, true, gate.error);
+    const records = await w.db.listRecords(SITE);
+    const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+    const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+    assert.ok(failure?.issueId && lot?.issueId);
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId } };
+    const original = await panelSnapshot(w, ext);
+    const evidence = { revision: original.revision, hash: original.report.hash };
+    const draft = await w.invokeLab("draftNotice", { ...evidence, lotId: "GP-26Q2" }, ext);
+    assert.equal(draft.ok, true, draft.error);
+    const sign = await w.invokeLab("signRelease", { ...evidence, lotId: FIXTURE_HOLD_LOT }, ext, SIGNER);
+    assert.equal(sign.ok, true, sign.error);
+    assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
+    await completeTransition(w, lot.issueId);
+
+    await importCorrectedExport(w);
+    const panel = await panelSnapshot(w, ext);
+    assert.equal(w.issues.get(lot.issueId)!.fields.status.name, "Done");
+    const q4 = panel.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+    assert.equal(q4?.released, true);
+    assert.equal(q4?.approved, false);
+    assert.equal(q4?.gate, "stale");
+    assert.equal(panel.containment.holds.find(({ lotId }) => lotId === "GP-26Q2")?.obsoleteNotice?.mayWithdraw, true);
+    assert.deepEqual(await releaseValidation(w, lot.issueId), {
+      result: false, errorMessage: RELEASE_APPROVAL_REQUIRED,
+    });
+
+    const rail = railState(panel);
+    assert.notEqual(rail.states[6], "done");
+    assert.equal(rail.states[5], "current");
+    assert.notEqual(rail.current, "preview");
+    assert.match(rail.action!, /Approval is stale on the current evidence.*Withdraw draft/);
+  });
+
   test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval", async () => {
     const w = createWorld();
     await prepareAndConfigure(w);

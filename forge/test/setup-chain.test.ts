@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { fireEvent, getByLabelText, getByRole, waitFor } from "@testing-library/dom";
 import { flagged, type LookBackReport } from "../../shared/engine.ts";
-import { MASS_V3_JULY_ONSET, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
+import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import {
   FIXTURE_HOLD_LOT,
   RELEASE_APPROVAL_REQUIRED,
@@ -24,6 +24,8 @@ import {
 } from "../src/service.ts";
 import { WorkflowSetup } from "../src/workflow.ts";
 import { PLATFORM_WRITE_ERROR } from "../ui/src/platform-reply.ts";
+import type { PanelData } from "../ui/src/Panel.tsx";
+import { walkthroughState } from "../ui/src/walkthrough-state.ts";
 import {
   SITE,
   PROJECT_ID,
@@ -1961,6 +1963,49 @@ async function labMeasurements(
     lab: { measurements: Array<Record<string, unknown> & { id: string; value: number }> };
   }).lab.measurements;
 }
+
+test("guided setup walkthrough preserves Jira Done after an early release and correction", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const page = await freshGuidedPage(world);
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(page.document), ["Done", "Done", "Done", "Done"]);
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+  const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+  assert.ok(failure?.issueId && lot?.issueId);
+  const project = { id: world.options.projectId };
+  const extension = { project, issue: { id: failure.issueId } };
+  const before = await memberPanel(world, failure.issueId);
+  const evidence = { hash: before.report.hash, revision: before.revision };
+  const signed = await world.invokeLab(
+    "signRelease", { ...evidence, lotId: FIXTURE_HOLD_LOT }, extension, SIGNER_ACCOUNT,
+  );
+  assert.equal(signed.ok, true, signed.error);
+  const done = secondRunConfig(world).done;
+  assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+
+  const measurements = await labMeasurements(world);
+  const rows = MASS_V3_CORRECTIONS.map(([id, value]) => {
+    const row = measurements.find((entry) => entry.id === id);
+    assert.ok(row);
+    return { ...row, value };
+  });
+  const saved = await world.invokeLab("saveMeasurements", { revision: before.revision, rows }, { project }, MEMBER_ACCOUNT);
+  assert.equal(saved.ok, true, saved.error);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: done.to.id, name: done.to.name });
+
+  const reply = await world.invokeLab("panelSnapshot", {}, { project, issue: { id: lot.issueId } }, MEMBER_ACCOUNT);
+  assert.equal(reply.ok, true, reply.error);
+  const panel = reply.value as unknown as PanelData;
+  assert.equal(panel.lotContext?.statusId, done.to.id);
+  assert.equal(panel.lotContext?.sources.find(({ calibrationId }) => calibrationId === SAMPLES["mass-v3"].failureId)?.approval, "stale");
+  const rail = walkthroughState(panel, "panel");
+  assert.ok(rail);
+  assert.notEqual(rail.steps.find(({ id }) => id === "reapproved")!.state, "done");
+  assert.match(rail.headline!, /GP-26Q4 already reached its Jira release status.*Approval is stale/);
+  assert.match(rail.nextAction, /failed Calibration's Look-back/);
+  assert.doesNotMatch(rail.nextAction, /Try the release transition|Complete the actual Jira release transition/);
+});
 
 async function heroRun(
   world: World,

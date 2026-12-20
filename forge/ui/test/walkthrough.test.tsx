@@ -524,6 +524,51 @@ test("the calibration panel moves to step 7 once the held lot is released in Jir
   view.unmount();
 });
 
+test("an early Jira release and a stale approval stay separate after correction", async () => {
+  const initial = snapshot("approved");
+  initial.containment!.holds[1].released = true;
+  const app = harness(initial);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const corrected = snapshot("stale", true);
+  corrected.containment!.holds[1].released = true;
+  delete corrected.containment!.holds[0].noticeIssueId;
+  delete corrected.containment!.holds[0].noticeIssueKey;
+  corrected.containment!.holds[0].obsoleteNotice = { issueId: "10099", issueKey: "LAB-99", mayWithdraw: true };
+  await app.update(corrected);
+
+  assert.notEqual(states(rail)[6], "done");
+  assert.equal(states(rail)[3], "done");
+  assert.equal(states(rail)[5], "current");
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /GP-26Q4 already reached its Jira release status/);
+  assert.match(headline, /Approval is stale on the current evidence/);
+  assert.match(headline, /Withdraw draft/);
+  fireEvent.click(within(rail).getByText("Show all steps"));
+  assert.match(rail.querySelector('[data-step="reapproved"]')!.textContent!, /Repair hold, then Approve release/);
+  assert.doesNotMatch(rail.textContent!, /Approval: Done|Try the release transition|Complete the actual Jira release transition/);
+
+  const withdrawn = structuredClone(corrected);
+  delete withdrawn.containment!.holds[0].obsoleteNotice;
+  const identity = { calibrationIssueId: "10000", hash: "a".repeat(64), revision: "a".repeat(64) };
+  withdrawn.containment!.holds[0].withdrawals = [{
+    issueId: "10099", issueKey: "LAB-99", customer: "B", original: identity,
+    superseding: { ...identity, revision: "b".repeat(64) },
+  }];
+  await app.update(withdrawn);
+  assert.equal(states(rail)[5], "done");
+  assert.notEqual(states(rail)[6], "done");
+  assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /Repair hold, then Approve release/);
+
+  const renewed = structuredClone(withdrawn);
+  renewed.containment!.holds[1].gate = "approved";
+  renewed.containment!.holds[1].approved = true;
+  await app.update(renewed);
+  assert.equal(states(rail)[6], "done");
+  assert.equal(states(rail)[7], "current");
+  assert.doesNotMatch(rail.textContent!, /Try the release transition|Complete the actual Jira release transition/);
+});
+
 test("a released lot with a saved onset needing re-approval keeps the saved-onset header and no current step", async () => {
   const stored = snapshot("approved", true);
   stored.report = null;

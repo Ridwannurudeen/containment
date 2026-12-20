@@ -235,6 +235,24 @@ function invariants(label: string, frame: Frame | LabView, result: Result) {
   }
 }
 
+test("a released lot without readable approval or measurements keeps both unknown", () => {
+  const frame = lotOnly(snapshot("approved", true), "current", {
+    approval: undefined, approvedSource: false, readingsUnavailable: true,
+  });
+  frame.settings.releaseStatusIds = ["done-42"];
+  frame.lotContext!.status = "Fertig";
+  frame.lotContext!.statusId = "done-42";
+  const result = run("lot-only", frame);
+  assert.equal(result.steps.find(({ id }) => id === "reapproved")!.state, "unknown");
+  assert.equal(result.steps.find(({ id }) => id === "corrected")!.state, "unknown");
+  assert.equal(result.withdrawalState, "elsewhere");
+  assert.match(result.headline!, /GP-26Q4 already reached its Jira release status/);
+  assert.match(result.headline!, /Approval is unknown/);
+  assert.match(result.nextAction, /failed [Cc]alibration/);
+  for (const { action } of result.steps)
+    assert.doesNotMatch(action, /Try the release transition|Complete the actual Jira release transition/);
+});
+
 test("every normal step keeps its scripted action and adds no recovery in calibration, lot and Lab contexts", () => {
   const rows: { context: Context; name: string; build: () => Frame | LabView; active: string; action: string }[] = [
     { context: "calibration", name: "step 1 before the look-back", active: "lookback",
