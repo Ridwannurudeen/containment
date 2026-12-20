@@ -1,5 +1,5 @@
 import { invoke, requestTeamworkGraph, router, view } from "@forge/bridge";
-import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
+import { THERMAL_SAMPLE_NAME } from "../../shared/sample-names.ts";
 import type { LookBackReport } from "../../shared/engine.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
 import type { InvestigationPreview } from "../src/index.ts";
