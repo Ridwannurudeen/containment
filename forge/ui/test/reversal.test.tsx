@@ -2216,7 +2216,7 @@ test("delayed or reordered Jira release events do not produce false claims", asy
   // Delayed: the correction lands while the lot is not observed in a release status.
   const delayed = await panelData(hero.f);
   const q4Delayed = delayed.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
-  assert.equal(q4Delayed.released, undefined);
+  assert.equal(q4Delayed.released, false);
   assert.equal(q4Delayed.gate, "stale");
   const delayedView = render(<Panel data={delayed} openIssue={() => {}} />);
   assert.ok(!delayedView.container.querySelector(".decision-escalation"));
@@ -2262,7 +2262,7 @@ test("delayed or reordered Jira release events do not produce false claims", asy
   const reverted = await panelData(hero.f);
   assert.equal(
     reverted.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!.released,
-    undefined,
+    false,
   );
   const revertedView = render(<Panel data={reverted} openIssue={() => {}} />);
   assert.ok(!revertedView.container.querySelector(".decision-escalation"));
