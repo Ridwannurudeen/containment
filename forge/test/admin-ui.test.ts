@@ -13,6 +13,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import { exchangedLab } from "../src/amend.ts";
 import { reportForCalibration } from "../src/core.ts";
+import { parseSettings } from "../src/records.ts";
 import { orderForCalculation, sampleRecords } from "../src/service.ts";
 
 function enginePreview() {
@@ -3529,6 +3530,79 @@ test("fresh space creation keeps its confirmed project when loading work-item ty
   assert.ok(f.document.activeElement === project);
   assert.equal(project.value, freshSpace.id);
   assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+});
+
+for (const firstTypes of [
+  { ok: true, value: { issueTypes: [] } },
+  { ok: false, error: "Jira work-item types could not be read." },
+]) {
+  const scenario = firstTypes.ok ? "empty types" : "a transient type read error";
+  test(`SC-07: Configure preserves type Retry after ${scenario}`, async () => {
+    let reads = 0;
+    const preflightTypes: string[] = [];
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+      if (name === "createProject") return { ok: true, value: { project: freshSpace } };
+      if (name === "projectDetails" && ++reads === 1) return firstTypes;
+      if (name === "preflightWorkflow") {
+        const draft = payload as Record<string, unknown>;
+        try {
+          preflightTypes.push(parseSettings({ ...draft, recordsMode: "jira" }).issueTypeId);
+        } catch (error) {
+          return { ok: false, error: (error as Error).message };
+        }
+      }
+    }, undefined, { projects: [] });
+    const check = f.document.querySelector<HTMLButtonElement>("#check-workflow")!;
+    const problem = f.document.querySelector<HTMLElement>("#problem")!;
+    const retry = f.document.querySelector<HTMLButtonElement>("#retry")!;
+    const type = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+
+    f.document.querySelector<HTMLButtonElement>("#create-space")!.click();
+    await f.settled();
+    const recovery = rail(f).error();
+    assert.match(recovery, firstTypes.ok ? /No work-item types are available yet/ : /could not be read/);
+    assert.equal(type.value, "");
+    rail(f).prepare.click();
+    await f.settled();
+    assert.equal(rail(f).error(), recovery);
+    check.click();
+    await f.settled();
+    assert.equal(rail(f).error(), recovery);
+    f.document.querySelector<HTMLFormElement>("#settings-form")!
+      .dispatchEvent(new f.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await f.settled();
+    assert.deepEqual(f.calls, ["bootstrap", "createProject", "projectDetails"]);
+    assert.equal(problem.hidden, false);
+
+    retry.click();
+    await f.settled();
+    assert.deepEqual(f.calls, ["bootstrap", "createProject", "projectDetails", "projectDetails"]);
+    assert.equal(type.value, "2");
+    assert.equal(problem.hidden, true);
+    check.click();
+    await f.settled();
+    assert.deepEqual(preflightTypes, ["2"]);
+  });
+}
+
+test("SC-07: choosing an existing space with empty types offers Retry", async () => {
+  let reads = 0;
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name) => {
+    if (name === "projectDetails" && ++reads === 1)
+      return { ok: true, value: { issueTypes: [] } };
+  });
+  const problem = f.document.querySelector<HTMLElement>("#problem")!;
+  const type = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+
+  await chooseSpace(f, "5");
+  assert.equal(type.value, "");
+  assert.equal(problem.hidden, false);
+  assert.match(rail(f).error(), /No work-item types are available yet/);
+  f.document.querySelector<HTMLButtonElement>("#retry")!.click();
+  await f.settled();
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
+  assert.equal(type.value, "2");
+  assert.equal(problem.hidden, true);
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {

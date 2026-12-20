@@ -150,7 +150,10 @@ function controls(loading = false): void {
   if (createSpace.hidden) showCreateSpaceStatus("");
   previewButton.disabled = busy;
   previewCorrectionButton.disabled = busy;
-  checkWorkflow.disabled = busy || !state;
+  const missingType = !!project.value && !issueType.value;
+  saveButton.disabled = missingType;
+  checkWorkflow.disabled = busy || !state || missingType;
+  prepare.disabled = missingType;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || started;
   create.disabled =
@@ -235,6 +238,8 @@ async function projectDetails(selected = ""): Promise<void> {
       ? "Choose a work-item type"
       : "No available work-item types",
   );
+  if (!result.issueTypes.length)
+    throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
   issueType.value = selected || (preferred(result.issueTypes, "Task") ?? "");
   controls();
 }
@@ -682,8 +687,6 @@ createSpace.addEventListener("click", () => {
       clearSelfTest();
       showCreateSpaceStatus("Loading work-item types…");
       await projectDetails();
-      if (!issueType.value)
-        throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
       showCreateSpaceStatus(`${label} selected.`);
     } catch (error: unknown) {
       showCreateSpaceStatus(freshProject
@@ -702,6 +705,9 @@ project.addEventListener("change", () => {
     status.textContent = "";
   }, "Loading work-item types…");
 });
+function validSettingsDraft(): boolean {
+  return form.reportValidity() && !!project.value && !!issueType.value;
+}
 function settingsDraft() {
   return {
     projectId: project.value,
@@ -720,7 +726,7 @@ async function preflightWorkflow(): Promise<string> {
   return result.message;
 }
 checkWorkflow.addEventListener("click", () => {
-  if (!form.reportValidity() || !project.value) return;
+  if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await preflightWorkflow();
   }, "Checking the release workflow…", () => checkWorkflow);
@@ -737,7 +743,7 @@ async function save(): Promise<string> {
 }
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!form.reportValidity()) return;
+  if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await save();
   }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation);
@@ -889,7 +895,7 @@ verifyGate.addEventListener("click", () => {
   }, "Checking the held sample lot's release transition…");
 });
 prepare.addEventListener("click", () => {
-  if (prepare.hidden || !form.reportValidity() || !project.value) return;
+  if (prepare.hidden || !validSettingsDraft()) return;
   let step = 0;
   let verifyAttempted = false;
   let verified = false;
