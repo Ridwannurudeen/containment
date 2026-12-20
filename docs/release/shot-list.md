@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `150b4f3` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `22b7c92` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -203,18 +203,18 @@ Settings and data
 - [ ] P1. Freeze functional merges and deploy that commit to the judged app. Record the installed Forge version and the exact source commit; it must be the build that judges will install. Re-pin every citation in both docs to that commit and re-run the label check before recording.
 - [ ] P2. Use three fresh, dedicated Jira sites (A rehearsal, B recording, C spare), each with a neutral project name. No real company, customer or person names anywhere in frame.
 - [ ] P3. The recording account has a neutral display name and a generic avatar. Its name appears in the stale-approval line of **What the correction changed** (`forge/ui/src/Reversal.tsx:216-217`). If that is not possible, blur it in the edit.
-- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:62-63`).
+- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:85-86`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `150b4f3`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `22b7c92`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:86`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
 - [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:266-268`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen
 
 - [ ] P11. Chrome full screen, no address bar, no extensions, no bookmarks bar. Windows Focus or Do Not Disturb on. Mail, chat and update prompts closed.
-- [ ] P12. Keep the printed Impact record's **Confirmed by (Atlassian account ids)** audit list (`forge/ui/src/Impact.tsx:629`) closed and out of frame. The panel's Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
+- [ ] P12. Keep the printed Impact record's **Confirmed by (Atlassian account ids)** audit list (`forge/ui/src/Impact.tsx:627`) closed and out of frame. The panel's Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
 - [ ] P13. 10 s test capture: `ffprobe` shows 30 fps constant; a 1.33x punch-in on the counts is sharp; the panel renders in the light theme; no site name, URL, avatar or personal data is visible after the top crop.
 
 Machine
