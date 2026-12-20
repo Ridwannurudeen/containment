@@ -178,7 +178,7 @@ App repository, at commit `22b7c92`:
 14. `docs/release/checklist.md:38`: Self-test Rovo/MCP handler row is not a Rovo chat or Connected apps check; empty Graph result is not confirmed.
 15. `docs/release/checklist.md:17`: ordinary and restricted-user access across panel, Rovo and MCP.
 16. `docs/release/remote-keep-or-remove.md:15` and `:18`: assignment and @mention removed from release claims; physical acquisition outside release claims.
-17. `docs/release/readme-proposed-changes.md:170`: Connected apps enablement and MCP client steps.
+17. `docs/release/readme-proposed-changes.md:144`: Connected apps enablement and MCP client steps.
 18. `docs/numbers.md:101-105`: onset proposed by one person and approved by another, then used by holds, notices and the gate.
 19. Teamwork Graph change: `docs/release/judge-guide.md:84` (install as the site's organization administrator; Administer Jira for configuration).
 20. `docs/privacy-policy-draft.md:15`: what the policy says about linked evidence and Teamwork Graph.
