@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES } from "../../../shared/sample-lab.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
-import { labView, sampleRecords, type LabView } from "../../src/service.ts";
+import { labView, orderForCalculation, sampleRecords, type LabView } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import type { PanelData } from "../src/Panel.tsx";
@@ -48,6 +48,7 @@ function snapshot(
     for (const [id, value] of MASS_V3_CORRECTIONS)
       lab.measurements.find((row) => row.id === id)!.value = value;
   }
+  orderForCalculation(lab);
   const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
   const view = labView({
     lab,
@@ -131,6 +132,20 @@ function states(rail: HTMLElement) {
   );
 }
 
+test("WE-12: an interrupted draft with current approval uses notice guidance", async () => {
+  const frame = snapshot("approved");
+  const notice = frame.containment!.holds[0];
+  delete notice.noticeIssueId;
+  delete notice.noticeIssueKey;
+  notice.noticeUnresolved = "interrupted";
+  const { client } = harness(frame);
+  const view = render(<App mode="panel" client={client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(within(rail).getByText(/^Step 5 of 7:/).textContent!,
+    /^Step 5 of 7: Review Customer B's notice.*Draft notice/);
+  assert.doesNotMatch(rail.querySelector('[data-step="refused"]')!.textContent!, /refus/i);
+});
+
 test("walkthrough maps saved evidence to done, current, next and unknown without inventing history", async () => {
   const cases: {
     gate: LotContainmentView["gate"];
@@ -156,7 +171,7 @@ test("walkthrough maps saved evidence to done, current, next and unknown without
     {
       gate: "stale", corrected: true,
       expected: ["done", "done", "earlier", "done", "check", "next", "next", "next"],
-      action: /Try the release transition on GP-26Q4 in Jira: it should be refused/,
+      action: /Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it/,
     },
     {
       gate: "awaiting-approval", corrected: true,

@@ -2335,6 +2335,23 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
     ...evidence(firstCorrection), lotId: "GP-26Q2", noticeIssueId: firstNoticeId,
   }, extension, MEMBER_ACCOUNT);
   assert.equal(firstWithdrawal.ok, true, firstWithdrawal.error);
+  await t.test("WE-13: the only receipt with a missing marker offers reconciliation without draft actions", async () => {
+    const draft = world.issues.get(firstNoticeId);
+    assert.ok(draft);
+    const labels = draft.fields.labels;
+    draft.fields.labels = labels.filter((label) => label !== "asfound-notice-withdrawn");
+    const { dom, document, ready } = await openFixtureNotebook(world, MEMBER_ACCOUNT, failure.issueId!);
+    try {
+      await ready(() => getByRole(document.body, "button", { name: `Open obsolete draft ${draft.key}` }));
+      assert.ok(!document.querySelector('[aria-label="Draft notice for lot GP-26Q2"]'));
+      assert.ok(![...document.querySelectorAll("button")].some(({ textContent }) =>
+        textContent === `Withdraw draft ${draft.key}`));
+      assert.match(document.body.textContent!, /restore.*asfound-notice-withdrawn/i);
+    } finally {
+      draft.fields.labels = labels;
+      dom.window.close();
+    }
+  });
   await save(firstCorrection.revision, original);
 
   const restored = await panel();
@@ -2361,13 +2378,38 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
   }
   await t.test("WE-08: a lost acknowledgement keeps withdrawal unresolved while B is flagged", checkInterruptedDraft);
 
+  async function releaseGuidance() {
+    const { dom, document, ready } = await openFixtureNotebook(world, MEMBER_ACCOUNT, failure!.issueId!);
+    try {
+      await ready(() => getByRole(document.body, "region", { name: "Hero walkthrough" }));
+      const rail = getByRole(document.body, "region", { name: "Hero walkthrough" });
+      rail.querySelector("details")!.open = true;
+      return {
+        headline: rail.querySelector(".walkthrough-action")!.textContent!,
+        notice: rail.querySelector('[data-step="refused"]')!.textContent!,
+        renewal: rail.querySelector('[data-step="reapproved"]')!.textContent!,
+      };
+    } finally {
+      dom.window.close();
+    }
+  }
+
   const holdEvidence = { ...evidence(restored), lotId: FIXTURE_HOLD_LOT };
   const repair = await world.invokeLab("holdLot", holdEvidence, extension, MEMBER_ACCOUNT);
   assert.equal(repair.ok, true, repair.error);
   const approve = await world.invokeLab("signRelease", holdEvidence, extension, SIGNER_ACCOUNT);
   assert.equal(approve.ok, true, approve.error);
   const done = secondRunConfig(world).done;
+  const lotIssue = world.state.issues.get(lot.issueId);
+  assert.ok(lotIssue);
+  const originalStatus = lotIssue.fields.status;
+  const beforeFirstRelease = await releaseGuidance();
   assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+  await t.test("WE-12: Step 5 guides draft reconciliation before the first accepted transition", () => {
+    assert.match(beforeFirstRelease.headline, /^Step 5 of 7: Review Customer B's notice.*Draft notice/);
+    assert.match(beforeFirstRelease.notice, /Draft notice on GP-26Q2/);
+    assert.doesNotMatch(beforeFirstRelease.notice, /refus/i);
+  });
   await t.test("WE-08: the same interrupted replacement stays unresolved after Jira Done", checkInterruptedDraft);
   await save(restored.revision, corrected);
 
@@ -2380,12 +2422,33 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
   assert.notEqual(pendingRail.withdrawalState, "done");
   assert.match(pendingRail.nextAction, /Resume notice for GP-26Q2/);
 
+  // Reopen the lot in the fixture to exercise a second real release from its prior status.
+  lotIssue.fields.status = originalStatus;
+  const beforeRefusal = await releaseGuidance();
+  const refused = await world.releasePost(lot.issueId, done.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(lotIssue.fields.status, originalStatus);
+  await t.test("WE-12: Step 5 asks the judge to observe the release outcome with stale evidence", () => {
+    assert.match(beforeRefusal.headline, /^Step 5 of 7: Check release and review Customer B's notice/);
+    assert.match(beforeRefusal.notice, /Check whether Jira refuses it/);
+    assert.match(beforeRefusal.notice, /Resume notice for GP-26Q2/);
+    assert.doesNotMatch(beforeRefusal.notice, /should be refused/);
+  });
+
   const renewedEvidence = { ...evidence(pending), lotId: FIXTURE_HOLD_LOT };
   const repaired = await world.invokeLab("holdLot", renewedEvidence, extension, MEMBER_ACCOUNT);
   assert.equal(repaired.ok, true, repaired.error);
   const renewed = await world.invokeLab("signRelease", renewedEvidence, extension, SIGNER_ACCOUNT);
   assert.equal(renewed.ok, true, renewed.error);
+  const beforeSecondRelease = await releaseGuidance();
   assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+  await t.test("WE-12: Step 5 guides notice recovery before the second accepted transition", () => {
+    assert.match(beforeSecondRelease.headline, /^Step 5 of 7: Review Customer B's notice.*Resume notice/);
+    assert.match(beforeSecondRelease.notice, /Resume notice for GP-26Q2/);
+    assert.doesNotMatch(beforeSecondRelease.notice, /refus/i);
+    assert.match(beforeSecondRelease.renewal, /Complete the actual Jira release transition/);
+  });
 
   const lotIssueId = lot.issueId;
   const calibrationIssueId = failure.issueId;
@@ -2493,6 +2556,59 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
       world.state.issues.set(replacement.id, replacement);
     }
   });
+
+  const labels = replacement.fields.labels;
+  const withdrawnLabel = "asfound-notice-withdrawn";
+  assert.ok(labels.includes(withdrawnLabel));
+
+  await t.test("WE-13: a missing withdrawal marker calls for reconciliation instead of a no-op retry", async () => {
+    replacement.fields.labels = labels.filter((label) => label !== withdrawnLabel);
+    try {
+      const damaged = await panel();
+      const retry = await world.invokeLab("withdrawNotice", {
+        ...evidence(damaged), lotId: "GP-26Q2", noticeIssueId: replacement.id,
+      }, extension, MEMBER_ACCOUNT);
+      const refreshed = await panel();
+      assert.deepEqual({
+        mayWithdraw: notice(damaged)?.obsoleteNotice?.mayWithdraw,
+        retryAccepted: retry.ok,
+        stillMissing: !replacement.fields.labels.includes(withdrawnLabel),
+        unresolved: notice(refreshed)?.noticeUnresolved,
+      }, { mayWithdraw: false, retryAccepted: false, stillMissing: true, unresolved: "unknown" });
+      assert.match(retry.error ?? "", /restore.*asfound-notice-withdrawn/i);
+      assert.match(notice(refreshed)?.obsoleteNotice?.withdrawalReason ?? "", /restore.*asfound-notice-withdrawn/i);
+      assert.notEqual(walkthroughState(refreshed, "panel")?.withdrawalState, "done");
+      await checkNoticeReview(/restore.*asfound-notice-withdrawn/i);
+    } finally {
+      replacement.fields.labels = labels;
+    }
+    assert.equal((await renderedWalkthrough(calibrationIssueId)).previewCurrent, true);
+    assert.equal((await renderedWalkthrough(lotIssueId, true)).previewCurrent, true);
+  });
+
+  for (const shape of ["null", "absent"] as const) {
+    await t.test(`WE-14: ${shape} withdrawal labels preserve both panels and defer preview`, async () => {
+      if (shape === "null") Object.assign(replacement.fields, { labels: null });
+      else Reflect.deleteProperty(replacement.fields, "labels");
+      try {
+        const snapshots = await Promise.all([calibrationIssueId, lotIssueId].map((id) =>
+          world.invokeLab("panelSnapshot", {}, { project, issue: { id } }, MEMBER_ACCOUNT)));
+        assert.deepEqual(snapshots.map(({ ok, error }) => ok ? true : error), [true, true]);
+        const calibration = await panel();
+        const approval = calibration.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+        assert.equal(approval?.released, true);
+        assert.equal(approval?.gate, "approved");
+        assert.equal(notice(calibration)?.noticeUnresolved, "unknown");
+        assert.equal(notice(calibration)?.obsoleteNotice, undefined);
+        assert.notEqual(walkthroughState(calibration, "panel")?.withdrawalState, "done");
+        await checkNoticeReview(/notice/i);
+      } finally {
+        replacement.fields.labels = labels;
+      }
+      assert.equal((await renderedWalkthrough(calibrationIssueId)).previewCurrent, true);
+      assert.equal((await renderedWalkthrough(lotIssueId, true)).previewCurrent, true);
+    });
+  }
 });
 
 async function createOrdinaryItem(world: World, summary: string): Promise<{ id: string; key: string }> {

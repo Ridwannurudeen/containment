@@ -1323,6 +1323,38 @@ test("an unfinished historical notice is not disclosed to a caller who cannot re
   );
 });
 
+test("WE-14: a known historical draft with unavailable labels stays unknown until restored", async (t) => {
+  const { f, original } = await interruptedHistorical();
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => f.jira.issue(id),
+  };
+  const read = () => f.service.snapshot(SITE, f.failure.issueId, HOLDER, f.panel.revision, access);
+  const recover = () =>
+    f.service.recoverNotice(SITE, f.failure.issueId, f.lot.id, f.panel.revision, async () => {}, access);
+  const labels = original.fields.labels;
+  for (const shape of ["null", "absent"] as const) {
+    await t.test(shape, async () => {
+      if (shape === "null") Object.assign(original.fields, { labels: null });
+      else Reflect.deleteProperty(original.fields, "labels");
+      try {
+        const snapshot = await read();
+        await assert.rejects(recover(), /notice work item no longer identifies this engine draft/i);
+        assert.deepEqual({
+          recovery: snapshot.historicalNoticeLots,
+          draft: snapshot.holds.find(({ lotId }) => lotId === f.lot.id)?.noticeUnresolved,
+        }, { recovery: undefined, draft: "unknown" });
+      } finally {
+        original.fields.labels = labels;
+      }
+    });
+  }
+  assert.deepEqual((await read()).historicalNoticeLots, [f.lot.id]);
+  assert.deepEqual(await recover(), { lotId: f.lot.id });
+  assert.equal((await read()).historicalNoticeLots, undefined);
+  assert.equal(f.creates, 1);
+});
+
 test("the calibration behind a superseded notice is verified as a decision source", async () => {
   const f = fixture();
   await f.service.draftNotice(SITE, f.failure.issueId, f.lot.id, f.report.hash, HOLDER);

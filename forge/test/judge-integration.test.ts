@@ -13,6 +13,7 @@ import {
 import {
   MASS_V3_CORRECTIONS,
   MASS_V3_JULY_ONSET,
+  MASS_V3_ORIGINAL_HASH,
   SAMPLES,
 } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
@@ -1288,7 +1289,7 @@ describe("seven-step judge journey integration", () => {
     await refusedTransition(w, lotQ4.issueId!);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,current,next,next");
     assert.equal(railState(panel).current, "refused");
-    assert.match(railState(panel).action!, /^Step 5 of 7: Verify the refusal and withdraw the draft\. Next action: Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
+    assert.match(railState(panel).action!, /^Step 5 of 7: Check release and review Customer B's notice\. Next action: Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "corrected" },
       approvalState: "expired",
@@ -1700,6 +1701,83 @@ describe("seven-step judge journey integration", () => {
     assert.doesNotMatch(editLab.action!, /Try the release transition|it should be refused/i);
     assert.equal(editLab.states[6], "unknown");
   });
+
+  for (const [assessment, expected] of [["untouched", "done"], ["edited", "unknown"]] as const) {
+    test(`WE-11: approval of the ${assessment} calibration leaves the original approval ${expected}`, async () => {
+      const w = createWorld();
+      await prepareAndConfigure(w);
+      await createSampleFully(w);
+      await runLookBack(w);
+
+      const records = await w.db.listRecords(SITE);
+      const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+      assert.ok(failure?.issueId);
+      const failed = failure.record;
+      assert.equal(failed.kind, "calibration");
+      const project = { id: PROJECT_ID };
+      const ext = { project, issue: { id: failure.issueId } };
+      const original = await panelSnapshot(w, ext);
+      assert.equal(original.report.hash, MASS_V3_ORIGINAL_HASH);
+      assert.equal(original.report.failure.asFound, 80);
+      assert.equal(original.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT)?.approved, false);
+
+      let current = original;
+      if (assessment === "edited") {
+        const saved = await w.invokeLab("saveRecord", {
+          revision: original.revision,
+          record: { ...failed, data: { ...failed.data, asFound: 81 } },
+        }, { project }, SIGNER);
+        assert.equal(saved.ok, true, saved.error);
+        current = await panelSnapshot(w, ext);
+        assert.equal(current.report.failure.asFound, 81);
+        assert.notEqual(current.report.hash, original.report.hash);
+        assert.notEqual(current.revision, original.revision);
+        assert.deepEqual(current.lab.measurements, original.lab.measurements);
+        const held = await w.invokeLab("holdLot", {
+          lotId: FIXTURE_HOLD_LOT, hash: current.report.hash, revision: current.revision,
+        }, ext, MEMBER);
+        assert.equal(held.ok, true, held.error);
+      }
+
+      const signed = await w.invokeLab("signRelease", {
+        lotId: FIXTURE_HOLD_LOT, hash: current.report.hash, revision: current.revision,
+      }, ext, SIGNER);
+      assert.equal(signed.ok, true, signed.error);
+      const refreshed = await panelSnapshot(w, ext);
+      const hold = refreshed.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+      assert.equal(hold?.gate, "approved");
+      assert.equal(hold?.approved, true);
+      assert.equal(hold?.hash, current.report.hash);
+      assert.equal(refreshed.containment.corrections?.length ?? 0, 0);
+
+      const client: Client = {
+        request: async <T,>(name: string, payload?: Record<string, unknown>) => {
+          const reply = await w.invokeLab(name, payload ?? {}, ext);
+          if (!reply.ok) throw new Error(reply.error);
+          return reply.value as T;
+        },
+        watch: async () => async () => {},
+        notify: async () => {},
+        openIssue: async () => {},
+        openLab: async () => {},
+      };
+      const view = render(createElement(App, { mode: "panel", client }));
+      try {
+        const rendered = await waitFor(() => {
+          const step = view.container.querySelector('[data-step="approved"]:not([data-state="checking"])');
+          assert.ok(step);
+          return step.getAttribute("data-state");
+        });
+        assert.deepEqual(
+          [railState(refreshed).states[2], rendered],
+          [expected, expected],
+          "Step 3 must reflect approval of the original evidence in both the resolver reply's walkthrough and the App",
+        );
+      } finally {
+        cleanup();
+      }
+    });
+  }
 
   test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval (WE-10)", async () => {
     const w = createWorld();
