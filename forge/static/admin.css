@@ -262,6 +262,9 @@ section {
 details {
   margin-top: 24px;
 }
+#advanced-settings {
+  margin: 0 0 16px;
+}
 summary {
   width: fit-content;
   max-width: 100%;

@@ -44,6 +44,7 @@ for (const [id, path] of Object.entries(LEGAL_PLACEHOLDER_PATHS))
 const root = element("admin");
 const form = element<HTMLFormElement>("settings-form");
 const fields = element<HTMLFieldSetElement>("settings-fields");
+const advancedSettings = element<HTMLDetailsElement>("advanced-settings");
 const project = element<HTMLSelectElement>("project");
 const issueType = element<HTMLSelectElement>("issue-type");
 const linkType = element<HTMLSelectElement>("link-type");
@@ -556,6 +557,9 @@ async function load(preserve = false): Promise<void> {
       additionalStatuses.value = (next.settings.additionalReleaseStatuses ?? []).join("\n");
       approverGroup.value = next.settings.approverGroup ?? "";
       refusalStatuses.value = (next.settings.refusalStatuses ?? []).join("\n");
+      if (policy.value !== "step" || writeBack.value !== "system" ||
+          additionalStatuses.value || approverGroup.value || refusalStatuses.value)
+        advancedSettings.open = true;
     } else {
       project.value = "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
@@ -648,6 +652,12 @@ async function action(
   }
 }
 
+form.addEventListener("invalid", ({ target }) => {
+  if (!(target instanceof HTMLElement) || !advancedSettings.contains(target)) return;
+  advancedSettings.open = true;
+  if (form.querySelector("input:invalid, select:invalid, textarea:invalid") === target)
+    target.focus();
+}, true);
 form.addEventListener("input", () => {
   optionalSettings();
   dirty = true;

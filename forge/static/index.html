@@ -98,14 +98,6 @@
             </select>
           </div>
           <div class="field">
-            <label for="policy">Saved policy</label>
-            <select id="policy" name="policy">
-              <option value="step">Step change</option>
-              <option value="linear">Gradual</option>
-              <option value="bounded">Unknown timing</option>
-            </select>
-          </div>
-          <div class="field">
             <label for="release-status">Release status</label>
             <input
               id="release-status"
@@ -115,35 +107,45 @@
               maxlength="255"
             />
           </div>
-          <div class="field">
-            <label for="additional-release-statuses">
-              Additional release statuses (optional)
-            </label>
-            <textarea
-              id="additional-release-statuses"
-              name="additionalReleaseStatuses"
-              rows="2"
-              spellcheck="false"
-              aria-describedby="additional-release-help"
-            ></textarea>
-            <p id="additional-release-help" class="subtle">
-              One status per line, up to 50. Moving a held lot into any of these
-              statuses also needs a different person's approval. After a change,
-              install the release gate again: it refuses to install while any
-              listed status has no transition into it.
-            </p>
-          </div>
-          <div class="field">
-            <label for="approver-group">QA approver group (optional)</label>
-            <input
-              id="approver-group"
-              name="approverGroup"
-              maxlength="255"
-              autocomplete="off"
-              spellcheck="false"
-              aria-describedby="approver-group-help"
-            />
-            <p id="approver-group-help" class="subtle" data-hint="
+          <details id="advanced-settings">
+            <summary>Advanced settings</summary>
+            <div class="field">
+              <label for="policy">Saved policy</label>
+              <select id="policy" name="policy">
+                <option value="step">Step change</option>
+                <option value="linear">Gradual</option>
+                <option value="bounded">Unknown timing</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="additional-release-statuses">
+                Additional release statuses (optional)
+              </label>
+              <textarea
+                id="additional-release-statuses"
+                name="additionalReleaseStatuses"
+                rows="2"
+                spellcheck="false"
+                aria-describedby="additional-release-help"
+              ></textarea>
+              <p id="additional-release-help" class="subtle">
+                One status per line, up to 50. Moving a held lot into any of these
+                statuses also needs a different person's approval. After a change,
+                install the release gate again: it refuses to install while any
+                listed status has no transition into it.
+              </p>
+            </div>
+            <div class="field">
+              <label for="approver-group">QA approver group (optional)</label>
+              <input
+                id="approver-group"
+                name="approverGroup"
+                maxlength="255"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="approver-group-help"
+              />
+              <p id="approver-group-help" class="subtle" data-hint="
               The Jira group name, not its ID. Case and surrounding spaces are
               ignored. When set, only members of
               this group can approve releases and onsets, and a misspelled name
@@ -169,37 +171,38 @@
               different person approves it (a member of the current QA group
               when one is set).
             </p>
-          </div>
-          <div class="field">
-            <label for="refusal-statuses">
-              Extra fit-for-use refusal statuses (optional)
-            </label>
-            <textarea
-              id="refusal-statuses"
-              name="refusalStatuses"
-              rows="2"
-              spellcheck="false"
-              aria-describedby="refusal-statuses-help"
-            ></textarea>
-            <p id="refusal-statuses-help" class="subtle">
-              One status per line, up to 50. The Rovo and MCP fit-for-use check
-              refuses instruments and calibrations in these Jira statuses, as
-              well as its built-in out-of-service statuses. The release gate is
-              unchanged.
-            </p>
-          </div>
+            </div>
+            <div class="field">
+              <label for="refusal-statuses">
+                Extra fit-for-use refusal statuses (optional)
+              </label>
+              <textarea
+                id="refusal-statuses"
+                name="refusalStatuses"
+                rows="2"
+                spellcheck="false"
+                aria-describedby="refusal-statuses-help"
+              ></textarea>
+              <p id="refusal-statuses-help" class="subtle">
+                One status per line, up to 50. The Rovo and MCP fit-for-use check
+                refuses instruments and calibrations in these Jira statuses, as
+                well as its built-in out-of-service statuses. The release gate is
+                unchanged.
+              </p>
+            </div>
+            <div class="field">
+              <label for="write-back">Summary comment</label>
+              <select id="write-back" name="writeBack">
+                <option value="system">Post as the app</option>
+                <option value="none">Do not post a comment</option>
+              </select>
+            </div>
+          </details>
           <p id="revision-note" class="subtle">
             Saving any change to these settings changes the evidence revision.
             Every outstanding release approval becomes stale until a fresh hold
             is approved.
           </p>
-          <div class="field">
-            <label for="write-back">Summary comment</label>
-            <select id="write-back" name="writeBack">
-              <option value="system">Post as the app</option>
-              <option value="none">Do not post a comment</option>
-            </select>
-          </div>
           <p id="storage-note" class="subtle" hidden>
             Forge SQL fallback is enabled. Only failed calibrations and lots are
             mirrored into Jira.

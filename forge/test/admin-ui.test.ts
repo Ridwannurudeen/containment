@@ -2223,6 +2223,7 @@ function settingsPayloads(f: Awaited<ReturnType<typeof fixture>>, payloads: unkn
     additional: field<HTMLTextAreaElement>("additional-release-statuses"),
     group: field<HTMLInputElement>("approver-group"),
     refusal: field<HTMLTextAreaElement>("refusal-statuses"),
+    release: field<HTMLInputElement>("release-status"),
     form: field<HTMLFormElement>("settings-form"),
     edit(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
       element.value = value;
@@ -2314,6 +2315,8 @@ test("stale settings show Reload from both save entry points and do not resubmit
     Object.assign(saved, { additionalReleaseStatuses: ["Shipped"], approverGroup: "QA" });
     extra.settingsVersion = current;
     s.edit(s.group, "Local draft");
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    if (advanced) advanced.open = false;
     (f.document.getElementById(buttonId) as HTMLButtonElement).click();
     await f.settled();
     assert.equal(f.document.getElementById("error")!.textContent, message);
@@ -2326,6 +2329,7 @@ test("stale settings show Reload from both save entry points and do not resubmit
     reload.click();
     await f.settled();
     assert.equal(payloads.length, 1, "Reload does not save or resume the walkthrough");
+    assert.equal(advanced?.open, true, "Reload reveals the current saved advanced settings");
     assert.equal(s.group.value, "QA");
     assert.equal(s.additional.value, "Shipped");
     assert.ok(f.document.activeElement?.id === "save");
@@ -2333,6 +2337,61 @@ test("stale settings show Reload from both save entry points and do not resubmit
     assert.equal(fresh!.settingsVersion, current);
     assert.equal(fresh!.approverGroup, "QA");
     assert.deepEqual(fresh!.additionalReleaseStatuses, ["Shipped"]);
+  }
+});
+
+test("Configure keeps Release status and the revision warning available when advanced settings are closed", async () => {
+  const f = await fixture(false);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  assert.equal(advanced.open, false);
+  for (const id of ["policy", "write-back", "additional-release-statuses", "approver-group", "refusal-statuses"]) {
+    assert.equal(f.document.getElementById(id)!.closest("details")?.id, advanced.id);
+  }
+  for (const id of ["release-status", "revision-note"]) {
+    const control = f.document.getElementById(id)!;
+    assert.ok(!control.closest("details, [hidden]"));
+    advanced.open = true;
+    assert.ok(!control.closest("[hidden]"));
+    advanced.open = false;
+  }
+});
+
+test("an invalid hidden status opens Configure and focuses the field before any resolver call", async () => {
+  const f = await fixture(true, undefined, { additionalReleaseStatuses: ["Shipped"] },
+    { count: 18, ready: true, id: "mass-v3" });
+  const s = settingsPayloads(f, []);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  for (const id of ["save", "check-workflow", "prepare-walkthrough"]) {
+    advanced.open = false;
+    s.edit(s.release, "Shipped");
+    const calls = [...f.calls];
+    (f.document.getElementById(id) as HTMLButtonElement).click();
+    assert.equal(advanced.open, true, id);
+    assert.ok(f.document.activeElement === s.additional, id);
+    assert.deepEqual(f.calls, calls, id);
+    s.edit(s.release, "Released");
+  }
+
+  advanced.open = false;
+  s.edit(s.release, "Shipped");
+  const type = f.document.getElementById("issue-type") as HTMLSelectElement;
+  type.value = "";
+  type.focus();
+  (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).click();
+  assert.equal(advanced.open, true);
+  assert.ok(f.document.activeElement === type, "a later hidden error does not steal focus");
+});
+
+test("a saved policy or comment choice opens the Configure disclosure", async () => {
+  for (const saved of [{ policy: "linear" }, { writeBack: "none" }]) {
+    const f = await fixture(true, undefined, saved);
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    assert.ok(advanced);
+    assert.equal(advanced.open, true);
+    const id = "policy" in saved ? "policy" : "write-back";
+    assert.equal((f.document.getElementById(id) as HTMLSelectElement).value, Object.values(saved)[0]);
   }
 });
 
@@ -2344,6 +2403,7 @@ test("saved optional settings are restored into Configure on a fresh load", asyn
     refusalStatuses: ["Bench hold"],
   });
   const s = settingsPayloads(f, []);
+  assert.equal(f.document.querySelector<HTMLDetailsElement>("#advanced-settings")?.open, true);
   assert.equal(s.additional.value, "Shipped\nCustomer release");
   assert.equal(s.group.value, "Quality approvers");
   assert.equal(s.refusal.value, "Bench hold");
