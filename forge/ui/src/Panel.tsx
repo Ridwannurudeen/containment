@@ -1536,7 +1536,7 @@ export function Panel({
           ? "Review the current evidence below and use Repair hold to place a new hold."
           : "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
         : actionable && lot.sources.some(({ clearable }) => clearable)
-          ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause has current approval."
+          ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause that still flags the lot has current approval."
           : released
             ? "Ask someone who can view every source calibration for this lot to review the hold against the current evidence."
             : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.";
@@ -1644,7 +1644,7 @@ export function Panel({
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
               {entry.clearable
-                ? "This source no longer flags the lot. Clear its stale hold once every other cause has current approval."
+                ? "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
                 : released && entry.approval === "stale"
                 ? "Repair the hold on the current evidence, then a different person approves it."
                 : entry.approval ? {

@@ -142,9 +142,12 @@ test("the checklist puts what must happen first at the top and names who acts in
     "No action needed.",
   ]);
   assert.equal(steps[5].detail, "You placed this hold, so a different person must approve it.");
-  assert.match(steps[6].detail!, /after every other cause has current approval/);
+  assert.equal(steps[6].detail, "Clear it after every other cause that still flags the lot has current approval.");
+  assert.doesNotMatch(steps[6].detail!, /every other cause has current approval/);
   for (const step of steps) assert.doesNotMatch(`${step.action} ${step.who} ${step.detail ?? ""}`, /account|[\u2013\u2014]/);
   const view = render(<ReleaseBlockers lot={context} />);
+  assert.match(view.container.textContent!, /Clear it after every other cause that still flags the lot has current approval\./);
+  assert.doesNotMatch(view.container.textContent!, /every other cause has current approval/);
   assert.equal(view.getAllByRole("list").length, 1);
   assert.equal(view.getAllByRole("listitem").length, 8);
 });
