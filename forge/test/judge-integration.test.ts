@@ -215,6 +215,7 @@ function createWorld() {
   const sql = new MemorySql();
   const db = new Database(sql);
   const issues = new Map<string, FakeIssue>();
+  const hiddenFromUser = new Set<string>();
   let nextId = 60000;
   let nextCommentId = 95000;
   let currentActor = "account-admin";
@@ -327,7 +328,8 @@ function createWorld() {
     const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)(?:\?(.*))?$/.exec(path);
     if (issueMatch) {
       const issue = issues.get(issueMatch[1]);
-      if (!issue) return json(404, { errorMessages: ["Not found"] });
+      if (!issue || (!asApp && method === "GET" && hiddenFromUser.has(issue.id)))
+        return json(404, { errorMessages: ["Not found"] });
       if (method === "GET") {
         const properties: Record<string, unknown> = {};
         for (const [k, v] of issue._props) properties[k] = v;
@@ -508,6 +510,7 @@ function createWorld() {
     sql,
     db,
     issues,
+    hiddenFromUser,
     appJira,
     userTransport,
     validateRelease,
@@ -862,7 +865,7 @@ function customers(report: LookBackReport): string[] {
   return report.customers.map(({ customer }) => customer);
 }
 
-function railState(data: JourneyPanel | LabView, mode: "panel" | "lab" = "panel") {
+function railState(data: PanelData | LabView, mode: "panel" | "lab" = "panel") {
   const markup = renderToStaticMarkup(createElement(Walkthrough, {
     data,
     available: true,
@@ -1469,6 +1472,33 @@ describe("seven-step judge journey integration", () => {
     assert.equal(releasedQ4.generation, repairedGeneration);
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), { result: true });
     await completeTransition(w, lotQ4.issueId!);
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lotQ4.issueId! } };
+    const lotReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(lotReply.ok, true, lotReply.error);
+    const lotPanel = lotReply.value as unknown as PanelData;
+    assert.equal(lotPanel.lotContext?.status, "Done");
+    assert.equal(lotPanel.lotContext?.sources[0]?.approval, "current");
+    assert.deepEqual(lotPanel.lab.measurements, []);
+    const releasedLotRail = railState(lotPanel);
+    assert.equal(releasedLotRail.current, "preview", "WE-04: refreshed lot reaches Step 7");
+    assert.equal(releasedLotRail.states[6], "done");
+    assert.match(releasedLotRail.action!, /Open source calibration.*14 July marker/);
+
+    const otherLot = (await w.db.listRecords(SITE)).find(({ record }) => record.data.id === "GP-26Q2");
+    assert.ok(otherLot?.issueId);
+    w.hiddenFromUser.add(otherLot.issueId);
+    const restrictedReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    w.hiddenFromUser.delete(otherLot.issueId);
+    assert.equal(restrictedReply.ok, true, restrictedReply.error);
+    const restrictedLot = restrictedReply.value as unknown as PanelData;
+    const restrictedSource = restrictedLot.lotContext?.sources[0];
+    assert.ok(restrictedSource?.readingsUnavailable);
+    assert.equal(Object.hasOwn(restrictedSource, "heroCorrectionApplied"), false);
+    const restrictedRail = railState(restrictedLot);
+    assert.equal(restrictedRail.states[3], "unknown");
+    assert.equal(restrictedRail.states[6], "unknown");
+    assert.notEqual(restrictedRail.current, "preview");
+
     const renewedSummary = decisionForCorrection(panel.containment.corrections![0], panel).summary;
     assertHeroDecision(renewedSummary, {
       headline: HERO_STALE_HEADLINE,
@@ -1636,6 +1666,15 @@ describe("seven-step judge journey integration", () => {
     assert.equal(sign.ok, true, sign.error);
     assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
     await completeTransition(w, lot.issueId);
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lot.issueId } };
+    const originalLot = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(originalLot.ok, true, originalLot.error);
+    const originalPanel = originalLot.value as unknown as PanelData;
+    assert.equal(originalPanel.lotContext?.sources[0]?.approval, "current");
+    assert.equal(originalPanel.lotContext?.sources[0]?.heroCorrectionApplied, undefined);
+    const originalRail = railState(originalPanel);
+    assert.notEqual(originalRail.current, "preview");
+    assert.notEqual(originalRail.states[6], "done");
 
     const { lab } = await importCorrectedExport(w);
     const panel = await panelSnapshot(w, ext);

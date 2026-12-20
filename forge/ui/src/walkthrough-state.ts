@@ -2,6 +2,7 @@ import {
   MASS_V3_CORRECTIONS,
   MASS_V3_JULY_ONSET,
   MASS_V3_ONSET_CORRECTIONS,
+  massV3CorrectionPair,
   SAMPLES,
 } from "../../../shared/sample-lab.ts";
 import { isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
@@ -44,13 +45,11 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     : undefined;
   const report = "report" in data ? data.report :
     lookback && "report" in lookback ? lookback.report : undefined;
-  const hold = "containment" in data
-    ? data.containment?.holds.find(({ lotId }) => lotId === "GP-26Q4")
-    : undefined;
-  const notice = "containment" in data
-    ? data.containment?.holds.find(({ lotId }) => lotId === "GP-26Q2")
-    : undefined;
-  const withdrawn = notice
+  const containment = "containment" in data ? data.containment : undefined;
+  const hold = containment?.holds.find(({ lotId }) => lotId === "GP-26Q4");
+  const notice = containment?.holds.find(({ lotId }) => lotId === "GP-26Q2");
+  const noticePending = containment?.historicalNoticeLots?.includes("GP-26Q2");
+  const withdrawn = noticePending ? false : notice
     ? !notice.obsoleteNotice && !notice.noticeIssueId && Boolean(notice.withdrawals?.length)
     : undefined;
   const released = lot
@@ -69,20 +68,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const editLabImport = inLab ? "Open CSV import" : "Use Edit lab, CSV import";
   const importSteps = `${editLabImport[0].toLowerCase()}${editLabImport.slice(1)}`;
   const calibration = data.lab.calibrations.find(({ id }) => id === sample.failureId) as OnsetCalibration | undefined;
-  const pair = MASS_V3_CORRECTIONS.map(([id, value]) => {
-    const row = data.lab.measurements.find((entry) => entry.id === id);
-    const before = original.measurements.find((entry) => entry.id === id)!;
-    return { row, before, value };
-  });
-  const pairAvailable = !calibration?.savedOnset && !report?.pinnedOnset &&
-    pair.every(({ row, before }) =>
-      row && row.instrumentId === before.instrumentId && row.at === before.at &&
-      row.lot === before.lot &&
-      data.lab.instruments.find(({ id }) => id === row.instrumentId)?.unit === "mg",
-    );
-  const corrected: Fact = !pairAvailable ? undefined :
-    pair.every(({ row, value }) => row!.value === value) ? true :
-      pair.every(({ row, before }) => row!.value === before.value) ? false : undefined;
+  const { pair, corrected: pairCorrection } = massV3CorrectionPair(data.lab, original);
+  const corrected: Fact = calibration?.savedOnset || report?.pinnedOnset ? undefined :
+    pairCorrection ?? source?.heroCorrectionApplied;
   const renewed = corrected === true && approved === true;
   const approvalAction = held === false
     ? "Under its source calibration, choose Hold. A second person then chooses Approve release."
@@ -111,7 +99,6 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     return row.value !== before.value || row.at !== before.at || row.lot !== before.lot ||
       row.instrumentId !== before.instrumentId ? [before.id] : [];
   });
-  const containment = "containment" in data ? data.containment : undefined;
   const records = containment?.corrections ?? [];
   const changes = (record: CorrectionView, pairs: readonly (readonly [string, number])[]) =>
     pairs.every(([id, value]) => record.changes.some((change) => change.id === id && change.after === value));
@@ -121,10 +108,12 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     !(july && record.changes.every(({ id }) => MASS_V3_ONSET_CORRECTIONS.some(([pairId]) => pairId === id)) &&
       changes(record, MASS_V3_ONSET_CORRECTIONS)));
   const releaseObserved = "GP-26Q4 already reached its Jira release status.";
-  const noticeReview = mayWithdraw
-    ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
-    : "Review B's draft and any withdrawal in the failed Calibration's Look-back.";
-  const releasedNeedsReview = released && (!renewed || Boolean(notice?.obsoleteNotice));
+  const noticeReview = noticePending
+    ? "In the failed Calibration's Look-back, choose Resume notice for GP-26Q2."
+    : mayWithdraw
+      ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
+      : "Review B's draft and any withdrawal in the failed Calibration's Look-back.";
+  const releasedNeedsReview = released && (!renewed || noticePending || Boolean(notice?.obsoleteNotice));
   const releasedApprovalAction = approved === undefined || approved
     ? "Open the failed calibration to check the readings and approval."
     : approvalAction;
@@ -158,7 +147,9 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     {
       id: "corrected", number: 4, label: "Correct two values", fact: corrected,
       action: corrected === true
-        ? `Applied: ${reads(MASS_V3_CORRECTIONS)}. Do not import the corrected export again.`
+        ? pairCorrection === true
+          ? `Applied: ${reads(MASS_V3_CORRECTIONS)}. Do not import the corrected export again.`
+          : "The corrected export is applied. Choose Open source calibration to review the readings."
         : onsetApplied
           ? `Applied under the saved onset: ${reads(MASS_V3_ONSET_CORRECTIONS)}. Do not import the corrected export again.`
           : exportOffered
@@ -172,7 +163,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     {
       id: "refused", number: 5, label: released === false ? "Verify the refusal and withdraw the draft" : "Review Customer B's notice",
       fact: undefined,
-      action: released === undefined ? checkJira : released
+      action: noticePending ? noticeReview : released === undefined ? checkJira : released
         ? `${noticeReview}${!mayWithdraw && approved !== true ? ` ${releasedApprovalAction}` : ""}`
         : `${refusalAction} ${noticeReview}${mayWithdraw
         ? "" : " Then, under its source calibration, choose Repair hold, then Approve release."}`,
@@ -194,15 +185,17 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       id: "preview", number: 7, label: "Preview 14 July", fact: false,
       action: releasedNeedsReview
         ? "Review the current evidence and Customer B's notice before previewing."
-        : "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
+        : source
+          ? "Choose Open source calibration, then open Look-back and choose the 14 July marker in Linked onset candidates. Then Clear preview."
+          : "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
     },
   ];
   const next = releasedNeedsReview
-    ? notice?.obsoleteNotice || (corrected !== false && !withdrawn) ? "refused" :
+    ? noticePending || notice?.obsoleteNotice || (corrected !== false && !withdrawn) ? "refused" :
       approved === true && corrected === false ? "corrected" : "reapproved"
     : inLab ? corrected === true ? "refused" : "corrected" :
     released ? "preview" :
-      (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
+      noticePending || (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
         notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
   const active = !report && !lot ? "lookback" : next;
   const current = steps.find(({ id }) => id === active)!;
@@ -223,12 +216,16 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       deviation: "different-onset",
       title: july ? "The 14 July onset is saved" : onsetDate ? "A different onset is saved" : "An onset is saved",
       possible: onsetApplied
-        ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. ${holdAndApproval} on this evidence remain possible.`
+        ? `The saved-onset exchange is applied, so ${reads(MASS_V3_ONSET_CORRECTIONS)}. ${released === undefined
+          ? "The failed calibration shows the Jira status and approval."
+          : `${holdAndApproval} on this evidence remain possible.`}`
         : exercise
           ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
           : `${holdAndApproval} on the saved onset's evidence. The hero figures assume the unpinned assessment.`,
       next: onsetApplied
-        ? `The saved-onset exchange is applied. ${released ? "Hold and approve" : "Hold, approve and release"} on this evidence if you want to show it. To return to the hero run, ${restore}`
+        ? `The saved-onset exchange is applied. ${released === undefined
+          ? "Return to the failed calibration to check GP-26Q4's Jira status and current approval."
+          : `${released ? "Hold and approve" : "Hold, approve and release"} on this evidence if you want to show it.`} To return to the hero run, ${restore}`
         : exercise
           ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
           : `${restore[0].toUpperCase()}${restore.slice(1)}`,
@@ -270,7 +267,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       unknown: "An approval of the original evidence that this correction made stale. The saved correction record lists none for GP-26Q4.",
     });
   if (calibrationPanel && corrected === true && notice && !notice.noticeIssueId && !notice.obsoleteNotice &&
-    !withdrawn && !containment?.historicalNoticeLots?.includes("GP-26Q2") &&
+    !withdrawn && !noticePending &&
     !heroRecord?.notices.drafted.length && !heroRecord?.notices.withdrawn.length)
     recoveries.push({
       deviation: "skipped-notice",
@@ -309,7 +306,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     current,
     headline,
     nextAction,
-    withdrawalState: (withdrawn ? "done" : mayWithdraw ? "current" :
+    withdrawalState: (noticePending ? "next" : withdrawn ? "done" : mayWithdraw ? "current" :
       withdrawn === undefined ? "elsewhere" : "next") as State,
     recoveries,
   };

@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { fireEvent, getByLabelText, getByRole, waitFor } from "@testing-library/dom";
 import { flagged, type LookBackReport } from "../../shared/engine.ts";
-import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
+import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, MASS_V3_ONSET_CORRECTIONS, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import {
   FIXTURE_HOLD_LOT,
   RELEASE_APPROVAL_REQUIRED,
@@ -18,6 +18,7 @@ import { SETTINGS_CHANGED } from "../src/records.ts";
 import {
   LEASE_WAIT_MS,
   legacyResetGeneration,
+  type LabView,
   type LotContext,
   sampleRecords,
   SETUP_REQUIRED,
@@ -1942,10 +1943,10 @@ async function memberPanel(world: World, calibrationIssueId: string) {
     MEMBER_ACCOUNT,
   );
   assert.equal(reply.ok, true, reply.error);
-  return reply.value as unknown as {
+  return reply.value as unknown as PanelData & {
     report: LookBackReport;
     revision: string;
-    containment: { holds: Array<{ lotId: string }> };
+    containment: ContainmentView;
   };
 }
 
@@ -2167,6 +2168,151 @@ async function heroRun(
   assert.ok(notice, "the withdrawn notice draft is in Jira");
   return { noticeId, noticeKey: notice.key, edited };
 }
+
+test("WE-05: saved-onset Lab save and reopen check Jira after the lot was released", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const page = await freshGuidedPage(world);
+  await runGuidedSetup(page);
+  await heroRun(world);
+
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+  const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+  assert.ok(failure?.issueId && lot?.issueId);
+  const project = { id: world.options.projectId };
+  const extension = { project, issue: { id: failure.issueId } };
+  const done = secondRunConfig(world).done;
+  const before = await memberPanel(world, failure.issueId);
+  assert.equal(before.report.pinnedOnset, MASS_V3_JULY_ONSET);
+  const signed = await world.invokeLab("signRelease", {
+    lotId: FIXTURE_HOLD_LOT, hash: before.report.hash, revision: before.revision,
+  }, extension, SIGNER_ACCOUNT);
+  assert.equal(signed.ok, true, signed.error);
+  assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+
+  const measurements = await labMeasurements(world);
+  const rows = MASS_V3_ONSET_CORRECTIONS.map(([id, value]) => {
+    const row = measurements.find((entry) => entry.id === id);
+    assert.ok(row);
+    return { ...row, value };
+  });
+  const saved = await world.invokeLab("saveMeasurements", { revision: before.revision, rows }, { project }, MEMBER_ACCOUNT);
+  assert.equal(saved.ok, true, saved.error);
+  const corrected = await memberPanel(world, failure.issueId);
+  const stale = corrected.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+  assert.equal(stale?.released, true);
+  assert.equal(stale?.gate, "stale");
+
+  const evidence = { lotId: FIXTURE_HOLD_LOT, hash: corrected.report.hash, revision: corrected.revision };
+  const repair = await world.invokeLab("holdLot", evidence, extension, MEMBER_ACCOUNT);
+  assert.equal(repair.ok, true, repair.error);
+  const renewed = await world.invokeLab("signRelease", evidence, extension, SIGNER_ACCOUNT);
+  assert.equal(renewed.ok, true, renewed.error);
+  assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+  const released = await memberPanel(world, failure.issueId);
+  const approved = released.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+  assert.equal(approved?.released, true);
+  assert.equal(approved?.gate, "approved");
+
+  const reopened = await world.invokeLab("labSnapshot", {}, { project }, MEMBER_ACCOUNT);
+  assert.equal(reopened.ok, true, reopened.error);
+  for (const [label, reply] of [["save", saved], ["reopen", reopened]] as const) {
+    const rail = walkthroughState(reply.value as unknown as LabView, "lab");
+    assert.ok(rail, label);
+    assert.match(rail.nextAction, /The saved-onset exchange is applied/, label);
+    assert.match(rail.nextAction, /calibration.*check.*Jira status/i, label);
+    assert.match(rail.nextAction, /Propose restoring the unpinned assessment.*Approve restoration/, label);
+    assert.doesNotMatch(rail.nextAction, /approve and release|release transition/i, label);
+  }
+});
+
+test("WE-06: an older withdrawal cannot complete a replacement notice with a lost acknowledgement", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const page = await freshGuidedPage(world);
+  await runGuidedSetup(page);
+
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+  const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+  assert.ok(failure?.issueId && lot?.issueId);
+  const project = { id: world.options.projectId };
+  const extension = { project, issue: { id: failure.issueId } };
+  const panel = () => memberPanel(world, failure.issueId!);
+  const before = await panel();
+  const original = MASS_V3_CORRECTIONS.map(([id]) => {
+    const row = before.lab.measurements.find((entry) => entry.id === id);
+    assert.ok(row);
+    return row;
+  });
+  const corrected = original.map((row, i) => ({ ...row, value: MASS_V3_CORRECTIONS[i][1] }));
+  const save = async (revision: string, rows: typeof original) => {
+    const reply = await world.invokeLab("saveMeasurements", { revision, rows }, { project }, MEMBER_ACCOUNT);
+    assert.equal(reply.ok, true, reply.error);
+  };
+  const notice = (view: Awaited<ReturnType<typeof panel>>) =>
+    view.containment.holds.find(({ lotId }) => lotId === "GP-26Q2");
+  const evidence = (view: Awaited<ReturnType<typeof panel>>) =>
+    ({ hash: view.report.hash, revision: view.revision });
+  const firstDraft = await world.invokeLab("draftNotice", { ...evidence(before), lotId: "GP-26Q2" }, extension, MEMBER_ACCOUNT);
+  assert.equal(firstDraft.ok, true, firstDraft.error);
+  const firstNoticeId = (firstDraft.value as { noticeIssueId: string }).noticeIssueId;
+  const sign = await world.invokeLab("signRelease", { ...evidence(before), lotId: FIXTURE_HOLD_LOT }, extension, SIGNER_ACCOUNT);
+  assert.equal(sign.ok, true, sign.error);
+  await save(before.revision, corrected);
+
+  const firstCorrection = await panel();
+  const firstWithdrawal = await world.invokeLab("withdrawNotice", {
+    ...evidence(firstCorrection), lotId: "GP-26Q2", noticeIssueId: firstNoticeId,
+  }, extension, MEMBER_ACCOUNT);
+  assert.equal(firstWithdrawal.ok, true, firstWithdrawal.error);
+  await save(firstCorrection.revision, original);
+
+  const restored = await panel();
+  world.loseNextNoticeAck();
+  const interrupted = await world.invokeLab("draftNotice", {
+    ...evidence(restored), lotId: "GP-26Q2",
+  }, extension, MEMBER_ACCOUNT);
+  assert.equal(interrupted.ok, false);
+  const replacement = sampleIssues(world).find(
+    (issue) => issue.id !== firstNoticeId && issue._props.has("asfound-notice"),
+  );
+  assert.ok(replacement, "Jira stored the replacement before the acknowledgement was lost");
+
+  const holdEvidence = { ...evidence(restored), lotId: FIXTURE_HOLD_LOT };
+  const repair = await world.invokeLab("holdLot", holdEvidence, extension, MEMBER_ACCOUNT);
+  assert.equal(repair.ok, true, repair.error);
+  const approve = await world.invokeLab("signRelease", holdEvidence, extension, SIGNER_ACCOUNT);
+  assert.equal(approve.ok, true, approve.error);
+  const done = secondRunConfig(world).done;
+  assert.equal((await world.releasePost(lot.issueId, done.id)).status, 204);
+  await save(restored.revision, corrected);
+
+  const pending = await panel();
+  assert.equal(pending.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT)?.released, true);
+  assert.deepEqual(pending.containment.historicalNoticeLots, ["GP-26Q2"]);
+  assert.deepEqual(notice(pending)?.withdrawals?.map(({ issueId }) => issueId), [firstNoticeId]);
+  const pendingRail = walkthroughState(pending, "panel");
+  assert.ok(pendingRail);
+  assert.notEqual(pendingRail.withdrawalState, "done");
+  assert.match(pendingRail.nextAction, /Resume notice for GP-26Q2/);
+
+  const recovery = await world.invokeLab("recoverNotice", {
+    lotId: "GP-26Q2", revision: pending.revision,
+  }, extension, MEMBER_ACCOUNT);
+  assert.equal(recovery.ok, true, recovery.error);
+  const recovered = await panel();
+  assert.equal(recovered.containment.historicalNoticeLots, undefined);
+  assert.equal(notice(recovered)?.obsoleteNotice?.issueId, replacement.id);
+  assert.equal(notice(recovered)?.obsoleteNotice?.mayWithdraw, true);
+  assert.equal(walkthroughState(recovered, "panel")?.withdrawalState, "current");
+  const secondWithdrawal = await world.invokeLab("withdrawNotice", {
+    ...evidence(recovered), lotId: "GP-26Q2", noticeIssueId: replacement.id,
+  }, extension, MEMBER_ACCOUNT);
+  assert.equal(secondWithdrawal.ok, true, secondWithdrawal.error);
+  const withdrawn = await panel();
+  assert.deepEqual(notice(withdrawn)?.withdrawals?.map(({ issueId }) => issueId), [firstNoticeId, replacement.id]);
+  assert.equal(walkthroughState(withdrawn, "panel")?.withdrawalState, "done");
+});
 
 async function createOrdinaryItem(world: World, summary: string): Promise<{ id: string; key: string }> {
   const response = await world.userTransport("/rest/api/3/issue", {

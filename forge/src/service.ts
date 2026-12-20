@@ -21,6 +21,7 @@ import {
 } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE,
+  massV3CorrectionPair,
   SAMPLES,
   OPTIONAL_SAMPLES,
   type Sample,
@@ -577,6 +578,8 @@ export interface LotContext {
     heldSource: boolean;
     approvedSource: boolean;
     onsetNeedsReapproval?: true;
+    /** The authorized sample evidence confirms the unpinned two-reading exchange. */
+    heroCorrectionApplied?: true;
     approval?: LotContext["approval"];
     readingsUnavailable?: boolean;
     /** The source's saved-policy look-back hash that Hold and Approve bind to. */
@@ -2163,6 +2166,10 @@ export class LabService {
         if (approval !== "current") releaseBlocked = true;
         const source = await openSource(failure.issueId);
         if (!source || (calibration.savedOnset && hidden.has(calibration.savedOnset.issueId))) continue;
+        const hero = SAMPLES["mass-v3"];
+        const heroCorrectionApplied = lotAccess && !hidden.size && lotId === FIXTURE_HOLD_LOT &&
+          calibration.id === hero.failureId && !calibration.savedOnset && !report.pinnedOnset &&
+          massV3CorrectionPair(snapshot.lab, hero.lab()).corrected === true;
         sources.push({
           issueId: source.id,
           issueKey: source.key,
@@ -2171,6 +2178,7 @@ export class LabService {
           ...(hidden.size ? { readingsUnavailable: true } : {}),
           heldSource: !!hold,
           approvedSource: approval === "current",
+          ...(heroCorrectionApplied ? { heroCorrectionApplied: true as const } : {}),
           ...(!hidden.size && snapshot.onsetReapprovalIds?.includes(calibration.id)
             ? { onsetNeedsReapproval: true as const } : {}),
           approval,

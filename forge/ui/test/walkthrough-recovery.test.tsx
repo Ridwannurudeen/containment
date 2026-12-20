@@ -522,6 +522,18 @@ test("the saved-onset exercise continues instead of being sent back to the unpin
   }
 });
 
+test("WE-05: Lab checks Jira status for an applied saved-onset exchange", () => {
+  const frame = MASS_V3_ONSET_CORRECTIONS.reduce(
+    (current, [id, value]) => setReading(current, id, value),
+    saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET),
+  );
+  const result = run("lab", frame);
+  assert.match(result.nextAction, /^The saved-onset exchange is applied\. .*check GP-26Q4's Jira status/);
+  assert.match(result.nextAction, /Propose restoring the unpinned assessment/);
+  assert.doesNotMatch(result.nextAction, /approve and release/);
+  assert.doesNotMatch(result.recoveries[0].possible, /and the release/);
+});
+
 test("an applied saved-onset exchange keeps the header on hold, approve and release instead of leading with restoring", async () => {
   const frame = MASS_V3_ONSET_CORRECTIONS.reduce(
     (current, [id, value]) => setReading(current, id, value),
