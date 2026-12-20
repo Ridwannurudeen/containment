@@ -7,6 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
+import { SAMPLES, THERMAL_SAMPLE_NAME } from "../../../shared/sample-lab.ts";
 import type { OnsetView } from "../../src/containment.ts";
 import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
 import type {
@@ -1256,6 +1257,12 @@ export function App({
             </button>
           </nav>
         </div>
+        {data?.records.some(
+          ({ record }) =>
+            record.kind === "calibration" && record.data.id === SAMPLES.thermal.failureId,
+        ) && (
+          <p>{THERMAL_SAMPLE_NAME}</p>
+        )}
         {data && (
           <p>
             {panel?.report

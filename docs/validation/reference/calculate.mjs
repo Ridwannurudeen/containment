@@ -1,5 +1,6 @@
 import {
   adjustments, amendment, failure, lots, measurements, observations, onset, onsetAmendment, standardNominals,
+  thermal, thermalMeasurements,
 } from "./sample.mjs";
 
 const rootHistory = [
@@ -166,4 +167,130 @@ export function exchangeCensus() {
       report,
     };
   });
+}
+
+// Thermal sample: an offset chain in degrees Celsius. Unlike the mass-v3 relative
+// links, an offset link carries the parent error unchanged and adds the child's
+// as-left error and uncertainty. Ice-point checks on REF-PRT are observations
+// bracketing each probe calibration and reading, with no load scaling.
+const thermalHistory = [
+  ...thermal.history.map(([id, date, deviation, U]) => ({
+    id, at: `${date}T09:00:00.000Z`, bias: deviation, u: U / 2,
+  })),
+  ...(thermal.failure ? [{
+    id: thermal.failure.id, at: thermal.failure.at,
+    bias: thermal.failure.deviation, u: thermal.failure.U / thermal.failure.k,
+  }] : []),
+].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+function thermalRootState(when, pin) {
+  let knots = thermalHistory;
+  let pinnedBase;
+  if (pin) {
+    const before = knots.filter((knot) => knot.at < pin);
+    if (when < pin) knots = before;
+    else {
+      pinnedBase = before.at(-1);
+      knots = knots.filter((knot) => knot.at >= pin);
+    }
+  }
+  const exact = knots.find((knot) => knot.at === when);
+  if (exact) return { step: [exact], bounded: [exact] };
+  const zero = { id: "zero", at: null, bias: 0, u: 0 };
+  if (knots.length === 0) return { step: [zero], bounded: [zero] };
+  const next = knots.findIndex((knot) => knot.at >= when);
+  const j = next === -1 ? knots.length - 1 : next;
+  const step = [knots[j]];
+  if (next === -1) return { step, bounded: step };
+  const previous = j === 0 ? (pinnedBase ?? zero) : knots[j - 1];
+  return { step, bounded: [previous, knots[j]] };
+}
+
+function thermalProbeState(probe, pin) {
+  const root = thermalRootState(probe.at, pin);
+  const ownU = probe.asLeftU / probe.k;
+  const carry = (end) => ({
+    observation: end.id,
+    bias: probe.asLeft + end.bias,
+    u: Math.hypot(ownU, end.u),
+  });
+  return { step: carry(root.step[0]), bounded: root.bounded.map(carry) };
+}
+
+function judgeThermal(low, high, limits) {
+  if (low >= limits.innerLow && high <= limits.innerHigh) return "conform";
+  if (low > limits.outerHigh || high < limits.outerLow) return "fail";
+  return "indeterminate";
+}
+
+function assessThermalRow(row, pin) {
+  const probe = thermal.probes.findLast(
+    (entry) => entry.instrument === row.instrument && entry.at <= row.at,
+  );
+  if (!probe) throw new Error(`${row.id} has no probe calibration before its reading`);
+  const state = thermalProbeState(probe, pin);
+  const stepCorrected = row.value - state.step.bias;
+  const stepU = row.k * Math.hypot(row.U / row.k, state.step.u);
+  const biases = state.bounded.map(({ bias }) => bias);
+  const boundedLow = row.value - Math.max(...biases);
+  const boundedHigh = row.value - Math.min(...biases);
+  const limits = {
+    innerLow: row.lower + row.guard,
+    innerHigh: row.upper - row.guard,
+    outerLow: row.lower - row.guard,
+    outerHigh: row.upper + row.guard,
+  };
+  const stepVerdict = judgeThermal(stepCorrected, stepCorrected, limits);
+  const boundedVerdict = judgeThermal(boundedLow, boundedHigh, limits);
+  const accepted = judgeThermal(row.value, row.value, limits) === "conform";
+  const lowBias = Math.min(...biases);
+  const highBias = Math.max(...biases);
+  const madeWorse =
+    (highBias > 0 && boundedLow < limits.innerLow) ||
+    (lowBias < 0 && boundedHigh > limits.innerHigh);
+  const verdict = !accepted ? "not accepted at release"
+    : boundedVerdict === "conform" ? "conform"
+      : !madeWorse ? "not made worse"
+        : stepVerdict === "fail" ? "fail" : "indeterminate";
+  return {
+    ...row,
+    inScope: true,
+    calibrationIds: [probe.id],
+    rootObservations: [...new Set(state.bounded.map(({ observation }) => observation))],
+    stepBias: state.step.bias,
+    stepCorrected,
+    stepU,
+    boundedLow,
+    boundedHigh,
+    stepVerdict,
+    boundedVerdict,
+    verdict,
+  };
+}
+
+export function assessThermal(input, pin) {
+  const rows = input.map((row) => assessThermalRow(row, pin));
+  const counts = {
+    conform: 0, fail: 0, indeterminate: 0,
+    "not made worse": 0, "not accepted at release": 0, "out of scope": 0,
+  };
+  const byLot = Object.fromEntries(thermal.lots.map(({ lot }) => [lot, 0]));
+  const flagged = [];
+  const shipped = new Set();
+  for (const row of rows) {
+    counts[row.verdict]++;
+    if (["fail", "indeterminate", "not accepted at release"].includes(row.verdict)) {
+      flagged.push(row.id);
+      byLot[row.lot]++;
+      if (row.shipped) shipped.add(row.customer);
+    }
+  }
+  return { rows, counts, byLot, flagged: flagged.sort(), shippedCustomers: [...shipped].sort() };
+}
+
+export function thermalScenarios() {
+  return {
+    baseline: assessThermal(thermalMeasurements),
+    deviationPinned: assessThermal(thermalMeasurements, thermal.deviation.at),
+  };
 }

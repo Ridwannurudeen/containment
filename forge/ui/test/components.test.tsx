@@ -5504,3 +5504,67 @@ test("loading the corrected export twice leaves later typing in the CSV contents
   fireEvent.change(contents, { target: { value: `${contents.value}\n` } });
   assert.ok(document.activeElement === contents);
 });
+
+const EXCHANGE_TEXT = /exchange/i;
+const CENSUS_TEXT = /census/i;
+
+const MASS_V3_ON_THERMAL = [
+  ["mass-v3", /mass-v3/i],
+  ["GP-26Q4", /GP-26Q4/],
+  ["14 July", /14 July/i],
+  ["Test yourself", /Test yourself/i],
+  ["Load corrected export", /Load corrected export/i],
+  ["corrected export", /corrected export/i],
+  ["exchange", EXCHANGE_TEXT],
+  ["census", CENSUS_TEXT],
+  ["walkthrough", /walkthrough/i],
+  ["guided", /guided/i],
+] as const;
+
+for (const mode of ["panel", "lab"] as const)
+  test(`a thermal ${mode} snapshot shows no mass-v3 or GP-26Q4 text`, async () => {
+    const app = fixture("thermal");
+    assert.equal(app.snapshot().report!.failure.instrumentId, "REF-PRT");
+    const view = await act(async () =>
+      render(<App mode={mode} client={app.client} />),
+    );
+    if (mode === "panel")
+      await view.findByRole("heading", { name: "Look-back: REF-PRT" });
+    else await view.findByRole("tab", { name: "Look-back" });
+    const check = (label: string) => {
+      const text = document.body.textContent ?? "";
+      assert.match(text, /REF-PRT/, `${label} shows the thermal failed instrument`);
+      assert.match(text, /ST-2608/, `${label} shows the thermal lots`);
+      for (const [name, pattern] of MASS_V3_ON_THERMAL) {
+        const found = pattern.exec(text);
+        assert.equal(
+          found,
+          null,
+          `${label} shows ${name} near "${found ? text.slice(Math.max(0, found.index - 40), found.index + 60) : ""}"`,
+        );
+      }
+      assert.equal(view.getAllByText("Sterilisation temperature chain (fictional)").length, 1, label);
+    };
+    check(mode);
+    if (mode === "lab") {
+      for (const tab of ["Record edit", "CSV import"]) {
+        fireEvent.click(view.getByRole("tab", { name: tab }));
+        assert.ok(view.getByRole("tabpanel", { name: tab }));
+        check(`lab ${tab}`);
+      }
+    }
+  });
+
+test("the mass-v3 lab renders exchange and census text without the thermal label", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "CSV import" }));
+  const exchange = await view.findByRole("heading", { name: "Preview a reading exchange" });
+  const atlas = view.getByRole("heading", { name: "How often do totals hide the wrong decision?" })
+    .closest("details")!;
+  atlas.open = true;
+  const census = await view.findByText(/Census of the original fictional mass-v3 sample/);
+  assert.match(exchange.textContent ?? "", EXCHANGE_TEXT);
+  assert.match(census.textContent ?? "", CENSUS_TEXT);
+  assert.ok(view.queryByText("Sterilisation temperature chain (fictional)") === null);
+});

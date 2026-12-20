@@ -619,9 +619,8 @@ export interface Sample {
   events: readonly SampleEvent[];
 }
 
-// R12 item 6: drop "unreviewed sample" only when the review covers it.
-export const THERMAL_SAMPLE_NAME =
-  "Sterilisation temperature chain (°C), unreviewed sample";
+/** Owner decision 3: thermal is offered as a fictional second chain beside mass-v3. */
+export const THERMAL_SAMPLE_NAME = "Sterilisation temperature chain (fictional)";
 
 export const SAMPLES = {
   "mass-v2": {
@@ -658,10 +657,11 @@ export const DEFAULT_SAMPLE: Sample = SAMPLES[DEFAULT_SAMPLE_ID];
 
 /**
  * Samples Create offers besides the default. mass-v2 stays listed so a site
- * created with the previous default can resume Create. Thermal is not offered;
- * a site that already holds it still reads, runs and resets.
+ * created with the previous default can resume Create. Thermal is offered as a
+ * second fictional chain. Removing "thermal" from this list turns it off for
+ * Create; a site that already holds it still reads, runs and resets.
  */
-export const OPTIONAL_SAMPLES: readonly SampleId[] = ["mass-v2"];
+export const OPTIONAL_SAMPLES: readonly SampleId[] = ["mass-v2", "thermal"];
 
 /** The samples an administrator can choose at Create, default first. */
 export const SELECTABLE_SAMPLES: readonly SampleId[] = [
