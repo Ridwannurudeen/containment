@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { APP_ERROR_CODE, appError } from "../src/app-error.ts";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { lookBack } from "../../shared/engine.ts";
@@ -80,7 +81,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
     async requireAdmin() {
       checks += 1;
       if (!allowed)
-        throw new Error("Jira administrator permission is required.");
+        throw appError(APP_ERROR_CODE, "Jira administrator permission is required.");
     },
     async requirePermission(
       projectId: string,
@@ -179,7 +180,7 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         await verify?.(settings, records);
         if (request && "operation" in request &&
             (!sampleResetting || request.operation !== persistedOperation))
-          throw new Error("This sample reset is no longer active. Reload to check the current sample.");
+          throw appError(APP_ERROR_CODE, "This sample reset is no longer active. Reload to check the current sample.");
         calls.push({ name: "reset", site, input: request });
         return { done: true, message: "Reset" };
       },

@@ -521,3 +521,81 @@ test("attachment context and listing shapes fail closed before duplicate checkin
   assert.equal(calls.length, 2);
   assert.equal(calls.some((call) => call.method === "POST"), false);
 });
+
+test("R2-11 malformed attachment preflight data makes zero POSTs and fails closed", async () => {
+  const file = { size: 4, name: "record.html" } as unknown as File;
+  const denial = "You cannot attach files to this work item: Browse projects and Create attachments are required. Print or download the record instead.";
+  const unlisted = "Jira did not list this work item's attachments, so a duplicate cannot be ruled out. Print or download the record instead.";
+  const malformedPermissions: unknown[] = [
+    { BROWSE_PROJECTS: { havePermission: true }, CREATE_ATTACHMENTS: { havePermission: "false" } },
+    { BROWSE_PROJECTS: { havePermission: "true" }, CREATE_ATTACHMENTS: { havePermission: true } },
+    { BROWSE_PROJECTS: { havePermission: true } },
+    { BROWSE_PROJECTS: { havePermission: true }, CREATE_ATTACHMENTS: {} },
+    {},
+    null,
+  ];
+  for (const permissions of malformedPermissions) {
+    const calls: Array<{ path: string; method?: string }> = [];
+    const client = fixture(async () => ({ ok: true, value: {} }), {
+      view: { getContext: async () => ({ extension: { issue: { id: "42" } } }) },
+      requestJira: async (path, init) => {
+        calls.push({ path: String(path), method: init?.method });
+        return { ok: true, status: 200, json: async () => ({ permissions }) };
+      },
+    });
+    await assert.rejects(client.attachRecord!(file), (error: unknown) => {
+      assert.equal((error as Error).message, denial);
+      return true;
+    });
+    assert.equal(calls.length, 1, "malformed permission data stops after the preflight GET");
+    assert.equal(calls.some((call) => call.method === "POST"), false);
+  }
+  for (const permissions of [undefined, {}, { permissions: undefined }]) {
+    const calls: Array<{ path: string; method?: string }> = [];
+    const client = fixture(async () => ({ ok: true, value: {} }), {
+      view: { getContext: async () => ({ extension: { issue: { id: "42" } } }) },
+      requestJira: async (path, init) => {
+        calls.push({ path: String(path), method: init?.method });
+        return { ok: true, status: 200, json: async () => permissions };
+      },
+    });
+    await assert.rejects(client.attachRecord!(file), (error: unknown) => {
+      assert.equal((error as Error).message, denial);
+      return true;
+    });
+    assert.equal(calls.some((call) => call.method === "POST"), false);
+  }
+  for (const attachment of [
+    [{ filename: "" }],
+    [{ filename: "   " }],
+    [{ filename: "other.html" }, { filename: "\t" }],
+    [{ filename: 5 }],
+    [{}],
+  ]) {
+    const calls: Array<{ path: string; method?: string }> = [];
+    const client = fixture(async () => ({ ok: true, value: {} }), {
+      view: { getContext: async () => ({ extension: { issue: { id: "42" } } }) },
+      requestJira: async (path, init) => {
+        calls.push({ path: String(path), method: init?.method });
+        if (calls.length === 1)
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              permissions: {
+                BROWSE_PROJECTS: { havePermission: true },
+                CREATE_ATTACHMENTS: { havePermission: true },
+              },
+            }),
+          };
+        return { ok: true, status: 200, json: async () => ({ fields: { attachment } }) };
+      },
+    });
+    await assert.rejects(client.attachRecord!(file), (error: unknown) => {
+      assert.equal((error as Error).message, unlisted);
+      return true;
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls.some((call) => call.method === "POST"), false);
+  }
+});

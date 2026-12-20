@@ -1,4 +1,4 @@
-import { appError } from "./app-error.ts";
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
 import { type Overall } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import { reportForCalibration } from "./core.ts";
@@ -119,7 +119,7 @@ export function referenceAgreement(
     (record) => record.data.id === sample.failureId,
   );
   if (failure?.kind !== "calibration")
-    throw appError("The mass-v3 sample has no failed calibration.");
+    throw appError(APP_ERROR_CODE, "The mass-v3 sample has no failed calibration.");
   const report = reportForCalibration(lab, failure.data, "step");
   const results = new Map(report.results.map((row) => [row.measurementId, row]));
   const mismatches: string[] = [];

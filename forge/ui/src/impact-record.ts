@@ -315,8 +315,8 @@ export async function attachRecord(
     } | null>,
   ))?.permissions;
   if (
-    !permissions?.BROWSE_PROJECTS?.havePermission ||
-    !permissions.CREATE_ATTACHMENTS?.havePermission
+    permissions?.BROWSE_PROJECTS?.havePermission !== true ||
+    permissions.CREATE_ATTACHMENTS?.havePermission !== true
   )
     throw new Error(ATTACH_DENIED);
   const item = await attachCall(() =>
@@ -340,7 +340,8 @@ export async function attachRecord(
       (entry) =>
         !entry ||
         typeof entry !== "object" ||
-        typeof (entry as { filename?: unknown }).filename !== "string",
+        typeof (entry as { filename?: unknown }).filename !== "string" ||
+        (entry as { filename: string }).filename.trim().length === 0,
     )
   )
     throw new Error(ATTACHMENTS_UNLISTED);

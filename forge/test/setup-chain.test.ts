@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { APP_ERROR_CODE, appError } from "../src/app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -986,7 +987,7 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
         !Array.isArray(answer.report.results) ||
         typeof answer.report.hash !== "string"
       )
-        throw new Error("The handler returned no look-back evidence.");
+        throw appError(APP_ERROR_CODE, "The handler returned no look-back evidence.");
       return {
         issueKey: answer.issueKey,
         results: answer.report.results.length,
@@ -1011,10 +1012,10 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
         async (update) => {
           const owner = randomUUID();
           if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-            throw new Error("Another lab operation is running. Retry shortly.");
+            throw appError(APP_ERROR_CODE, "Another lab operation is running. Retry shortly.");
           try {
             if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
-              throw new Error(SETTINGS_CHANGED);
+              throw appError(APP_ERROR_CODE, SETTINGS_CHANGED);
             return await update();
           } finally {
             await db.releaseLease(site, "sample", owner);
@@ -3313,7 +3314,7 @@ for (const run of SECOND_RUN_CASES) {
       MEMBER_ACCOUNT,
     );
     assert.equal(drafted.ok, false);
-    assert.match(drafted.error ?? "", /response interrupted/);
+    assert.equal(drafted.error, "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.");
     const pendingNotices = sampleIssues(world).filter((issue) => issue._props.has("asfound-notice"));
     assert.equal(pendingNotices.length, 1, "Jira holds the pending notice draft");
     const pending = pendingNotices[0];
@@ -3949,7 +3950,7 @@ test("second run: Create asks for inspection for an event recovered after an int
     reply = await first.invokeAdmin("createSample", { operation });
   }
   assert.equal(reply.ok, false);
-  assert.match(reply.error ?? "", /response interrupted/);
+  assert.equal(reply.error, "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.");
   const maintenance = eventSampleIssue(first, "EV-0512-MAINT");
   let resumed = await first.invokeAdmin("createSample", { operation });
   while (resumed.ok && resumed.value?.done !== true)

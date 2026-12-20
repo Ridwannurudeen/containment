@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { APP_ERROR_CODE, appError } from "../src/app-error.ts";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { ForgeSQLAPIError } from "@forge/sql";
@@ -385,7 +386,7 @@ describe("admin setup diagnostics", () => {
       assert.equal(external(result).length, 2);
       assert(external(result).every(({ ok, checked }) => !ok && checked === false));
     }
-    failure = new Error("The requested evidence is unavailable.");
+    failure = new EvidenceUnavailable();
     const failed = await app.run();
     assert.partialDeepStrictEqual(row(failed), { ok: false, checked: true });
     assert.match(row(failed)!.message, /did not answer: The requested evidence is unavailable\./);
@@ -417,7 +418,7 @@ describe("admin setup diagnostics", () => {
     assert.ok(sql.message.includes(`did not answer: ${sentence("ForgeSQLAPIError")} Panel and Lab remain available.`));
     assert.doesNotMatch(sql.message, /RAW_PROBE_SQL_MARKER|SQL_EXECUTION_ERROR/);
 
-    failure = new Error("The handler returned no look-back evidence.");
+    failure = appError(APP_ERROR_CODE, "The handler returned no look-back evidence.");
     const deliberate = await row();
     assert.match(deliberate.message, /did not answer: The handler returned no look-back evidence\. Panel and Lab remain available\./);
 

@@ -1,4 +1,4 @@
-import { appError } from "./app-error.ts";
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
 import { createRequire } from "node:module";
 import Ajv from "ajv-draft-04";
 
@@ -125,7 +125,7 @@ export function renderEvidenceSummary(
   };
   assertValidEvidenceBody(body);
   if (JSON.stringify(body).length > SUMMARY_LIMIT)
-    throw appError("Evidence summary exceeds its length bound.");
+    throw appError(APP_ERROR_CODE, "Evidence summary exceeds its length bound.");
   return body;
 }
 
@@ -133,7 +133,7 @@ export function renderEvidenceSummary(
 export function assertCommentWithinLimit(body: AdfNode): void {
   assertValidEvidenceBody(body);
   if (JSON.stringify(body).length > JIRA_COMMENT_LIMIT)
-    throw appError(
+    throw appError(APP_ERROR_CODE,
       "Evidence comment exceeds Jira's 32,767-character comment limit.",
     );
 }
@@ -270,7 +270,7 @@ export function evidenceInput(body: AdfNode): EvidenceText {
       (node) => evidenceConfirmers({ content: [node] }).length === 0,
     )
   )
-    throw appError("Invalid stored evidence input.");
+    throw appError(APP_ERROR_CODE, "Invalid stored evidence input.");
   return { headline: title, evidence: proof };
 }
 
@@ -283,7 +283,7 @@ const validateAdf = new Ajv.default({ strict: false }).compile(
 /** Rejects a document the installed Atlassian schema would refuse before it is written. */
 export function assertValidEvidenceBody(body: AdfNode): void {
   if (!validateAdf(body))
-    throw appError(
+    throw appError(APP_ERROR_CODE,
       "Evidence renderer would produce an invalid Jira document.",
     );
 }

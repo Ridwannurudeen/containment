@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { APP_ERROR_CODE, appError } from "../src/app-error.ts";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { flagged } from "../../shared/engine.ts";
@@ -74,7 +75,7 @@ function previewResolver(options: { allowAdmin?: boolean } = {}) {
       async requireAdmin() {
         reads.push("requireAdmin");
         if (!allowAdmin)
-          throw new Error("Jira administrator permission is required.");
+          throw appError(APP_ERROR_CODE, "Jira administrator permission is required.");
       },
       async requirePermission() {
         reads.push("requirePermission");

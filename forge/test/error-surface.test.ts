@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { Request } from "@forge/resolver";
@@ -31,10 +32,12 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
-import { evidenceError } from "../src/read-auth.ts";
+import { evidenceError, sanitizeReply } from "../src/read-auth.ts";
 import { LabService, labView, sampleRecords, SETUP_REQUIRED } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
+import { CalibrationError, PinnedOnsetError } from "../../shared/engine.ts";
+import { appError, markDeliberate } from "../src/app-error.ts";
 
 const SITE = "site-judge-integration";
 const PROJECT_ID = "10000";
@@ -978,7 +981,7 @@ test("labView maps malformed calculation input and keeps a deliberate calculatio
       ? { ...row, decisionRule: { kind: "bogus" } as never }
       : row,
   );
-  const refusal = labView(refused);
+  const refusal = sanitizeReply(labView(refused));
   const refusalError = (refusal.lookBacks[0] as { error?: string }).error;
   assert.equal(
     refusalError,
@@ -1014,7 +1017,7 @@ test("preview comparison maps before-report failures and keeps a deliberate refu
       ? { ...row, decisionRule: { kind: "bogus" } as never }
       : row,
   );
-  const refused = compareAmendment(refusedSnapshot, [cleanRow], new Map());
+  const refused = sanitizeReply(compareAmendment(refusedSnapshot, [cleanRow], new Map()));
   const refusedError = (refused.failures[0] as { error?: string }).error;
   assert.equal(
     refusedError,
@@ -1058,7 +1061,7 @@ test("deliberate app messages pass through evidenceError unchanged", () => {
     "The handler returned no look-back evidence.",
     "The work item could not be opened.",
   ]) {
-    const error = new Error(message);
+    const error = markDeliberate(new Error(message));
     assert.equal(evidenceError(error), error);
   }
 });
@@ -1377,8 +1380,283 @@ test("every allow-listed deliberate message still passes unchanged", () => {
     "The work item could not be opened.",
   ];
   for (const message of deliberate) {
-    const error = new Error(message);
+    const error = markDeliberate(new Error(message));
     assert.equal(evidenceError(error), error, message);
     assert.equal((evidenceError(error) as Error).message, message);
+  }
+});
+
+const FIXED_ROUND_3_REPLY =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
+
+const forgeSource = (path: string) =>
+  readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+const engineSource = () =>
+  readFileSync(new URL("../../../../shared/engine.ts", import.meta.url), "utf8");
+
+function substituted(literal: string): string {
+  return literal.replace(/\$\{[^}]*\}/g, "1").replace(/\s+/g, " ").trim();
+}
+
+test("R2-01 an out-of-window pinned onset refusal reaches the caller unchanged", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  const extension = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
+  const snapshot = await w.invokeProdLab("panelSnapshot", {}, extension, MEMBER);
+  assert.equal(snapshot.ok, true, snapshot.error);
+  const reply = await w.invokeProdLab(
+    "whatIf",
+    { pinnedOnset: "2099-01-01T00:00:00.000Z", revision: snapshot.value!.revision },
+    extension,
+    MEMBER,
+  );
+  assert.deepEqual(reply, {
+    ok: false,
+    error:
+      "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
+  });
+});
+
+test("R2-01 nested engine refusals remain unchanged after final reply handling", () => {
+  const snapshot = () => sampleSnapshot(true) as unknown as Parameters<typeof labView>[0];
+  const malformed = snapshot();
+  const failureId = malformed.failures[0].id;
+  malformed.lab.calibrations = malformed.lab.calibrations.map((calibration) =>
+    calibration.id === failureId ? { ...calibration, asFoundU: -1 } : calibration,
+  );
+  const view = sanitizeReply(labView(malformed));
+  assert.equal(
+    (view.lookBacks[0] as { error?: string }).error,
+    `calibration ${failureId}: invalid error, uncertainty, coverage factor or adjustment record`,
+  );
+  const before = snapshot();
+  const target = before.lab.measurements[0];
+  before.lab.measurements = before.lab.measurements.map((row) =>
+    row.id === target.id ? { ...row, decisionRule: { kind: "bogus" } as never } : row,
+  );
+  const compared = sanitizeReply(compareAmendment(before, [{ ...target }], new Map()));
+  assert.equal(
+    (compared.failures[0] as { error?: string }).error,
+    `measurement ${target.id}: invalid measurement or agreed decision rule`,
+  );
+});
+
+test("R2-02 an app-like Jira body rejection shows the fixed sentence", async () => {
+  const message = "Refresh the Look-back panel. RAW_JIRA_BODY";
+  const rejections: Array<() => unknown> = [
+    () => Object.assign(new Error(message), { name: "NetworkError" }),
+    () => new DOMException(message, "NetworkError"),
+    () => new Error(message),
+  ];
+  for (const make of rejections) {
+    const rejection = make();
+    const jira = new Jira(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: async () => {
+        throw rejection;
+      },
+    }));
+    const reply = await invokeAdminWith(adminResolver({ user: jira }), "bootstrap");
+    assert.deepEqual(reply, { ok: false, error: FIXED_ROUND_3_REPLY });
+  }
+});
+
+test("R2-03 the same unknown message stays fixed across calls in one process", async () => {
+  const marker = "Unknown field RAW_FIELD_MARKER";
+  for (const make of [Error, appError, Error]) {
+    const resolver = adminResolver({
+      user: {
+        requireAdmin: async () => {
+          throw make(marker);
+        },
+      },
+    });
+    assert.deepEqual(await invokeAdminWith(resolver, "bootstrap"), {
+      ok: false,
+      error: FIXED_ROUND_3_REPLY,
+    });
+  }
+  const deliberate = markDeliberate(new Error(marker));
+  const [kept, hidden] = await Promise.all([
+    invokeAdminWith(
+      adminResolver({
+        user: {
+          requireAdmin: async () => {
+            throw deliberate;
+          },
+        },
+      }),
+      "bootstrap",
+    ),
+    invokeAdminWith(
+      adminResolver({
+        user: {
+          requireAdmin: async () => {
+            throw new Error(marker);
+          },
+        },
+      }),
+      "bootstrap",
+    ),
+  ]);
+  assert.deepEqual(kept, { ok: false, error: marker });
+  assert.deepEqual(hidden, { ok: false, error: FIXED_ROUND_3_REPLY });
+  assert.deepEqual(
+    await invokeAdminWith(
+      adminResolver({
+        user: {
+          requireAdmin: async () => {
+            throw new Error(marker);
+          },
+        },
+      }),
+      "bootstrap",
+    ),
+    { ok: false, error: FIXED_ROUND_3_REPLY },
+  );
+});
+
+test("R2-04 a provider subclass or raw name never appears in the public sentence", async () => {
+  class RAW_LABEL extends Error {
+    constructor() {
+      super("secret subclass detail");
+      this.name = "FUNCTION_ERR";
+    }
+  }
+  let reply = await invokeAdminWith(
+    adminResolver({
+      user: {
+        requireAdmin: async () => {
+          throw new RAW_LABEL();
+        },
+      },
+    }),
+    "bootstrap",
+  );
+  assert.equal(reply.error, expectedSentence("FUNCTION_ERR"));
+  assert.doesNotMatch(reply.error!, /RAW_LABEL/);
+
+  class RAW_NAME extends Error {
+    constructor() {
+      super("secret raw name detail");
+      this.name = "RAW_NAME_MARKER";
+    }
+  }
+  reply = await invokeAdminWith(
+    adminResolver({
+      user: {
+        requireAdmin: async () => {
+          throw new RAW_NAME();
+        },
+      },
+    }),
+    "bootstrap",
+  );
+  assert.deepEqual(reply, { ok: false, error: FIXED_ROUND_3_REPLY });
+
+  class RAW_FETCH extends FetchError {
+    constructor() {
+      super("secret fetch detail");
+      this.name = "RAW_FETCH_MARKER";
+    }
+  }
+  reply = await invokeAdminWith(
+    adminResolver({
+      user: {
+        requireAdmin: async () => {
+          throw new RAW_FETCH();
+        },
+      },
+    }),
+    "bootstrap",
+  );
+  assert.equal(reply.error, expectedSentence("FetchError"));
+
+  class RAW_HTTP extends ProxyRequestError {
+    constructor() {
+      super(502, "secret proxy detail");
+      this.name = "RAW_HTTP_MARKER";
+    }
+  }
+  reply = await invokeAdminWith(
+    adminResolver({
+      user: {
+        requireAdmin: async () => {
+          throw new RAW_HTTP();
+        },
+      },
+    }),
+    "bootstrap",
+  );
+  assert.equal(reply.error, expectedSentence("ProxyRequestError"));
+  for (const raw of ["RAW_LABEL", "RAW_NAME_MARKER", "RAW_FETCH_MARKER", "RAW_HTTP_MARKER"])
+    assert.doesNotMatch(reply.error!, new RegExp(raw));
+});
+
+test("main deliberate messages enumerated from source pass unchanged", async () => {
+  const engineMessages = [
+    ...engineSource().matchAll(/new (?:CalibrationError|PinnedOnsetError)\(\s*(["'`])([\s\S]*?)\1/g),
+  ].map((match) => substituted(match[2]));
+  assert.ok(
+    engineMessages.includes("failure: invalid as-found, uncertainty, coverage factor or time"),
+    "source enumeration finds the invalid calibration failure",
+  );
+  assert.ok(
+    engineMessages.includes(
+      "pinned onset: choose a timestamp inside the suspect window, no later than the failure",
+    ),
+  );
+  for (const message of engineMessages) {
+    for (const error of [new CalibrationError(message), new PinnedOnsetError(message)]) {
+      const reply = await invokeAdminWith(
+        adminResolver({
+          user: {
+            requireAdmin: async () => {
+              throw error;
+            },
+          },
+        }),
+        "bootstrap",
+      );
+      assert.deepEqual(reply, { ok: false, error: message });
+    }
+  }
+
+  const containment = forgeSource("src/containment.ts");
+  const release = /export const RELEASE_APPROVAL_REQUIRED =\s*"([^"]+)"/.exec(containment)?.[1];
+  assert.ok(release, "source enumeration finds RELEASE_APPROVAL_REQUIRED");
+  const suffix = /`\$\{RELEASE_APPROVAL_REQUIRED\}([^`]*)`/.exec(containment)?.[1];
+  assert.ok(suffix !== undefined, "source enumeration finds the verification-reference form");
+  const releaseMessages = [release, substituted(`${release}${suffix}`)];
+
+  const guided = new Set<string>();
+  for (const file of ["src/service.ts", "src/setup.ts", "src/containment.ts", "src/index.ts", "src/workflow.ts"]) {
+    const text = forgeSource(file);
+    for (const match of text.matchAll(/`([^`]*guided setup[^`]*)`/g))
+      guided.add(substituted(match[1]));
+    for (const match of text.matchAll(/"([^"\n]*guided setup[^"\n]*)"/g))
+      guided.add(match[1]);
+  }
+  assert.ok(guided.size >= 3, "source enumeration finds guided setup guidance");
+  const setup = forgeSource("src/setup.ts");
+  if (setup.includes("`Workflow protection is unverified. ${unverifiedMessage}`"))
+    for (const message of [...guided])
+      if (message.startsWith("Run guided setup")) guided.add(`Workflow protection is unverified. ${message}`);
+
+  for (const message of [...releaseMessages, ...guided]) {
+    const reply = await invokeAdminWith(
+      adminResolver({
+        user: {
+          requireAdmin: async () => {
+            throw markDeliberate(new Error(message));
+          },
+        },
+      }),
+      "bootstrap",
+    );
+    assert.deepEqual(reply, { ok: false, error: message });
   }
 });

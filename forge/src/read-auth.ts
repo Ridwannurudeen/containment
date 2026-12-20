@@ -1,51 +1,21 @@
-import { appError } from "./app-error.ts";
-import { UnexpectedReplyError, sanitizeKnownError } from "./reply-sanitizer.ts";
-export { UnexpectedReplyError, sanitizeReply, sanitizeReplyMessage } from "./reply-sanitizer.ts";
-import { FetchError, HttpError, type AppContext } from "@forge/api";
-import { ForgeSQLAPIError } from "@forge/sql";
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
+import {
+  EvidenceUnavailable,
+  UnexpectedReplyError,
+  publicError,
+} from "./reply-sanitizer.ts";
+export {
+  EvidenceUnavailable,
+  UnexpectedReplyError,
+  sanitizeReply,
+} from "./reply-sanitizer.ts";
+import type { AppContext } from "@forge/api";
 import type { Database } from "./database.ts";
-import { CalibrationError } from "../../shared/engine.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
 import type { OnsetCalibration, SiteSettings } from "./records.ts";
 import type { LabSnapshot } from "./service.ts";
 
 export type InstallationContext = Pick<AppContext, "installation">;
-
-export class EvidenceUnavailable extends Error {
-  constructor(cause?: unknown) {
-    super("The requested evidence is unavailable.", { cause });
-  }
-}
-
-const PLATFORM_ERROR_NAMES = new Set([
-  "FUNCTION_ERR",
-  "REQUEST_EGRESS_ALLOWLIST_ERR",
-  "FUNCTION_FETCH_ERR",
-  "NEEDS_AUTHENTICATION_ERR",
-  "INVALID_REMOTE_ERR",
-  "INVALID_CONTAINER_SERVICE_ERR",
-  "PROXY_ERR",
-  "SEND_EMAIL_ERR",
-  "API_NOT_READY_ERR",
-]);
-
-function unexpectedReplyClass(error: Error): string | undefined {
-  if (error instanceof TypeError) return "TypeError";
-  if (error instanceof SyntaxError) return "SyntaxError";
-  if (error instanceof RangeError) return "RangeError";
-  if (error instanceof ReferenceError) return "ReferenceError";
-  if (error instanceof EvalError) return "EvalError";
-  if (error instanceof URIError) return "URIError";
-  if (error instanceof AggregateError) return "AggregateError";
-  if (error instanceof DOMException) return "DOMException";
-  if (error instanceof ForgeSQLAPIError) return "ForgeSQLAPIError";
-  if (error.name === "ForgeSQLError") return "ForgeSQLError";
-  if (error instanceof FetchError || error instanceof HttpError)
-    return error.constructor.name;
-  if (PLATFORM_ERROR_NAMES.has(error.name))
-    return error.constructor.name === "Error" ? error.name : error.constructor.name;
-  return undefined;
-}
 
 /** A plain Error raised by the @forge/api SDK itself, such as a missing runtime. */
 export function sdkFailure(error: unknown): unknown {
@@ -78,18 +48,9 @@ export function sdkCall<T>(operation: () => T | Promise<T>): Promise<T> {
   }
 }
 
+/** Converts a caught failure to its explicit public code and safe message. */
 export function evidenceError(error: unknown): unknown {
-  if (error instanceof JiraError)
-    return error.status === 429 ? error : new EvidenceUnavailable();
-  if (error instanceof EvidenceUnavailable || error instanceof UnexpectedReplyError)
-    return error;
-  if (error instanceof Error) {
-    if (error instanceof CalibrationError)
-      return error;
-    const kind = unexpectedReplyClass(error);
-    if (kind) return new UnexpectedReplyError(kind);
-  }
-  return sanitizeKnownError(error);
+  return publicError(error);
 }
 
 export async function requireEvidenceBrowse(
@@ -185,7 +146,7 @@ export function trustedSite(
     (installationSite && installationSite !== site) ||
     (installed.length > 0 && !installed.includes(site))
   )
-    throw appError(
+    throw appError(APP_ERROR_CODE,
       "The Jira installation context could not be verified. Reload the page and retry.",
     );
   return site;
