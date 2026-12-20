@@ -1,4 +1,5 @@
 import type { Calibration, Failure, Lab, Link, Measurement } from "./engine.ts";
+import { THERMAL_SAMPLE_NAME } from "./sample-names.ts";
 
 /**
  * Fictional lab: all masses are mg. The dates, readings, process U and customer
@@ -619,8 +620,7 @@ export interface Sample {
   events: readonly SampleEvent[];
 }
 
-/** Owner decision 3: thermal is offered as a fictional second chain beside mass-v3. */
-export const THERMAL_SAMPLE_NAME = "Sterilisation temperature chain (fictional)";
+export { THERMAL_SAMPLE_NAME };
 
 export const SAMPLES = {
   "mass-v2": {
