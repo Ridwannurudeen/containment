@@ -307,7 +307,7 @@ Workflow protection is unverified. | forge/src/setup.ts:320
 
 ## Phase B2 fix
 
-Source: branch `w3-final-sync-2` on top of the phase B2 merge `6f63820`. `codex/m2-m3` is at `ebb2398`. Against the Phase B2 pin `150b4f3`, the only differences are two rehearsal anchors in `scripts/judge-rehearsal/rehearsal.test.mjs` and `scripts/judge-rehearsal/selectors.mjs`; `forge/`, `shared/` and all line citations logged above are unchanged. Documentation only; README.md, scripts/verify-site.md, code and manifest.yml were not edited.
+Source: branch `w3-final-sync-2` on top of the phase B2 merge `6f63820`. The merged `codex/m2-m3` commit is `ebb2398`. Against the Phase B2 pin `150b4f3`, the only differences are two rehearsal anchors in `scripts/judge-rehearsal/rehearsal.test.mjs` and `scripts/judge-rehearsal/selectors.mjs`; `forge/`, `shared/` and all line citations logged above are unchanged. Documentation only; README.md, scripts/verify-site.md, code and manifest.yml were not edited.
 
 ### What changed, by finding
 
