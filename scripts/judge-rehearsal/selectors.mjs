@@ -12,6 +12,7 @@ export const selectors = {
   admin: {
     // Configure page, forge/static/index.html and forge/static/admin.ts.
     root: { css: "#admin" }, // index.html:11
+    idle: { css: '#admin[aria-busy="false"]' },
     pageHeading: { role: "heading", name: "Lab settings", exact: true, level: 1 }, // index.html:12
     projectSelect: { role: "combobox", name: "Software space", exact: true }, // index.html:48
     issueTypeSelect: { role: "combobox", name: "Work-item type", exact: true }, // index.html:54
@@ -24,6 +25,9 @@ export const selectors = {
     errorText: { css: "#error" }, // index.html:14, role=alert
     retryButton: { role: "button", name: /^Retry$|^Reload$/ }, // index.html:15, admin.ts:649
     checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // index.html:174
+    installGateButton: { role: "button", name: "Install release gate", exact: true },
+    manualWorkflowSummary: { text: "Manual workflow setup", exact: true },
+    massOnlyControls: { css: "#preview-investigation, #prepare-walkthrough, #setup-rail-help, #setup-rail, #start-here-guide, #verify-gate, #gate-verification-help" },
     prepareButton: { role: "button", name: "Run guided setup", exact: true }, // index.html:162-170
     setupRailStates: { css: "#setup-rail .rail-state" }, // index.html:175-186, admin.ts:141
     selfTestButton: { role: "button", name: "Self-test", exact: true }, // index.html:314
@@ -33,6 +37,11 @@ export const selectors = {
     optionalItems: { css: "#optional-results > li" }, // admin.ts:989-995
     gateProtection: { css: "#gate-protection" }, // admin.ts:109-112, role=status
     sampleState: { css: "#sample-state" }, // index.html:191
+    sampleSelect: { role: "combobox", name: "Sample", exact: true },
+    createSampleButton: { role: "button", name: "Create sample lab", exact: true },
+    resetSampleSummary: { css: "#reset-panel > summary" },
+    resetConfirmation: { role: "textbox", name: "Type RESET to confirm", exact: true },
+    resetSampleButton: { role: "button", name: "Reset sample lab", exact: true },
     openFailedCalibration: { role: "button", name: /^Open failed calibration / }, // admin.ts:297
     openInvestigation: { role: "button", name: "Open investigation", exact: true }, // index.html:199-201
     saveButton: { role: "button", name: "Save settings", exact: true }, // index.html:161

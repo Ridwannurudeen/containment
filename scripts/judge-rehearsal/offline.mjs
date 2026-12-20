@@ -201,6 +201,17 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
       assert.deepEqual(consequence.shippedLetters.sort(), [...customers].sort());
     }
 
+    async function resetSample() {
+      await admin(selectors.admin.resetSampleSummary).click();
+      await admin(selectors.admin.resetConfirmation).fill("RESET");
+      await admin(selectors.admin.resetSampleButton).click();
+      await status(/^Sample lab reset\. Settings retained\.$/);
+      await admin(selectors.admin.idle).waitFor();
+      assert.deepEqual(await world.db.listRecords(SITE), [], "Reset removes all sample mappings");
+      assert.deepEqual(await world.db.listMeasurements(SITE), [], "Reset removes all stored measurements");
+      assert.deepEqual([...world.issues.keys()], [notice.id], "Only the withdrawn notice remains in Jira");
+    }
+
     async function release(expectSuccess) {
       const count = transitions.length;
       const statusBefore = await locate(page, selectors.jira.statusButton[0]).innerText();
@@ -250,14 +261,15 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await admin(selectors.admin.writeBackSelect).selectOption("system");
     await admin(selectors.admin.releaseStatusInput).fill(done);
     if (sample.csv) {
+      assert.equal(await admin(selectors.admin.sampleSelect).isDisabled(), true);
       await admin(selectors.admin.saveButton).click();
       await status("Settings saved.");
-      await page.getByRole("combobox", { name: "Sample", exact: true }).selectOption(sample.id);
-      await button(page, "Create sample lab").click();
+      await admin(selectors.admin.sampleSelect).selectOption(sample.id);
+      await admin(selectors.admin.createSampleButton).click();
       await admin(selectors.admin.sampleState).filter({ hasText: `${sample.recordCount} sample records ready.` }).waitFor();
       assert.equal(await admin(selectors.admin.prepareButton).isVisible(), false);
-      await button(page, "Install release gate").click();
-      await page.locator('#admin[aria-busy="false"]').waitFor();
+      await admin(selectors.admin.installGateButton).click();
+      await admin(selectors.admin.idle).waitFor();
       assert.equal(latest("installReleaseGate")?.value?.installed, true, latest("installReleaseGate")?.error);
     } else {
       await admin(selectors.admin.prepareButton).click();
@@ -376,23 +388,131 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await shot("06-released");
     actor = MEMBER_ACCOUNT;
 
-    step = "7. Preview linked July onset, clear preview and Reset sample lab";
+    step = "7. Preview linked July onset and clear preview";
     await page.goto(calibrationUrl);
     await clickLookback();
     await preview(sample.july, "july");
     if (sample.september) await preview(sample.september, "september");
     assert.equal(world.issueStatus([...world.issues.values()].find((issue) => lotUrl.endsWith(issue.key)).id).name, done);
     await shot("07-cleared");
+
+    step = "8. Edit the withdrawn notice and Reset the used site";
+    assert.deepEqual([...notice._props.keys()].sort(), ["asfound-notice", "asfound-notice-withdrawal"]);
+    const humanNote = "Quality manager note: retain this withdrawn draft for review.";
+    const edited = structuredClone(notice.fields.description);
+    edited.content.push({ type: "paragraph", content: [{ type: "text", text: humanNote }] });
+    const edit = await world.userTransport(`/rest/api/3/issue/${notice.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: { description: edited } }),
+    });
+    assert.equal(edit.status, 204, "The human edit must be saved before Reset");
+    assert.deepEqual(world.issues.get(notice.id).fields.description, edited);
+    const retained = structuredClone(world.issues.get(notice.id));
+    const oldKeys = new Set([...world.issues.values()].map(({ key }) => key));
+    const recordIds = (records) => records.map(({ record }) => `${record.kind}:${record.data.id}`).sort();
+    const originalRecords = recordIds(await world.db.listRecords(SITE));
+    const settings = await world.db.getSettings(SITE);
+    assert.ok(settings, "The used site has saved settings");
     await page.goto(origin + configurePath);
-    await page.locator("#reset-panel summary").click();
-    await page.getByRole("textbox", { name: "Type RESET to confirm" }).fill("RESET");
-    await button(page, "Reset sample lab").click();
-    await status("Sample lab reset. Settings retained.");
-    assert.deepEqual(await world.db.listRecords(SITE), []);
-    assert.ok(world.issues.get(notice.id)?.fields.labels.includes("asfound-notice-withdrawn"));
-    await shot("07-reset");
+    await resetSample();
+    assert.deepEqual(await world.db.getSettings(SITE), settings);
+    assert.deepEqual(world.issues.get(notice.id), retained, "Reset preserves the edited draft and its history");
+    await shot("08-reset");
+
+    step = "9. Regenerate the sample under fresh Jira keys";
+    const sampleSelect = admin(selectors.admin.sampleSelect);
+    const guidedSetup = admin(selectors.admin.prepareButton);
+    assert.equal(await sampleSelect.inputValue(), sample.id);
+    assert.equal(await sampleSelect.isEnabled(), true);
+    if (sample.csv) {
+      await guidedSetup.waitFor({ state: "hidden" });
+      await admin(selectors.admin.createSampleButton).click();
+      await admin(selectors.admin.sampleState).filter({
+        hasText: /^Sterilisation temperature chain \(fictional\)\. 13 sample records ready\.$/,
+      }).waitFor();
+      await admin(selectors.admin.idle).waitFor();
+      assert.equal(await sampleSelect.isDisabled(), true);
+      const massOnly = await admin(selectors.admin.massOnlyControls).all();
+      assert.equal(massOnly.length, 7);
+      for (const control of massOnly) await control.waitFor({ state: "hidden" });
+      await admin(selectors.admin.manualWorkflowSummary).waitFor();
+      for (const control of [selectors.admin.saveButton, selectors.admin.checkWorkflowButton,
+        selectors.admin.installGateButton, selectors.admin.selfTestButton]) {
+        assert.ok(await admin(control).isVisible() && await admin(control).isEnabled(), `${control.name} must be available`);
+      }
+    } else {
+      await guidedSetup.click();
+      await status(/^Guided setup ready\. Open the failed calibration to begin\.$/);
+      assert.deepEqual(await admin(selectors.admin.setupRailStates).allTextContents(), [done, done, done, done]);
+    }
+    const recreated = await world.db.listRecords(SITE);
+    assert.deepEqual(recordIds(recreated), originalRecords, "The same logical sample records are recreated");
+    const newKeys = new Set();
+    for (const { issueId, record } of recreated) {
+      const issue = world.issues.get(issueId);
+      assert.ok(issue && !oldKeys.has(issue.key) && !newKeys.has(issue.key),
+        `Expected a fresh and unique Jira key for ${record.data.id}, got ${issue?.key}`);
+      newKeys.add(issue.key);
+    }
+    const failure = recreated.find(({ record }) => record.kind === "calibration" && record.data.id === sample.failure);
+    assert.ok(failure, `Set up failed calibration ${sample.failure}`);
+    const failureKey = world.issues.get(failure.issueId).key;
+    assert.deepEqual(world.issues.get(notice.id), retained, "The rerun preserves the edited draft and its history");
+    await shot("09-regenerated");
+
+    step = "10. Run Self-test on the regenerated sample";
+    await admin(selectors.admin.selfTestButton).click();
+    await status(/^Investigation ready\. Core setup self-test passed\.$/);
+    const reference = admin(selectors.admin.selfTestItems).filter({ hasText: "Reference arithmetic: passed" });
+    const protection = admin(selectors.admin.optionalItems).filter({ hasText: /^Workflow protection:/ });
+    if (sample.csv) {
+      await reference.getByText("Build reference matched.", { exact: true }).waitFor();
+      await protection.waitFor();
+      assert.doesNotMatch(await reference.innerText(), /mass-v3|71 of 71/i);
+      assert.doesNotMatch(await protection.innerText(), /Run guided setup/i);
+    } else {
+      await reference.getByText(/^71 of 71 reference rows match\./).waitFor();
+      await protection.getByText("Workflow protection: ready", { exact: true }).waitFor();
+    }
+    await shot("10-self-test");
+
+    step = "11. Open the regenerated calibration and verify the baseline";
+    await button(page, `Open failed calibration ${failureKey}`).click();
+    await page.waitForURL(`${origin}/browse/${failureKey}`);
+    await clickLookback();
+    await checkPanel(sample.before, sample.customers.before);
+    const regenerated = latest("panelSnapshot").value;
+    const byId = (left, right) => left.id.localeCompare(right.id);
+    assert.deepEqual([...regenerated.lab.measurements].sort(byId),
+      [...originalRun.lab.measurements].sort(byId), "The rerun restores the original measurement rows");
+    if (sample.csv) {
+      assert.deepEqual(regenerated.report.results.filter(({ overall }) => overall === "now fails")
+        .map(({ measurementId, lot }) => `${measurementId}:${lot}`).sort(),
+      ["AC2-02:ST-2608", "AC2-03:ST-2608", "AC2-05:ST-2609", "AC2-08:ST-2610"]);
+      assert.ok(regenerated.containment.holds.every(({ held, fictionalHolder }) => !held && !fictionalHolder),
+        "A recreated thermal sample has no pre-applied hold");
+    }
+    await shot("11-regenerated-look-back");
+
+    if (sample.csv) {
+      step = "12. Reset recreated thermal and switch the picker back to mass-v3";
+      await page.goto(origin + configurePath);
+      await admin(selectors.admin.openFailedCalibration).waitFor();
+      await admin(selectors.admin.idle).waitFor();
+      assert.equal(await sampleSelect.isDisabled(), true, "A ready thermal sample locks the picker");
+      await guidedSetup.waitFor({ state: "hidden" });
+      await resetSample();
+      assert.equal(await sampleSelect.inputValue(), "thermal");
+      assert.equal(await sampleSelect.isEnabled(), true);
+      await guidedSetup.waitFor({ state: "hidden" });
+      await sampleSelect.selectOption({ label: "Mass chain v3 (recommended)" });
+      await guidedSetup.waitFor();
+      assert.deepEqual(world.issues.get(notice.id), retained, "Both thermal resets preserve the edited draft and its history");
+      await shot("12-thermal-switch-to-mass");
+    }
     assert.deepEqual(problems, []);
-    console.log(`Run ${run} ${sample.id}: all seven steps passed`);
+    console.log(`Run ${run} ${sample.id}: full walkthrough and used-site rerun passed (${failureKey})`);
   } catch (error) {
     const screenshot = page && await shotFailure(page, join(dir, `${run}-${sample.id}-failure.png`));
     console.error(JSON.stringify({
