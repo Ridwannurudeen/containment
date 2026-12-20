@@ -353,7 +353,7 @@ function computeEngineExpected(): EngineExpected {
     shippedCustomersChanged,
     byCategory: [...categoryCounts.entries()].map(([category, count]) => ({ category, count })),
     byLotPairing: pairingSpecs.map(([key]) => pairingMap.get(key)!),
-    caption: `Swapping two readings under the same correction cannot move the totals; ${shippedCustomersChanged} of these ${censusTotal} swaps change who must be told`,
+    caption: `Swapping two readings under the same correction cannot move the totals; ${shippedCustomersChanged} of these ${censusTotal} swaps change which shipped customers need review`,
     customerStaysLabel: `Customer list stays ${shortCustomerList(baseCustomers)}`,
     customerClearedLabel: formatCustomerDelta(removedCustomers, addedCustomers),
   };
@@ -622,7 +622,10 @@ test("hero-graphics validation fails if any emitted figure, SVG layout invariant
       census,
       heroLedgerSvg,
       heroLedgerSquareSvg,
-      swapCensusSvg.replace(expected.caption, "Swaps cannot move totals; 16 of 151 change who must be told"),
+      swapCensusSvg.replace(
+        "16 of these 151 swaps change which shipped customers need review",
+        "Swaps cannot move totals; 16 of 151 change customers",
+      ),
       swapCensusSquareSvg,
     ),
   );
