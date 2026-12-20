@@ -8,6 +8,7 @@ Containment helps calibration and quality teams decide which results, customers 
 
 1. **Install and open Configure.** Open the app's **Get started** link, or **Manage apps** > **Containment** > **Configure**, headed `Lab settings`.
 2. **Preview.** Choose **Preview the investigation**, then **Preview the correction**; both run in memory before setup.
+   Optional before setup: in the **Preview the correction** result, open **Choose two readings** to recalculate another cross-lot exchange in memory.
 3. **Run guided setup.** Pick the space, work-item and link types, choose **Run guided setup**: four **Done** steps; run **Self-test**.
 4. **Open failed calibration.** Choose **Open failed calibration <KEY>** and open **Look-back**: `Look-back: REF-100G`, 71 measurements, 49 / 8 / 8, 16 needing review.
 5. **Draft the notice.** In **Look-back**, choose **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**. On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.

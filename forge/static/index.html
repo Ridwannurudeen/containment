@@ -41,6 +41,28 @@
           </button>
         </div>
         <div id="preview-report" hidden></div>
+        <template id="preview-exchange-template">
+          <details class="preview-exchange">
+            <summary>Choose two readings</summary>
+            <p class="subtle">Uses the original fictional sample under Step change.</p>
+            <div class="preview-exchange-fields">
+              <div class="field">
+                <label for="preview-first-reading">First reading</label>
+                <select id="preview-first-reading"></select>
+              </div>
+              <div class="field">
+                <label for="preview-second-reading">Second reading</label>
+                <select id="preview-second-reading"></select>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="button">Recalculate exchange</button>
+              <button type="button" class="link">Use canonical example</button>
+            </div>
+            <p role="status"></p>
+            <p role="alert"></p>
+          </details>
+        </template>
       </section>
       <form id="settings-form">
         <fieldset id="settings-fields" disabled>
