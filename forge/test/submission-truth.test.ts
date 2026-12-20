@@ -725,6 +725,250 @@ describe("submission-truth facts match the engine and sample", () => {
     }
   });
 
+  test("judge docs quote the exact unconfirmed and recovery messages from the source", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    const draft = readRepo("docs/release/devpost-draft.md");
+    const app = readRepo("forge/ui/src/App.tsx");
+    const admin = readRepo("forge/static/admin.ts");
+    const source = `${app}\n${readRepo("forge/ui/src/platform-reply.ts")}\n${admin}`;
+    const unconfirmed = "Forge did not confirm this action. Refresh to see whether it finished before trying again.";
+    const measurement = "Measurement save could not be confirmed. Check the current lab before importing again.";
+    const readBackLookBack = "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.";
+    const readBackLot = "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.";
+    const holdAgain = "Refresh to check the lot. Try Hold again if needed.";
+    const refreshBefore = "Refresh to check the lot before trying again.";
+    const refreshThisLot = "Refresh this lot before trying again.";
+    const savedLookBack = "Saved. The Look-back tab shows the updated evidence.";
+    const savedLot = "Saved. The refreshed lot shows the current state of this source.";
+    const evidenceChanged = "The evidence changed. Review the refreshed lot.";
+    const holdRecorded = "Hold recorded for this source. Release needs second-person approval.";
+    const approvalRecorded = "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.";
+    const drafted = "Customer notice drafted for human review and sending.";
+    const withdrawn = "Customer notice withdrawn. The Jira draft and its edits are preserved.";
+    const messages = [
+      unconfirmed,
+      measurement,
+      "Measurements saved, still reconciling. Refresh to see the current lab evidence.",
+      "The current lab contains the imported readings.",
+      "The current readings differ from the import. Check again or use the current readings.",
+      "The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.",
+      "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
+      "The current readings differ from the import. Review the current evidence before making another edit.",
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      evidenceChanged,
+      holdRecorded,
+      approvalRecorded,
+      drafted,
+      withdrawn,
+      "Stale hold cleared. Another cause still holds this lot.",
+      "Stale hold cleared. No hold remains on this lot.",
+      "The onset proposal could not be confirmed. Review the current onset before continuing.",
+    ];
+    for (const message of messages) {
+      assert.ok(source.includes(message), `source still carries the message: ${message}`);
+      assert.ok(final.includes(`\`${message}\``), `judge-guide-final quotes the message in backticks: ${message}`);
+    }
+    const savedCorrection = "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.";
+    assert.ok(app.includes("`Saved. ${delta} Return to the failed calibration to review the correction.`"));
+    assert.ok(readRepo("forge/ui/test/components.test.tsx").includes(JSON.stringify(savedCorrection)));
+    assert.ok(final.includes(`\`${savedCorrection}\``), "judge-guide-final quotes the saved correction status");
+    assert.ok(owner.includes(`\`${savedCorrection}\``), "owner checklist quotes the saved correction status");
+    assert.ok(draft.includes(`\`${savedCorrection}\``), "devpost draft quotes the saved correction status");
+    for (const message of [
+      unconfirmed,
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      evidenceChanged,
+      holdRecorded,
+      approvalRecorded,
+    ]) {
+      assert.ok(owner.includes(`\`${message}\``), `owner checklist quotes the message in backticks: ${message}`);
+    }
+    for (const message of [
+      unconfirmed,
+      measurement,
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      evidenceChanged,
+      holdRecorded,
+      approvalRecorded,
+      drafted,
+      withdrawn,
+    ]) {
+      assert.ok(draft.includes(`\`${message}\``), `devpost draft quotes the message in backticks: ${message}`);
+    }
+    for (const [label, file] of [
+      ["Refresh Look-back", app],
+      ["Retry", app],
+      ["Reload", admin],
+      ["Check saved measurements", app],
+      ["Use current readings", app],
+    ] as const) {
+      assert.ok(file.includes(label), `source still carries the button label: ${label}`);
+      assert.ok(final.includes(`**${label}**`), `judge-guide-final names the button: ${label}`);
+    }
+    assert.ok(final.includes("## Save confirmations and recovery"));
+    assert.ok(final.includes("still reads `Saved.` and keeps the revision"));
+    assert.ok(final.includes("confirmation follows the latest accepted authorized refresh, not the reply alone"));
+    assert.ok(final.includes("confirm only when that latest refresh shows the same lot and revision"));
+    assert.ok(final.includes("with the **Reload** button, which rereads the lab settings without repeating the action"));
+    for (const [name, text] of [["judge guide", final], ["owner checklist", owner], ["devpost draft", draft]] as const)
+      assert.equal(/residual risk/i.test(text), false, `${name} carries no residual-risk note`);
+  });
+
+  test("judge docs assign the recovery messages to the branches that show them", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    const draft = readRepo("docs/release/devpost-draft.md");
+    const app = readRepo("forge/ui/src/App.tsx");
+    const admin = readRepo("forge/static/admin.ts");
+    const platformReply = readRepo("forge/ui/src/platform-reply.ts");
+    const containment = readRepo("forge/src/containment.ts");
+    const components = readRepo("forge/ui/test/components.test.tsx");
+    const firstLoad = readRepo("forge/ui/test/first-load.test.tsx");
+
+    // DP-04: Configure reads use the read sentence and Retry; only unconfirmed writes offer Reload.
+    assert.ok(platformReply.includes("^(?:bootstrap|projectDetails|preflightWorkflow|selfTest|storedEvidence|whatIf|onsetCandidates|preview|listCases|openCase)"));
+    assert.ok(platformReply.includes("return new PlatformReplyError(read ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR);"));
+    assert.ok(admin.includes('request("bootstrap")'));
+    assert.ok(admin.includes('request("selfTest")'));
+    assert.ok(admin.includes('retry.textContent = reloadOnly ? "Reload" : "Retry";'));
+    assert.ok(admin.includes("(error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));"));
+    assert.ok(final.includes("a rejected, missing, malformed or non-matching reply to a write shows `Forge did not confirm this action. Refresh to see whether it finished before trying again.` with the **Reload** button"));
+    assert.ok(final.includes("A rejected, missing or malformed reply to a Configure read, such as the page load, the workflow check or **Self-test**, shows the read sentence"));
+    assert.ok(final.includes("a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence with **Retry** instead"));
+    assert.equal(final.includes("On Configure, a rejected, malformed or non-matching reply shows `Forge did not confirm"), false);
+    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence"));
+    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**"));
+    assert.ok(draft.includes("On Configure, an unconfirmed write shows the write sentence with **Reload**"));
+    assert.ok(owner.includes("On Configure, a rejected, missing or malformed read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**; an unconfirmed write shows the write sentence with **Reload**."));
+
+    // DP-05: only a valid pending approval reply continues; an unconfirmed write is never retried automatically.
+    assert.ok(app.includes("result = await client.request(action, { ...input, revision: data.revision });"));
+    assert.ok(app.includes("} while (result.pending);"));
+    assert.ok(containment.includes('return phase === "complete" ? {} : { pending: true };'));
+    assert.ok(components.includes('test("onset approval resumes pending stages before confirming the refreshed saved onset"'));
+    assert.ok(components.includes("assert.equal(calls.length, 3);"));
+    assert.equal(/writes or other actions are never retried/.test(final), false);
+    assert.equal(/writes or other actions are never retried/.test(draft), false);
+    assert.equal(/its own message, writes are never retried/.test(draft), false);
+    assert.equal(/and a write is never repeated/.test(final), false);
+    assert.equal(/the write is never repeated/.test(draft), false);
+    assert.ok(final.includes("an unconfirmed write or other action is never retried automatically"));
+    assert.ok(final.includes("One save continues on purpose: in the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending"));
+    assert.ok(final.includes("When an approval reply validly reports that applying the approved onset is still pending, the panel sends the same approval request again, with the same action and input, until the reply is no longer pending. That is a continuation of a valid pending reply, not a retry of an unconfirmed write."));
+    assert.ok(draft.includes("an unconfirmed write is never retried automatically"));
+    assert.ok(draft.includes("In the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending."));
+    assert.ok(draft.includes("(a valid pending approval reply in the optional saved-onset exercise is sent again as a continuation)"));
+
+    // DP-01, DP-08, DP-09: immediate and terminal failed reads on the calibration and lot panels.
+    assert.ok(app.includes("if (next || pendingInvalidation.current) return;"));
+    assert.ok(app.includes("if (retryTimer.current === undefined)"));
+    assert.match(app, /withdrawing\s*\?\s*PLATFORM_WRITE_ERROR\s*:\s*"The change was saved, but the refreshed look-back could not be read/);
+    assert.match(app, /clearing\s*\?\s*PLATFORM_WRITE_ERROR\s*:\s*"The change was saved, but the refreshed lot could not be read/);
+    assert.match(app, /if \(mode === "panel"\) \{\s*clearContainment\(\);\s*setStatus\(undefined\);\s*if \(!pendingInvalidation\.current\) lotWrite\.current\?\.confirm\?\.\(\);/);
+    assert.ok(app.includes('? "Updating evidence…"'));
+    assert.match(app, /setStatus\(\{ message: !cleared \? PLATFORM_WRITE_ERROR : nextLot\.held/);
+    assert.ok(firstLoad.includes('test("RC-01: clearing a hold or withdrawing a notice requires matching readback"'));
+    assert.ok(final.includes("If Forge confirms a write but the read that immediately follows it fails, and no automatic retry or pending refresh is scheduled"));
+    assert.ok(final.includes("On the failed calibration's **Look-back**, **Withdraw draft** is the exception: an immediate failed read shows the unconfirmed sentence instead."));
+    assert.ok(final.includes("If the failed read starts an automatic retry, the status reads `Updating evidence…` while it retries and no saved warning appears."));
+    assert.ok(final.includes("If the retries end without a reading, the failed calibration's **Look-back** clears its status and leaves the read error alert on screen."));
+    assert.ok(final.includes("In the lot panel, **Clear stale hold** is the exception: it shows the unconfirmed sentence instead on an immediate failed read and after retries end without a reading, while **Hold**, **Repair hold** and **Approve release** restore the saved lot warning alongside the read error alert after the final failed read as they do after an immediate one."));
+    assert.ok(final.includes("That read error alert offers **Retry**, and a later manual **Retry** rereads the evidence without replaying the write."));
+    assert.ok(final.includes("If the failed read starts an automatic retry, the status reads `Updating evidence…` instead and no saved warning appears."));
+    assert.ok(final.includes("If the retries end without a reading, the failed calibration's **Look-back** clears its status and leaves the read error alert; the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert."));
+    assert.ok(draft.includes("on the Look-back panel **Withdraw draft** shows the unconfirmed sentence instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading."));
+    assert.ok(draft.includes("If the retries end without a reading, the Look-back panel clears its status and leaves the read error alert, while the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write."));
+    assert.ok(draft.includes("with no automatic retry or pending refresh scheduled"));
+    assert.ok(owner.includes("no automatic retry or pending refresh scheduled"));
+    assert.ok(owner.includes("on the Look-back panel **Withdraw draft** shows `Forge did not confirm this action. Refresh to see whether it finished before trying again.` instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading."));
+    assert.ok(owner.includes("If the retries end without a reading, the failed calibration's Look-back clears its status and leaves the read error alert; the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write."));
+    assert.equal(final.includes("if the retries end without a reading, the panel status is cleared and the read error alert stays on screen."), false);
+    assert.equal(final.includes("A withdrawal whose refreshed row cannot be read shows the unconfirmed sentence instead."), false);
+    assert.equal(owner.includes("or **Reload** on Configure;"), false);
+
+    // DP-02: a failed action request shows the alert and its button; a successful read with a mismatched result sets status only.
+    assert.ok(app.includes("const containmentFeedback = unresolved && (unresolved.error || error)"));
+    assert.ok(app.includes("} Refresh this lot before trying again.`,"));
+    assert.ok(final.includes("When the latest refresh contradicts the receipt at the original revision, the status only reads `Forge did not confirm this action. Refresh to see whether it finished before trying again.`: there is no alert, recovery prompt or **Retry** button, and **Refresh** in the toolbar rereads the panel."));
+    assert.ok(final.includes("a failed action request shows a row alert with its message"));
+    assert.ok(final.includes("When the action reply was valid but the latest authorized refresh shows a different or missing result at the original revision, only the status line shows this sentence, with no alert, recovery prompt or one of those buttons; use **Refresh** to reread."));
+    assert.equal(final.includes("Refresh with the button shown to see whether it finished before trying again."), false);
+    assert.ok(draft.includes("When the action request succeeds but the latest authorized refresh shows a different or missing result at the original revision, only the status line shows the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+    assert.ok(owner.includes("When an action request succeeds but the latest refresh shows a different or missing result at the original revision, such as a withdrawal missing from the refreshed row or the same lot at the original revision with missing or mismatched hold evidence, only the status line reads the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+
+    // DP-06: lot confirmation follows the latest accepted authorized read; superseded or discarded reads supply no confirmation.
+    assert.ok(app.includes("const sequence = ++requestId.current;"));
+    assert.ok(app.includes("if (!active.current || sequence !== requestId.current) return;"));
+    assert.ok(app.includes("if (!pendingInvalidation.current) lotWrite.current?.confirm?.(next as PanelData);"));
+    assert.ok(app.includes("if (!pendingInvalidation.current) lotWrite.current?.confirm?.();"));
+    assert.ok(app.includes("lotWrite.current = undefined;"));
+    const lotContext = readRepo("forge/ui/test/lot-context.test.tsx");
+    assert.ok(lotContext.includes('["failed", "exhausted", "delayed", "invalidated", "replaced", "replaced acknowledgment", "changed evidence", "contradicted"]'));
+    assert.ok(lotContext.includes('assert.ok(view.getByText(recovery === "changed evidence" ? lotEvidenceChanged'));
+    assert.ok(final.includes("In the lot panel, confirmation follows the latest accepted authorized refresh, not the reply alone: a read that a newer read has superseded, or that is discarded when the panel is replaced, supplies no confirmation, while a delayed matching read, a read started by an automatic retry or a live update can confirm if it is still the latest accepted refresh."));
+    assert.ok(owner.includes("In the lot panel, confirmation follows the latest accepted authorized refresh, not the reply alone: a read that a newer read has superseded, or that is discarded when the panel is replaced, supplies no confirmation, while a delayed matching read, a read started by an automatic retry or a live update can confirm if it is still the latest accepted refresh."));
+    assert.ok(owner.includes("The confirmed status shows only when that latest refresh shows the expected hold or approval state at the same lot and revision with the same source evidence hash (or, for **Clear stale hold**, shows the source no longer held)."));
+    assert.ok(owner.includes("If the latest refresh contradicts the receipt at the original revision, the status only reads `Forge did not confirm this action. Refresh to see whether it finished before trying again.`, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+
+    // DP-07: a same-lot read at a different revision takes its own status branch.
+    assert.ok(app.includes('if (sameLot && nextLot.revision && nextLot.revision !== lot.revision) {'));
+    assert.ok(app.includes('setStatus({ message: "The evidence changed. Review the refreshed lot." });'));
+    assert.ok(final.includes("When that refresh shows the same lot with a different revision, the status reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+    assert.ok(final.includes("when the same lot comes back with a different revision, the status only reads `The evidence changed. Review the refreshed lot.` and you review the refreshed lot."));
+    assert.ok(final.includes("If the same lot comes back with a different revision, the status line instead reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+    assert.ok(final.includes("a same-lot refresh at a different revision instead shows `The evidence changed. Review the refreshed lot.` as the status only"));
+    assert.ok(draft.includes("If the same lot comes back with a different revision, only the status line reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+    assert.ok(owner.includes("If the same lot comes back with a different revision, the status reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+    assert.ok(owner.includes("If a same-lot refresh comes back with a different revision, only the status line instead reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
+
+    // DP-08: Updating evidence shows during backoff, the lot panel restores its saved warning after the final failed read, and manual Retry only rereads.
+    assert.ok(lotContext.includes('const warning = clear ? PLATFORM_WRITE_ERROR : lotReadFailed;'));
+    assert.ok(lotContext.includes('assert.ok(!view.queryByText(warning));'));
+    assert.ok(lotContext.includes('assert.ok(view.getByText(warning));'));
+    assert.ok(lotContext.includes('assert.ok(view.getByText(failure.message));'));
+    assert.ok(lotContext.includes('expected.push("panelSnapshot");'));
+    assert.ok(lotContext.includes('fireEvent.click(view.getByRole("button", { name: "Retry" }));'));
+
+    // DP-10: the read error alert also offers Retry without the action failure suffix; no exclusivity claim remains.
+    assert.ok(app.includes("{error && !containmentFeedback && ("));
+    assert.ok(app.includes('void load({ explicitRefresh: true });'));
+    assert.ok(final.includes("In the lot panel, **Retry** appears both in the alert for a failed action request and in the read error alert when the action succeeded but the lot read that followed it failed; that read alert shows the read error without the action failure suffix."));
+    assert.ok(final.includes("A successful read with contradictory evidence has no such alert."));
+    assert.equal(final.includes("**Refresh Look-back** and **Retry** appear only in those alerts for failed requests"), false);
+
+    // DP-03: mismatched submitted readings belong to the measurement warning; reconciling distinguishes unchanged and changed revisions.
+    assert.match(app, /\(!savedMeasurements\.acknowledged \|\|\s*next\.revision === savedMeasurements\.previousRevision\)/);
+    const genericRow = final.split("\n").find((line) => line.startsWith("| `Forge did not confirm this action.") && line.includes("Forge did not confirm a write or other action"));
+    assert.ok(genericRow, "the generic unconfirmed message has its own table row");
+    assert.equal(/submitted readings/.test(genericRow), false, "the generic row does not assign mismatched submitted readings to the generic sentence");
+    assert.equal(/measurement import/i.test(genericRow), false, "the generic row does not assign measurement imports to the generic sentence");
+    assert.ok(final.includes("If the readings have not appeared and the revision is unchanged, the status stays and the alert reads `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.`, with the **Check saved measurements** and **Use current readings** buttons still shown."));
+    assert.ok(final.includes("If the refreshed lab now holds different readings at a new revision, reconciliation ends: the status alone reads `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.`, the **Check saved measurements** and **Use current readings** buttons are no longer shown, and you review the current evidence before another edit."));
+    assert.ok(final.includes("At an unchanged revision, use **Check saved measurements** or **Use current readings** before another edit. At a changed revision with different readings, review the current evidence before another edit."));
+    assert.equal(final.includes("If the readings do not appear, use **Check saved measurements** or **Use current readings** before another edit."), false);
+    assert.equal(final.includes("the lab then rereads by itself and shows `The refreshed lab has not caught up"), false);
+    assert.ok(owner.includes("at an unchanged revision with the readings still absent, the alert `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.` with **Check saved measurements** and **Use current readings**; at a new revision with different readings, reconciliation ends with the status `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.` and no recovery buttons."));
+  });
+
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
