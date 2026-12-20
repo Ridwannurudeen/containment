@@ -1,4 +1,5 @@
 import { APP_ERROR_CODE, appError, markDeliberate } from "./app-error.ts";
+import { staleCaseReviewReason } from "./case-import.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { decimalSumText } from "../../shared/decimal.ts";
 import {
@@ -650,7 +651,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
-> & Partial<Pick<Database, "getRun">>;
+> & Partial<Pick<Database, "getRun" | "listImportedCases" | "getImportedCase">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -2473,13 +2474,49 @@ export class ContainmentService {
     }
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
-    if (!isReleaseStatus(settings, targetStatus, targetStatusId)) return true;
-    return this.locked(
+    if (!isReleaseStatus(settings, targetStatus, targetStatusId))
+      return this.releaseReviewAllowed(site, settings, lotIssueId, onStale);
+    const allowed = await this.locked(
       site,
       () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId }),
       300,
       userLeaseWaitMs(started, this.leaseWaitMs),
     );
+    if (!allowed) return false;
+    return this.releaseReviewAllowed(site, settings, lotIssueId, onStale);
+  }
+
+  /**
+   * Refuses any gated transition of an imported-case review work item whose
+   * saved review is stale or whose evidence cannot be verified. The binding is
+   * the saved Jira issue id; labels are never consulted.
+   */
+  private async releaseReviewAllowed(
+    site: string,
+    settings: SiteSettings | undefined,
+    lotIssueId: string,
+    onStale?: (reason: string) => void,
+  ): Promise<boolean> {
+    const listImportedCases = this.db.listImportedCases?.bind(this.db);
+    const getImportedCase = this.db.getImportedCase?.bind(this.db);
+    if (!settings || !listImportedCases || !getImportedCase) return true;
+    let reviewRefusal: string | undefined;
+    try {
+      reviewRefusal = await staleCaseReviewReason(
+        { listImportedCases, getImportedCase },
+        site,
+        settings.projectId,
+        lotIssueId,
+      );
+    } catch {
+      reviewRefusal =
+        "The imported case review evidence could not be verified. Open the saved case in Lab and create a current review before closing or releasing it.";
+    }
+    if (reviewRefusal) {
+      onStale?.(reviewRefusal);
+      return false;
+    }
+    return true;
   }
 
   /**

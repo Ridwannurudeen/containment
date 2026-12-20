@@ -3474,7 +3474,7 @@ test(title, async () => {
   assert.equal(Object.hasOwn(issue.properties ?? {}, "asfound"), false);
   assert.equal(Object.hasOwn(issue.properties ?? {}, "asfound-containment"), false);
   const containment = new ContainmentService(database, jira, new LabService(database, jira));
-  assert.equal(await containment.validateRelease(site, "321", "Released"), true);
+  assert.equal(await containment.validateRelease(site, "321", "Released"), false);
   assert.equal(await containment.queueReleaseGuard(site, "321", { id: "1", from: "10" }), false);
   assert.equal(await database.getContainment(site, "321"), undefined);
   denyEdit();

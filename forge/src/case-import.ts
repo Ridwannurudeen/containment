@@ -739,6 +739,85 @@ export function previewCase(
   return evaluate(document, policy).preview;
 }
 
+const CASE_REVIEW_STALE =
+  "This imported case review is stale. Open the saved case in Lab and create a current review before closing or releasing it.";
+const CASE_REVIEW_UNAVAILABLE =
+  "The imported case review evidence could not be verified. Open the saved case in Lab and create a current review before closing or releasing it.";
+const CASE_REVIEW_RACED =
+  "The imported case changed while its review was being checked. Open the saved case in Lab and create a current review before closing or releasing it.";
+const CASE_REVIEW_AMBIGUOUS =
+  "The imported case review identity could not be verified. Open the saved case in Lab and create a current review before closing or releasing it.";
+
+/**
+ * Returns why the saved imported-case review work item identified by `issueId`
+ * is stale or unverifiable, or undefined when the item is current or is not a
+ * saved review work item. The saved Jira issue id is the only binding; labels
+ * never decide staleness. The saved case revision and recomputed report hash
+ * must match the saved review, and the row is read again after evaluation so
+ * an amendment racing this check fails closed.
+ */
+export async function staleCaseReviewReason(
+  store: Pick<Database, "listImportedCases" | "getImportedCase">,
+  site: string,
+  projectId: string,
+  issueId: string,
+): Promise<string | undefined> {
+  type StoredCase = NonNullable<Awaited<ReturnType<Database["getImportedCase"]>>>;
+  const matches: { caseId: string; saved: StoredCase }[] = [];
+  let cursor: CaseCursor | undefined;
+  for (;;) {
+    let page: CasePage;
+    try {
+      page = await store.listImportedCases(site, projectId, cursor);
+    } catch (error: unknown) {
+      // Before the lazy cases schema is prepared no saved case can exist.
+      if (cursor === undefined && error instanceof StoragePendingError) return undefined;
+      return CASE_REVIEW_UNAVAILABLE;
+    }
+    for (const summary of page.cases) {
+      let saved: StoredCase | undefined;
+      try {
+        saved = await store.getImportedCase(site, projectId, summary.caseId);
+      } catch {
+        return CASE_REVIEW_UNAVAILABLE;
+      }
+      if (!saved) return CASE_REVIEW_UNAVAILABLE;
+      if (saved.reviews.some((review) => review.issueId === issueId))
+        matches.push({ caseId: summary.caseId, saved });
+    }
+    if (!page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  if (!matches.length) return undefined;
+  if (matches.length > 1) return CASE_REVIEW_AMBIGUOUS;
+  const match = matches[0];
+  const reviews = match.saved.reviews.filter((review) => review.issueId === issueId);
+  let reportHashes: Map<string, string>;
+  try {
+    reportHashes = evaluate(parseCase(match.saved.json), match.saved.policy).reportHashes;
+  } catch {
+    return CASE_REVIEW_UNAVAILABLE;
+  }
+  let confirmed: StoredCase | undefined;
+  try {
+    confirmed = await store.getImportedCase(site, projectId, match.caseId);
+  } catch {
+    return CASE_REVIEW_UNAVAILABLE;
+  }
+  // No await follows: the final read is the linearization point of the check.
+  if (
+    !confirmed ||
+    confirmed.revision !== match.saved.revision ||
+    confirmed.storageJson !== match.saved.storageJson
+  )
+    return CASE_REVIEW_RACED;
+  const stale = reviews.some((review) =>
+    review.revision !== match.saved.revision ||
+    reportHashes.get(review.calibrationId) !== review.reportHash,
+  );
+  return stale ? CASE_REVIEW_STALE : undefined;
+}
+
 /**
  * Evaluates a saved imported case read-only for Rovo/MCP parity without
  * asserting release or hold authority.
