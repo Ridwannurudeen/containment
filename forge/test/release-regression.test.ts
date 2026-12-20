@@ -10,6 +10,7 @@ import {
   ContainmentService,
   evidenceLinkOf,
   FIXTURE_HOLD_LOT,
+  HELD_LABEL,
   mirror,
   RELEASE_APPROVAL_REQUIRED,
   type LotContainmentView,
@@ -17,6 +18,7 @@ import {
 } from "../src/containment.ts";
 import {
   Database,
+  StoragePendingError,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
@@ -29,10 +31,12 @@ import {
 import {
   Jira,
   PRIVATE_LOT_CUSTOMER,
+  SAMPLE_LABEL,
   type JiraIssue,
   type JiraTransport,
 } from "../src/jira.ts";
 import { readOnlyJira } from "../src/mcp.ts";
+import type { SiteSettings } from "../src/records.ts";
 import { LabService, type FullEvidence, type StoredEvidence } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import {
@@ -1053,5 +1057,254 @@ describe("release regression suite", () => {
 
     const numbersDoc = readFileSync(new URL("../../../../docs/numbers.md", import.meta.url), "utf8");
     assert.ok(numbersDoc.includes(report.hash), "baseline panel/rovo/impact hash matches docs/numbers.md");
+  });
+});
+
+const GATE_VERIFICATION_FAILURE =
+  "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
+
+function coldGateWorld(issues: Array<{ id: string; labels: string[] }> = []) {
+  const sql = new MemorySql();
+  const storage = new Database(sql);
+  const db = new Database(sql, undefined, { deferSchema: true });
+  const releaseIntake = db.releaseGuardIntake();
+  const jiraCalls: string[] = [];
+  const statusNames: Record<string, string> = {
+    "31": "Done",
+    "44": "Quality released",
+    "10003": "Released",
+  };
+  const issueById = new Map(issues.map((issue) => [issue.id, issue]));
+  const jira = new Jira(async (path) => {
+    jiraCalls.push(path);
+    const status = /^\/rest\/api\/3\/status\/(\d+)$/.exec(path);
+    if (status) {
+      const name = statusNames[status[1]];
+      if (!name) return { status: 404, ok: false, text: async () => "" };
+      return {
+        status: 200,
+        ok: true,
+        text: async () => JSON.stringify({ id: status[1], name }),
+      };
+    }
+    const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)\?/.exec(path);
+    if (issueMatch) {
+      const issue = issueById.get(issueMatch[1]);
+      if (!issue) return { status: 404, ok: false, text: async () => "" };
+      return {
+        status: 200,
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            id: issue.id,
+            key: `LAB-${issue.id}`,
+            fields: {
+              project: { id: PROJECT_ID },
+              status: { id: "11", name: "To Do" },
+              labels: issue.labels,
+              issuelinks: [],
+            },
+            properties: {},
+          }),
+      };
+    }
+    throw new Error(`Unexpected Jira request ${path}`);
+  });
+  const service = new LabService(db, jira, SAMPLES["mass-v3"]);
+  const containment = new ContainmentService(db, jira, service, releaseIntake);
+  const validate = createReleaseValidator({
+    appContext: () => ({}),
+    jira,
+    containment,
+  });
+  const transition = (issueId: string, statusId: string) =>
+    validate({
+      context: { cloudId: SITE },
+      issue: { id: issueId },
+      transition: { to: { id: statusId } },
+    });
+  return { sql, storage, db, releaseIntake, jira, jiraCalls, containment, transition };
+}
+
+async function captureGate<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; logs: unknown[][] }> {
+  const original = console.error;
+  const logs: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    logs.push(args);
+  };
+  try {
+    return { result: await run(), logs };
+  } finally {
+    console.error = original;
+  }
+}
+
+async function prepareColdStorage(db: Database, feature?: "core" | "cases") {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    try {
+      await db.ensureSchema(feature);
+      return;
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+    }
+  }
+  assert.fail("storage preparation did not finish");
+}
+
+describe("release gate on a cold reinstall", () => {
+  const ORDINARY_LOT = "70001";
+  const HELD_LOT = "70002";
+  const SAVED_HOLD_LOT = "70003";
+  const configured: SiteSettings = {
+    projectId: PROJECT_ID,
+    issueTypeId: ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+    releaseStatus: "Done",
+    releaseStatusIds: ["31"],
+  };
+
+  test("kept validator allows an ordinary Done before and after storage preparation", async () => {
+    const g = coldGateWorld([{ id: ORDINARY_LOT, labels: [SAMPLE_LABEL] }]);
+    assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
+    assert.deepEqual(
+      g.jiraCalls,
+      ["/rest/api/3/status/31"],
+      "the allowed ordinary transition reads no Jira issue",
+    );
+    assert.equal(g.sql.migrations.size, 0, "the gate does not start schema migrations");
+    assert.deepEqual(
+      g.sql.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'asfound_%'")
+        .all(),
+      [],
+      "cold storage is untouched by the allowed ordinary transition",
+    );
+
+    await prepareColdStorage(g.storage);
+    assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
+    assert.deepEqual(g.jiraCalls, [
+      "/rest/api/3/status/31",
+      "/rest/api/3/status/31",
+    ]);
+  });
+
+  test("partial schema with only an empty settings table still allows an ordinary Done", async () => {
+    const g = coldGateWorld([{ id: ORDINARY_LOT, labels: [SAMPLE_LABEL] }]);
+    g.sql.db.exec(
+      "CREATE TABLE asfound_settings (site_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL)",
+    );
+    assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
+    assert.equal(g.sql.migrations.size, 0);
+    assert.deepEqual(g.jiraCalls, ["/rest/api/3/status/31"]);
+  });
+
+  test("cold storage with saved settings still fails closed for an ordinary Done", async () => {
+    const g = coldGateWorld([{ id: ORDINARY_LOT, labels: [SAMPLE_LABEL] }]);
+    g.sql.db.exec(
+      "CREATE TABLE asfound_settings (site_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL)",
+    );
+    g.sql.db
+      .prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
+      .run(
+        SITE,
+        JSON.stringify({
+          ...configured,
+          releaseStatus: "Quality released",
+          releaseStatusIds: ["44"],
+        }),
+      );
+    const { result, logs } = await captureGate(() => g.transition(ORDINARY_LOT, "31"));
+    assert.deepEqual(result, { result: false, errorMessage: GATE_VERIFICATION_FAILURE });
+    assert.equal(logs.length, 1);
+    assert.equal(g.sql.migrations.size, 0);
+  });
+
+  test("cold reinstall refuses a held lot on legacy Released with the fail-closed message", async () => {
+    const g = coldGateWorld([{ id: HELD_LOT, labels: [SAMPLE_LABEL, HELD_LABEL] }]);
+    const { result, logs } = await captureGate(() => g.transition(HELD_LOT, "10003"));
+    assert.deepEqual(result, { result: false, errorMessage: GATE_VERIFICATION_FAILURE });
+    assert.equal(logs.length, 1);
+    assert.deepEqual(
+      g.jiraCalls,
+      ["/rest/api/3/status/10003"],
+      "the cold release target fails before reading the issue",
+    );
+  });
+
+  test("partial core schema refuses a held lot on Released with the exact approval message", async () => {
+    const g = coldGateWorld([{ id: HELD_LOT, labels: [SAMPLE_LABEL, HELD_LABEL] }]);
+    await prepareColdStorage(g.storage, "core");
+    const tables = (
+      g.sql.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+        name: string;
+      }[]
+    ).map(({ name }) => name);
+    assert.equal(
+      tables.includes("asfound_imported_cases"),
+      false,
+      "the case migration is still pending",
+    );
+    const result = await g.transition(HELD_LOT, "10003");
+    assert.deepEqual(result, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+    assert.equal(
+      g.jiraCalls.filter((path) => path.startsWith(`/rest/api/3/issue/${HELD_LOT}?`)).length,
+      1,
+      "the prepared core read reaches the Jira hold marker check",
+    );
+  });
+
+  test("warm configured storage allows an unheld lot and refuses held lots", async () => {
+    const g = coldGateWorld([
+      { id: ORDINARY_LOT, labels: [SAMPLE_LABEL] },
+      { id: HELD_LOT, labels: [SAMPLE_LABEL, HELD_LABEL] },
+      { id: SAVED_HOLD_LOT, labels: [SAMPLE_LABEL] },
+    ]);
+    await prepareColdStorage(g.storage);
+    await g.db.saveSettings(SITE, configured);
+    assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
+    assert.deepEqual(await g.transition(HELD_LOT, "31"), {
+      result: false,
+      errorMessage: RELEASE_APPROVAL_REQUIRED,
+    });
+    await g.db.putContainment(SITE, {
+      version: 1,
+      lotId: "GP-26Q4",
+      lotIssueId: SAVED_HOLD_LOT,
+      hold: {
+        calibrationIssueId: "400",
+        hash: "a".repeat(64),
+        revision: "revision-1",
+        generation: "generation-1",
+        by: "first-reviewer",
+        ready: true,
+      },
+    });
+    assert.deepEqual(await g.transition(SAVED_HOLD_LOT, "31"), {
+      result: false,
+      errorMessage: RELEASE_APPROVAL_REQUIRED,
+    });
+  });
+
+  test("a settings read failure keeps the generic fail-closed verification refusal", async () => {
+    const g = coldGateWorld([{ id: ORDINARY_LOT, labels: [SAMPLE_LABEL] }]);
+    g.sql.db.exec(
+      "CREATE TABLE asfound_settings (site_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL)",
+    );
+    const execute = g.sql.execute.bind(g.sql);
+    g.sql.execute = async (statement, parameters) => {
+      if (statement.includes("FROM asfound_settings"))
+        throw new Error("SQL read interrupted");
+      return execute(statement, parameters);
+    };
+    const { result, logs } = await captureGate(() => g.transition(ORDINARY_LOT, "31"));
+    assert.deepEqual(result, { result: false, errorMessage: GATE_VERIFICATION_FAILURE });
+    assert.equal(logs.length, 1);
+    assert.match(String(logs[0][0]), /release validator failed at validate:/);
+    assert.equal(String(logs[0][0]).includes("SQL read interrupted"), false);
   });
 });

@@ -1313,7 +1313,7 @@ export class ContainmentService {
       Partial<Pick<LabService, "onsetSource">>,
     private readonly releaseIntake: Pick<
       Store,
-      "listRecords" | "getContainment" | "queueReleaseGuard"
+      "getSettings" | "listRecords" | "getContainment" | "queueReleaseGuard"
     > = db,
     private readonly leaseWaitMs = LEASE_WAIT_MS,
   ) {}
@@ -2443,6 +2443,13 @@ export class ContainmentService {
     started = Date.now(),
   ): Promise<boolean> {
     if (targetStatusId) {
+      const intakeSettings = await this.releaseIntake.getSettings(site);
+      // No saved settings means only the legacy Released status is guarded.
+      if (
+        intakeSettings === undefined &&
+        !isReleaseStatus(undefined, targetStatus, targetStatusId)
+      )
+        return true;
       const state = await this.db.getContainment(site, lotIssueId);
       const check = state?.releaseCheck;
       if (check?.statusId === targetStatusId) {
