@@ -882,6 +882,7 @@ type ProbeSample = {
   count: number;
   ready: boolean;
   optionalSetup?: boolean;
+  resetRequired?: boolean;
   id?: string;
   generation?: string;
 };
@@ -930,6 +931,54 @@ test("sample look-back after guided setup keeps the Jira receipt, Done rail and 
   assert.deepEqual(primaryActions(f), ["open-failure"]);
   assert.equal((f.document.getElementById("look-back") as HTMLElement).hidden, false);
 });
+
+test("refused sample look-back on an unchanged setup keeps the verified setup and a successful Retry keeps it too", async () => {
+  let attempts = 0;
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    attempts += 1;
+    return attempts === 1
+      ? { ok: false, error: "Lab setup or another operation is running; retry shortly." }
+      : LOOK_BACK_REPLY;
+  });
+  const receipt = r.protection();
+  assert.match(receipt, /^Workflow protection verified\. Recorded Jira refusal/);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "Lab setup or another operation is running; retry shortly.");
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 2);
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+});
+
+for (const [label, change] of [
+  ["loses ready", (sample: ProbeSample) => { sample.ready = false; }],
+  ["gains resetRequired", (sample: ProbeSample) => { sample.ready = false; sample.resetRequired = true; }],
+  ["gains optionalSetup", (sample: ProbeSample) => { sample.optionalSetup = true; }],
+] as const) {
+  test(`sample look-back does not restore the verified setup when the same generation ${label}`, async () => {
+    const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+    const { f, r } = await verifiedGuidedSetup((name) => {
+      if (name !== "runLookBack") return;
+      change(sample);
+      return LOOK_BACK_REPLY;
+    }, sample);
+    (f.document.getElementById("run") as HTMLButtonElement).click();
+    await f.settled();
+    assert.match(f.status.textContent!, /Sample look-back saved/);
+    assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+    assert.match(r.protection(), /Run Self-test to check workflow protection/);
+    assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+  });
+}
 
 test("sample look-back after another tab removes the sample falls back to guided setup", async () => {
   const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };

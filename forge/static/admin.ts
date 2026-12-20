@@ -829,12 +829,13 @@ run.addEventListener("click", () => {
         "Sample progress could not be read. Choose Retry to reload setup.";
       throw error;
     }
-    if (!result) throw failure;
     if (
       state &&
       state.settingsVersion === settingsVersion &&
       state.sample.generation === generation &&
-      state.failure?.key === failureKey
+      state.failure?.key === failureKey &&
+      evidenceReady(state.sample) &&
+      !state.sample.optionalSetup
     ) {
       setupVerified = verified;
       railStates.forEach((step, index) => {
@@ -843,6 +844,7 @@ run.addEventListener("click", () => {
       gateProtection.textContent = receipt;
       controls();
     }
+    if (!result) throw failure;
     const output = element("look-back");
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
     output.hidden = false;
