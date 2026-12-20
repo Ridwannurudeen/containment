@@ -1,6 +1,6 @@
 # Bonus prize write-ups (for owner review)
 
-**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `22b7c92`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
+**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `f2139f2`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
 
 All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
@@ -13,13 +13,13 @@ All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
 ## Recommendation
 
-**Recommendation under the decision rule: Best Teamwork Graph integration, unless Rovo is shown live by Sun 21:00 WAT.**
+**Best Teamwork Graph integration (Recommended), if proven live.** It has a recorded staging example and a direct comparison a judge can repeat. The owner live check on the judged build is pending.
 
-Teamwork Graph is built and passed its staging check: "Teamwork Graph found 1 candidate that direct links did not" (verified on staging candidate 3, 19 Dec 2026) [26]. Its write-up goes into the form only once its gate passes on the judged build. [VERIFY LIVE] (checklist row 27)
+Staging candidate 3 found one clue beyond the direct Jira links on 19 Dec 2026 [26].
 
 Best Agents is blocked on the owner enabling Rovo: the staging site showed no Rovo entry point (verified on staging candidate 4, 19 Dec 2026), so live invocation is unproven [27]. [VERIFY LIVE] (checklist row 27)
 
-Decision rule: if Rovo is not shown live by Sun 21:00 WAT, recommend the Best Teamwork Graph integration bonus. If Rovo is shown live by that time, Best Agents' gate can pass and it joins the pick.
+Best Agents joins the selection only if the owner proves the three-state Rovo conversation live on the judged build.
 
 MCP's proof needs an external OAuth client plus the live enforcement test, and Marketplace needs paperwork that does not exist yet.
 
@@ -27,20 +27,20 @@ MCP's proof needs an external OAuth client plus the live enforcement test, and M
 | --- | --- | --- | --- |
 | Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and four actions [1][2] | Modules present; **gate blocked on the owner enabling Rovo**: no Rovo entry point on staging candidate 4, 19 Dec 2026 [27]; live invocation `[VERIFY LIVE]` (checklist row 27) |
 | Best app with Atlassian MCP | Exposes tools through the Atlassian MCP server with `rovo:mcp`; may add open-source skill.md files [R1] | `rovo:mcp` with the same four tools [3] | **Not yet supported**: live MCP test open [6] |
-| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] | Built; staging PASS on candidate 3, 19 Dec 2026 ("Teamwork Graph found 1 candidate that direct links did not") [26]; judged-build gate `[VERIFY LIVE]` (checklist row 27) (section 3 gate) |
+| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] | Staging candidate 3 found one Graph-only clue [26]. Judged-build proof is pending the owner live check. |
 | Best Marketplace published app | Published to the Marketplace, or submitted for listing, with the listing or review-ticket link [R1] | Nothing listed or submitted | **Not yet supported**: no review ticket |
 
-If the form accepts several bonuses, select Best Teamwork Graph integration and Best Agents, each only once its gate has passed, then any other bonus whose gate has passed. If it accepts one, select Best Teamwork Graph integration unless Best Agents' gate has passed by Sun 21:00 WAT.
+If the form accepts several bonuses, select each only after its gate passes. If it accepts one, select Best Agents if the full three-state Rovo conversation is proven live. Otherwise select Best Teamwork Graph integration if proven live. If both remain pending, keep the submission focused on the core workflow.
 
 ---
 
-## 1. Best Agents (blocked on owner enabling Rovo)
+## 1. Best Agents (if proven live)
 
-**Gate status, 19 Dec 2026: blocked on the owner enabling Rovo.** The staging site showed no Rovo entry point (verified on staging candidate 4, 19 Dec 2026), so live invocation has not been shown [27]. If Rovo is not shown live by Sun 21:00 WAT, recommend the Best Teamwork Graph integration bonus. [VERIFY LIVE] (checklist row 27)
+The owner live check is pending. Staging candidate 4 had no Rovo entry point on 19 Dec 2026 [27]. The manifest and offline handler tests establish the implementation described below.
 
-### Draft write-up
+### Draft write-up if proven live
 
-Containment ships a native Rovo agent, **Containment look-back**, with one Rovo skill and four Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
+Containment defines a native Rovo agent, **Containment look-back**, with one Rovo skill and four Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
 
 - `run_lookback`: compute the current look-back for a failed Calibration, by Jira key, under the saved onset policy. It returns the evidence revision and a hash for follow-up questions.
 - `list_suspect_results`: page through the failed and indeterminate results.
@@ -49,13 +49,13 @@ Containment ships a native Rovo agent, **Containment look-back**, with one Rovo 
 
 The skill, `asfound-lookback-review`, depends only on those four tools [2], so it is built to be reused by other agents. [VERIFY LIVE: confirm reuse on the judged build before claiming it.] (checklist row 27)
 
-The design choice that matters: every action is read-only (`actionVerb: GET`) [2]. The agent can tell you that GP-26Q4 needs review and why, and what release needs. It cannot hold the lot, approve it, draft a notice or release it. Those stay human actions in the Forge panel, and the Jira workflow validator enforces the second-person rule on the transition itself [5][9]. That split is deliberate: an agent explains the evidence; people make the decision; Jira enforces it.
+Every action is read-only (`actionVerb: GET`) [2]. The agent can explain the recorded approval evidence for GP-26Q4 and the next required action. Authorized people make containment decisions in the Forge panel. The workflow validator checks current approval, and Jira establishes actual work-item status [5][9].
 
-Where it helps in the sample: after the two-reading correction, the totals stay at 49 still conform, 8 now fail and 8 indeterminate, but Customer B leaves the review list and GP-26Q4 goes from 7 to 8 results needing review [10]. Asked about GP-26Q4, the agent returns the current evidence revision and that the lot's recorded approval no longer matches it. [VERIFY LIVE: confirm the exact answer on the judged build before quoting it.] (checklist row 27)
+The two-reading correction leaves verdict totals unchanged. Customer B leaves review and GP-26Q4 goes from 7 to 8 results needing review [10]. The handler tests cover the source evidence and the stale GP-26Q4 approval [25]. Cite an actual Rovo answer only if the owner confirms the response on the judged build.
 
-The agent reads under the asking person's own Jira access. User-scoped Jira checks gate the evidence before any protected data is read, and holder and approver IDs are left out of replies [9].
+The agent reads under the asking person's own Jira access. User-scoped Jira checks must pass before any protected evidence is returned, and holder and approver IDs are left out of replies [9].
 
-An offline evaluation suite puts 34 judge-style questions to the agent's real handlers over the fictional sample [25]. Every reply is checked to cite the evidence revision, give a concrete next step, state `saved: false`, contain no account ID, and claim no save, change, hold, approval, release or notice. The suite audits that every SQL statement is a read and every Jira request is a GET without comment or transition paths. A separate test walks `list_suspect_results` across pages by `continuationHash` and refuses to continue after an edit mid-walk [25].
+An offline evaluation suite puts 34 judge-style questions to the agent's real handlers over the mass-v3 and thermal sample fixtures [25]. Successful replies must cite the evidence revision, give a concrete next step and state `saved: false`. Denials return an error without a result. The tests check that replies omit account IDs and unauthorized action claims. The suite audits that every SQL statement is a read and every Jira request is a GET without comment or transition paths. A separate test walks `list_suspect_results` across pages by `continuationHash` and refuses to continue after an edit mid-walk [25].
 
 [OWNER: add one sentence and a timestamp for where the agent appears in the video.]
 
@@ -63,7 +63,7 @@ An offline evaluation suite puts 34 judge-style questions to the agent's real ha
 
 1. The judged production build is deployed and installed from the final link. [OWNER]
 2. `node scripts/check-manifest-schema.mjs` passes with a Forge CLI that accepts `app.rovo`, and the result is kept with the manifest SHA-256 [11]. Atlassian requires `app.rovo` for deployments with `rovo:skill` or `rovo:mcp` from 5 January 2027, the opening day of judging, and the CLI installed when this was written rejects the field [12].
-3. On that build, a person opens Rovo, finds **Containment look-back**, asks about the sample failure and gets an answer that matches `docs/numbers.md` and cites the current evidence hash [13]. Self-test's **Rovo/MCP handlers** row is not enough: it calls the app's own handler, not Rovo chat [14]. [VERIFY LIVE] (checklist row 27)
+3. Open **Containment look-back** and repeat the same GP-26Q4 question in the same Rovo conversation after the original approval, after the correction makes it stale and after renewed approval before the Jira transition. Verify that each answer identifies the current evidence, explains the recorded approval and gives the appropriate next action [13]. Check actual work-item status in Jira. **Rovo/MCP handlers** in Self-test covers the app handler [14]. The conversation is pending the owner live check.
 4. A restricted user gets a refusal, not data, for evidence they cannot see [15]. [VERIFY LIVE] (checklist row 27)
 5. The agent makes no write during the check: no comment, property or status change [9]. [VERIFY LIVE] (checklist row 27)
 6. The video shows the agent answering on the judged build. [OWNER]
@@ -97,17 +97,17 @@ Until all four pass, leave this bonus out of the form and out of the video.
 
 ---
 
-## 3. Best Teamwork Graph integration (staging PASS; judged-build gate open)
+## 3. Best Teamwork Graph integration (if proven live)
 
-**Staging status, 19 Dec 2026: PASS on candidate 3.** The Linked onset candidates check found one Graph-only clue: "Teamwork Graph found 1 candidate that direct links did not." The clue was labelled "Teamwork Graph: two links away" [26]. A staging receipt is not proof on the judged build; run the gate below there. [VERIFY LIVE] (checklist row 27)
+Staging candidate 3 recorded a single Graph-only clue on 19 Dec 2026 [26]. The owner live check on the judged build is pending.
 
-### Draft write-up
+### Draft write-up if proven live
 
 Containment consumes data from the Teamwork Graph to help answer one hard question in a calibration investigation: when did the fault begin? The failed standard's own Jira links show only what someone remembered to link. Starting from the failed standard, Containment asks the Teamwork Graph, as the person looking, for nearby work: items linked to it, its parent and that parent's other children, and items one further link away [8]. Each candidate is labelled with where it came from (`Direct Jira link`, `Teamwork Graph: linked`, `Teamwork Graph: same parent`, `Teamwork Graph: two links away`), and Forge re-reads every one under that person's own Jira access before it is shown [23]. Candidate lists are not stored [7].
 
-In the fictional sample, the graph finds one item that direct links miss: a maintenance follow-up dated 14 July, noting that labels were logged on reference weights during an asset audit. It is linked to the asset-tag ticket, not to the failed standard, so it sits two links away. The panel says so: "Teamwork Graph found 1 candidate that direct links did not." Selecting it previews the look-back under a 14 July onset, and review falls from 16 to 11 [24]. Graph finds are clues for a person to weigh. Only a directly linked event can be proposed as the saved onset, and saving still needs a second person [23][18].
+The fictional sample includes a 14 July maintenance follow-up two links away through the asset-tag ticket. If proven live, show the follow-up labelled `Teamwork Graph: two links away` and compare it with the `Direct Jira link` marker on the same date. Both yield the same 14 July preview, taking the review count from 16 to 11 [24]. The Graph follow-up supplies another clue for the date. A saved onset proposal uses a direct Jira link and needs second-person approval [23][18].
 
-When the graph is unavailable, refused or empty, the panel says which, and any direct-link candidates still show [23][24].
+Direct Jira candidates remain available as a fallback. An empty Graph answer can mean consent is missing [23][24].
 
 [OWNER: add the video timestamp where the Graph-only clue appears.]
 
@@ -118,9 +118,9 @@ Run the Teamwork Graph live-check list (steps 1 to 12 in the Graph change's buil
 1. Installed from the final link as the site's organization administrator; `read:graph:issue:jira` consent text recorded; **Administer Jira** confirmed for configuration (step 1) [19].
 2. Fresh sample (Reset, then Create or Run guided setup): 22 work items including the four dated event tickets; `EV-0714-LABEL` links only to `EV-0714-TAG`, with no link or hierarchy relation to REF-100G (steps 2 and 3).
 3. Hero figures unchanged: 71, 65, 49 / 8 / 8, 16, customers B and C (step 4).
-4. The Graph-only clue appears exactly once, labelled `Teamwork Graph: two links away`, under `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` (step 5).
-5. Selecting it previews 16 to 11 (54 / 4 / 7); only its marker is pressed; it offers no proposal form (step 8).
-6. Latency recorded; Self-test's **Teamwork Graph** row reads `ready` inside its 10 s timeout (step 9). An empty answer is not confirmed, not proof of access [14].
+4. The Graph-only clue appears exactly once, labelled `Teamwork Graph: two links away`, under `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` (step 5). Compare it with the same-date `Direct Jira link` clue [23][24].
+5. Selecting it previews 16 to 11 (54 / 4 / 7). Only its marker is pressed and it offers no proposal form (step 8). Compare the direct Jira marker and use **Clear preview** to return to the saved review count.
+6. Record latency and check that Self-test's **Teamwork Graph** row reads `ready` inside its 10 s timeout (step 9). Self-test probes access without a second hop. Use the investigation panel for the two-hop evidence. An empty answer leaves access unconfirmed [7][14].
 7. Missing consent: the panel says Graph returned nothing and any direct candidates still show; restoring consent brings the clue back (step 10).
 8. Reset removes all four event tickets with no orphan link; recreating shows the clue exactly once (step 12).
 9. The privacy policy's Teamwork Graph section matches the merged wording (query shapes, 200-id cap, four fictional sample work items) [20].
@@ -152,15 +152,15 @@ Conditional sentences:
 3. The listed app's behaviour matches the submitted build, including test data and optional-feature limits [22].
 4. Listing prerequisites are complete: Developer Space publication, billing, partner identity checks, support contact, privacy and security answers [22]. [OWNER]
 
-Nothing for this bonus exists at `22b7c92`.
+Nothing for this bonus exists at `f2139f2`.
 
 ---
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `22b7c92`, the merged lane head on 20 Dec 2026. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** Product claims refer to source at `f2139f2`. The staging notes describe the named staging candidates. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `22b7c92`:
+App repository, at commit `f2139f2`:
 
 1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with four actions and the skill.
 2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
@@ -178,17 +178,17 @@ App repository, at commit `22b7c92`:
 14. `docs/release/checklist.md:38`: Self-test Rovo/MCP handler row is not a Rovo chat or Connected apps check; empty Graph result is not confirmed.
 15. `docs/release/checklist.md:17`: ordinary and restricted-user access across panel, Rovo and MCP.
 16. `docs/release/remote-keep-or-remove.md:15` and `:18`: assignment and @mention removed from release claims; physical acquisition outside release claims.
-17. `docs/release/readme-proposed-changes.md:144`: Connected apps enablement and MCP client steps.
+17. `docs/release/readme-proposed-changes.md:171`: Connected apps enablement and MCP client steps.
 18. `docs/numbers.md:101-105`: onset proposed by one person and approved by another, then used by holds, notices and the gate.
 19. Teamwork Graph change: `docs/release/judge-guide.md:84` (install as the site's organization administrator; Administer Jira for configuration).
-20. `docs/privacy-policy-draft.md:15`: what the policy says about linked evidence and Teamwork Graph.
+20. `docs/privacy-policy-draft.md:17`: what the policy says about linked evidence and Teamwork Graph.
 21. `docs/release/checklist.md:51`: judge build unlicensed and link-shared; separate Marketplace identity; owner approval; keep the review ticket.
 22. `docs/release/checklist.md:48-49`: Marketplace twin verification and listing fields.
-23. Teamwork Graph change: `forge/ui/src/Panel.tsx:116-121` and `:388-394` (source labels; proposal only for direct Jira-link events); `forge/src/service.ts:2284-2449` (every Graph id re-read under the caller's Jira access).
+23. `forge/ui/src/Panel.tsx:116-121` (source labels), `:308-319` (Graph count and caveat), `:388-394` (proposal only for direct Jira-link events), and `docs/data-flows.md:17` (Jira permission re-check).
 24. Teamwork Graph change: `docs/release/judge-guide.md:103` (the two-hop clue, its label and status line, and its 16 to 11 preview).
 25. Offline Rovo evaluation: `forge/test/rovo-eval.test.ts:749-774` (reply rubric), `:956-2238` (34 questions), `:2249-2270` (per-question loop), `:2272-2328` (paged walk and mid-walk edit refusal), `:2330-2358` (coverage test).
 26. Staging results, 19 and 20 Dec 2026: `docs/release/judge-guide.md:38` and `:103` (candidates 3 to 9; candidate 3: Linked onset candidates, the label `Teamwork Graph: two links away`, and its status line); `docs/release/judge-guide.md:117` (onset approval).
-27. Staging results, 19 Dec 2026: `docs/release/judge-guide.md:60` (candidate 4: no Rovo entry point on the site).
+27. Staging results, 19 Dec 2026: `docs/release/judge-guide.md:38` and `:59` (candidate 4: no Rovo entry point on the site).
 
 Rules (planning folder beside the app repository, `research/`):
 

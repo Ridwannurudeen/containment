@@ -14,6 +14,11 @@ const lookbackPath = "/lookback/index.html";
 const labPath = `${lookbackPath}?mode=lab`;
 const done = "Done";
 const signer = "account-signer";
+const issueSurfaces = new Map([
+  ["calibration", { moduleKey: "asfound-lookback", title: "Look-back" }],
+  ["instrument", { moduleKey: "asfound-instrument-context", title: "Containment", lozenge: "Instrument" }],
+  ["lot", { moduleKey: "asfound-lot-context", title: "Containment", lozenge: "Lot" }],
+]);
 
 function locate(surface, matcher) {
   if (matcher.css) return surface.locator(matcher.css);
@@ -39,21 +44,25 @@ async function builtAssets() {
   return files;
 }
 
-// Only Jira's host controls are simulated here. Look-back lives in the actual built iframe.
-function issuePage(issue, isLot) {
+// Match the issue display conditions in forge/manifest.yml. The app uses the actual built iframe.
+export function issuePage(issue) {
+  const kind = issue._props.get("asfound")?.kind;
+  const surface = issueSurfaces.get(kind);
   return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${issue.key}</title>
 <body style="margin:16px;font:16px system-ui">
 <h1>${issue.key}</h1>
-${isLot ? `<button id="status" type="button">Status: ${issue.fields.status.name}</button>
+${kind === "lot" ? `<button id="status" type="button">Status: ${issue.fields.status.name}</button>
 <button id="done" type="button" hidden>Done</button><p role="alert" id="refusal"></p>` : ""}
-<button id="reveal" type="button">Look-back</button>
-<iframe title="Look-back app" style="border:0;width:100%;height:1000px" hidden></iframe>
+${surface ? `<button id="reveal" type="button">${surface.title}${surface.lozenge ? ` <span>${surface.lozenge}</span>` : ""}</button>
+<iframe title="${surface.title} app" style="border:0;width:100%;height:1000px" hidden></iframe>` : ""}
 <script>
   const frame = document.querySelector("iframe");
-  document.querySelector("#reveal").onclick = () => {
-    frame.src = "/lookback/index.html?issue=${issue.key}";
-    frame.hidden = false;
-  };
+  if (frame) {
+    document.querySelector("#reveal").onclick = () => {
+      frame.src = "${lookbackPath}?issue=${issue.key}";
+      frame.hidden = false;
+    };
+  }
   const status = document.querySelector("#status");
   if (status) {
     const done = document.querySelector("#done");
@@ -86,7 +95,7 @@ async function bindBrowser(context, world, projectId, assets, problems, trace, g
       if (issue) {
         return route.fulfill({
           contentType: "text/html",
-          body: issuePage(issue, issue._props.get("asfound")?.kind === "lot"),
+          body: issuePage(issue),
         });
       }
     }
@@ -109,8 +118,12 @@ async function bindBrowser(context, world, projectId, assets, problems, trace, g
     const issue = issueFor(url.searchParams.get("issue"));
     if (name === "enableTheming" || name === "publishRealtimeChannel") return {};
     if (name === "getContext") {
+      const moduleKey = url.pathname === configurePath ? "asfound-lab-settings"
+        : url.searchParams.get("mode") === "lab" ? "asfound-lab"
+        : issueSurfaces.get(issue?._props.get("asfound")?.kind)?.moduleKey;
+      assert.ok(moduleKey, `No mounted Forge module at ${url.href}`);
       return {
-        moduleKey: url.searchParams.get("mode") === "lab" ? "asfound-lab" : "asfound-panel",
+        moduleKey,
         extension: { project: { id: projectId }, ...(issue ? { issue: { id: issue.id, key: issue.key } } : {}) },
       };
     }
@@ -173,12 +186,13 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     page.setDefaultTimeout(10000);
     page.on("pageerror", (error) => problems.push(error.message));
     const admin = (matcher) => locate(page, matcher);
-    const panel = page.frameLocator('iframe[title="Look-back app"]');
+    const panel = page.frameLocator("iframe");
     const p = (matcher) => locate(panel, matcher);
     const lab = (matcher) => locate(page, matcher);
     const status = (text) => admin(selectors.admin.statusLine).filter({ hasText: text }).waitFor();
     const shot = (name) => page.screenshot({ path: join(dir, `${run}-${sample.id}-${name}.png`), fullPage: true, animations: "disabled" });
-    const clickLookback = () => locate(page, selectors.jira.revealCalibrationPanel[0]).click();
+    const calibrationReveal = locate(page, selectors.jira.revealCalibrationPanel[0]);
+    const clickLookback = () => calibrationReveal.click();
     const releaseHeading = panel.getByRole("heading", { name: `Lot ${sample.releaseLot}`, exact: true });
     const releaseSource = panel.getByRole("region", { name: `Source calibration ${sample.failure}`, exact: true });
     const sourceAction = (action) => releaseSource.getByRole("button", { name: new RegExp(`^${action} for .+ on lot ${sample.releaseLot}$`) });
@@ -190,6 +204,26 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     let notice;
     let originalRun;
     let correctedRun;
+
+    async function clickLotContext() {
+      assert.equal(await calibrationReveal.count(), 0, "Lot issues must not have a Look-back control");
+      await locate(page, selectors.jira.revealLotContext[0]).click();
+      await releaseHeading.waitFor();
+    }
+
+    async function openReleaseLot() {
+      await p(selectors.panel.reviewContainmentLink).click();
+      await button(panel, `Open lot ${sample.releaseLot}`).click();
+      await page.waitForURL(lotUrl ?? ((url) => url.pathname.startsWith("/browse/") && url.href !== calibrationUrl));
+      lotUrl = page.url();
+      await clickLotContext();
+    }
+
+    async function openSourceCalibration() {
+      await locate(releaseSource, selectors.panel.openSourceCalibrationButton).click();
+      await page.waitForURL(calibrationUrl);
+      await clickLookback();
+    }
 
     async function checkPanel(expected, customers) {
       await calibrationHeading.waitFor();
@@ -297,22 +331,18 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await shot("02-draft");
 
     step = "3. First release refusal and original approval";
-    await button(panel, `Open lot ${sample.releaseLot}`).click();
-    await page.waitForURL((url) => url.pathname.startsWith("/browse/") && url.href !== calibrationUrl);
-    lotUrl = page.url();
-    await clickLookback();
-    await releaseHeading.waitFor();
+    await openReleaseLot();
     if (sample.csv) {
       await sourceAction("Hold").click();
       await releaseSource.getByText("A different person needs to approve this source.", { exact: true }).waitFor();
       await page.goto(lotUrl);
-      await clickLookback();
+      await clickLotContext();
     }
     await release(false);
     await shot("03-refused");
     actor = signer;
     await page.goto(lotUrl);
-    await clickLookback();
+    await clickLotContext();
     await sourceAction("Approve release").click();
     await currentApproval();
     assert.notEqual(await button(page, /^Status:/).innerText(), "Status: Done");
@@ -320,8 +350,7 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     actor = MEMBER_ACCOUNT;
 
     step = "4. Preview and import corrected readings";
-    await page.goto(calibrationUrl);
-    await clickLookback();
+    await openSourceCalibration();
     await p(selectors.panel.editLabButton).click();
     await lab(selectors.lab.heading).waitFor();
     await lab(selectors.lab.tabs).click();
@@ -355,11 +384,11 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await shot("04-corrected");
 
     step = "5. Second release refusal and draft withdrawal";
-    await page.goto(lotUrl);
+    await openReleaseLot();
+    await releaseSource.getByText("Review this source again. Its hold or approval is for older evidence.", { exact: true }).waitFor();
     await release(false);
     await shot("05-refused");
-    await page.goto(calibrationUrl);
-    await clickLookback();
+    await openSourceCalibration();
     await p(selectors.panel.reviewContainmentLink).click();
     await p(selectors.panel.withdrawDraftButton).click();
     await p(selectors.panel.openWithdrawnDraftButton).filter({ hasText: notice.key }).waitFor();
@@ -375,13 +404,12 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await shot("05-withdrawn-impact");
 
     step = "6. Repair hold, re-approve and release";
-    await page.goto(lotUrl);
-    await clickLookback();
+    await openReleaseLot();
     await sourceAction("Repair hold").click();
     await releaseSource.getByText("A different person needs to approve this source.", { exact: true }).waitFor();
     actor = signer;
     await page.goto(lotUrl);
-    await clickLookback();
+    await clickLotContext();
     await sourceAction("Approve release").click();
     await currentApproval();
     await release(true);
@@ -389,8 +417,7 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     actor = MEMBER_ACCOUNT;
 
     step = "7. Preview linked July onset and clear preview";
-    await page.goto(calibrationUrl);
-    await clickLookback();
+    await openSourceCalibration();
     await preview(sample.july, "july");
     if (sample.september) await preview(sample.september, "september");
     assert.equal(world.issueStatus([...world.issues.values()].find((issue) => lotUrl.endsWith(issue.key)).id).name, done);
@@ -561,7 +588,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
