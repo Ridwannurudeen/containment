@@ -77,6 +77,7 @@ export interface ReleaseGuard {
 
 // Non-numeric containment keys cannot collide with Jira lot issue IDs.
 const RELEASE_GUARD_PREFIX = "release-guard:";
+const FRESH_SPACE_CLAIM = "space-create:v1";
 
 function legacyReleaseGuardKey(issueId: string, changeId: string): string {
   return (
@@ -2538,6 +2539,43 @@ export class Database {
     await this.adapter.execute(
       "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ?",
       [site, name, owner],
+    );
+  }
+
+  // Reserved ledger row, separate from active leases and retained by sample Reset.
+  async getFreshSpaceClaim(site: string): Promise<string | undefined> {
+    const [row] = await this.rows<{ owner: string }>(
+      "SELECT owner FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND expires_at = 0",
+      [site, FRESH_SPACE_CLAIM],
+    );
+    return row?.owner;
+  }
+
+  async reserveFreshSpace(site: string, token: string): Promise<boolean> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, 0)",
+      [site, FRESH_SPACE_CLAIM, token],
+    );
+    return (await this.getFreshSpaceClaim(site)) === token;
+  }
+
+  async recordFreshSpaceId(site: string, token: string, projectId: string): Promise<void> {
+    const receipt = `${token}:${projectId}`;
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "UPDATE asfound_leases SET owner = ? WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at = 0",
+      [receipt, site, FRESH_SPACE_CLAIM, token],
+    );
+    if ((await this.getFreshSpaceClaim(site)) !== receipt)
+      throw appError(APP_ERROR_CODE, "The software space receipt could not be saved. Retry to recover it.");
+  }
+
+  async discardFreshSpaceClaim(site: string, token: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at = 0",
+      [site, FRESH_SPACE_CLAIM, token],
     );
   }
 
