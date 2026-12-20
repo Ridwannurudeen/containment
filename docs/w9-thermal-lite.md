@@ -1,6 +1,6 @@
 # w9-thermal-lite design note: phase 1 delivered, phase 2 open
 
-Lane thermal-lite (DeepSeek). Worktree `app-w3-thermal-lite`, branch `w3-thermal-lite`.
+Lane thermal-lite. Worktree `app-w3-thermal-lite`, branch `w3-thermal-lite`.
 Recorded 2026-12-20. The advisor chose decision B: keep thermal, and split the work into two
 phases. Phase 1 is delivered in this lane. The Configure gating is deferred to phase 2, which
 runs after lanes first-load and second-run merge. Phase 2 is open and not started.
@@ -26,7 +26,8 @@ Phase 1 delivers everything else in the lite spec and does not touch `admin.ts` 
 ### Sample label and the OPTIONAL_SAMPLES switch
 
 - `shared/sample-lab.ts`: `THERMAL_SAMPLE_NAME` is `"Sterilisation temperature chain (fictional)"`.
-  That is the label beside mass-v3 in the Sample lab picker, per owner decision 3.
+  That label appears in the Sample lab picker and in the shared Panel and Lab header whenever
+  the saved thermal calibration is present, including in Record edit and CSV import.
 - `shared/sample-lab.ts`: `OPTIONAL_SAMPLES` is `["mass-v2", "thermal"]`, so
   `SELECTABLE_SAMPLES` is `["mass-v3", "mass-v2", "thermal"]`.
 - The kill switch is the `OPTIONAL_SAMPLES` line: removing `"thermal"` turns it off for Create.
@@ -70,15 +71,16 @@ Phase 1 delivers everything else in the lite spec and does not touch `admin.ts` 
     approves, and the gate permits and completes the release transition.
   - Reset switches mass-v3 to thermal and back with no orphaned mapped issues in Jira and no
     rows left in records, measurements, checks, runs, results, containment or the event ledger.
-  - `OPTIONAL_SAMPLES` switch: with thermal on, the default service and admin resolver offer and
-    create it; with thermal off (an explicit optional list without thermal), Create refuses it,
-    bootstrap does not offer it, and an existing thermal site still reads.
+  - The production `OPTIONAL_SAMPLES` switch drives the select list and the service. With thermal
+    on, the admin resolver offers and creates it. With thermal off, the picker omits it, Create
+    refuses it, and an existing thermal site still reads, runs and resets.
 - `forge/ui/test/components.test.tsx`: a thermal snapshot rendered in Panel and in Lab (including
   the Record edit and CSV import tabs) shows no mass-v3, GP-26Q4, 14 July, Test yourself, Load
-  corrected export, corrected export, exchange, census, walkthrough or guided text.
+  corrected export, corrected export, exchange, census, walkthrough or guided text. Each
+  view shows the approved fictional label once.
 - `forge/test/service.test.ts`, `forge/test/admin.test.ts` and `forge/test/admin-ui.test.ts`:
-  only the assertions that enumerate selectable samples and the thermal label are updated, and
-  the hidden-thermal service tests pass an explicit optional list without thermal.
+  the production picker and bootstrap assertions follow the sample switch. The service tests
+  also cover a hidden thermal sample with an explicit optional list.
 
 ### Hard limits held in phase 1
 
@@ -87,9 +89,8 @@ Phase 1 delivers everything else in the lite spec and does not touch `admin.ts` 
   `forge/static/admin.ts` and `forge/static/index.html`.
 - Mass-v3 figures untouched: 49 conform, 8 fail, 8 indeterminate, 16 requiring review, 71 of
   71 engine reference rows.
-- UI budget: initial gzip total is 193710 bytes after phase 1, against 193725 bytes before, a
-  change of -15 bytes. The whole thermal lane cap is +150 bytes, so phase 1 leaves 165 bytes of
-  headroom for phase 2. The check budget is 195401 bytes, and the build passes 1691 bytes under.
+- UI budget: matched-path builds measured 193724 initial gzip bytes on the merged base and
+  193773 with the phase 1 fixes. The 49-byte increase leaves 101 bytes under the lane cap.
 
 ## Phase 2: open, not started
 
@@ -103,6 +104,6 @@ is sample-neutral. It must:
 - keep mass-v3 Configure behavior and guided setup exactly as they are on a mass-v3 site;
 - add a Configure render test on a thermal snapshot with zero mass-v3, GP-26Q4 and 14 July text
   and zero mass-v3-only surfaces;
-- stay inside the remaining 165 bytes of the +150 byte thermal lane cap, or stop and report.
+- remeasure after integration and stay within the +150 byte thermal lane cap.
 
 Phase 2 is left open here. Nothing in phase 1 claims Configure is clean on thermal yet.

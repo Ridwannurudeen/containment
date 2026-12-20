@@ -635,9 +635,9 @@ describe("admin invocation boundary", () => {
       resetOperation: app.resetOperation,
     });
   });
-  test("Create passes only a listed sample choice to the service: mass-v3, mass-v2 and thermal", async () => {
+  test("Create passes only a listed sample choice to the service", async () => {
     const app = fixture();
-    const listed = ["mass-v3", "mass-v2", "thermal"] as const;
+    const listed = SELECTABLE_SAMPLES;
     for (const sample of listed)
       assert.equal(
         ((await app.invoke("createSample", { sample, projectId: "100" })) as { ok: boolean })
@@ -659,13 +659,14 @@ describe("admin invocation boundary", () => {
     for (const payload of [
       ...["constructor", "__proto__", 1, null].map((sample) => ({ sample })),
       { sample: "constructor", projectId: "100", repair: true },
+      ...(listed.includes("thermal") ? [] : [{ sample: "thermal", projectId: "100" }]),
     ]) {
       assert.deepEqual(await app.invoke("createSample", payload), {
         ok: false,
         error: "Choose a listed sample.",
       });
     }
-    assert.equal(app.calls.filter((call) => call.name === "create").length, 3);
+    assert.equal(app.calls.filter((call) => call.name === "create").length, listed.length);
     assert.equal(
       ((await app.invoke("createSample", { operation: app.operation })) as { ok: boolean }).ok,
       true,
@@ -719,11 +720,10 @@ describe("admin invocation boundary", () => {
         defaultSample: string;
       };
     };
-    assert.deepEqual(empty.value.samples, [
-      { id: "mass-v3", name: SAMPLES["mass-v3"].name },
-      { id: "mass-v2", name: SAMPLES["mass-v2"].name },
-      { id: "thermal", name: SAMPLES.thermal.name },
-    ]);
+    assert.deepEqual(
+      empty.value.samples,
+      SELECTABLE_SAMPLES.map((id) => ({ id, name: SAMPLES[id].name })),
+    );
     assert.equal(empty.value.defaultSample, "mass-v3");
     app.thermal();
     const response = (await app.invoke("bootstrap")) as {

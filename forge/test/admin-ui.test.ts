@@ -7,6 +7,7 @@ import { waitFor } from "@testing-library/dom";
 import {
   DEFAULT_SAMPLE_ID,
   MASS_V3_CORRECTIONS,
+  OPTIONAL_SAMPLES,
   SAMPLES,
   SELECTABLE_SAMPLES,
 } from "../../shared/sample-lab.ts";
@@ -1191,7 +1192,8 @@ test("Retry after an unacknowledged first Create refreshes without starting a ne
   assert.equal(f.calls.filter((name) => name === "bootstrap").length, before + 1);
 });
 
-test("Create preselects and recommends mass-v3 and sends the chosen sample", async () => {
+const thermalEnabled = OPTIONAL_SAMPLES.includes("thermal");
+test("Create preselects mass-v3 and only offers samples enabled by the production switch", async () => {
   const f = await fixture(true, undefined, {}, { count: 0, ready: false });
   const choice = f.document.getElementById(
     "sample-choice",
@@ -1203,7 +1205,7 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
     [
       ["mass-v3", "Mass chain v3 (recommended)"],
       ["mass-v2", SAMPLES["mass-v2"].name],
-      ["thermal", "Sterilisation temperature chain (fictional)"],
+      ...(thermalEnabled ? [["thermal", "Sterilisation temperature chain (fictional)"]] : []),
     ],
   );
   assert.ok(choice.closest("form") === null);
@@ -1221,12 +1223,17 @@ test("Create preselects and recommends mass-v3 and sends the chosen sample", asy
   create.click();
   await f.settled();
   choice.value = "thermal";
+  assert.equal(choice.value, thermalEnabled ? "thermal" : "");
   choice.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
   create.click();
   await f.settled();
   assert.equal(
     JSON.stringify(payloads),
-    '[{"sample":"mass-v3","projectId":"1","pauseAfterEvidence":true},{"sample":"mass-v2","projectId":"1"},{"sample":"thermal","projectId":"1"}]',
+    JSON.stringify([
+      { sample: "mass-v3", projectId: "1", pauseAfterEvidence: true },
+      { sample: "mass-v2", projectId: "1" },
+      ...(thermalEnabled ? [{ sample: "thermal", projectId: "1" }] : []),
+    ]),
   );
 });
 
@@ -1265,23 +1272,25 @@ for (const ready of [false, true])
     const choice = f.document.getElementById(
       "sample-choice",
     ) as HTMLSelectElement;
-    const thermalOption = choice.querySelector('option[value="thermal"]') as HTMLOptionElement | null;
-    assert.equal(thermalOption?.textContent, SAMPLES.thermal.name);
-    assert.equal(thermalOption?.disabled ?? false, false);
-    assert.equal(choice.value, "thermal");
+    const thermalOption = choice.querySelector<HTMLOptionElement>('option[value="thermal"]');
+    if (thermalEnabled) {
+      assert.equal(thermalOption?.textContent, SAMPLES.thermal.name);
+      assert.equal(thermalOption?.disabled, false);
+    } else {
+      assert.ok(thermalOption === null);
+    }
+    assert.equal(choice.value, thermalEnabled ? "thermal" : "");
     assert.equal(choice.disabled, true);
-    assert.equal(button("create").disabled, false);
+    assert.equal(button("create").disabled, !thermalEnabled);
     assert.equal(button("run").disabled, !ready);
     const sampleState = f.document.getElementById("sample-state")!.textContent!;
     assert.ok(sampleState.includes(SAMPLES.thermal.name), sampleState);
-    if (!ready) {
-      assert.match(sampleState, /resumes setup/);
-      f.mutation.run = async (name, payload) => {
-        assert.equal(name, "resetSample");
-        assert.equal(JSON.stringify(payload), '{"confirmation":"RESET","generation":"fixture-generation"}');
-        return { ok: true, value: { done: true, message: "Reset completed." } };
-      };
-    }
+    if (!ready) assert.match(sampleState, thermalEnabled ? /resumes setup/ : /Use Reset sample lab/);
+    f.mutation.run = async (name, payload) => {
+      assert.equal(name, "resetSample");
+      assert.equal(JSON.stringify(payload), '{"confirmation":"RESET","generation":"fixture-generation"}');
+      return { ok: true, value: { done: true, message: "Reset completed." } };
+    };
     const confirmation = f.document.getElementById(
       "confirmation",
     ) as HTMLInputElement;
@@ -1290,12 +1299,10 @@ for (const ready of [false, true])
       new f.dom.window.Event("input", { bubbles: true }),
     );
     assert.equal(button("reset").disabled, false);
-    if (!ready) {
-      button("reset").click();
-      await f.settled();
-      assert.equal(f.calls.includes("resetSample"), true);
-      assert.equal(f.calls.includes("createSample"), true, "a listed thermal sample resumes an interrupted Create");
-    }
+    button("reset").click();
+    await f.settled();
+    assert.equal(f.calls.includes("resetSample"), true);
+    assert.equal(f.calls.includes("createSample"), !ready && thermalEnabled);
   });
 
 test("Self-test lists the computed reference-row agreement first", async () => {

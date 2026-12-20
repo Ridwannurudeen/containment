@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { flagged } from "../../shared/engine.ts";
 import {
+  DEFAULT_SAMPLE_ID,
   OPTIONAL_SAMPLES,
   SAMPLES,
   SELECTABLE_SAMPLES,
@@ -122,9 +123,14 @@ interface WorldOptions {
   optional?: readonly SampleId[];
 }
 
+const thermalEnabledWorld: WorldOptions = {
+  selectable: ["mass-v3", "mass-v2", "thermal"],
+  optional: ["mass-v2", "thermal"],
+};
+
 function createWorld({
   selectable = SELECTABLE_SAMPLES,
-  optional = OPTIONAL_SAMPLES,
+  optional,
 }: WorldOptions = {}) {
   const sql = new MemorySql();
   const db = new Database(sql);
@@ -333,7 +339,7 @@ function createWorld({
   const userTransport = makeTransport(false);
   const appJira = new Jira(makeTransport(true));
   const userJira = new Jira(userTransport);
-  const service = new LabService(db, appJira, SAMPLES["mass-v3"], optional);
+  const service = new LabService(db, appJira, undefined, optional);
   const containment = new ContainmentService(db, appJira, service);
   const appContext = () => ({ installation: { contexts: [{ cloudId: SITE }] } }) as never;
   validateRelease = createReleaseValidator({
@@ -365,7 +371,7 @@ function createWorld({
   const lab = createLabResolver({
     db,
     readDb: db.readOnly(),
-    readService: new LabService(db.readOnly(), userJira, SAMPLES["mass-v3"], optional),
+    readService: new LabService(db.readOnly(), userJira, undefined, optional),
     user: userJira,
     service,
     appContext,
@@ -536,7 +542,7 @@ const thermalReference = JSON.parse(
 };
 
 test("a human-hold journey on the thermal sample passes through the same release gate", async () => {
-  const w = createWorld();
+  const w = createWorld(thermalEnabledWorld);
   await prepareAndConfigure(w);
   await createSampleFully(w, "thermal");
 
@@ -671,7 +677,7 @@ test("a human-hold journey on the thermal sample passes through the same release
 });
 
 test("Reset switches between mass-v3 and thermal in both directions with no orphaned mappings or events", async () => {
-  const w = createWorld();
+  const w = createWorld(thermalEnabledWorld);
   await prepareAndConfigure(w);
 
   await createSampleFully(w, "mass-v3");
@@ -710,57 +716,46 @@ test("Reset switches between mass-v3 and thermal in both directions with no orph
   });
 });
 
-test("OPTIONAL_SAMPLES offers thermal when on and hides it when off", async () => {
-  assert.deepEqual(OPTIONAL_SAMPLES, ["mass-v2", "thermal"]);
-  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v3", "mass-v2", "thermal"]);
+const thermalEnabled = OPTIONAL_SAMPLES.includes("thermal");
+test(`production sample lists govern thermal Create (${thermalEnabled ? "on" : "off"})`, async () => {
+  assert.deepEqual(OPTIONAL_SAMPLES, thermalEnabled ? ["mass-v2", "thermal"] : ["mass-v2"]);
+  assert.deepEqual(SELECTABLE_SAMPLES, [DEFAULT_SAMPLE_ID, ...OPTIONAL_SAMPLES]);
   assert.equal(SAMPLES.thermal.name, "Sterilisation temperature chain (fictional)");
 
-  // Thermal on: the default service and the admin resolver offer and create it.
-  const on = createWorld();
-  await prepareAndConfigure(on);
-  const bootstrap = await on.invokeAdmin("bootstrap");
+  const w = createWorld();
+  await prepareAndConfigure(w);
+  const bootstrap = await w.invokeAdmin("bootstrap");
   assert.equal(bootstrap.ok, true, bootstrap.error);
   assert.deepEqual(
-    (bootstrap.value!.samples as { id: string; name: string }[]),
-    [
-      { id: "mass-v3", name: SAMPLES["mass-v3"].name },
-      { id: "mass-v2", name: SAMPLES["mass-v2"].name },
-      { id: "thermal", name: "Sterilisation temperature chain (fictional)" },
-    ],
+    bootstrap.value!.samples,
+    SELECTABLE_SAMPLES.map((id) => ({ id, name: SAMPLES[id].name })),
   );
   assert.equal(bootstrap.value!.defaultSample, "mass-v3");
-  await createSampleFully(on, "thermal");
-  const records = await on.db.listRecords(SITE);
-  assert.equal(sampleOf(records), SAMPLES.thermal);
-  const failure = records.find((entry) => entry.record.data.id === SAMPLES.thermal.failureId)!;
-  const report = (await on.service.run(SITE, failure.issueId!))!;
-  assert.deepEqual(
-    [report.counts["still conforms"], report.counts["now fails"], report.counts.indeterminate],
-    [21, 4, 0],
-  );
+  if (thermalEnabled) {
+    await createSampleFully(w, "thermal");
+  } else {
+    assert.deepEqual(
+      await w.invokeAdmin("createSample", { sample: "thermal", projectId: PROJECT_ID }),
+      { ok: false, error: "Choose a listed sample." },
+    );
+    await assert.rejects(
+      w.service.createSample(SITE, SAMPLES.thermal),
+      /no longer available for Create/,
+    );
+    assert.equal(w.issues.size, 0);
+    assert.deepEqual(await w.db.listRecords(SITE), []);
 
-  // Thermal off: the one-line optional list removal hides it from Create.
-  const off = createWorld({ selectable: ["mass-v3", "mass-v2"], optional: ["mass-v2"] });
-  await prepareAndConfigure(off);
-  const offBootstrap = await off.invokeAdmin("bootstrap");
-  assert.equal(offBootstrap.ok, true, offBootstrap.error);
-  assert.deepEqual(
-    (offBootstrap.value!.samples as { id: string }[]).map((entry) => entry.id),
-    ["mass-v3", "mass-v2"],
-  );
-  const refused = await off.invokeAdmin("createSample", { sample: "thermal", projectId: PROJECT_ID });
-  assert.deepEqual(refused, { ok: false, error: "Choose a listed sample." });
-  assert.equal(off.issues.size, 0);
-  await assert.rejects(
-    off.service.createSample(SITE, SAMPLES.thermal),
-    /no longer available for Create/,
-  );
+    // Provision an existing thermal site, then use the real off configuration to read and reset it.
+    const previous = new LabService(w.db, w.appJira, SAMPLES.thermal);
+    let progress = await previous.createSample(SITE);
+    while (!progress.done) {
+      progress = await previous.createSample(SITE, undefined, { operation: progress.operation });
+    }
+  }
 
-  // A thermal site still reads and resets when thermal is hidden from Create.
-  const hidden = new LabService(on.db, on.appJira, SAMPLES["mass-v3"], ["mass-v2"]);
-  const hiddenReport = (await hidden.run(SITE, failure.issueId!))!;
-  assert.deepEqual(
-    [hiddenReport.counts["still conforms"], hiddenReport.counts["now fails"], hiddenReport.counts.indeterminate],
-    [21, 4, 0],
-  );
+  assert.equal(sampleOf(await w.db.listRecords(SITE)), SAMPLES.thermal);
+  const { counts } = await runLookBack(w);
+  assert.deepEqual([counts["still conforms"], counts["now fails"], counts.indeterminate], [21, 4, 0]);
+  await resetSampleFully(w);
+  assertResetClean(w);
 });

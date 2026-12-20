@@ -5275,7 +5275,7 @@ function assertResetClean(db: MemoryNotebook, fake: FakeJira) {
 test("Create without a choice seeds mass-v3 and its dated work items", async () => {
   const sample = SAMPLES["mass-v3"];
   assert.equal(DEFAULT_SAMPLE, sample);
-  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v3", "mass-v2", "thermal"]);
+  assert.equal(SELECTABLE_SAMPLES[0], "mass-v3");
   assert.equal(SAMPLES.thermal.name, "Sterilisation temperature chain (fictional)");
   assert.doesNotMatch(SAMPLES["mass-v2"].name, /review/i);
   const db = new MemoryNotebook();

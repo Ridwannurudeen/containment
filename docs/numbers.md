@@ -165,11 +165,11 @@ gate, with no fictional technician hold. Every figure below is recomputed from t
 | Shipped customers requiring review | A, B | none |
 | Unshipped lots requiring review | ST-2610 | none |
 
-The four flagged readings are AC2-02, AC2-03, AC2-05 and AC2-08. REF-PRT reads 0.5 degrees Celsius
-high from its October recalibration, and the probes adjusted against it read high at the 121 to 124
-degrees Celsius hold band, so their recorded hold minima overstate the chamber temperature.
+On 7 October, a calibration found REF-PRT reading 0.5 degrees Celsius high. The physical onset is
+unknown. Saved Step applies that observation to the 12 August adjustment of TP-AC2, lowering the
+estimated hold minima. The four flagged readings are AC2-02, AC2-03, AC2-05 and AC2-08, all recorded
+before the October calibration.
 Lots ST-2606, ST-2607, ST-2608 and ST-2609 are shipped; lot ST-2610 is unshipped.
 
-With the 2 September deviation saved as the onset (proposed by one person and approved by another),
-the August probe calibration reads against the July ice point (+0.006 degrees Celsius) instead of
-the October failure (+0.5 degrees Celsius), and every one of the 25 readings conforms.
+The preview uses the 2 September deviation as a hypothetical onset. Under that assumption, the
+August probe adjustment uses the July ice point (+0.006 degrees Celsius), and all 25 readings conform.
