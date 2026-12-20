@@ -606,7 +606,8 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
       return (
         validator.ruleKey === "forge:expression-validator" &&
         validator.parameters?.key === workflowExtension(fixture.input) &&
-        validator.parameters?.disabled === "false"
+        (validator.parameters?.disabled === undefined ||
+          validator.parameters?.disabled === "false")
       );
     });
     if (!enabled) return undefined;
@@ -2468,6 +2469,24 @@ const SECOND_RUN_OPTIONS: WorldOptions = {
   payloadShape: "string",
 };
 
+const MULTI_TRANSITION_FIXTURE = "several-done-statuses.json";
+
+function fixtureChainOptions(file: string): WorldOptions {
+  const fixture = loadFixture<WorkflowFixtureFile>(file);
+  return {
+    fixture: file,
+    projectId: fixture.input.projectId,
+    issueTypeId: fixture.input.issueTypeId,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: fixture.input.releaseStatus,
+    additionalReleaseStatuses: fixture.input.additionalReleaseStatuses,
+    payloadShape: hasNumericIds(fixture) ? "numeric" : "string",
+  };
+}
+
+const MULTI_TRANSITION_OPTIONS: WorldOptions = fixtureChainOptions(MULTI_TRANSITION_FIXTURE);
+
 function earlierStopMessage(count: number, example = "OPS-60001"): string {
   return `This space holds Containment sample work items from an earlier installation (${count}, for example ${example}). Delete them or choose an empty software space, then run guided setup again.`;
 }
@@ -2480,23 +2499,49 @@ function ambiguousNote(count: number): string {
   return ` ${count} other sample-labeled ${count === 1 ? "work item" : "work items"} could not be verified; inspect ${count === 1 ? "it" : "them"} in Jira or choose another space.`;
 }
 
-function enabledGateValidators(world: World): number {
-  const inventory = world.state.workflowInventory;
+function rawTransitionGateCount(world: World, raw: Record<string, unknown>): number {
   let count = 0;
-  for (const workflow of inventory.workflows ?? []) {
-    for (const raw of (workflow.transitions as Record<string, unknown>[] | undefined) ?? []) {
-      for (const rawValidator of (raw.validators as Record<string, unknown>[] | undefined) ?? []) {
-        const params = rawValidator.parameters as { key?: unknown; disabled?: unknown } | undefined;
-        if (
-          rawValidator.ruleKey === "forge:expression-validator" &&
-          params?.key === workflowExtension(world.fixture.input) &&
-          params.disabled === "false"
-        )
-          count += 1;
-      }
-    }
+  for (const rawValidator of (raw.validators as Record<string, unknown>[] | undefined) ?? []) {
+    const params = rawValidator.parameters as { key?: unknown; disabled?: unknown } | undefined;
+    if (
+      rawValidator.ruleKey === "forge:expression-validator" &&
+      params?.key === workflowExtension(world.fixture.input) &&
+      (params.disabled === undefined || params.disabled === "false")
+    )
+      count += 1;
   }
   return count;
+}
+
+function enabledGateValidators(world: World): number {
+  let count = 0;
+  for (const workflow of world.state.workflowInventory.workflows ?? [])
+    for (const raw of (workflow.transitions as Record<string, unknown>[] | undefined) ?? [])
+      count += rawTransitionGateCount(world, raw);
+  return count;
+}
+
+function enabledGateValidatorsOn(world: World, transitionId: string): number {
+  let count = 0;
+  for (const workflow of world.state.workflowInventory.workflows ?? [])
+    for (const raw of (workflow.transitions as Record<string, unknown>[] | undefined) ?? [])
+      if (String(raw.id) === transitionId) count += rawTransitionGateCount(world, raw);
+  return count;
+}
+
+function assertGatesOnGuardedTransitions(world: World, expected: number): void {
+  assert.ok(world.guardedTransitions.length > 0, "the world has a guarded release transition");
+  for (const transition of world.guardedTransitions)
+    assert.equal(
+      enabledGateValidatorsOn(world, transition.id),
+      expected,
+      `guarded transition ${transition.id} has ${expected} enabled Containment validator(s)`,
+    );
+  assert.equal(
+    enabledGateValidators(world),
+    expected * world.guardedTransitions.length,
+    "enabled Containment validators sit exactly on the world's guarded transitions",
+  );
 }
 
 function stripGateValidators(world: World): void {
@@ -2608,8 +2653,11 @@ interface SecondRunConfig {
 }
 
 function secondRunConfig(world: World): SecondRunConfig {
-  const done = world.guardedTransitions[0];
-  assert.ok(done, "the world has a guarded release transition");
+  const releaseStatus = world.options.releaseStatus.trim().toLowerCase();
+  const done = world.guardedTransitions.find(
+    (transition) => transition.to.name.trim().toLowerCase() === releaseStatus,
+  );
+  assert.ok(done, "the world has a guarded transition into its configured release status");
   return {
     projectId: world.options.projectId,
     issueTypeId: world.options.issueTypeId,
@@ -2734,7 +2782,8 @@ async function heroRun(
   const corrHash = panel.report.hash;
   const corrRev = panel.revision;
   assert.notEqual(corrHash, baseHash);
-  const refusal = await world.releasePost(lotIssueId, world.guardedTransitions[0].id);
+  const done = secondRunConfig(world).done;
+  const refusal = await world.releasePost(lotIssueId, done.id);
   assert.equal(refusal.status, 400);
   assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
 
@@ -2760,12 +2809,9 @@ async function heroRun(
     SIGNER_ACCOUNT,
   );
   assert.equal(resigned.ok, true, resigned.error);
-  const released = await world.releasePost(lotIssueId, world.guardedTransitions[0].id);
+  const released = await world.releasePost(lotIssueId, done.id);
   assert.equal(released.status, 204);
-  assert.deepEqual(world.issueStatus(lotIssueId), {
-    id: world.guardedTransitions[0].to.id,
-    name: world.guardedTransitions[0].to.name,
-  });
+  assert.deepEqual(world.issueStatus(lotIssueId), { id: done.to.id, name: done.to.name });
 
   panel = await memberPanel(world, failureIssueId);
   const candidatesReply = await world.invokeLab("onsetCandidates", {}, failExt, MEMBER_ACCOUNT);
@@ -2813,7 +2859,7 @@ async function heroRun(
     assert.equal((approved.value as { pending?: unknown }).pending, true);
     assert.deepEqual(
       world.issueStatus(lotIssueId),
-      { id: world.guardedTransitions[0].to.id, name: world.guardedTransitions[0].to.name },
+      { id: done.to.id, name: done.to.name },
       "an interrupted onset approval leaves the sample lot at Done",
     );
   }
@@ -2909,7 +2955,7 @@ async function assertGuidedRerun(world: World, page: AdminPage): Promise<string>
     (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
   );
   assert.ok(failure?.issueId && lot?.issueId, "the re-run maps fresh sample work items");
-  const refusal = await world.releasePost(lot.issueId!, world.guardedTransitions[0].id);
+  const refusal = await world.releasePost(lot.issueId!, secondRunConfig(world).done.id);
   assert.equal(refusal.status, 400);
   assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
   return failure.issueId!;
@@ -2917,6 +2963,7 @@ async function assertGuidedRerun(world: World, page: AdminPage): Promise<string>
 
 const SECOND_RUN_CASES: { title: string; options: WorldOptions }[] = [
   { title: "baseline", options: SECOND_RUN_OPTIONS },
+  { title: `fixture ${MULTI_TRANSITION_FIXTURE}`, options: MULTI_TRANSITION_OPTIONS },
   ...RECORDED_CHAINS.map((recorded) => ({
     title: `recorded ${recorded.file}`,
     options: recorded.options,
@@ -2938,7 +2985,7 @@ for (const run of SECOND_RUN_CASES) {
     assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
     const notice = await heroRun(world, "complete");
     assert.equal(sampleIssues(world).length, 23);
-    assert.equal(enabledGateValidators(world), 1);
+    assertGatesOnGuardedTransitions(world, 1);
     const retained = world.issues.get(notice.noticeId);
     assert.ok(retained, "the withdrawn notice draft exists");
     const retainedBefore = snapshotIssue(retained);
@@ -2965,7 +3012,7 @@ for (const run of SECOND_RUN_CASES) {
         for (const key of issue._props.keys())
           if (J569_PROPERTY_KEYS.includes(key)) leftoverPropertyKeys.push(`${issue.key}:${key}`);
     assert.deepEqual(leftoverPropertyKeys, [], "no other app property key from jira.ts:569 remains");
-    assert.equal(enabledGateValidators(world), 1, "the workflow still has exactly one enabled validator");
+    assertGatesOnGuardedTransitions(world, 1);
     assert.equal((await world.db.listRecords(SITE)).length, 0);
     assert.ok(await world.db.getSettings(SITE), "Reset retains settings");
 
@@ -2976,7 +3023,7 @@ for (const run of SECOND_RUN_CASES) {
       (await world.db.listRecords(SITE)).find(
         (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
       )!.issueId!,
-      world.guardedTransitions[0].id,
+      secondRunConfig(world).done.id,
     );
     assert.equal(refusal.status, 400);
     assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
@@ -3021,7 +3068,7 @@ for (const run of SECOND_RUN_CASES) {
         else
           assert.deepEqual(first.issueStatus(firstLot.issueId), { id: HELD_STATUS_ID, name: "Held" });
         assert.equal(sampleIssues(first).length, 23);
-        assert.equal(enabledGateValidators(first), 1);
+        assertGatesOnGuardedTransitions(first, 1);
         const expectedMessage = earlierExpectation(first);
         const earlierSnapshot = snapshotSampleIssues(first);
         assert.ok(notice.noticeId);
@@ -3029,7 +3076,7 @@ for (const run of SECOND_RUN_CASES) {
         const second = createWorld({ ...run.options }, first.state);
         if (!keepValidator) {
           stripGateValidators(second);
-          assert.equal(enabledGateValidators(second), 0);
+          assertGatesOnGuardedTransitions(second, 0);
         }
         const secondStart = second.calls.length;
 
@@ -3113,7 +3160,7 @@ for (const run of SECOND_RUN_CASES) {
       await runGuidedSetup(firstPage);
       assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
       assert.equal(sampleIssues(first).length, 22);
-      assert.equal(enabledGateValidators(first), 1);
+      assertGatesOnGuardedTransitions(first, 1);
       const config = secondRunConfig(first);
       const expectedMessage = earlierExpectation(first);
       const earlierSnapshot = snapshotSampleIssues(first);
@@ -3121,7 +3168,7 @@ for (const run of SECOND_RUN_CASES) {
       const second = createWorld({ ...run.options }, first.state);
       if (!keepValidator) {
         stripGateValidators(second);
-        assert.equal(enabledGateValidators(second), 0);
+        assertGatesOnGuardedTransitions(second, 0);
       }
       const secondStart = second.calls.length;
       const page = await launchAdmin(second);
@@ -3480,6 +3527,26 @@ async function attemptCreate(world: World): Promise<ResolverReply> {
   });
 }
 
+async function craftEarlierReleaseLot(
+  world: World,
+  lotId: string,
+  instrumentId: string,
+): Promise<{ id: string; key: string }> {
+  const lot = lotRecord(lotId, instrumentId);
+  const created = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(lot)],
+    properties: [{ key: "asfound", value: lot }],
+  });
+  world.issues.get(created.id)!.fields.status = { ...secondRunConfig(world).done.to };
+  return created;
+}
+
+function eventProbeValue(at: string) {
+  return { version: 1, id: "x", instrumentId: "y", at, kind: "maintenance", summary: "z" };
+}
+
+const EVENT_PROBE_LABELS = ["asfound-event", `asfound-event-${"a".repeat(24)}`];
+
 test("second run: Create refuses an earlier record carrying an explicit Containment property key", async () => {
   const world = createWorld({ ...SECOND_RUN_OPTIONS });
   const record = instrumentRecord("BAL-91");
@@ -3653,6 +3720,88 @@ test("second run: Create asks for inspection for a notice item with a conflictin
   assert.equal(reply.ok, false);
   assert.equal(reply.error, ambiguousStopMessage(1, created.key));
   assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: the baseline world keeps a single guarded transition while the three-way fixture exposes three", () => {
+  const baseline = createWorld({ ...SECOND_RUN_OPTIONS });
+  assert.equal(baseline.guardedTransitions.length, 1);
+  assert.equal(secondRunConfig(baseline).done.to.name, "Done");
+  const multi = createWorld({ ...MULTI_TRANSITION_OPTIONS });
+  assert.equal(multi.guardedTransitions.length, 3);
+  assert.deepEqual(
+    [...new Set(multi.guardedTransitions.map((transition) => transition.to.name))].sort(),
+    ["Done", "Released"],
+  );
+  assert.equal(secondRunConfig(multi).done.to.name, "Done");
+});
+
+test("second run: Create asks for inspection for a lone held label without Containment properties", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, { labels: ["asfound-held"] });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: a lone held label is excluded from the earlier-installation count and example", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const malformed = await craftSampleItem(world, { labels: ["asfound-held"] });
+  const earlier = await craftEarlierReleaseLot(world, "GP-2693", "BAL-100");
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(1, earlier.key)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(malformed.key), false);
+});
+
+test("second run: Create asks for inspection for an event item whose payload has an invalid time", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, {
+    labels: EVENT_PROBE_LABELS,
+    properties: [{ key: "asfound-event", value: eventProbeValue("not-a-time") }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: an event item with an invalid time is excluded from the earlier-installation count and example", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const malformed = await craftSampleItem(world, {
+    labels: EVENT_PROBE_LABELS,
+    properties: [{ key: "asfound-event", value: eventProbeValue("not-a-time") }],
+  });
+  const earlier = await craftEarlierReleaseLot(world, "GP-2694", "BAL-101");
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(1, earlier.key)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(malformed.key), false);
+});
+
+test("second run: Create asks for inspection for an event item carrying a conflicting record identity label", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, {
+    labels: [...EVENT_PROBE_LABELS, `asfound-${"b".repeat(20)}`],
+    properties: [{ key: "asfound-event", value: eventProbeValue("2026-07-14T00:00:00Z") }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: an event item with a conflicting record identity label is excluded from the earlier-installation count and example", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const malformed = await craftSampleItem(world, {
+    labels: [...EVENT_PROBE_LABELS, `asfound-${"b".repeat(20)}`],
+    properties: [{ key: "asfound-event", value: eventProbeValue("2026-07-14T00:00:00Z") }],
+  });
+  const earlier = await craftEarlierReleaseLot(world, "GP-2695", "BAL-102");
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(1, earlier.key)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(malformed.key), false);
 });
 
 test("judging clock keeps step 1 and the gate unchanged at both window edges", { timeout: 120_000 }, async () => {

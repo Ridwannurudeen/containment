@@ -171,6 +171,21 @@ function sampleEvent(input: unknown): SampleEvent {
   return value as unknown as SampleEvent;
 }
 
+export function sampleEventProperty(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const payload = value as Record<string, unknown>;
+  if (payload.version !== 1) return false;
+  const event: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(payload))
+    if (key !== "version") event[key] = item;
+  try {
+    sampleEvent(event);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function eventSetup(
   issue: JiraIssue,
   projectId: string,

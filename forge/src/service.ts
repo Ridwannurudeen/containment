@@ -37,6 +37,7 @@ import {
   PRIVATE_LOT_CUSTOMER,
   SAMPLE_LABEL,
   CHECK_PROPOSAL_LABEL,
+  sampleEventProperty,
   normalizeJiraGroupName,
   type JiraIssue,
 } from "./jira.ts";
@@ -285,19 +286,6 @@ function noticeWithdrawalProperty(
     original.hash === draft.hash &&
     original.revision === draft.revision
   );
-}
-
-function sampleEventProperty(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  if (record.version !== 1) return false;
-  if (![record.id, record.instrumentId, record.at, record.summary].every(nonEmptyText))
-    return false;
-  if (record.kind !== "asset tag" && record.kind !== "maintenance" && record.kind !== "deviation")
-    return false;
-  if (record.linkedTo !== undefined && (!nonEmptyText(record.linkedTo) || record.linkedTo === record.id))
-    return false;
-  return true;
 }
 
 /** Bind a pre-upgrade lab without a persisted generation to its saved mappings. */
@@ -1551,11 +1539,11 @@ export class LabService {
     const hasKey = (key: string) =>
       keys.includes(key) || Object.hasOwn(properties, key);
     const held = labels.includes(HELD_LABEL);
-    const recordLabel = labels.some((label) => RECORD_IDENTITY_LABEL.test(label));
-    const eventLabel = labels.some((label) => EVENT_IDENTITY_LABEL.test(label));
+    const recordLabels = labels.filter((label) => RECORD_IDENTITY_LABEL.test(label));
+    const eventLabels = labels.filter((label) => EVENT_IDENTITY_LABEL.test(label));
+    const noticeLabels = labels.filter((label) => NOTICE_IDENTITY_LABEL.test(label));
     const eventMarker = labels.includes("asfound-event");
     const draftLabel = labels.includes("asfound-draft-notice");
-    const noticeLabel = labels.some((label) => NOTICE_IDENTITY_LABEL.test(label));
     const withdrawnLabel = labels.includes("asfound-notice-withdrawn");
     const hasRecord = hasKey("asfound");
     const hasNotice = hasKey("asfound-notice");
@@ -1569,15 +1557,15 @@ export class LabService {
       hasNotice ||
       hasWithdrawal ||
       draftLabel ||
-      noticeLabel ||
+      noticeLabels.length > 0 ||
       withdrawnLabel ||
       labels.includes("asfound-notice-superseded");
     const conflictingNoticeIdentity =
       hasRecord ||
-      recordLabel ||
+      recordLabels.length > 0 ||
       hasEvent ||
       eventMarker ||
-      eventLabel ||
+      eventLabels.length > 0 ||
       hasEventSetup ||
       hasLookback ||
       hasContainment ||
@@ -1585,7 +1573,13 @@ export class LabService {
       held;
     if (noticeLike) {
       const draft = noticeDraftProperty(properties["asfound-notice"]);
-      if (draftLabel && noticeLabel && hasNotice && draft && !conflictingNoticeIdentity) {
+      if (
+        draftLabel &&
+        noticeLabels.length === 1 &&
+        hasNotice &&
+        draft &&
+        !conflictingNoticeIdentity
+      ) {
         const history =
           !hasWithdrawal && !withdrawnLabel
             ? true
@@ -1604,15 +1598,12 @@ export class LabService {
         return "ambiguous";
       }
       const expectedLabel = identityLabel(record);
-      const otherRecordLabels = labels.filter(
-        (label) => RECORD_IDENTITY_LABEL.test(label) && label !== expectedLabel,
-      );
       if (
-        !labels.includes(expectedLabel) ||
-        otherRecordLabels.length > 0 ||
+        recordLabels.length !== 1 ||
+        recordLabels[0] !== expectedLabel ||
         hasEvent ||
         eventMarker ||
-        eventLabel
+        eventLabels.length > 0
       )
         return "ambiguous";
       const status = issue.fields.status;
@@ -1634,11 +1625,17 @@ export class LabService {
           releasedLot,
       };
     }
-    if (hasEvent || eventMarker || eventLabel) {
+    if (
+      hasEvent ||
+      eventMarker ||
+      eventLabels.length > 0 ||
+      recordLabels.length > 0
+    ) {
       if (
         hasEvent &&
         eventMarker &&
-        eventLabel &&
+        eventLabels.length === 1 &&
+        recordLabels.length === 0 &&
         sampleEventProperty(properties["asfound-event"]) &&
         !held &&
         !hasLookback &&
@@ -1649,7 +1646,6 @@ export class LabService {
         return { stateful: true };
       return "ambiguous";
     }
-    if (held) return { stateful: true };
     return "ambiguous";
   }
 
