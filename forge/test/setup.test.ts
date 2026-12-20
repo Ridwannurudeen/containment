@@ -402,6 +402,20 @@ describe("admin setup diagnostics", () => {
     assert.equal(result.optional[1].ok, false);
     assert.equal(result.optional[2].ok, false);
   });
+  test("Self-test asks to run guided setup again when release status ids are not stored", async () => {
+    const app = fixture();
+    app.installGate();
+    const result = await app.run();
+    assert.equal(result.ok, true);
+    const row = result.optional.find(({ name }) => name === "Workflow protection");
+    assert.ok(row);
+    assert.equal(row.checked, true);
+    assert.equal(row.ok, false);
+    assert.equal(
+      row.message,
+      "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.",
+    );
+  });
   for (const [coverage, transition, verified] of [
     ["current-workflow", "31", true],
     ["previous-workflow", "31", false],
@@ -1123,7 +1137,7 @@ describe("Forge SQL diagnostic round trip", () => {
     const app = fixture("jira", SAMPLES["mass-v3"]);
     await db.ensureSchema();
     sqlite.prepare("INSERT INTO asfound_settings (site_id, settings_json) VALUES (?, ?)")
-      .run(site, JSON.stringify(configured));
+      .run(site, JSON.stringify({ ...configured, releaseStatusIds: ["9"] }));
     const insert = sqlite.prepare(`INSERT INTO asfound_records
       (site_id, record_kind, record_id, record_json, issue_id, issue_key, ready)
       VALUES (?, ?, ?, ?, ?, ?, TRUE)`);

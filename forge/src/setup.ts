@@ -307,13 +307,17 @@ export class SetupSelfTest {
             : undefined;
           const verified = receipt && inspected.coverage?.id === receipt.coverageId &&
             inspected.coverage.transitions.some(({ id }) => id === receipt.transitionId);
+          const unverifiedMessage =
+            configured.releaseStatusIds === undefined && inspected.installed
+              ? "Run guided setup (install) again to record the release status ids."
+              : inspected.message;
           return {
             name: "Workflow protection",
             ok: Boolean(verified),
             checked: true,
             message: receipt && verified
               ? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" (Jira transition ID ${receipt.transitionId}) and the fictional lot stayed "${receipt.status}". Validator coverage inspected separately on all ${inspected.transitionCount} configured release transitions.`
-              : `Workflow protection is unverified. ${inspected.message}`,
+              : `Workflow protection is unverified. ${unverifiedMessage}`,
           };
         });
       }
