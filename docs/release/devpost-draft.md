@@ -173,7 +173,7 @@ Staging receipts from 19 and 20 Dec 2026 are recorded here; each still needs its
 - The saved-onset next action appeared once, in the header, and the panel loaded without an error or Retry. Verified on staging candidate 8, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - The Look-back panel loaded normally with the new Jira response readers; the admin preflight and guided setup were not re-run live on this candidate. Verified on staging candidate 9, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - Still open on the judged build and production: the fresh-install cold storage path (not yet seen live), Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
-- Cold reinstall, offline only: with fresh app storage, no saved settings and the retained validator, the local regression suite allows ordinary **Done** on an unheld item and refuses **Done** for a retained hold property or a failed item read [41]. The comparable Jira rehearsal requires owner approval and remains open.
+- Cold reinstall, offline only: with fresh app storage, no saved settings and the retained validator, the local regression suite allows ordinary **Done** on an unheld item and refuses **Done** when Jira retains the `asfound-containment` property or the item read fails. The fixture twins have identical labels without `asfound-held`; only the held twin carries the property [41]. The comparable Jira rehearsal requires owner approval and remains open.
 
 ## Challenges
 

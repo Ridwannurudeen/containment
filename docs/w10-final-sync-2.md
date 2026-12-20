@@ -209,3 +209,25 @@ Teamwork Graph: not checked | forge/test/admin-ui.test.ts:2472,2479
 Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available. | forge/src/setup.ts:178
 Workflow protection is unverified. Run guided setup (install) again to record the release status ids. | forge/test/setup.test.ts:416
 ```
+
+## Phase B1 fix
+
+Source pin unchanged at `5d0fa68`; this fix is documentation only at `19a4289`. Finding FS2-B1-1 is corrected in the owner checklist, the proposed site guide, both judge guides and the Devpost draft.
+
+- The Install Test 2 reinstall row and the proposed site guide now condition the comparison on a verified retained validator, fresh app storage, absent saved settings, matching labels on both synthetic items without `asfound-held`, and the `asfound-containment` property on only the held twin. If any of these cannot be confirmed, the result is recorded as inconclusive.
+- A generic verification refusal is recorded without assigning a cause unless a failed item read is confirmed. Saved settings on cold storage also produce it (`forge/test/release-regression.test.ts:1273-1292`).
+- Source basis: `hasLotHoldMarker` at `forge/src/containment.ts:419-421` checks the `asfound-held` label or the `asfound-containment` property. The cold-value short-circuit at `forge/src/containment.ts:2445-2457` reads the item only when `getSettings` returns `undefined` and the target is not a release status. The fixture twins share the same label list and differ only in the property (`forge/test/release-regression.test.ts:1235-1243`).
+
+### Phase B1 fix label grep log
+
+The query was `git grep -n -F -e <literal> 19a4289 -- forge/src/containment.ts forge/src/records.ts forge/src/index.ts forge/static/admin.ts forge/static/index.html forge/manifest.yml forge/test/release-regression.test.ts` for each literal. Output is reduced to relevant hits.
+
+```text
+asfound-held | forge/src/containment.ts:60
+asfound-containment | forge/src/containment.ts:421,434,2183,2386,2509,3364; forge/test/release-regression.test.ts:734,1237
+Done | forge/src/records.ts:124; forge/static/admin.ts:894,916,923,938; forge/static/index.html:78
+Configure | forge/src/index.ts:75,350; forge/static/index.html:237
+Lab | forge/manifest.yml:181; forge/src/index.ts:5,44,58,105,115,120,175
+Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person. | forge/src/containment.ts:74
+The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval. | forge/src/index.ts:1534; forge/test/release-regression.test.ts:1064
+```
