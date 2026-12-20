@@ -3,53 +3,15 @@ import { THERMAL_SAMPLE_NAME } from "../../shared/sample-lab.ts";
 import type { LookBackReport } from "../../shared/engine.ts";
 import { LEGACY_RELEASE_STATUS, SETTINGS_CHANGED, type SiteSettings } from "../src/records.ts";
 import type { InvestigationPreview } from "../src/index.ts";
-import type { WorkflowPreflight } from "../src/workflow.ts";
 import { discoverIssueIds } from "../ui/src/graph.ts";
 import { consequence, date, needsReview, number, ONSETS, reviewChange } from "../ui/src/lookback.ts";
-import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError, validReply } from "../ui/src/platform-reply.ts";
+import type { adminReplies, Bootstrap } from "../ui/src/admin-replies.ts";
+import {
+  decodeReply, replyError, PLATFORM_WRITE_ERROR, PlatformReplyError,
+  type Payload, type ReplyValue,
+} from "../ui/src/platform-reply.ts";
 
-interface Bootstrap {
-  settings: SiteSettings | null;
-  settingsVersion: string | null;
-  projects: { id: string; key: string; name: string }[];
-  linkTypes: { id: string; name: string }[];
-  recordsMode: SiteSettings["recordsMode"];
-  sample: {
-    count: number;
-    ready: boolean;
-    optionalSetup?: boolean;
-    id?: string;
-    creating?: boolean;
-    resetting?: boolean;
-    resetRequired?: boolean;
-    operation?: string;
-    generation?: string;
-    resetOperation?: string;
-  };
-  samples: { id: string; name: string }[];
-  defaultSample: string;
-  failure: { id: string; key?: string } | null;
-  lotCustomerConflicts?: { issueId: string; issueKey?: string; lotId: string }[];
-}
-interface CustomerConflict {
-  jiraCustomer: string;
-  sqlCustomer: string;
-  previous: { jiraCustomer: string } | null;
-  version: string;
-}
-interface Progress {
-  done: boolean;
-  message: string;
-  operation?: string;
-}
-interface SelfTest {
-  ok: boolean;
-  sampleReady: boolean;
-  checks: { name: string; ok: boolean; message: string }[];
-  /** This build's engine against the frozen reference workbook. */
-  reference?: { name: string; ok: boolean; message: string };
-  optional?: OptionalCheck[];
-}
+type Progress = ReplyValue<(typeof adminReplies)["createSample"]>;
 interface OptionalCheck {
   name: string;
   ok: boolean;
@@ -58,17 +20,6 @@ interface OptionalCheck {
   inconclusive?: boolean;
   message: string;
 }
-type Reply<T> =
-  | { ok: true; value: T }
-  | {
-      ok: false;
-      error: string;
-      pending?: "storage";
-      retryAfterSeconds?: number;
-    };
-
-const ADMIN_READ_REQUEST = /^(?:boot|proj|preflight|preview)/;
-
 class StoragePendingError extends Error {
   constructor(
     message: string,
@@ -144,32 +95,14 @@ function investigationProject(): string | undefined {
   return state?.projects.find(({ id }) => id === projectId)?.key;
 }
 
-async function request<T>(
-  name: string,
-  payload?: Record<string, unknown>,
-): Promise<T> {
-  let reply: Reply<T>;
-  try {
-    const response = await invoke<Reply<T>>(name, payload);
-    const envelope = response as { body?: unknown } | null | undefined;
-    const body = (envelope?.body ?? envelope) as
-      | (Reply<T> & { ok?: unknown; error?: unknown; value?: unknown })
-      | null
-      | undefined;
-    if (
-      !body ||
-      (body.ok === true
-        ? !("value" in body) ||
-          !validReply(name, (body as { value: unknown }).value, payload)
-        : body.ok !== false || typeof body.error !== "string")
-    )
-      throw 0;
-    reply = body as Reply<T>;
-  } catch {
-    throw new PlatformReplyError(
-      ADMIN_READ_REQUEST.test(name) ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR,
-    );
-  }
+async function request<K extends keyof typeof adminReplies>(name: K, payload?: Payload) {
+  const [response, { adminReplies: contract }] = await Promise.all([
+    invoke<unknown>(name, payload),
+    import("../ui/src/admin-replies.ts"),
+  ]).catch(() => {
+    throw replyError(name, payload);
+  });
+  const reply = decodeReply(contract, name, response, payload);
   if (!reply.ok) {
     if (reply.pending === "storage")
       throw new StoragePendingError(reply.error, reply.retryAfterSeconds);
@@ -278,7 +211,7 @@ async function projectDetails(selected = ""): Promise<void> {
   );
   controls();
   if (!selectedProject) return;
-  const result = await request<{ issueTypes: { id: string; name: string }[] }>(
+  const result = await request(
     "projectDetails",
     { projectId: selectedProject },
   );
@@ -392,10 +325,10 @@ function reviewConflict(
 ): void {
   let first: HTMLButtonElement | undefined;
   void action(async () => {
-    const found = await request<CustomerConflict | null>("legacyLotCustomer", {
+    const found = await request("legacyLotCustomer", {
       issueId: conflict.issueId,
     });
-    if (!found) {
+    if (!found || "resolved" in found) {
       await load(true);
       status.textContent = `Lot ${conflict.lotId} no longer has a customer conflict.`;
       return;
@@ -528,7 +461,7 @@ async function load(preserve = false): Promise<void> {
   clearSelfTest();
   let next: Bootstrap;
   try {
-    next = await request<Bootstrap>("bootstrap");
+    next = await request("bootstrap");
   } catch (error: unknown) {
     if (preserve || !(error instanceof StoragePendingError)) throw error;
     const waitCountdown = async (seconds: number, label: string) => {
@@ -666,6 +599,7 @@ async function action(
   problem.hidden = true;
   status.textContent = pending;
   controls(work === load);
+  let reloadOnly = false;
   try {
     await work();
     if (!state)
@@ -679,9 +613,10 @@ async function action(
         : "The action failed. Retry the action.";
     status.textContent = "";
     problem.hidden = false;
-    const staleSettings = error instanceof Error && error.message === SETTINGS_CHANGED;
-    retry.textContent = staleSettings ? "Reload" : "Retry";
-    retryAction = staleSettings
+    reloadOnly = error instanceof Error && (error.message === SETTINGS_CHANGED ||
+      (error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));
+    retry.textContent = reloadOnly ? "Reload" : "Retry";
+    retryAction = reloadOnly
       ? () => action(() => load(true), "Reloading lab settings…", () => saveButton)
       : () => action(work, pending, focus);
     errorText.setAttribute("tabindex", "-1");
@@ -689,7 +624,7 @@ async function action(
   } finally {
     if (!state) {
       problem.hidden = false;
-      retryAction = () => action(load, "Loading lab settings…");
+      if (!reloadOnly) retryAction = () => action(load, "Loading lab settings…");
     }
     busy = false;
     controls();
@@ -724,7 +659,7 @@ function settingsDraft() {
 }
 async function preflightWorkflow(): Promise<string> {
   status.textContent = "Checking the release workflow…";
-  const result = await request<WorkflowPreflight>("preflightWorkflow", settingsDraft());
+  const result = await request("preflightWorkflow", settingsDraft());
   if (result.compatible !== true) throw new Error(result.message);
   return result.message;
 }
@@ -736,7 +671,7 @@ checkWorkflow.addEventListener("click", () => {
 });
 async function save(): Promise<string> {
   clearSelfTest();
-  const result = await request<{ message: string }>("saveSettings", {
+  const result = await request("saveSettings", {
     settingsVersion: state?.settingsVersion,
     ...settingsDraft(),
   });
@@ -765,13 +700,9 @@ function progress(
     let result: Progress;
     try {
       do {
-        result = await request<Progress>(name, payload);
+        result = await request(name, payload);
         status.textContent = result.message;
         if (!result.done) {
-          if (!result.operation)
-            throw new Error(
-              "Sample progress could not be verified. Reload to resume setup.",
-            );
           payload = { operation: result.operation };
           if (pauseAfterEvidence) payload.pauseAfterEvidence = true;
           if (optionalSetup) payload.optionalSetup = true;
@@ -843,15 +774,7 @@ reset.addEventListener("click", () => {
 run.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
-    const result = await request<{
-      counts: {
-        "still conforms": number;
-        "now fails": number;
-        indeterminate: number;
-      };
-      policy: string;
-      hash: string;
-    }>("runLookBack");
+    const result = await request("runLookBack");
     const output = element("look-back");
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
     output.hidden = false;
@@ -880,7 +803,7 @@ retry.addEventListener("click", () => {
 installGate.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
-    const result = await request<{ message: string }>("installReleaseGate");
+    const result = await request("installReleaseGate");
     status.textContent = result.message;
   }, "Checking the release workflow and installing the release gate…");
 });
@@ -896,7 +819,7 @@ verifyGate.addEventListener("click", () => {
     }
     attempted = true;
     clearSelfTest();
-    const result = await request<{ verified: boolean; message: string }>(
+    const result = await request(
       "verifyReleaseGate",
       {
         generation,
@@ -957,7 +880,7 @@ prepare.addEventListener("click", () => {
         );
       railStates[1].textContent = "Done";
       begin(2);
-      const gate = await request<{ installed?: boolean; message: string }>("installReleaseGate");
+      const gate = await request("installReleaseGate");
       if (gate.installed !== true) {
         gateProtection.textContent = `Workflow protection is unverified. ${gate.message}`;
         throw new Error(gate.message);
@@ -965,7 +888,7 @@ prepare.addEventListener("click", () => {
       railStates[2].textContent = "Done";
       begin(3);
       verifyAttempted = true;
-      const result = await request<{ verified: boolean; message: string }>(
+      const result = await request(
         "verifyReleaseGate",
         {
           generation: sample.generation,
@@ -992,7 +915,7 @@ prepare.addEventListener("click", () => {
 selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
-    const result = await request<SelfTest>("selfTest");
+    const result = await request("selfTest");
     if (state) {
       const generation = state.sample.generation;
       try {
@@ -1008,10 +931,7 @@ selfTest.addEventListener("click", () => {
         return;
       }
     }
-    for (const check of [
-      ...(result.reference ? [result.reference] : []),
-      ...result.checks,
-    ]) {
+    for (const check of [result.reference, ...result.checks]) {
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.ok ? "passed" : "needs attention"}`;
@@ -1023,7 +943,7 @@ selfTest.addEventListener("click", () => {
       selfTestResults.append(item);
     }
     const optional = await Promise.all(
-      (result.optional ?? []).map((check) =>
+      result.optional.map((check): OptionalCheck | Promise<OptionalCheck> =>
         check.name === "Teamwork Graph" ? graphProbe(check) : check,
       ),
     );
@@ -1397,7 +1317,7 @@ previewButton.addEventListener("click", () => {
   if (prepare.hidden) return;
   void action(async () => {
     if (prepare.hidden) return;
-    const preview = await request<InvestigationPreview>("previewInvestigation");
+    const preview = await request("previewInvestigation");
     renderPreview(preview, false);
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
@@ -1409,7 +1329,7 @@ previewCorrectionButton.addEventListener("click", () => {
   void action(async () => {
     if (prepare.hidden) return;
     const preview =
-      shownPreview ?? (await request<InvestigationPreview>("previewInvestigation"));
+      shownPreview ?? (await request("previewInvestigation"));
     renderPreview(preview, true);
     status.textContent =
       "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.";

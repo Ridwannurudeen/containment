@@ -46,6 +46,10 @@ function enginePreview() {
   };
 }
 const previewValue = enginePreview();
+const SAMPLE_GENERATION = "7dc7dc3d-7ce1-42b4-9cb8-21a41cfea741";
+const REPLACEMENT_GENERATION = "cc5560bd-1cca-4b4d-a68e-8476aed588c2";
+const RESET_OPERATION = "1b197007-6525-4731-8c43-043b3d5624c4";
+const passedReference = { name: "Reference arithmetic", ok: true, message: "71 of 71 reference rows match." };
 
 const html = await readFile("static/index.html", "utf8");
 const bundle = await build({
@@ -190,6 +194,8 @@ async function fixture(
             value: {
               ok: !flags.needsFix,
               sampleReady: sample.ready,
+              reference: passedReference,
+              optional: [],
               checks: names.map((entry, index) => ({
                 name: entry,
                 ok: !flags.needsFix || index !== 2,
@@ -212,7 +218,9 @@ async function fixture(
               ],
             },
           };
-        if (name === "bootstrap")
+        if (name === "bootstrap") {
+          const generation = sample.generation ?? sample.operation ??
+            (sample.count || sample.creating || sample.resetting || sample.resetRequired ? SAMPLE_GENERATION : undefined);
           return {
             ok: true,
             ...(bootstrapAgentSync ? { agentSync: bootstrapAgentSync } : {}),
@@ -239,10 +247,10 @@ async function fixture(
               ],
               recordsMode: "jira",
               sample: {
-                ...(sample.count || sample.creating || sample.resetting
-                  ? { generation: "fixture-generation" }
-                  : {}),
                 ...sample,
+                generation: sample.resetOperation ? undefined : generation || undefined,
+                operation: sample.creating && !sample.resetting && !sample.resetRequired
+                  ? sample.operation : undefined,
               },
               samples: SELECTABLE_SAMPLES.map((id) => ({
                 id,
@@ -253,6 +261,7 @@ async function fixture(
               ...bootstrapExtra,
             },
           };
+        }
         throw new Error(`Unexpected operation ${name}`);
       },
     },
@@ -484,12 +493,12 @@ test("a new install opens populated evidence before finishing optional fictional
         sample.count = 18;
         sample.ready = true;
         sample.optionalSetup = true;
-        sample.generation = "core-ready";
+        sample.generation = SAMPLE_GENERATION;
         return { ok: true, value: { done: true, message: "Evidence ready." } };
       }
-      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready", optionalSetup: true });
+      assert.deepEqual({ ...(payload as object) }, { operation: SAMPLE_GENERATION, optionalSetup: true });
       if (phases === 2)
-        return { ok: true, value: { done: false, operation: "core-ready", message: "Bound the hold." } };
+        return { ok: true, value: { done: false, operation: SAMPLE_GENERATION, message: "Bound the hold." } };
       return { ok: false, error: "The optional hold could not be finished." };
     }
     return undefined;
@@ -551,10 +560,10 @@ test("the guide reaches the investigation before finishing the sample and verify
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name === "createSample") {
       if (!sample.ready) {
-        Object.assign(sample, { count: 18, ready: true, generation: "original", optionalSetup: true });
+        Object.assign(sample, { count: 18, ready: true, generation: SAMPLE_GENERATION, optionalSetup: true });
         steps.push("create");
       } else {
-        assert.deepEqual({ ...(payload as object) }, { operation: "original", optionalSetup: true });
+        assert.deepEqual({ ...(payload as object) }, { operation: SAMPLE_GENERATION, optionalSetup: true });
         sample.optionalSetup = false;
         steps.push("finish");
       }
@@ -563,7 +572,9 @@ test("the guide reaches the investigation before finishing the sample and verify
     if (name === "selfTest") steps.push("test");
     if (name === "installReleaseGate" || name === "verifyReleaseGate") {
       steps.push(name);
-      return { ok: true, value: { message: "Checked.", verified: true } };
+      return name === "installReleaseGate"
+        ? { ok: true, value: { message: "Checked.", installed: true, transitionCount: 1 } }
+        : { ok: true, value: { message: "Checked.", verified: true } };
     }
   });
   const button = (id: string) => f.document.getElementById(id) as HTMLButtonElement;
@@ -582,7 +593,7 @@ test("the guide reaches the investigation before finishing the sample and verify
 
 test("reloading paused creation exposes the investigation without replaying optional setup", async () => {
   const f = await fixture(true, undefined, {}, {
-    count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: "core-ready",
+    count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: SAMPLE_GENERATION,
   });
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails"]);
   const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
@@ -612,7 +623,7 @@ test("passing core checks cannot announce readiness for an unfinished sample", a
   const f = await fixture(true, undefined, {}, {
     count: 18, ready: false, creating: true, id: "mass-v3",
   }, (name) => name === "selfTest"
-    ? { ok: true, value: { ok: true, sampleReady: false, checks: [] } }
+    ? { ok: true, value: { ok: true, sampleReady: false, checks: [], reference: passedReference, optional: [] } }
     : undefined);
   f.button.click();
   await f.settled();
@@ -622,11 +633,11 @@ test("passing core checks cannot announce readiness for an unfinished sample", a
 });
 
 test("Self-test withdraws an open investigation when another administrator replaces it with incomplete inputs", async () => {
-  const sample = { count: 18, ready: true, id: "mass-v3", generation: "original", optionalSetup: true };
+  const sample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION, optionalSetup: true };
   const f = await fixture(true, undefined, {}, sample, (name) => {
     if (name !== "selfTest") return;
-    Object.assign(sample, { ready: false, generation: "replacement", optionalSetup: false });
-    return { ok: true, value: { ok: true, sampleReady: false, checks: [] } };
+    Object.assign(sample, { ready: false, generation: REPLACEMENT_GENERATION, optionalSetup: false });
+    return { ok: true, value: { ok: true, sampleReady: false, checks: [], reference: passedReference, optional: [] } };
   });
   const open = f.document.getElementById("open-investigation") as HTMLButtonElement;
   assert.equal(open.hidden, false);
@@ -655,11 +666,11 @@ test("workflow verification is explicit, reports its recorded result and clears 
     true,
     undefined,
     { releaseStatus: "Done" },
-    { count: 18, ready: true, id: "mass-v3", generation: "visible-generation" },
+    { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION },
     (name, payload) => {
       if (name !== "verifyReleaseGate") return undefined;
       assert.deepEqual({ ...(payload as Record<string, unknown>) }, {
-        generation: "visible-generation", projectId: "1", issueTypeId: "2", releaseStatus: "Done",
+        generation: SAMPLE_GENERATION, projectId: "1", issueTypeId: "2", releaseStatus: "Done",
       });
       return {
         ok: true,
@@ -700,7 +711,7 @@ test("workflow verification is explicit, reports its recorded result and clears 
 
 for (const sample of [
   { count: 18, ready: false, id: "mass-v3" },
-  { count: 18, ready: true, id: "mass-v3", resetting: true },
+  { count: 18, ready: false, id: "mass-v3", resetting: true },
   { count: 16, ready: true, id: "mass-v2" },
   { count: 18, ready: true, id: "mass-v3", generation: "" },
 ])
@@ -756,6 +767,7 @@ test("self-test restores the workflow protection receipt independently of invest
             ok: true,
             sampleReady: true,
             checks: [],
+            reference: passedReference,
             optional: [
               {
                 name: "Workflow protection",
@@ -785,6 +797,7 @@ test("reopened Setup points an administrator to the saved refusal after sample a
       ok: true,
       value: {
         ok: true, sampleReady: true, checks: [],
+        reference: passedReference,
         optional: [{ name: "Workflow protection", ok: true, message: receipt }],
       },
     };
@@ -797,7 +810,7 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   assert.equal(protection.textContent, receipt);
   f.mutation.run = async (name) => {
     assert.equal(name, "runLookBack");
-    return { ok: true, value: { counts: {}, policy: "step", hash: "fictional" } };
+    return { ok: true, value: { counts: previewValue.report.counts, policy: "step", hash: previewValue.report.hash } };
   };
   (f.document.getElementById("run") as HTMLButtonElement).click();
   await f.settled();
@@ -862,7 +875,7 @@ test("Self-test renders all checks and removes stale results when settings are e
   f.button.click();
   await f.settled();
   assert.equal(f.results.hidden, false);
-  assert.equal(f.results.children.length, 5);
+  assert.equal(f.results.children.length, 6);
   assert.ok(f.document.activeElement === f.results);
   assert.match(f.status.textContent!, /self-test passed/);
   const project = f.document.getElementById("project")!;
@@ -928,7 +941,7 @@ for (const error of ["SQL", "Jira", "types"] as const)
     f.button.click();
     await f.settled();
     assert.equal(f.calls.filter((name) => name === "selfTest").length, 1);
-    assert.equal(f.results.children.length, 5);
+    assert.equal(f.results.children.length, 6);
     assert.match(f.status.textContent!, /Setup needs attention/);
   });
 
@@ -938,7 +951,7 @@ for (const error of ["SQL", "Jira", "types"] as const)
     f.button.click();
     await f.settled();
     assert.match(f.status.textContent!, /self-test passed/);
-    assert.equal(f.results.children.length, 5);
+    assert.equal(f.results.children.length, 6);
     assert.equal(f.document.getElementById("problem")!.hidden, false);
     assert.match(
       f.document.getElementById("error")!.textContent!,
@@ -1017,7 +1030,7 @@ for (const [name, id] of [
     const f = await fixture();
     f.button.click();
     await f.settled();
-    assert.equal(f.results.children.length, 5);
+    assert.equal(f.results.children.length, 6);
     const observed: { hidden: boolean; count: number }[] = [];
     f.mutation.run = async (operation) => {
       assert.equal(operation, name);
@@ -1065,7 +1078,7 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
       sample.resetting = true;
       return {
         ok: true,
-        value: { done: false, message: "Deleted one sample work item.", operation: "reset-token" },
+        value: { done: false, message: "Deleted one sample work item.", operation: RESET_OPERATION },
       };
     }
     throw new f.dom.window.Error("Connection interrupted after deletion.");
@@ -1097,7 +1110,7 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
 });
 
 test("Retry after a lost final Reset reply only refreshes a replacement lab", async () => {
-  const sample = { count: 1, ready: false, id: "mass-v2", generation: "original" };
+  const sample = { count: 1, ready: false, id: "mass-v2", generation: SAMPLE_GENERATION };
   const f = await fixture(true, undefined, {}, sample);
   const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
   const reset = f.document.getElementById("reset") as HTMLButtonElement;
@@ -1105,7 +1118,7 @@ test("Retry after a lost final Reset reply only refreshes a replacement lab", as
   f.mutation.run = async (name, payload) => {
     assert.equal(name, "resetSample");
     payloads.push(payload);
-    Object.assign(sample, { count: 18, ready: true, id: "mass-v3", generation: "replacement" });
+    Object.assign(sample, { count: 18, ready: true, id: "mass-v3", generation: REPLACEMENT_GENERATION });
     throw new f.dom.window.Error("Final Reset reply was lost.");
   };
   confirmation.value = "RESET";
@@ -1115,7 +1128,7 @@ test("Retry after a lost final Reset reply only refreshes a replacement lab", as
   (f.document.getElementById("retry") as HTMLButtonElement).click();
   await f.settled();
   assert.equal(payloads.length, 1);
-  assert.equal(JSON.stringify(payloads[0]), '{"confirmation":"RESET","generation":"original"}');
+  assert.deepEqual(structuredClone(payloads[0]), { confirmation: "RESET", generation: SAMPLE_GENERATION });
   assert.match(f.document.getElementById("sample-state")!.textContent!, /18 sample records ready/);
   assert.equal(confirmation.value, "");
   assert.equal(reset.disabled, true);
@@ -1156,14 +1169,14 @@ test("Create interrupted after a saved batch restores persisted controls without
     assert.equal(name, "createSample");
     payloads.push(payload);
     if (payloads.length === 1) {
-      Object.assign(sample, { count: 1, creating: true, operation: "original-operation" });
+      Object.assign(sample, { count: 1, creating: true, operation: SAMPLE_GENERATION });
       return { ok: true, value: { done: false, message: "Created first item.", operation: sample.operation } };
     }
     return { ok: false, error: "Connection interrupted during creation." };
   };
   (f.document.getElementById("create") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2","projectId":"1"},{"operation":"original-operation"}]');
+  assert.deepEqual(structuredClone(payloads), [{ sample: "mass-v2", projectId: "1" }, { operation: SAMPLE_GENERATION }]);
   assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted during creation/);
   assert.match(f.document.getElementById("sample-state")!.textContent!, /1 sample records saved/);
   assert.equal((f.document.getElementById("sample-choice") as HTMLSelectElement).disabled, true);
@@ -1181,14 +1194,14 @@ test("Retry after another tab resets a sample keeps the original continuation", 
     assert.equal(name, "createSample");
     payloads.push(payload);
     if (payloads.length === 1)
-      return { ok: true, value: { done: false, message: "Created first item.", operation: "reset-operation" } };
+      return { ok: true, value: { done: false, message: "Created first item.", operation: RESET_OPERATION } };
     return { ok: false, error: "This sample setup is no longer active." };
   };
   (f.document.getElementById("create") as HTMLButtonElement).click();
   await f.settled();
   (f.document.getElementById("retry") as HTMLButtonElement).click();
   await f.settled();
-  assert.equal(JSON.stringify(payloads), '[{"sample":"mass-v2","projectId":"1"},{"operation":"reset-operation"},{"operation":"reset-operation"}]');
+  assert.deepEqual(structuredClone(payloads), [{ sample: "mass-v2", projectId: "1" }, { operation: RESET_OPERATION }, { operation: RESET_OPERATION }]);
 });
 
 test("Retry after an unacknowledged first Create refreshes without starting a new operation", async () => {
@@ -1277,7 +1290,7 @@ for (const ready of [false, true])
       count: ready ? 13 : 4,
       ready,
       id: "thermal",
-      ...(!ready ? { creating: true, operation: "thermal-operation" } : {}),
+      ...(!ready ? { creating: true, operation: SAMPLE_GENERATION } : {}),
     });
     const button = (id: string) =>
       f.document.getElementById(id) as HTMLButtonElement;
@@ -1300,7 +1313,7 @@ for (const ready of [false, true])
     if (!ready) assert.match(sampleState, thermalEnabled ? /resumes setup/ : /Use Reset sample lab/);
     f.mutation.run = async (name, payload) => {
       assert.equal(name, "resetSample");
-      assert.equal(JSON.stringify(payload), '{"confirmation":"RESET","generation":"fixture-generation"}');
+      assert.deepEqual(structuredClone(payload), { confirmation: "RESET", generation: SAMPLE_GENERATION });
       return { ok: true, value: { done: true, message: "Reset completed." } };
     };
     const confirmation = f.document.getElementById(
@@ -1328,6 +1341,7 @@ test("Self-test lists the computed reference-row agreement first", async () => {
           agentSync: "ready",
           value: {
             ok: matched === 71,
+            sampleReady: true,
             checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
             reference: {
               name: "Reference arithmetic",
@@ -1360,7 +1374,9 @@ test("native self-test ignores obsolete remote sync fields", async () => {
           agentSync: "unverified",
           value: {
             ok: true,
+            sampleReady: true,
             checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            reference: passedReference,
             optional: [],
           },
         }
@@ -1395,7 +1411,9 @@ test("optional integration checks remain separate while core setup passes", asyn
           ok: true,
           value: {
             ok: true,
+            sampleReady: true,
             checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+            reference: passedReference,
             optional: [
               {
                 name: "Native Rovo",
@@ -1417,7 +1435,7 @@ test("optional integration checks remain separate while core setup passes", asyn
   f.button.click();
   await f.settled();
   const integrations = f.document.getElementById("optional-results")!;
-  assert.equal(f.results.children.length, 1);
+  assert.equal(f.results.children.length, 2);
   assert.equal(integrations.children.length, 2);
   assert.equal(integrations.hidden, false);
   assert.match(integrations.textContent!, /Native Rovo/);
@@ -1431,7 +1449,7 @@ test("optional integration checks remain separate while core setup passes", asyn
 });
 
 test("reloading an interrupted sample resumes its persisted choice before any records exist", async () => {
-  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: "original-operation" };
+  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: SAMPLE_GENERATION };
   const payloads: unknown[] = [];
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name !== "createSample") return undefined;
@@ -1444,7 +1462,7 @@ test("reloading an interrupted sample resumes its persisted choice before any re
       value: { done: true, message: "Resumed sample ready." },
     };
   });
-  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation"}]');
+  assert.deepEqual(structuredClone(payloads), [{ operation: SAMPLE_GENERATION }]);
   assert.match(f.status.textContent!, /Resumed sample ready/);
   assert.equal(
     (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
@@ -1598,7 +1616,7 @@ test("an interrupted reset with no remaining records stays recoverable and never
 });
 
 test("a failed persisted Create with zero records keeps its choice and offers confirmed Reset", async () => {
-  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: "original-operation" };
+  const sample = { count: 0, ready: false, id: "mass-v2", creating: true, operation: SAMPLE_GENERATION };
   const f = await fixture(true, undefined, {}, sample, (name) =>
     name === "createSample"
       ? { ok: false, error: "Jira work item creation is unavailable. Retry." }
@@ -1625,7 +1643,7 @@ test("a failed persisted Create with zero records keeps its choice and offers co
 });
 
 test("an interrupted mass-v3 sample resumes using its saved operation", async () => {
-  const sample = { count: 4, ready: false, id: "mass-v3", creating: true, operation: "original-operation" };
+  const sample = { count: 4, ready: false, id: "mass-v3", creating: true, operation: SAMPLE_GENERATION };
   const payloads: unknown[] = [];
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name !== "createSample") return undefined;
@@ -1637,7 +1655,7 @@ test("an interrupted mass-v3 sample resumes using its saved operation", async ()
       value: { done: true, message: "Saved sample resumed." },
     };
   });
-  assert.equal(JSON.stringify(payloads), '[{"operation":"original-operation","pauseAfterEvidence":true}]');
+  assert.deepEqual(structuredClone(payloads), [{ operation: SAMPLE_GENERATION, pauseAfterEvidence: true }]);
   assert.equal(
     (f.document.getElementById("sample-choice") as HTMLSelectElement).value,
     "mass-v3",
@@ -1906,17 +1924,17 @@ test("setup rail chains saveSettings, full mass-v3 createSample without pauseAft
       phases++;
       if (phases === 1) {
         assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "5" });
-        return { ok: true, value: { done: false, operation: "op-1", message: "Created 9 records." } };
+        return { ok: true, value: { done: false, operation: SAMPLE_GENERATION, message: "Created 9 records." } };
       }
-      assert.deepEqual({ ...(payload as object) }, { operation: "op-1" });
-      Object.assign(sample, { count: 18, ready: true, optionalSetup: false, generation: "gen-1" });
+      assert.deepEqual({ ...(payload as object) }, { operation: SAMPLE_GENERATION });
+      Object.assign(sample, { count: 18, ready: true, optionalSetup: false, generation: SAMPLE_GENERATION });
       return { ok: true, value: { done: true, message: "Sample ready." } };
     }
     if (name === "installReleaseGate")
       return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
     if (name === "verifyReleaseGate") {
       assert.deepEqual({ ...(payload as object) }, {
-        generation: "gen-1", projectId: "5", issueTypeId: "2", releaseStatus: "Done",
+        generation: SAMPLE_GENERATION, projectId: "5", issueTypeId: "2", releaseStatus: "Done",
       });
       return verifiedReply;
     }
@@ -1958,7 +1976,7 @@ for (const [label, install, verify] of [
   }],
 ] as const)
   test(`setup rail halts fail-closed on shared/read-only workflow guidance without running verifyReleaseGate or claiming verified protection (${label})`, async () => {
-    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION }, (name) => {
       if (name === "installReleaseGate") return { ok: true, value: install };
       if (name === "verifyReleaseGate") return { ok: true, value: verify };
     });
@@ -1967,9 +1985,14 @@ for (const [label, install, verify] of [
     await f.settled();
     assert.deepEqual(r.resolvers(), verify ? ["installReleaseGate", "verifyReleaseGate"] : ["installReleaseGate"]);
     assert.equal(f.document.getElementById("problem")!.hidden, false);
-    assert.match(r.error(), new RegExp(`^${(verify ?? install).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    if ("installed" in install) {
+      assert.match(r.error(), new RegExp(`^${(verify ?? install).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(r.protection(), /unverified/);
+    } else {
+      assert.equal(r.error(), "Forge did not confirm this action. Refresh to see whether it finished before trying again.");
+      assert.match(r.protection(), /Run Self-test to check workflow protection/);
+    }
     assert.doesNotMatch(r.protection(), /Workflow protection verified/);
-    assert.match(r.protection(), /unverified/);
     assert.deepEqual(r.states(), verify
       ? ["Done", "Done", "Done", "Stopped"]
       : ["Done", "Done", "Stopped", "Not started"]);
@@ -1977,21 +2000,21 @@ for (const [label, install, verify] of [
   });
 
 test("setup rail resumes cleanly when sample evidence exists with optionalSetup pending", async () => {
-  const sample = { count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: "core-ready" };
+  const sample = { count: 18, ready: true, optionalSetup: true, id: "mass-v3", generation: SAMPLE_GENERATION };
   let phases = 0;
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name === "createSample") {
       phases++;
-      assert.deepEqual({ ...(payload as object) }, { operation: "core-ready", optionalSetup: true });
+      assert.deepEqual({ ...(payload as object) }, { operation: SAMPLE_GENERATION, optionalSetup: true });
       if (phases === 1)
-        return { ok: true, value: { done: false, operation: "core-ready", message: "Bound the hold." } };
+        return { ok: true, value: { done: false, operation: SAMPLE_GENERATION, message: "Bound the hold." } };
       sample.optionalSetup = false;
       return { ok: true, value: { done: true, message: "Optional sample setup complete." } };
     }
     if (name === "installReleaseGate")
       return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
     if (name === "verifyReleaseGate") {
-      assert.equal((payload as { generation: string }).generation, "core-ready");
+      assert.equal((payload as { generation: string }).generation, SAMPLE_GENERATION);
       return verifiedReply;
     }
   });
@@ -2016,7 +2039,7 @@ for (const failing of RAIL_RESOLVERS)
         return { ok: true, value: { message: "Settings saved." } };
       }
       if (name === "createSample") {
-        Object.assign(sample, { count: 18, ready: true, generation: "gen-1" });
+        Object.assign(sample, { count: 18, ready: true, generation: SAMPLE_GENERATION });
         return { ok: true, value: { done: true, message: "Sample ready." } };
       }
       if (name === "installReleaseGate")
@@ -2037,7 +2060,7 @@ for (const failing of RAIL_RESOLVERS)
   });
 
 test("setup rail Retry after an attempted verification only reloads setup", async () => {
-  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION }, (name) => {
     if (name === "installReleaseGate")
       return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
     if (name === "verifyReleaseGate")
@@ -2105,7 +2128,7 @@ test("Configure disclosure toggles meet the 24 px target above 480 px and previe
 });
 
 test("setup rail Done steps clear when another action withdraws the protection receipt", async () => {
-  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: "gen-1" }, (name) => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION }, (name) => {
     if (name === "installReleaseGate")
       return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } };
     if (name === "verifyReleaseGate") return verifiedReply;
@@ -2410,6 +2433,7 @@ const graphRowReply = (name: string) =>
           ok: true,
           sampleReady: true,
           checks: [{ name: "SQL storage", ok: true, message: "Ready." }],
+          reference: passedReference,
           optional: [
             { name: "Teamwork Graph", ok: false, checked: false, message: "Graph access is not checked here." },
             { name: "MCP", ok: false, checked: false, message: "Not checked here." },
@@ -2916,9 +2940,36 @@ test("Configure malformed bootstrap replies show the fixed read sentence without
     );
     assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
   }
+  for (const extra of [
+    { projects: [null] },
+    { lotCustomerConflicts: [null] },
+    { failure: { id: null } },
+  ]) {
+    const f = await fixture(true, undefined, {}, undefined, undefined, undefined, extra);
+    assert.equal(
+      f.document.getElementById("error")!.textContent,
+      "Forge did not return a reply. This can happen on the first open after install or an update.",
+    );
+    assert.deepEqual(f.calls, ["bootstrap"]);
+  }
 });
 
-test("Configure malformed action replies show the fixed write sentence without decode errors", async () => {
+test("Configure Reload reads setup after an unconfirmed release-gate installation", async () => {
+  const f = await fixture();
+  f.mutation.run = async () => ({ ok: true, value: {} });
+  (f.document.getElementById("install-gate") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.document.getElementById("error")!.textContent!, /Forge did not confirm/);
+  const reload = f.document.getElementById("retry") as HTMLButtonElement;
+  assert.equal(reload.textContent, "Reload");
+  reload.click();
+  await f.settled();
+  assert.deepEqual(f.calls.filter((name) => name !== "projectDetails"), [
+    "bootstrap", "installReleaseGate", "bootstrap",
+  ]);
+});
+
+test("Configure malformed Self-test replies show fixed guidance without decode errors", async () => {
   for (const reply of [{ body: { ok: false } }, { body: { ok: true, value: null } }, { ok: true, value: { checks: null } }]) {
     const f = await fixture(
       true,
@@ -2931,10 +2982,72 @@ test("Configure malformed action replies show the fixed write sentence without d
     await f.settled();
     assert.equal(
       f.document.getElementById("error")!.textContent!,
-      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+      "Forge did not return a reply. This can happen on the first open after install or an update.",
     );
     assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
   }
+});
+
+test("R2-06 malformed Self-test statuses cannot announce investigation readiness", async () => {
+  const failedSql = { name: "SQL storage", ok: false, message: "SQL storage needs attention." };
+  const failedReference = { name: "Reference arithmetic", ok: false, message: "Reinstall and retry." };
+  for (const id of ["mass-v3", "thermal"] as const) {
+    let value: unknown;
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id }, (name) =>
+      name === "selfTest" && value !== undefined ? { ok: true, value } : undefined,
+    );
+    f.button.click();
+    await f.settled();
+    assert.match(f.status.textContent!, /Investigation ready/, id);
+    for (const malformed of [
+      { ok: "false", sampleReady: "false", checks: [failedSql] },
+      { ok: true, sampleReady: "false", checks: [] },
+      { ok: true, sampleReady: true, checks: [failedSql] },
+      { ok: true, sampleReady: true, checks: [], reference: failedReference },
+    ]) {
+      value = { reference: passedReference, optional: [], ...malformed };
+      const before = f.calls.length;
+      f.button.click();
+      await f.settled();
+      assert.doesNotMatch(f.status.textContent!, /Investigation ready|self-test passed/, id);
+      assert.equal(f.results.hidden, true, id);
+      assert.equal(
+        f.document.getElementById("error")!.textContent,
+        "Forge did not return a reply. This can happen on the first open after install or an update.",
+      );
+      assert.deepEqual(f.calls.slice(before), ["selfTest"]);
+    }
+  }
+});
+
+test("R2-09 malformed Configure previews show fixed guidance before rendering", async () => {
+  let value: unknown;
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name) =>
+    name === "previewInvestigation" ? { ok: true, value } : undefined,
+  );
+  const preview = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
+  const report = f.document.getElementById("preview-report")!;
+  for (const malformed of [
+    { report: {} },
+    { ...previewValue, report: { ...previewValue.report, results: [null] } },
+    { ...previewValue, correction: { ...previewValue.correction, report: {} } },
+  ]) {
+    value = malformed;
+    preview.click();
+    await f.settled();
+    assert.equal(
+      f.document.getElementById("error")!.textContent,
+      "Forge did not return a reply. This can happen on the first open after install or an update.",
+    );
+    assert.equal(report.hidden, true);
+  }
+  value = previewValue;
+  preview.click();
+  await f.settled();
+  assert.equal(report.hidden, false);
+  assert.match(f.status.textContent!, /Preview ready/);
+  assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 4);
+  assert.deepEqual(rail(f).resolvers(), []);
 });
 
 test("Configure renders a sanitized Self-test probe row without the raw marker", async () => {
@@ -2953,6 +3066,7 @@ test("Configure renders a sanitized Self-test probe row without the raw marker",
               ok: true,
               sampleReady: true,
               checks: [],
+              reference: passedReference,
               optional: [{ name: "Rovo/MCP handlers", ok: false, checked: true, message: row }],
             },
           }
@@ -2992,6 +3106,32 @@ function assertThermalConfigure(f: Awaited<ReturnType<typeof fixture>>) {
 const thermalSamples = (["mass-v3", "mass-v2", "thermal"] as const).map(
   (id) => ({ id, name: SAMPLES[id].name }),
 );
+
+test("R2-10 malformed bootstrap operation never auto-creates a sample", async () => {
+  for (const id of ["mass-v3", "thermal"] as const) {
+    const sample = { count: 0, ready: false, creating: true, id };
+    for (const state of [
+      { ...sample, operation: {}, generation: SAMPLE_GENERATION },
+      { ...sample, operation: "malformed", generation: "malformed" },
+      { ...sample, operation: SAMPLE_GENERATION, generation: REPLACEMENT_GENERATION },
+      { ...sample, creating: "false", operation: SAMPLE_GENERATION, generation: SAMPLE_GENERATION },
+    ]) {
+      const f = await fixture(
+        true, undefined, {}, sample,
+        (name) => name === "createSample" ? { ok: false, error: "Invalid operation." } : undefined,
+        undefined, { samples: thermalSamples, sample: state },
+      );
+      assert.equal(f.calls.includes("createSample"), false, id);
+      assert.equal(
+        f.document.getElementById("error")!.textContent,
+        "Forge did not return a reply. This can happen on the first open after install or an update.",
+      );
+      (f.document.getElementById("retry") as HTMLButtonElement).click();
+      await f.settled();
+      assert.deepEqual(f.calls, ["bootstrap", "bootstrap"]);
+    }
+  }
+});
 
 test("Configure follows the empty-site thermal choice and clears the previous mass preview", async () => {
   const payloads: unknown[] = [];
@@ -3036,11 +3176,11 @@ test("Configure follows the empty-site thermal choice and clears the previous ma
 });
 
 for (const sample of [
-  { count: 0, ready: false, creating: true, id: "thermal", operation: "thermal-op" },
+  { count: 0, ready: false, creating: true, id: "thermal", operation: SAMPLE_GENERATION },
   { count: 3, ready: false, id: "thermal" },
   { count: 0, ready: false, resetRequired: true, id: "thermal" },
   { count: 13, ready: true, id: "thermal" },
-  { count: 0, ready: false, resetting: true, id: "thermal", resetOperation: "thermal-reset" },
+  { count: 0, ready: false, resetting: true, id: "thermal", resetOperation: RESET_OPERATION },
 ]) {
   test(`Configure uses the persisted thermal identity with the picker option switched off (${JSON.stringify(sample)})`, async () => {
     const f = await fixture(true, undefined, {}, sample, undefined, undefined, {
@@ -3055,10 +3195,10 @@ for (const sample of [
 }
 
 test("Configure resumes a saved thermal Create without mass-v3 setup", async () => {
-  const sample = { count: 0, ready: false, creating: true, id: "thermal", operation: "thermal-op" };
+  const sample = { count: 0, ready: false, creating: true, id: "thermal", operation: SAMPLE_GENERATION };
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name !== "createSample") return;
-    assert.deepEqual({ ...(payload as object) }, { operation: "thermal-op" });
+    assert.deepEqual({ ...(payload as object) }, { operation: SAMPLE_GENERATION });
     Object.assign(sample, { count: 13, ready: true, creating: false, operation: undefined });
     return { ok: true, value: { done: true, message: "Created." } };
   }, undefined, { samples: thermalSamples });
@@ -3102,16 +3242,16 @@ test("thermal Self-test separates the build check from sample evidence and keeps
 });
 
 test("resetting a thermal site keeps thermal selected and guided setup hidden", async () => {
-  const sample = { count: 13, ready: true, id: "thermal", generation: "thermal-gen" };
+  const sample = { count: 13, ready: true, id: "thermal", generation: SAMPLE_GENERATION };
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name === "resetSample") {
-      assert.deepEqual({ ...(payload as object) }, { confirmation: "RESET", generation: "thermal-gen" });
+      assert.deepEqual({ ...(payload as object) }, { confirmation: "RESET", generation: SAMPLE_GENERATION });
       Object.assign(sample, { count: 0, ready: false, generation: undefined });
       return { ok: true, value: { done: true, message: "Reset." } };
     }
     if (name === "createSample") {
       assert.deepEqual({ ...(payload as object) }, { sample: "thermal", projectId: "1" });
-      Object.assign(sample, { count: 13, ready: true, generation: "new-thermal-gen" });
+      Object.assign(sample, { count: 13, ready: true, generation: REPLACEMENT_GENERATION });
       return { ok: true, value: { done: true, message: "Created." } };
     }
   }, undefined, { samples: thermalSamples });
@@ -3167,6 +3307,7 @@ test("Configure keeps mass controls hidden after a saved thermal bootstrap and w
       ok: true, value: {
         ok: true, sampleReady: true, checks: [],
         reference: { name: "Reference arithmetic", ok: true, message: "71 of 71 reference rows match. This build recomputed mass-v3." },
+        optional: [],
       },
     };
   });

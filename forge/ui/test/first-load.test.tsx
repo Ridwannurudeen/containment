@@ -9,7 +9,11 @@ import { reportForCalibration } from "../../src/core.ts";
 import type { LabRecord } from "../../src/records.ts";
 import { sampleRecords } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
-import type { Client } from "../src/client.ts";
+import {
+  MeasurementSaveOutcomeUnknown,
+  StoragePendingError,
+  type Client,
+} from "../src/client.ts";
 import { MODELS, type PanelData } from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -56,6 +60,15 @@ const bridgeBundle = await build({
           contents:
             "export const invoke = (...args) => __firstLoadHost.invoke(...args); export const router = __firstLoadHost.router; export const view = __firstLoadHost.view; export const requestJira = (...args) => __firstLoadHost.requestJira(...args); export const requestTeamworkGraph = () => {}; export const Jira = { Project: 'project' }; export const realtime = {};",
         }));
+        // The bundled bridge and rendered App must share error class identities.
+        plugin.onResolve({ filter: /^\.\/client\.ts$/ }, () => ({
+          path: "client",
+          namespace: "client",
+        }));
+        plugin.onLoad({ filter: /.*/, namespace: "client" }, () => ({
+          contents:
+            "export const { MeasurementSaveOutcomeUnknown, StoragePendingError } = __firstLoadHost;",
+        }));
       },
     },
   ],
@@ -81,6 +94,8 @@ function bridged(
     `${bridgeCode}; return bridge.client;`,
   )({
     invoke,
+    MeasurementSaveOutcomeUnknown,
+    StoragePendingError,
     router: host.router ?? {},
     view: host.view ?? {},
     requestJira: host.requestJira ?? (async () => {
@@ -712,6 +727,144 @@ test("the slow-load line clears on terminal failure after a mixed retry sequence
     assert.doesNotMatch(view.container.textContent!, /Still loading|HOST-ONLY/);
     await advance(t, 20000);
     assert.equal(calls, 3);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("R2-05: nested malformed snapshot values show the fixed read guidance in Look-back and Lab", async (t) => {
+  for (const mode of ["panel", "lab"] as const) {
+    const app = fixture("mass-v3");
+    const snapshot = app.snapshot();
+    const action = mode === "panel" ? "panelSnapshot" : "labSnapshot";
+    const control = bridged(app, async (name, payload) => ({
+      ok: true,
+      value: await app.client.request(name, payload),
+    }));
+    const valid = render(<App mode={mode} client={control} />);
+    try {
+      await flush();
+      if (mode === "panel")
+        assert.ok(valid.getByRole("heading", { name: "Look-back: REF-100G" }));
+      else assert.ok(valid.getByRole("tab", { name: "Look-back" }));
+          assert.ok(!valid.queryByRole("alert"));
+    } finally {
+      valid.unmount();
+    }
+
+    const malformed = {
+      records: { records: [null] },
+      failures: { failures: [null] },
+      ...(mode === "lab"
+        ? { lookBacks: { lookBacks: [null] } }
+        : { holds: { containment: { holds: [null] } } }),
+    };
+    for (const [field, override] of Object.entries(malformed)) {
+      await t.test(`${mode} ${field}`, async (subtest) => {
+        subtest.mock.timers.enable({ apis: ["setTimeout"] });
+        const reads: string[] = [];
+        const client = bridged(app, async (name, payload) => {
+          if (name !== action)
+            return { ok: true, value: await app.client.request(name, payload) };
+          reads.push(name);
+          return { ok: true, value: { ...snapshot, ...override } };
+        });
+        const view = render(<App mode={mode} client={client} />);
+        try {
+          await flush();
+          await advance(subtest, 2000);
+          await advance(subtest, 4000);
+          assert.deepEqual(reads, [action, action, action]);
+          assert.equal(view.getByRole("alert").querySelector("p")?.textContent, READ_SENTENCE);
+          assert.doesNotMatch(view.container.textContent!, /Cannot read|TypeError/);
+        } finally {
+          view.unmount();
+          subtest.mock.timers.reset();
+        }
+      });
+    }
+  }
+});
+
+test("R2-07: an empty Lab write receipt never claims a save or replays the write", async (t) => {
+  for (const action of ["saveMeasurements", "saveRecord"] as const) {
+    await t.test(action, async (subtest) => {
+      subtest.mock.timers.enable({ apis: ["setTimeout"] });
+      const app = fixture("mass-v3");
+      const invoked: { name: string; payload?: Record<string, unknown> }[] = [];
+      const client = bridged(app, async (name, payload) => {
+        invoked.push({ name, payload });
+        if (name === action) return { ok: true, value: {} };
+        return { ok: true, value: await app.client.request(name, payload) };
+      });
+      const view = render(<App mode="lab" client={client} />);
+      try {
+        await flush();
+        if (action === "saveMeasurements") {
+          fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+          fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+          fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+          await flush();
+          fireEvent.click(view.getByRole("button", { name: "Import 2 measurements" }));
+          await flush();
+          const saveAt = invoked.findIndex(({ name }) => name === action);
+          const rows = invoked[saveAt]?.payload?.rows;
+          assert.ok(Array.isArray(rows));
+          assert.equal(rows.length, 2);
+          assert.ok(invoked.slice(saveAt + 1).some(({ name }) => name === "labSnapshot"));
+          assert.ok(view.getByText("Measurement save could not be confirmed. Check the current lab before importing again."));
+          assert.ok(view.getByRole("button", { name: "Check saved measurements" }));
+        } else {
+          fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+          fireEvent.click(view.getByRole("button", { name: "Calibrations" }));
+          fireEvent.change(view.getByLabelText("Calibration valid until (ISO, optional)"), {
+            target: { value: "2027-01-01T00:00:00.000Z" },
+          });
+          fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+          await flush();
+          assert.ok(view.getByText(WRITE_SENTENCE));
+        }
+        assert.ok(!view.queryByRole("button", { name: "Return to failed calibration" }));
+        assert.doesNotMatch(view.container.textContent!, /(?:^|\s)Saved\.|Measurements saved/);
+        await advance(subtest, 30000);
+        assert.equal(invoked.filter(({ name }) => name === action).length, 1);
+      } finally {
+        view.unmount();
+        subtest.mock.timers.reset();
+      }
+    });
+  }
+});
+
+test("R2-08: an empty GP-26Q4 hold receipt leaves the lot unresolved when its refresh fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: { name: string; payload?: Record<string, unknown> }[] = [];
+  const client = bridged(app, async (name, payload) => {
+    invoked.push({ name, payload });
+    if (name === "holdLot") return { ok: true, value: {} };
+    if (name === "panelSnapshot" && invoked.some((call) => call.name === "holdLot"))
+      return { ok: false, error: "Jira permission denied. Check access and retry." };
+    return { ok: true, value: await app.client.request(name, payload) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    const row = view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await flush();
+    const holdAt = invoked.findIndex(({ name }) => name === "holdLot");
+    assert.equal(invoked[holdAt]?.payload?.lotId, "GP-26Q4");
+    assert.ok(!view.container.textContent?.includes("The change was saved"));
+    assert.ok(within(row).getByRole("alert").textContent?.includes(WRITE_SENTENCE));
+    fireEvent.click(within(row).getByRole("button", { name: "Refresh Look-back" }));
+    await flush();
+    assert.ok(invoked.slice(holdAt + 1).some(({ name }) => name === "panelSnapshot"));
+    assert.match(within(row).getByRole("alert").textContent!, /Jira permission denied/);
+    assert.ok(!/The change was saved|Held ·/.test(view.container.textContent ?? ""));
+    await advance(t, 20000);
+    assert.equal(invoked.filter(({ name }) => name === "holdLot").length, 1);
   } finally {
     view.unmount();
     t.mock.timers.reset();
