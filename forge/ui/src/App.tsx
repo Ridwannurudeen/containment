@@ -1317,7 +1317,7 @@ export function App({
                 ? panel.containment.corrections.at(-1)?.after.hash === panel.report.hash
                   ? "A correction is saved for this evidence. See What the correction changed below."
                   : "A correction is saved for earlier evidence. See What the correction changed below."
-                : walkthroughState(panel, "panel")?.headline
+                : walkthroughState(panel, "panel")?.recoveries.some(({ deviation }) => deviation === "different-onset")
                   ? "Holds, notices and approvals are in Lots and customers below. Follow the saved-onset guidance above."
                   : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
