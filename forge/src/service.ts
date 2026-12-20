@@ -212,6 +212,93 @@ export function sampleOf(
 }
 const identityLabel = (record: LabRecord) =>
   `asfound-${createHash("sha256").update(identity(record)).digest("hex").slice(0, 20)}`;
+const RECORD_IDENTITY_LABEL = /^asfound-[0-9a-f]{20}$/;
+const EVENT_IDENTITY_LABEL = /^asfound-event-[0-9a-f]{24}$/;
+const NOTICE_IDENTITY_LABEL = /^asfound-notice-[0-9a-f]{24}$/;
+
+function nonEmptyText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function exactObjectKeys(value: unknown, expected: string[]): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index]))
+    return undefined;
+  return record;
+}
+
+function noticeDraftProperty(value: unknown) {
+  const record = exactObjectKeys(value, [
+    "calibrationIssueId",
+    "draft",
+    "hash",
+    "lotId",
+    "lotIssueId",
+    "revision",
+    "version",
+  ]);
+  if (!record || record.version !== 1 || record.draft !== true) return undefined;
+  if (
+    ![
+      record.lotId,
+      record.lotIssueId,
+      record.calibrationIssueId,
+      record.hash,
+      record.revision,
+    ].every(nonEmptyText)
+  )
+    return undefined;
+  return {
+    calibrationIssueId: record.calibrationIssueId as string,
+    hash: record.hash as string,
+    revision: record.revision as string,
+  };
+}
+
+function evidenceIdentity(value: unknown) {
+  const record = exactObjectKeys(value, ["calibrationIssueId", "hash", "revision"]);
+  if (
+    !record ||
+    ![record.calibrationIssueId, record.hash, record.revision].every(nonEmptyText)
+  )
+    return undefined;
+  return {
+    calibrationIssueId: record.calibrationIssueId as string,
+    hash: record.hash as string,
+    revision: record.revision as string,
+  };
+}
+
+function noticeWithdrawalProperty(
+  value: unknown,
+  draft: { calibrationIssueId: string; hash: string; revision: string },
+): boolean {
+  const record = exactObjectKeys(value, ["original", "superseding", "version"]);
+  if (!record || record.version !== 1) return false;
+  const original = evidenceIdentity(record.original);
+  const superseding = evidenceIdentity(record.superseding);
+  if (!original || !superseding) return false;
+  return (
+    original.calibrationIssueId === draft.calibrationIssueId &&
+    original.hash === draft.hash &&
+    original.revision === draft.revision
+  );
+}
+
+function sampleEventProperty(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.version !== 1) return false;
+  if (![record.id, record.instrumentId, record.at, record.summary].every(nonEmptyText))
+    return false;
+  if (record.kind !== "asset tag" && record.kind !== "maintenance" && record.kind !== "deviation")
+    return false;
+  if (record.linkedTo !== undefined && (!nonEmptyText(record.linkedTo) || record.linkedTo === record.id))
+    return false;
+  return true;
+}
 
 /** Bind a pre-upgrade lab without a persisted generation to its saved mappings. */
 export function legacyResetGeneration(records: MappedRecord[]): string {
@@ -1389,8 +1476,6 @@ export class LabService {
               settings.projectId,
               this.eventStore(site),
             );
-          if (next.record.kind === "lot")
-            await this.removeLotNotices(site, next.issueId, settings.projectId);
           const removed = await this.jira.removeSample(next.issueId, next.record);
           await this.db.deleteEvidence(
             site, next.issueId, removed ? undefined : settings.projectId,
@@ -1421,44 +1506,6 @@ export class LabService {
     );
   }
 
-  /** Remove notice drafts owned by a mapped lot before Reset removes the lot item. */
-  private async removeLotNotices(site: string, lotIssueId: string, projectId: string): Promise<void> {
-    const store = this.containmentStore();
-    if (!store) return;
-    const state = await store.getContainment(site, lotIssueId);
-    if (!state) return;
-    const drafts = new Map<string, { projectId: string; label: string; property: unknown }>();
-    const add = (
-      issueId: string | undefined,
-      label: string,
-      evidence: { calibrationIssueId: string; hash: string; revision: string },
-    ) => {
-      if (!issueId || drafts.has(issueId)) return;
-      drafts.set(issueId, {
-        projectId,
-        label,
-        property: {
-          version: 1,
-          draft: true,
-          lotId: state.lotId,
-          lotIssueId: state.lotIssueId,
-          calibrationIssueId: evidence.calibrationIssueId,
-          hash: evidence.hash,
-          revision: evidence.revision,
-        },
-      });
-    };
-    if (state.notice) {
-      add(state.notice.issueId, state.notice.label, state.notice);
-      if (state.notice.supersedes)
-        add(state.notice.supersedes.issueId, state.notice.supersedes.label, state.notice.supersedes);
-    }
-    for (const withdrawal of state.withdrawals ?? [])
-      add(withdrawal.issueId, withdrawal.label, withdrawal.original);
-    for (const [issueId, expected] of drafts)
-      await this.jira.removeNotice(issueId, expected);
-  }
-
   /**
    * Refuse Create when the space holds sample work items that the notebook
    * does not map and that carry state from an earlier installation.
@@ -1468,38 +1515,142 @@ export class LabService {
   ): Promise<string | undefined> {
     const unknown = await this.jira.findSampleItems(settings.projectId);
     if (!unknown.length) return undefined;
-    let earlier: JiraIssue | undefined;
+    const blocking: { issue: JiraIssue; stateful: boolean }[] = [];
+    const ambiguous: JiraIssue[] = [];
     for (const issue of unknown) {
-      const stateful =
-        (await this.jira.propertyKeys(issue.id)).some((key) => key !== "asfound") ||
-        issue.fields.labels.includes(HELD_LABEL) ||
-        this.lotInReleaseStatus(issue, settings);
-      if (stateful) {
-        earlier = issue;
-        break;
+      const keys = await this.jira.propertyKeys(issue.id);
+      const verdict = this.classifySampleItem(issue, keys, settings);
+      if (verdict === "notice") continue;
+      if (verdict === "ambiguous") {
+        ambiguous.push(issue);
+        continue;
       }
+      blocking.push({ issue, stateful: verdict.stateful });
     }
-    if (!earlier) return undefined;
-    return `This space holds Containment sample work items from an earlier installation (${unknown.length}, for example ${earlier.key || earlier.id}). Delete them or choose an empty software space, then run guided setup again.`;
+    if (blocking.some((entry) => entry.stateful)) {
+      const example = blocking[0].issue;
+      let message = `This space holds Containment sample work items from an earlier installation (${blocking.length}, for example ${example.key || example.id}). Delete them or choose an empty software space, then run guided setup again.`;
+      if (ambiguous.length)
+        message += ` ${ambiguous.length} other sample-labeled ${ambiguous.length === 1 ? "work item" : "work items"} could not be verified; inspect ${ambiguous.length === 1 ? "it" : "them"} in Jira or choose another space.`;
+      return message;
+    }
+    if (ambiguous.length) {
+      const example = ambiguous[0];
+      return `This space holds ${ambiguous.length} sample-labeled ${ambiguous.length === 1 ? "work item" : "work items"} whose Containment identity could not be verified (for example ${example.key || example.id}). Inspect ${ambiguous.length === 1 ? "it" : "them"} in Jira or choose another space, then run guided setup again.`;
+    }
+    return undefined;
   }
 
-  private lotInReleaseStatus(issue: JiraIssue, settings: SiteSettings): boolean {
-    let kind: string;
-    try {
-      kind = parseRecord(issue.properties?.asfound).kind;
-    } catch {
-      return true;
+  private classifySampleItem(
+    issue: JiraIssue,
+    keys: readonly string[],
+    settings: SiteSettings,
+  ): { stateful: boolean } | "notice" | "ambiguous" {
+    const labels = issue.fields.labels;
+    const properties = issue.properties ?? {};
+    const hasKey = (key: string) =>
+      keys.includes(key) || Object.hasOwn(properties, key);
+    const held = labels.includes(HELD_LABEL);
+    const recordLabel = labels.some((label) => RECORD_IDENTITY_LABEL.test(label));
+    const eventLabel = labels.some((label) => EVENT_IDENTITY_LABEL.test(label));
+    const eventMarker = labels.includes("asfound-event");
+    const draftLabel = labels.includes("asfound-draft-notice");
+    const noticeLabel = labels.some((label) => NOTICE_IDENTITY_LABEL.test(label));
+    const withdrawnLabel = labels.includes("asfound-notice-withdrawn");
+    const hasRecord = hasKey("asfound");
+    const hasNotice = hasKey("asfound-notice");
+    const hasWithdrawal = hasKey("asfound-notice-withdrawal");
+    const hasEvent = hasKey("asfound-event");
+    const hasEventSetup = hasKey("asfound-event-setup");
+    const hasLookback = hasKey("asfound-lookback");
+    const hasContainment = hasKey("asfound-containment");
+    const hasCheckProposal = hasKey("asfound-check-proposal");
+    const noticeLike =
+      hasNotice ||
+      hasWithdrawal ||
+      draftLabel ||
+      noticeLabel ||
+      withdrawnLabel ||
+      labels.includes("asfound-notice-superseded");
+    const conflictingNoticeIdentity =
+      hasRecord ||
+      recordLabel ||
+      hasEvent ||
+      eventMarker ||
+      eventLabel ||
+      hasEventSetup ||
+      hasLookback ||
+      hasContainment ||
+      hasCheckProposal ||
+      held;
+    if (noticeLike) {
+      const draft = noticeDraftProperty(properties["asfound-notice"]);
+      if (draftLabel && noticeLabel && hasNotice && draft && !conflictingNoticeIdentity) {
+        const history =
+          !hasWithdrawal && !withdrawnLabel
+            ? true
+            : hasWithdrawal &&
+              withdrawnLabel &&
+              noticeWithdrawalProperty(properties["asfound-notice-withdrawal"], draft);
+        if (history) return "notice";
+      }
+      return "ambiguous";
     }
-    if (kind !== "lot") return false;
-    const status = issue.fields.status;
-    return (
-      !!status &&
-      isReleaseStatus(
-        settings,
-        typeof status.name === "string" ? status.name : "",
-        status.id,
+    if (hasRecord) {
+      let record: LabRecord;
+      try {
+        record = parseRecord(properties.asfound);
+      } catch {
+        return "ambiguous";
+      }
+      const expectedLabel = identityLabel(record);
+      const otherRecordLabels = labels.filter(
+        (label) => RECORD_IDENTITY_LABEL.test(label) && label !== expectedLabel,
+      );
+      if (
+        !labels.includes(expectedLabel) ||
+        otherRecordLabels.length > 0 ||
+        hasEvent ||
+        eventMarker ||
+        eventLabel
       )
-    );
+        return "ambiguous";
+      const status = issue.fields.status;
+      const releasedLot =
+        record.kind === "lot" &&
+        !!status &&
+        isReleaseStatus(
+          settings,
+          typeof status.name === "string" ? status.name : "",
+          status.id,
+        );
+      return {
+        stateful:
+          hasLookback ||
+          hasContainment ||
+          hasEventSetup ||
+          hasCheckProposal ||
+          held ||
+          releasedLot,
+      };
+    }
+    if (hasEvent || eventMarker || eventLabel) {
+      if (
+        hasEvent &&
+        eventMarker &&
+        eventLabel &&
+        sampleEventProperty(properties["asfound-event"]) &&
+        !held &&
+        !hasLookback &&
+        !hasContainment &&
+        !hasEventSetup &&
+        !hasCheckProposal
+      )
+        return { stateful: true };
+      return "ambiguous";
+    }
+    if (held) return { stateful: true };
+    return "ambiguous";
   }
 
   /** The sample work item carrying this record's identity label, if Jira search finds it. */

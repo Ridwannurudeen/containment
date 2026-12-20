@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -20,7 +20,7 @@ import {
 } from "../src/containment.ts";
 import {
   Database,
-  StoragePendingError,
+  claimMigrationLedger,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
@@ -28,6 +28,7 @@ import {
 import {
   createAdminResolver,
   createLabResolver,
+  createReconcile,
   createReleaseValidator,
   workflowInput,
 } from "../src/index.ts";
@@ -73,6 +74,8 @@ class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly migrations = new Set<string>();
   now = 1_800_000_000;
+  claim?: () => Promise<boolean>;
+  private claimed = false;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -82,6 +85,10 @@ class MemorySql implements SqlAdapter {
     migrations: readonly SqlMigration[],
     proceed: () => boolean,
   ): Promise<number> {
+    if (!this.claimed && this.claim) {
+      this.claimed = true;
+      if (!(await this.claim())) return migrations.length;
+    }
     for (const migration of migrations) {
       if (this.migrations.has(migration.name)) continue;
       if (!proceed()) break;
@@ -537,6 +544,19 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
       ? String((projectPayload as { key: unknown }).key)
       : "OPS";
 
+  const installationId = `ari:cloud:ecosystem::installation/${SITE}`;
+  const claimSlot = Math.floor(1_800_000_000 / 60);
+  const claimPrefix = `asfound-sql-ledger-${createHash("sha256")
+    .update(installationId)
+    .digest("hex")
+    .slice(0, 24)}-`;
+  const appPropertyKeys = new Set([
+    `${claimPrefix}${claimSlot - 3}`,
+    `${claimPrefix}${claimSlot - 2}`,
+    `${claimPrefix}${claimSlot - 1}`,
+    "another-key",
+  ]);
+  let loseNoticeAck = false;
   const state: ReinstallState = previous ?? {
     issues: new Map<string, FakeIssue>(),
     workflowInventory,
@@ -615,6 +635,22 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
     });
     const base = basePath(path);
     const json = (status: number, value?: unknown) => response(status, value);
+
+    if (base === "/rest/forge/1/app/properties") {
+      if (method === "GET")
+        return json(200, { keys: [...appPropertyKeys].map((key) => ({ key })) });
+      return json(404, { errorMessages: ["Unhandled app property request"] });
+    }
+    if (base.startsWith("/rest/forge/1/app/properties/")) {
+      const key = decodeURIComponent(base.slice("/rest/forge/1/app/properties/".length));
+      if (method === "DELETE")
+        return json(appPropertyKeys.delete(key) ? 204 : 404);
+      if (method === "PUT") {
+        const existed = appPropertyKeys.has(key);
+        appPropertyKeys.add(key);
+        return json(existed ? 200 : 201);
+      }
+    }
 
     if (method === "POST" && base === "/rest/api/3/workflows") {
       const requested: unknown = body?.projectAndIssueTypes;
@@ -735,6 +771,14 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
       const props = (body?.properties as Array<{ key: string; value: unknown }>) ?? [];
       for (const property of props) issue._props.set(property.key, property.value);
       issues.set(id, issue);
+      if (
+        loseNoticeAck &&
+        typeof fields.summary === "string" &&
+        fields.summary.startsWith("Draft customer notice:")
+      ) {
+        loseNoticeAck = false;
+        throw new Error("response interrupted");
+      }
       return json(201, { id, key: issue.key });
     }
     if (base === "/rest/api/3/issueLink" && method === "POST") {
@@ -894,6 +938,7 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
 
   const userTransport = makeTransport(false);
   const appTransport = makeTransport(true);
+  sql.claim = () => claimMigrationLedger(appTransport, installationId, claimSlot);
   const appJira = new Jira(appTransport, () => runtime.installationAri.toString());
   const userJira = new Jira(userTransport);
   const service = new LabService(db, appJira, SAMPLES["mass-v3"]);
@@ -1019,43 +1064,26 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
 
   const labPathFor = (projectKey: string) =>
     `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${fixture.input.appId}/${fixture.input.environmentId}`;
-  const reconcileTick = async (): Promise<void> => {
-    const started = Date.now();
-    try {
-      await db.ensureSchema();
-    } catch (error: unknown) {
-      if (!(error instanceof StoragePendingError)) throw error;
-      try {
-        await storageDb.ensureSchema("core");
-      } catch (preparationError: unknown) {
-        if (preparationError instanceof StoragePendingError) return;
-        throw preparationError;
-      }
-    }
-    try {
-      await containment.reconcileReleases(SITE, labPathFor);
-    } finally {
-      await service.reconcile(SITE, started);
-    }
-    try {
-      await db.ensureSchema("cases");
-    } catch (error: unknown) {
-      if (!(error instanceof StoragePendingError)) throw error;
-      try {
-        await storageDb.ensureSchema("cases");
-      } catch (preparationError: unknown) {
-        if (preparationError instanceof StoragePendingError) return;
-        throw preparationError;
-      }
-    }
-  };
+  const reconcile = createReconcile({
+    appContext,
+    db,
+    prepareStorage: (feature) => storageDb.ensureSchema(feature),
+    containment,
+    service,
+    labPath: labPathFor,
+  });
 
   return {
     options,
     fixture,
+    projectKey,
+    startStatus,
     db,
     state,
-    reconcileTick,
+    reconcile,
+    loseNextNoticeAck: () => {
+      loseNoticeAck = true;
+    },
     calls,
     validatorPayloads,
     guardedTransitions,
@@ -1667,8 +1695,15 @@ test("setup chain: read-only system workflow stops at Save settings with copy gu
     call.method === "GET" ||
     (call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows") ||
     (call.method === "POST" && basePath(call.path) === "/rest/api/3/search/jql");
-  const writes = world.calls.filter((call) => !isReadOnlyCall(call));
+  const writes = world.calls.filter(
+    (call) => !isReadOnlyCall(call) && !isAppPropertyCall(call),
+  );
   assert.deepEqual(writes, []);
+  assert.deepEqual(
+    appPropertyWrites(world.calls).map((call) => call.method).sort(),
+    ["DELETE", "DELETE", "PUT"],
+    "only the disclosed cold storage claim writes occurred",
+  );
   const settings = await world.db.getSettings(SITE);
   assert.equal(settings, undefined);
 });
@@ -2413,7 +2448,6 @@ async function buildClockAnswer(date: string): Promise<ClockAnswer> {
 
 
 const SIGNER_ACCOUNT = "account-signer";
-const ORDINARY_DONE_TRANSITION_ID = "31";
 const COLD_GATE_REFUSAL =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
 const J569_PROPERTY_KEYS = [
@@ -2438,6 +2472,14 @@ const SECOND_RUN_OPTIONS: WorldOptions = {
 
 function earlierStopMessage(count: number, example = "OPS-60001"): string {
   return `This space holds Containment sample work items from an earlier installation (${count}, for example ${example}). Delete them or choose an empty software space, then run guided setup again.`;
+}
+
+function ambiguousStopMessage(count: number, example: string): string {
+  return `This space holds ${count} sample-labeled ${count === 1 ? "work item" : "work items"} whose Containment identity could not be verified (for example ${example}). Inspect ${count === 1 ? "it" : "them"} in Jira or choose another space, then run guided setup again.`;
+}
+
+function ambiguousNote(count: number): string {
+  return ` ${count} other sample-labeled ${count === 1 ? "work item" : "work items"} could not be verified; inspect ${count === 1 ? "it" : "them"} in Jira or choose another space.`;
 }
 
 function enabledGateValidators(world: World): number {
@@ -2480,48 +2522,158 @@ function sampleIssues(world: World): FakeIssue[] {
   );
 }
 
-function jiraWriteCalls(calls: RecordedCall[]): RecordedCall[] {
-  return calls.filter(
-    (call) =>
-      call.method !== "GET" &&
-      !(
-        call.method === "POST" &&
-        ["/rest/api/3/search/jql", "/rest/api/3/workflows", "/rest/api/3/workflows/update/validation"].includes(
-          basePath(call.path),
-        )
-      ),
+function isReadOnlyCall(call: RecordedCall): boolean {
+  if (call.method === "GET") return true;
+  return (
+    call.method === "POST" &&
+    [
+      "/rest/api/3/search/jql",
+      "/rest/api/3/workflows",
+      "/rest/api/3/workflows/update/validation",
+    ].includes(basePath(call.path))
   );
 }
 
-function snapshotIssues(world: World): unknown {
+function writeCalls(calls: readonly RecordedCall[]): RecordedCall[] {
+  return calls.filter((call) => !isReadOnlyCall(call));
+}
+
+function isAppPropertyCall(call: RecordedCall): boolean {
+  return basePath(call.path).startsWith("/rest/forge/1/app/properties");
+}
+
+function issueOrWorkflowWrites(calls: readonly RecordedCall[]): RecordedCall[] {
+  return writeCalls(calls).filter((call) => !isAppPropertyCall(call));
+}
+
+function appPropertyWrites(calls: readonly RecordedCall[]): RecordedCall[] {
+  return writeCalls(calls).filter(isAppPropertyCall);
+}
+
+function snapshotIssue(issue: FakeIssue) {
+  return {
+    id: issue.id,
+    key: issue.key,
+    summary: issue.fields.summary,
+    status: { ...issue.fields.status },
+    labels: [...issue.fields.labels].sort(),
+    description: structuredClone(issue.fields.description),
+    issuelinks: structuredClone(issue.fields.issuelinks),
+    comments: structuredClone(issue._comments),
+    properties: Object.fromEntries(
+      [...issue._props.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, value]) => [key, JSON.parse(JSON.stringify(value)) as unknown]),
+    ),
+  };
+}
+
+function snapshotIssues(world: World) {
   return [...world.issues.values()]
-    .map((issue) => ({
-      id: issue.id,
-      key: issue.key,
-      status: { ...issue.fields.status },
-      labels: [...issue.fields.labels].sort(),
-      properties: Object.fromEntries(
-        [...issue._props.entries()]
-          .sort(([left], [right]) => left.localeCompare(right))
-          .map(([key, value]) => [key, JSON.parse(JSON.stringify(value)) as unknown]),
-      ),
-    }))
+    .map(snapshotIssue)
     .sort((left, right) => left.key.localeCompare(right.key));
+}
+
+function snapshotSampleIssues(world: World) {
+  return sampleIssues(world)
+    .map(snapshotIssue)
+    .sort((left, right) => left.key.localeCompare(right.key));
+}
+
+function isStandaloneNotice(issue: FakeIssue): boolean {
+  const labels = issue.fields.labels;
+  return (
+    labels.includes("asfound-draft-notice") &&
+    labels.some((label) => /^asfound-notice-[a-f0-9]{24}$/.test(label)) &&
+    issue._props.has("asfound-notice")
+  );
+}
+
+function earlierBlockingIssues(world: World): FakeIssue[] {
+  return sampleIssues(world).filter((issue) => !isStandaloneNotice(issue));
+}
+
+function earlierExpectation(world: World): string {
+  const blocking = earlierBlockingIssues(world);
+  assert.ok(blocking.length > 0, "an earlier Containment sample item exists");
+  return earlierStopMessage(blocking.length, blocking[0].key);
+}
+
+interface SecondRunConfig {
+  projectId: string;
+  issueTypeId: string;
+  linkTypeId: string;
+  releaseStatus: string;
+  additional?: string[];
+  startStatus: { id: string; name: string };
+  done: TransitionInfo;
+}
+
+function secondRunConfig(world: World): SecondRunConfig {
+  const done = world.guardedTransitions[0];
+  assert.ok(done, "the world has a guarded release transition");
+  return {
+    projectId: world.options.projectId,
+    issueTypeId: world.options.issueTypeId,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: world.options.releaseStatus,
+    additional: world.options.additionalReleaseStatuses,
+    startStatus: world.startStatus,
+    done,
+  };
+}
+
+function configureSecondRun(page: AdminPage, config: SecondRunConfig): Promise<void> {
+  return configureAdmin(page, {
+    projectId: config.projectId,
+    issueTypeId: config.issueTypeId,
+    linkTypeId: config.linkTypeId,
+    releaseStatus: config.releaseStatus,
+    additional: config.additional,
+  });
 }
 
 async function freshGuidedPage(world: World): Promise<AdminPage> {
   const page = await launchAdmin(world);
   assertStoragePreparation(page);
-  await configureAdmin(page, {
-    projectId: PROJECT_ID,
-    issueTypeId: TASK_ISSUE_TYPE_ID,
-    linkTypeId: LINK_TYPE_ID,
-    releaseStatus: "Done",
-  });
+  await configureSecondRun(page, secondRunConfig(world));
   return page;
 }
 
-async function heroRun(world: World): Promise<void> {
+async function memberPanel(world: World, calibrationIssueId: string) {
+  const reply = await world.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: world.options.projectId }, issue: { id: calibrationIssueId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(reply.ok, true, reply.error);
+  return reply.value as unknown as {
+    report: LookBackReport;
+    revision: string;
+    containment: { holds: Array<{ lotId: string }> };
+  };
+}
+
+async function labMeasurements(
+  world: World,
+): Promise<Array<Record<string, unknown> & { id: string; value: number }>> {
+  const snap = await world.invokeLab(
+    "labSnapshot",
+    {},
+    { project: { id: world.options.projectId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(snap.ok, true, snap.error);
+  return (snap.value as {
+    lab: { measurements: Array<Record<string, unknown> & { id: string; value: number }> };
+  }).lab.measurements;
+}
+
+async function heroRun(
+  world: World,
+  onset: "complete" | "interrupt" = "complete",
+): Promise<{ noticeId: string; noticeKey: string; edited: unknown }> {
   const records = await world.db.listRecords(SITE);
   const failure = records.find(
     (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
@@ -2533,17 +2685,8 @@ async function heroRun(world: World): Promise<void> {
   assert.ok(lotQ4?.issueId, "held lot is mapped");
   const failureIssueId = failure.issueId;
   const lotIssueId = lotQ4.issueId;
-  const failExt = { project: { id: PROJECT_ID }, issue: { id: failureIssueId } };
-  const memberPanel = async () => {
-    const reply = await world.invokeLab("panelSnapshot", {}, failExt, MEMBER_ACCOUNT);
-    assert.equal(reply.ok, true, reply.error);
-    return reply.value as unknown as {
-      report: LookBackReport;
-      revision: string;
-      containment: { holds: Array<{ lotId: string }> };
-    };
-  };
-  let panel = await memberPanel();
+  const failExt = { project: { id: world.options.projectId }, issue: { id: failureIssueId } };
+  let panel = await memberPanel(world, failureIssueId);
   const baseHash = panel.report.hash;
   const baseRev = panel.revision;
 
@@ -2555,6 +2698,19 @@ async function heroRun(world: World): Promise<void> {
   );
   assert.equal(drafted.ok, true, drafted.error);
   const noticeId = (drafted.value as { noticeIssueId: string }).noticeIssueId;
+  const edited = {
+    type: "doc",
+    version: 1,
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "Quality manager edit to the unsent notice draft" }] },
+    ],
+  };
+  const editReply = await world.userTransport(`/rest/api/3/issue/${noticeId}`, {
+    method: "PUT",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { description: edited } }),
+  });
+  assert.equal(editReply.status, 204, "the human edit to the draft description is saved");
 
   const signed = await world.invokeLab(
     "signRelease",
@@ -2564,21 +2720,19 @@ async function heroRun(world: World): Promise<void> {
   );
   assert.equal(signed.ok, true, signed.error);
 
-  const snap = await world.invokeLab("labSnapshot", {}, { project: { id: PROJECT_ID } }, MEMBER_ACCOUNT);
-  assert.equal(snap.ok, true, snap.error);
-  const lab = (snap.value as { lab: { measurements: Array<Record<string, unknown> & { id: string; value: number }> } }).lab;
-  const m03 = lab.measurements.find((row) => row.id === "GP-BAL01-03");
-  const m20 = lab.measurements.find((row) => row.id === "GP-BAL01-20");
+  const lab = await labMeasurements(world);
+  const m03 = lab.find((row) => row.id === "GP-BAL01-03");
+  const m20 = lab.find((row) => row.id === "GP-BAL01-20");
   assert.ok(m03 && m20, "correction rows exist");
   const saved = await world.invokeLab(
     "saveMeasurements",
     { revision: baseRev, rows: [{ ...m03, value: m20.value }, { ...m20, value: m03.value }] },
-    { project: { id: PROJECT_ID } },
+    { project: { id: world.options.projectId } },
     MEMBER_ACCOUNT,
   );
   assert.equal(saved.ok, true, saved.error);
 
-  panel = await memberPanel();
+  panel = await memberPanel(world, failureIssueId);
   const corrHash = panel.report.hash;
   const corrRev = panel.revision;
   assert.notEqual(corrHash, baseHash);
@@ -2615,7 +2769,7 @@ async function heroRun(world: World): Promise<void> {
     name: world.guardedTransitions[0].to.name,
   });
 
-  panel = await memberPanel();
+  panel = await memberPanel(world, failureIssueId);
   const candidatesReply = await world.invokeLab("onsetCandidates", {}, failExt, MEMBER_ACCOUNT);
   assert.equal(candidatesReply.ok, true, candidatesReply.error);
   const candidates = (candidatesReply.value as {
@@ -2633,15 +2787,39 @@ async function heroRun(world: World): Promise<void> {
   );
   assert.equal(proposed.ok, true, proposed.error);
   const generation = (proposed.value as { proposal: { generation: string } }).proposal.generation;
-  const approved = await world.invokeLab(
-    "approveOnset",
-    { revision: panel.revision, generation },
-    failExt,
-    SIGNER_ACCOUNT,
-  );
+  const approve = () =>
+    world.invokeLab(
+      "approveOnset",
+      { revision: panel.revision, generation },
+      failExt,
+      SIGNER_ACCOUNT,
+    );
+  let approved = await approve();
   assert.equal(approved.ok, true, approved.error);
-  assert.equal((approved.value as { pending?: unknown }).pending, true);
-  const finalPanel = await memberPanel();
+  if (onset === "complete") {
+    // The production Look-back UI repeats approveOnset while it reports pending.
+    let retries = 0;
+    while ((approved.value as { pending?: unknown }).pending) {
+      retries += 1;
+      assert.ok(retries <= 3, "onset approval finishes within the retry loop");
+      approved = await approve();
+      assert.equal(approved.ok, true, approved.error);
+    }
+    assert.equal((approved.value as { pending?: unknown }).pending, undefined);
+    assert.deepEqual(
+      world.issueStatus(lotIssueId),
+      { id: HELD_STATUS_ID, name: "Held" },
+      "completed onset approval moves the sample lot to Held",
+    );
+  } else {
+    assert.equal((approved.value as { pending?: unknown }).pending, true);
+    assert.deepEqual(
+      world.issueStatus(lotIssueId),
+      { id: world.guardedTransitions[0].to.id, name: world.guardedTransitions[0].to.name },
+      "an interrupted onset approval leaves the sample lot at Done",
+    );
+  }
+  const finalPanel = await memberPanel(world, failureIssueId);
   assert.deepEqual(finalPanel.report.counts, {
     "still conforms": 54,
     "now fails": 4,
@@ -2650,10 +2828,9 @@ async function heroRun(world: World): Promise<void> {
     "not accepted at release": 0,
   });
   assert.equal(finalPanel.report.results.filter(flagged).length, 11);
-  assert.deepEqual(world.issueStatus(lotIssueId), {
-    id: world.guardedTransitions[0].to.id,
-    name: world.guardedTransitions[0].to.name,
-  });
+  const notice = world.issues.get(noticeId);
+  assert.ok(notice, "the withdrawn notice draft is in Jira");
+  return { noticeId, noticeKey: notice.key, edited };
 }
 
 async function createOrdinaryItem(world: World, summary: string): Promise<{ id: string; key: string }> {
@@ -2661,7 +2838,11 @@ async function createOrdinaryItem(world: World, summary: string): Promise<{ id: 
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({
-      fields: { project: { id: PROJECT_ID }, issuetype: { id: TASK_ISSUE_TYPE_ID }, summary },
+      fields: {
+        project: { id: world.options.projectId },
+        issuetype: { id: world.options.issueTypeId },
+        summary,
+      },
     }),
   });
   assert.equal(response.status, 201);
@@ -2682,19 +2863,11 @@ async function transitionOrdinary(world: World, issueId: string, transitionId: s
   };
 }
 
-test("second run: Reset after a full hero run clears owned items and guided setup runs again", { timeout: 120_000 }, async () => {
-  const world = createWorld({ ...SECOND_RUN_OPTIONS });
-  const page = await freshGuidedPage(world);
-  await runGuidedSetup(page);
+async function resetThroughAdmin(page: AdminPage): Promise<void> {
   const document = page.document;
-  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
-  await heroRun(world);
-  assert.equal(sampleIssues(world).length, 23);
-  assert.equal(enabledGateValidators(world), 1);
-
   const resetPanel = document.getElementById("reset-panel") as HTMLDetailsElement;
   resetPanel.open = true;
-  const confirmation = document.getElementById("confirmation") as HTMLTextAreaElement;
+  const confirmation = document.getElementById("confirmation") as HTMLInputElement;
   confirmation.value = "RESET";
   confirmation.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
   const resetButton = document.getElementById("reset") as HTMLButtonElement;
@@ -2704,18 +2877,25 @@ test("second run: Reset after a full hero run clears owned items and guided setu
   await page.settled();
   assert.equal(document.getElementById("status")!.textContent, "Sample lab reset. Settings retained.");
   assert.equal(document.getElementById("error")!.textContent, "");
+}
 
-  assert.deepEqual(sampleIssues(world), [], "no work item keeps the sample label after Reset");
-  const leftoverPropertyKeys: string[] = [];
-  for (const issue of world.issues.values())
-    for (const key of issue._props.keys())
-      if (J569_PROPERTY_KEYS.includes(key)) leftoverPropertyKeys.push(`${issue.key}:${key}`);
-  assert.deepEqual(leftoverPropertyKeys, [], "no app property key from jira.ts:569 remains");
-  assert.equal(enabledGateValidators(world), 1, "the workflow still has exactly one enabled validator");
-  assert.equal((await world.db.listRecords(SITE)).length, 0);
-  assert.ok(await world.db.getSettings(SITE), "Reset retains settings");
+async function assertBaselinePanel(world: World, failureIssueId: string): Promise<void> {
+  const reply = await world.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: world.options.projectId }, issue: { id: failureIssueId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(reply.ok, true, reply.error);
+  const panel = reply.value as unknown as PanelLike;
+  assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
+  assert.equal(panel.report.results.length, BASELINE_RESULTS);
+  assert.equal(panel.report.results.filter(flagged).length, BASELINE_FLAGGED);
+  assert.equal(panel.lab.measurements.length, BASELINE_MEASUREMENTS);
+}
 
-  await runGuidedSetup(page);
+async function assertGuidedRerun(world: World, page: AdminPage): Promise<string> {
+  const document = page.document;
   assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
   assert.equal(document.getElementById("status")!.textContent, "Guided setup ready. Open the failed calibration to begin.");
   assert.equal(document.getElementById("problem")!.hidden, true);
@@ -2730,202 +2910,764 @@ test("second run: Reset after a full hero run clears owned items and guided setu
   const lot = records.find(
     (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
   );
-  assert.ok(failure?.issueId && failure.issueId && lot?.issueId, "the re-run maps fresh sample work items");
-  const refusal = await world.releasePost(lot.issueId, world.guardedTransitions[0].id);
+  assert.ok(failure?.issueId && lot?.issueId, "the re-run maps fresh sample work items");
+  const refusal = await world.releasePost(lot.issueId!, world.guardedTransitions[0].id);
   assert.equal(refusal.status, 400);
   assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  return failure.issueId!;
+}
 
-  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
-  selfTest.click();
-  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
-  await page.settled();
-  await waitFor(
-    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
-    { container: document.body, timeout: 15000 },
-  );
-  const results = [...document.querySelectorAll("#self-test-results > li")];
-  assert.equal(results[0].querySelector("strong")!.textContent, "Reference arithmetic: passed");
-  assert.match(results[0].querySelector("p")!.textContent ?? "", /^71 of 71 reference rows match\./);
+const SECOND_RUN_CASES: { title: string; options: WorldOptions }[] = [
+  { title: "baseline", options: SECOND_RUN_OPTIONS },
+  ...RECORDED_CHAINS.map((recorded) => ({
+    title: `recorded ${recorded.file}`,
+    options: recorded.options,
+  })),
+];
 
-  const panelReply = await world.invokeLab(
-    "panelSnapshot",
-    {},
-    { project: { id: PROJECT_ID }, issue: { id: failure.issueId } },
-    MEMBER_ACCOUNT,
-  );
-  assert.equal(panelReply.ok, true, panelReply.error);
-  const panel = panelReply.value as unknown as PanelLike;
-  assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
-  assert.equal(panel.report.results.length, BASELINE_RESULTS);
-  assert.equal(panel.report.results.filter(flagged).length, BASELINE_FLAGGED);
-  assert.equal(panel.lab.measurements.length, BASELINE_MEASUREMENTS);
-});
+function secondRunSuffix(run: { title: string }): string {
+  return run.title === "baseline" ? "" : ` [${run.title}]`;
+}
 
-for (const keepValidator of [true, false]) {
-  const variant = keepValidator ? "validator still installed" : "validator removed";
+for (const run of SECOND_RUN_CASES) {
+  const suffix = secondRunSuffix(run);
 
-  test(`second run: reinstall after a full hero run (${variant}) stops before any Jira write`, { timeout: 120_000 }, async () => {
-    const first = createWorld({ ...SECOND_RUN_OPTIONS });
-    const firstPage = await freshGuidedPage(first);
-    await runGuidedSetup(firstPage);
-    assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
-    await heroRun(first);
-    const firstRecords = await first.db.listRecords(SITE);
-    const firstLot = firstRecords.find(
-      (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
-    );
-    const earlierFailure = firstRecords.find(
-      (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
-    );
-    assert.ok(firstLot?.issueId && earlierFailure?.issueId, "hero run mapped the lot and failure calibration");
-    assert.deepEqual(first.issueStatus(firstLot.issueId), { id: "12", name: "Done" });
-    assert.equal(sampleIssues(first).length, 23);
-    assert.equal(enabledGateValidators(first), 1);
-
-    const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
-    if (!keepValidator) {
-      stripGateValidators(second);
-      assert.equal(enabledGateValidators(second), 0);
-    }
-
-    const coldItem = await createOrdinaryItem(second, "Ordinary task before storage preparation");
-    const cold = await transitionOrdinary(second, coldItem.id, ORDINARY_DONE_TRANSITION_ID);
-    if (keepValidator) {
-      assert.equal(cold.status, 400, "cold storage fails closed for an ordinary Done transition");
-      assert.deepEqual(cold.body?.errorMessages, [COLD_GATE_REFUSAL]);
-      assert.deepEqual(cold.issueStatus, { id: "11", name: "To Do" });
-    } else {
-      assert.equal(cold.status, 204);
-      assert.deepEqual(cold.issueStatus, { id: "12", name: "Done" });
-    }
-
-    let prepared: ResolverReply | undefined;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      prepared = await second.invokeAdmin("prepareStorage");
-      if (prepared.ok) break;
-    }
-    assert.equal(prepared?.ok, true, prepared?.error);
-    const preparedItem = await createOrdinaryItem(second, "Ordinary task after storage preparation");
-    const warm = await transitionOrdinary(second, preparedItem.id, ORDINARY_DONE_TRANSITION_ID);
-    assert.equal(warm.status, 204);
-    assert.deepEqual(warm.issueStatus, { id: "12", name: "Done" });
-
-    const beforeTick = second.calls.length;
-    await second.reconcileTick();
-    const tickCalls = second.calls.slice(beforeTick);
-    assert.deepEqual(jiraWriteCalls(tickCalls), [], "the reconcile tick makes zero Jira writes");
-    assert.deepEqual(tickCalls, [], "the reconcile tick makes no Jira call on the empty reinstalled storage");
-
-    const panel = await second.invokeLab(
-      "panelSnapshot",
-      {},
-      { project: { id: PROJECT_ID }, issue: { id: earlierFailure.issueId } },
-      MEMBER_ACCOUNT,
-    );
-    assert.equal(panel.ok, false);
-    assert.equal(panel.error, SETUP_REQUIRED);
-    assert.notEqual(panel.error, "The requested evidence is unavailable.");
-
-    const page = await launchAdmin(second);
-    await configureAdmin(page, {
-      projectId: PROJECT_ID,
-      issueTypeId: TASK_ISSUE_TYPE_ID,
-      linkTypeId: LINK_TYPE_ID,
-      releaseStatus: "Done",
-    });
-    const setupStart = second.calls.length;
+  test(`second run: Reset after a full hero run keeps the standalone notice draft and guided setup runs again${suffix}`, { timeout: 120_000 }, async () => {
+    const world = createWorld({ ...run.options });
+    const page = await freshGuidedPage(world);
     await runGuidedSetup(page);
-    const setupWrites = jiraWriteCalls(second.calls.slice(setupStart));
-    assert.deepEqual(setupWrites, [], "Configure and Run guided setup make zero Jira writes before the early stop");
-    assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
-    const errorText = page.document.getElementById("error")!.textContent ?? "";
-    assert.equal(errorText, earlierStopMessage(23));
-    assert.notEqual(
-      errorText,
-      "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+    const document = page.document;
+    assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+    const notice = await heroRun(world, "complete");
+    assert.equal(sampleIssues(world).length, 23);
+    assert.equal(enabledGateValidators(world), 1);
+    const retained = world.issues.get(notice.noticeId);
+    assert.ok(retained, "the withdrawn notice draft exists");
+    const retainedBefore = snapshotIssue(retained);
+    assert.deepEqual(retained.fields.description, notice.edited);
+    assert.deepEqual(
+      [...retained._props.keys()].sort(),
+      ["asfound-notice", "asfound-notice-withdrawal"],
+      "the retained draft keeps its notice and withdrawal history properties",
     );
-    assert.equal(errorText.includes("Duplicate sample records were found."), false);
-    assert.equal(page.document.getElementById("status")!.textContent, "");
-    assert.equal((await second.db.listRecords(SITE)).length, 0);
-    assert.equal(sampleIssues(second).length, 23);
+    assert.ok(retained.fields.labels.includes("asfound-notice-withdrawn"));
+    assert.ok(retained.fields.labels.includes("asfound-draft-notice"));
+
+    await resetThroughAdmin(page);
+
+    const remaining = sampleIssues(world);
+    assert.deepEqual(remaining.map((issue) => issue.id), [notice.noticeId], "only the standalone notice draft remains");
+    const retainedAfter = world.issues.get(notice.noticeId);
+    assert.ok(retainedAfter, "Reset retains the edited withdrawn notice draft");
+    assert.deepEqual(snapshotIssue(retainedAfter), retainedBefore, "the exact retained item, edits and history survive Reset");
+    assert.deepEqual(retainedAfter.fields.description, notice.edited);
+    const leftoverPropertyKeys: string[] = [];
+    for (const issue of world.issues.values())
+      if (issue.id !== notice.noticeId)
+        for (const key of issue._props.keys())
+          if (J569_PROPERTY_KEYS.includes(key)) leftoverPropertyKeys.push(`${issue.key}:${key}`);
+    assert.deepEqual(leftoverPropertyKeys, [], "no other app property key from jira.ts:569 remains");
+    assert.equal(enabledGateValidators(world), 1, "the workflow still has exactly one enabled validator");
+    assert.equal((await world.db.listRecords(SITE)).length, 0);
+    assert.ok(await world.db.getSettings(SITE), "Reset retains settings");
+
+    await runGuidedSetup(page);
+    const failureIssueId = await assertGuidedRerun(world, page);
+    assert.deepEqual(snapshotIssue(world.issues.get(notice.noticeId)!), retainedBefore, "the retained item, edits and history survive the new four-step run");
+    const refusal = await world.releasePost(
+      (await world.db.listRecords(SITE)).find(
+        (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+      )!.issueId!,
+      world.guardedTransitions[0].id,
+    );
+    assert.equal(refusal.status, 400);
+    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+
+    const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+    selfTest.click();
+    assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+    await page.settled();
+    await waitFor(
+      () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+      { container: document.body, timeout: 15000 },
+    );
+    const results = [...document.querySelectorAll("#self-test-results > li")];
+    assert.equal(results[0].querySelector("strong")!.textContent, "Reference arithmetic: passed");
+    assert.match(results[0].querySelector("p")!.textContent ?? "", /^71 of 71 reference rows match\./);
+    await assertBaselinePanel(world, failureIssueId);
   });
 
-  test(`second run: reinstall after setup only (${variant}) stops before any Jira write`, { timeout: 120_000 }, async () => {
-    const first = createWorld({ ...SECOND_RUN_OPTIONS });
+  for (const keepValidator of [true, false]) {
+    const variant = keepValidator ? "validator still installed" : "validator removed";
+
+    for (const onset of ["interrupt", "complete"] as const) {
+      const onsetLabel =
+        onset === "interrupt" ? "interrupted onset at Done" : "completed onset at Held";
+      test(`second run: reinstall after a full hero run with ${onsetLabel} (${variant}) stops before any Jira write${suffix}`, { timeout: 120_000 }, async () => {
+        const first = createWorld({ ...run.options });
+        const firstPage = await freshGuidedPage(first);
+        await runGuidedSetup(firstPage);
+        assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
+        const notice = await heroRun(first, onset);
+        const firstRecords = await first.db.listRecords(SITE);
+        const firstLot = firstRecords.find(
+          (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+        );
+        const earlierFailure = firstRecords.find(
+          (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+        );
+        assert.ok(firstLot?.issueId && earlierFailure?.issueId, "hero run mapped the lot and failure calibration");
+        const config = secondRunConfig(first);
+        if (onset === "interrupt")
+          assert.deepEqual(first.issueStatus(firstLot.issueId), { id: config.done.to.id, name: config.done.to.name });
+        else
+          assert.deepEqual(first.issueStatus(firstLot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+        assert.equal(sampleIssues(first).length, 23);
+        assert.equal(enabledGateValidators(first), 1);
+        const expectedMessage = earlierExpectation(first);
+        const earlierSnapshot = snapshotSampleIssues(first);
+        assert.ok(notice.noticeId);
+
+        const second = createWorld({ ...run.options }, first.state);
+        if (!keepValidator) {
+          stripGateValidators(second);
+          assert.equal(enabledGateValidators(second), 0);
+        }
+        const secondStart = second.calls.length;
+
+        const coldItem = await createOrdinaryItem(second, "Ordinary task before storage preparation");
+        const cold = await transitionOrdinary(second, coldItem.id, config.done.id);
+        if (keepValidator) {
+          // Before the separate cold-reinstall gate fix, cold storage fails closed (400).
+          // With that proven-safe short-circuit the ordinary non-held item is allowed (204).
+          if (cold.status === 400) {
+            assert.deepEqual(cold.body?.errorMessages, [COLD_GATE_REFUSAL]);
+            assert.deepEqual(cold.issueStatus, config.startStatus);
+          } else {
+            assert.equal(cold.status, 204);
+            assert.deepEqual(cold.issueStatus, config.done.to);
+          }
+        } else {
+          assert.equal(cold.status, 204);
+          assert.deepEqual(cold.issueStatus, config.done.to);
+        }
+
+        let prepared: ResolverReply | undefined;
+        for (let attempt = 0; attempt < 12; attempt++) {
+          prepared = await second.invokeAdmin("prepareStorage");
+          if (prepared.ok) break;
+        }
+        assert.equal(prepared?.ok, true, prepared?.error);
+        const preparedItem = await createOrdinaryItem(second, "Ordinary task after storage preparation");
+        const warm = await transitionOrdinary(second, preparedItem.id, config.done.id);
+        assert.equal(warm.status, 204);
+        assert.deepEqual(warm.issueStatus, config.done.to);
+
+        const beforeTick = second.calls.length;
+        const reconciled = await second.reconcile({}, { cloudId: SITE });
+        assert.deepEqual(reconciled, { statusCode: 204 }, "the production reconcile handler returns 204");
+        const tickCalls = second.calls.slice(beforeTick);
+        assert.deepEqual(writeCalls(tickCalls), [], "the reconcile tick makes zero Jira writes");
+        assert.deepEqual(tickCalls, [], "the reconcile tick makes no Jira call on the empty reinstalled storage");
+
+        const panel = await second.invokeLab(
+          "panelSnapshot",
+          {},
+          { project: { id: config.projectId }, issue: { id: earlierFailure.issueId } },
+          MEMBER_ACCOUNT,
+        );
+        assert.equal(panel.ok, false);
+        assert.equal(panel.error, SETUP_REQUIRED);
+        assert.notEqual(panel.error, "The requested evidence is unavailable.");
+
+        const configureStart = second.calls.length;
+        const page = await launchAdmin(second);
+        const preparedStart = second.calls.length;
+        await configureSecondRun(page, config);
+        await runGuidedSetup(page);
+
+        const allCalls = second.calls.slice(secondStart);
+        const configureCalls = second.calls.slice(configureStart);
+        const preparedCalls = second.calls.slice(preparedStart);
+        assert.deepEqual(
+          issueOrWorkflowWrites(allCalls).map((call) => `${call.method} ${basePath(call.path)}`),
+          [
+            "POST /rest/api/3/issue",
+            `POST /rest/api/3/issue/${coldItem.id}/transitions`,
+            "POST /rest/api/3/issue",
+            `POST /rest/api/3/issue/${preparedItem.id}/transitions`,
+          ],
+          "the only issue mutations are the deliberate ordinary probe transitions",
+        );
+        const claimWrites = appPropertyWrites(allCalls);
+        assert.deepEqual(
+          claimWrites.map((call) => call.method).sort(),
+          ["DELETE", "DELETE", "PUT"],
+          "the cold storage claim writes are disclosed separately",
+        );
+        assert.deepEqual(writeCalls(configureCalls), [], "Configure launch through refusal makes zero writes once storage is prepared");
+        assert.deepEqual(writeCalls(preparedCalls), [], "zero writes of any kind from prepared Configure through refusal");
+        assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+        const errorText = page.document.getElementById("error")!.textContent ?? "";
+        assert.equal(errorText, expectedMessage);
+        assert.notEqual(
+          errorText,
+          "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+        );
+        assert.equal(errorText.includes("Duplicate sample records were found."), false);
+        assert.equal(page.document.getElementById("status")!.textContent, "");
+        assert.equal((await second.db.listRecords(SITE)).length, 0);
+        assert.equal(sampleIssues(second).length, 23);
+        assert.deepEqual(snapshotSampleIssues(second), earlierSnapshot, "the earlier sample items are unchanged");
+      });
+    }
+
+    test(`second run: reinstall after setup only (${variant}) stops before any Jira write${suffix}`, { timeout: 120_000 }, async () => {
+      const first = createWorld({ ...run.options });
+      const firstPage = await freshGuidedPage(first);
+      await runGuidedSetup(firstPage);
+      assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
+      assert.equal(sampleIssues(first).length, 22);
+      assert.equal(enabledGateValidators(first), 1);
+      const config = secondRunConfig(first);
+      const expectedMessage = earlierExpectation(first);
+      const earlierSnapshot = snapshotSampleIssues(first);
+
+      const second = createWorld({ ...run.options }, first.state);
+      if (!keepValidator) {
+        stripGateValidators(second);
+        assert.equal(enabledGateValidators(second), 0);
+      }
+      const secondStart = second.calls.length;
+      const page = await launchAdmin(second);
+      assertStoragePreparation(page);
+      const preparedStart = second.calls.length;
+      await configureSecondRun(page, config);
+      await runGuidedSetup(page);
+
+      const allCalls = second.calls.slice(secondStart);
+      const preparedCalls = second.calls.slice(preparedStart);
+      assert.deepEqual(issueOrWorkflowWrites(allCalls), [], "no issue or workflow mutations throughout");
+      const claimWrites = appPropertyWrites(allCalls);
+      assert.deepEqual(
+        claimWrites.map((call) => call.method).sort(),
+        ["DELETE", "DELETE", "PUT"],
+        "the cold storage claim writes are disclosed separately",
+      );
+      assert.equal(
+        claimWrites.every((call) => basePath(call.path).startsWith("/rest/forge/1/app/properties/")),
+        true,
+      );
+      assert.deepEqual(writeCalls(preparedCalls), [], "zero writes of any kind from prepared Configure through refusal");
+      assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+      const errorText = page.document.getElementById("error")!.textContent ?? "";
+      assert.equal(errorText, expectedMessage);
+      assert.notEqual(
+        errorText,
+        "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+      );
+      assert.equal(errorText.includes("Duplicate sample records were found."), false);
+      assert.equal(page.document.getElementById("status")!.textContent, "");
+      assert.equal((await second.db.listRecords(SITE)).length, 0);
+      assert.equal(sampleIssues(second).length, 22);
+      assert.deepEqual(snapshotSampleIssues(second), earlierSnapshot, "the earlier sample items are unchanged");
+    });
+  }
+
+  test(`second run: reinstall then Reset before any Create makes no Jira write to earlier items${suffix}`, { timeout: 120_000 }, async () => {
+    const first = createWorld({ ...run.options });
     const firstPage = await freshGuidedPage(first);
     await runGuidedSetup(firstPage);
-    assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
-    assert.equal(sampleIssues(first).length, 22);
-    assert.equal(enabledGateValidators(first), 1);
-
-    const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
-    if (!keepValidator) {
-      stripGateValidators(second);
-      assert.equal(enabledGateValidators(second), 0);
-    }
-    const page = await freshGuidedPage(second);
-    const setupStart = second.calls.length;
-    await runGuidedSetup(page);
-    const setupWrites = jiraWriteCalls(second.calls.slice(setupStart));
-    assert.deepEqual(setupWrites, [], "Configure and Run guided setup make zero Jira writes before the early stop");
-    assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
-    const errorText = page.document.getElementById("error")!.textContent ?? "";
-    assert.equal(errorText, earlierStopMessage(22));
-    assert.notEqual(
-      errorText,
-      "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+    const notice = await heroRun(first, "complete");
+    assert.equal(sampleIssues(first).length, 23);
+    assert.equal(
+      sampleIssues(first).filter((issue) => issue.id === notice.noticeId).length,
+      1,
+      "the hero run leaves the standalone notice draft",
     );
-    assert.equal(errorText.includes("Duplicate sample records were found."), false);
-    assert.equal(page.document.getElementById("status")!.textContent, "");
+    const config = secondRunConfig(first);
+    const expectedMessage = earlierExpectation(first);
+    const earlierSnapshot = snapshotSampleIssues(first);
+
+    const second = createWorld({ ...run.options }, first.state);
+    const secondStart = second.calls.length;
+    const page = await launchAdmin(second);
+    assertStoragePreparation(page);
+    const preparedStart = second.calls.length;
+    await configureSecondRun(page, config);
+    const form = page.document.getElementById("settings-form") as HTMLFormElement;
+    form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    assert.equal(page.document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+    await page.settled();
+    assert.equal(page.document.getElementById("status")!.textContent, "Settings saved.");
     assert.equal((await second.db.listRecords(SITE)).length, 0);
-    assert.equal(sampleIssues(second).length, 22);
+
+    const confirmation = page.document.getElementById("confirmation") as HTMLInputElement;
+    const resetButton = page.document.getElementById("reset") as HTMLButtonElement;
+    assert.equal(confirmation.disabled, true, "confirmation is disabled with no sample generation");
+    assert.equal(resetButton.disabled, true, "Reset is disabled with no mapped sample lab");
+    confirmation.value = "RESET";
+    confirmation.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+    assert.equal(resetButton.disabled, true, "Reset stays disabled after typing RESET with no sample generation");
+
+    const before = snapshotIssues(second);
+    const callsBefore = second.calls.length;
+    const reset = await second.invokeAdmin("resetSample", {
+      confirmation: "RESET",
+      generation: legacyResetGeneration([]),
+    });
+    assert.equal(reset.ok, false);
+    assert.equal(reset.error, "The sample lab changed. Reload and confirm Reset for the current sample lab.");
+    assert.deepEqual(writeCalls(second.calls.slice(callsBefore)), []);
+    assert.deepEqual(snapshotIssues(second), before);
+    assert.equal(sampleIssues(second).length, 23);
+
+    await runGuidedSetup(page);
+    assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+    assert.equal(page.document.getElementById("error")!.textContent, expectedMessage);
+    assert.equal((await second.db.listRecords(SITE)).length, 0);
+    assert.equal(sampleIssues(second).length, 23);
+    assert.deepEqual(snapshotSampleIssues(second), earlierSnapshot, "all 23 earlier items are byte-identical");
+
+    assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(secondStart)), [], "no issue or workflow mutations throughout");
+    const claimWrites = appPropertyWrites(second.calls.slice(secondStart));
+    assert.deepEqual(
+      claimWrites.map((call) => call.method).sort(),
+      ["DELETE", "DELETE", "PUT"],
+      "the cold storage claim writes are disclosed separately",
+    );
+    assert.deepEqual(writeCalls(second.calls.slice(preparedStart)), [], "zero writes of any kind from prepared Configure through refusal");
+  });
+
+  test(`second run: Reset and rerun keep a pending notice draft after a lost acknowledgement${suffix}`, { timeout: 120_000 }, async () => {
+    const world = createWorld({ ...run.options });
+    const page = await freshGuidedPage(world);
+    await runGuidedSetup(page);
+    const document = page.document;
+    assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+    const records = await world.db.listRecords(SITE);
+    const failure = records.find(
+      (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+    );
+    const q2 = records.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === "GP-26Q2",
+    );
+    assert.ok(failure?.issueId && q2?.issueId, "failure calibration and GP-26Q2 are mapped");
+    const failExt = { project: { id: world.options.projectId }, issue: { id: failure.issueId } };
+    const before = await memberPanel(world, failure.issueId);
+
+    world.loseNextNoticeAck();
+    const drafted = await world.invokeLab(
+      "draftNotice",
+      { lotId: "GP-26Q2", hash: before.report.hash, revision: before.revision },
+      failExt,
+      MEMBER_ACCOUNT,
+    );
+    assert.equal(drafted.ok, false);
+    assert.match(drafted.error ?? "", /response interrupted/);
+    const pendingNotices = sampleIssues(world).filter((issue) => issue._props.has("asfound-notice"));
+    assert.equal(pendingNotices.length, 1, "Jira holds the pending notice draft");
+    const pending = pendingNotices[0];
+    assert.ok(pending.fields.labels.includes("asfound-draft-notice"));
+    assert.ok(pending.fields.labels.some((label) => /^asfound-notice-[a-f0-9]{24}$/.test(label)));
+    const pendingState = await world.db.getContainment(SITE, q2.issueId);
+    assert.equal(pendingState?.notice?.pending, true);
+    assert.equal(pendingState?.notice?.issueId, undefined);
+    assert.equal(pendingState?.notice?.label, pending.fields.labels.find((label) => /^asfound-notice-[a-f0-9]{24}$/.test(label)));
+    const pendingSnapshot = snapshotIssue(pending);
+
+    await resetThroughAdmin(page);
+    assert.deepEqual(sampleIssues(world).map((issue) => issue.id), [pending.id], "only the pending standalone notice remains");
+    assert.deepEqual(snapshotIssue(pending), pendingSnapshot, "the pending notice draft survives Reset unchanged");
+    assert.deepEqual([...pending._props.keys()].sort(), ["asfound-notice"]);
+    assert.equal((await world.db.listRecords(SITE)).length, 0);
+
+    await runGuidedSetup(page);
+    const failureIssueId = await assertGuidedRerun(world, page);
+    assert.deepEqual(snapshotIssue(pending), pendingSnapshot, "the pending notice draft survives the new four-step run");
+    await assertBaselinePanel(world, failureIssueId);
+  });
+
+  test(`second run: Reset and rerun keep three successive notice revisions${suffix}`, { timeout: 120_000 }, async () => {
+    const world = createWorld({ ...run.options });
+    const page = await freshGuidedPage(world);
+    await runGuidedSetup(page);
+    const document = page.document;
+    assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+    const records = await world.db.listRecords(SITE);
+    const failure = records.find(
+      (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+    );
+    assert.ok(failure?.issueId, "failure calibration is mapped");
+    const failExt = { project: { id: world.options.projectId }, issue: { id: failure.issueId } };
+    const projectExt = { project: { id: world.options.projectId } };
+    const draft = async (lotId: string) => {
+      const panel = await memberPanel(world, failure.issueId!);
+      const reply = await world.invokeLab(
+        "draftNotice",
+        { lotId, hash: panel.report.hash, revision: panel.revision },
+        failExt,
+        MEMBER_ACCOUNT,
+      );
+      assert.equal(reply.ok, true, reply.error);
+      return (reply.value as { noticeIssueId: string }).noticeIssueId;
+    };
+
+    const notice1 = await draft("GP-26Q2");
+    const original = await labMeasurements(world);
+    const row = original.find((entry) => entry.id === "GP-BAL02-10");
+    assert.ok(row, "a measurement outside GP-26Q2 exists");
+    const firstSave = await memberPanel(world, failure.issueId);
+    const savedForward = await world.invokeLab(
+      "saveMeasurements",
+      { revision: firstSave.revision, rows: [{ ...row, value: row.value + 1 }] },
+      projectExt,
+      MEMBER_ACCOUNT,
+    );
+    assert.equal(savedForward.ok, true, savedForward.error);
+    const notice2 = await draft("GP-26Q2");
+    assert.notEqual(notice2, notice1);
+
+    const secondSave = await memberPanel(world, failure.issueId);
+    const savedAgain = await world.invokeLab(
+      "saveMeasurements",
+      { revision: secondSave.revision, rows: [{ ...row, value: row.value + 2 }] },
+      projectExt,
+      MEMBER_ACCOUNT,
+    );
+    assert.equal(savedAgain.ok, true, savedAgain.error);
+    const notice3 = await draft("GP-26Q2");
+    assert.equal(new Set([notice1, notice2, notice3]).size, 3, "three distinct notice revisions exist");
+    for (const id of [notice1, notice2, notice3]) {
+      assert.ok(world.issues.get(id)?.fields.labels.includes("asfound-draft-notice"));
+      assert.ok(world.issues.get(id)?._props.has("asfound-notice"));
+    }
+    assert.ok(world.issues.get(notice1)!.fields.labels.includes("asfound-notice-superseded"));
+    assert.ok(world.issues.get(notice2)!.fields.labels.includes("asfound-notice-superseded"));
+    assert.equal(world.issues.get(notice3)!.fields.labels.includes("asfound-notice-superseded"), false);
+    const drafts = [notice1, notice2, notice3];
+    const expectedProperties = [
+      ["asfound-notice"],
+      ["asfound-notice"],
+      ["asfound-notice"],
+    ];
+    const draftsBefore = drafts.map((id) => snapshotIssue(world.issues.get(id)!));
+
+    await resetThroughAdmin(page);
+    assert.deepEqual(
+      sampleIssues(world).map((issue) => issue.id).sort(),
+      [...drafts].sort(),
+      "all three standalone notice revisions remain after Reset",
+    );
+    for (let index = 0; index < drafts.length; index += 1) {
+      const retained = world.issues.get(drafts[index])!;
+      assert.deepEqual(snapshotIssue(retained), draftsBefore[index], "the exact notice revision survives Reset");
+      assert.deepEqual([...retained._props.keys()].sort(), expectedProperties[index]);
+    }
+    assert.equal((await world.db.listRecords(SITE)).length, 0);
+
+    await runGuidedSetup(page);
+    const failureIssueId = await assertGuidedRerun(world, page);
+    for (let index = 0; index < drafts.length; index += 1)
+      assert.deepEqual(
+        snapshotIssue(world.issues.get(drafts[index])!),
+        draftsBefore[index],
+        "the exact notice revision survives the new four-step run",
+      );
+    await assertBaselinePanel(world, failureIssueId);
   });
 }
 
-test("second run: reinstall then Reset before any Create makes no Jira write to earlier items", { timeout: 120_000 }, async () => {
-  const first = createWorld({ ...SECOND_RUN_OPTIONS });
-  const firstPage = await freshGuidedPage(first);
-  await runGuidedSetup(firstPage);
-  await heroRun(first);
-  assert.equal(sampleIssues(first).length, 23);
+function instrumentRecord(id: string) {
+  return {
+    version: 1,
+    kind: "instrument",
+    sample: true,
+    data: { id, kind: "instrument", unit: "mg" },
+  };
+}
 
-  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
-  const page = await launchAdmin(second);
-  assertStoragePreparation(page);
-  await configureAdmin(page, {
-    projectId: PROJECT_ID,
-    issueTypeId: TASK_ISSUE_TYPE_ID,
+function lotRecord(id: string, instrumentId: string) {
+  return {
+    version: 1,
+    kind: "lot",
+    sample: true,
+    data: {
+      id,
+      customer: "Fictional Customer Z",
+      shipped: false,
+      instrumentIds: [instrumentId],
+      specifications: [
+        {
+          instrumentId,
+          lower: 0,
+          upper: 10,
+          U: 1,
+          k: 2,
+          decisionRule: { kind: "simple" },
+        },
+      ],
+    },
+  };
+}
+
+function recordIdentityLabel(record: { kind: string; data: { id: string } }): string {
+  return `asfound-${createHash("sha256")
+    .update(`${record.kind}:${record.data.id}`)
+    .digest("hex")
+    .slice(0, 20)}`;
+}
+
+async function craftSampleItem(
+  world: World,
+  input: {
+    labels: string[];
+    properties?: { key: string; value: unknown }[];
+    summary?: string;
+  },
+): Promise<{ id: string; key: string }> {
+  const response = await world.userTransport("/rest/api/3/issue", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fields: {
+        project: { id: world.options.projectId },
+        issuetype: { id: world.options.issueTypeId },
+        summary: input.summary ?? "Crafted sample-labeled item",
+        labels: ["asfound-sample-v1", ...input.labels],
+      },
+      properties: input.properties ?? [],
+    }),
+  });
+  assert.equal(response.status, 201);
+  return JSON.parse(await response.text()) as { id: string; key: string };
+}
+
+function draftNoticeIdentity() {
+  const suffix = "b".repeat(64);
+  return {
+    property: {
+      version: 1,
+      draft: true,
+      lotId: "GP-26Q2",
+      lotIssueId: "60010",
+      calibrationIssueId: "60005",
+      hash: "a".repeat(64),
+      revision: suffix,
+    },
+    withdrawal: {
+      version: 1,
+      original: { calibrationIssueId: "60005", hash: "a".repeat(64), revision: suffix },
+      superseding: { calibrationIssueId: "60005", hash: "c".repeat(64), revision: "d".repeat(64) },
+    },
+  };
+}
+
+async function configuredForCreate(world: World): Promise<void> {
+  let prepared: ResolverReply | undefined;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    prepared = await world.invokeAdmin("prepareStorage");
+    if (prepared.ok) break;
+  }
+  assert.equal(prepared?.ok, true, prepared?.error);
+  const boot = await world.invokeAdmin("bootstrap");
+  assert.equal(boot.ok, true, boot.error);
+  const payload: Record<string, unknown> = {
+    settingsVersion: boot.value!.settingsVersion,
+    projectId: world.options.projectId,
+    issueTypeId: world.options.issueTypeId,
     linkTypeId: LINK_TYPE_ID,
-    releaseStatus: "Done",
-  });
-  const form = page.document.getElementById("settings-form") as HTMLFormElement;
-  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
-  assert.equal(page.document.getElementById("admin")!.getAttribute("aria-busy"), "true");
-  await page.settled();
-  assert.equal(page.document.getElementById("status")!.textContent, "Settings saved.");
-  assert.equal((await second.db.listRecords(SITE)).length, 0);
+    policy: "step",
+    writeBack: "system",
+    releaseStatus: world.options.releaseStatus,
+  };
+  if (world.options.additionalReleaseStatuses)
+    payload.additionalReleaseStatuses = world.options.additionalReleaseStatuses;
+  const saved = await world.invokeAdmin("saveSettings", payload);
+  assert.equal(saved.ok, true, saved.error);
+}
 
-  const resetButton = page.document.getElementById("reset") as HTMLButtonElement;
-  assert.equal(resetButton.disabled, true, "Reset is disabled with no mapped sample lab");
-  const before = snapshotIssues(second);
-  const callsBefore = second.calls.length;
-  const reset = await second.invokeAdmin("resetSample", {
-    confirmation: "RESET",
-    generation: legacyResetGeneration([]),
+async function attemptCreate(world: World): Promise<ResolverReply> {
+  await configuredForCreate(world);
+  return world.invokeAdmin("createSample", {
+    sample: "mass-v3",
+    projectId: world.options.projectId,
   });
-  assert.equal(reset.ok, false);
-  assert.equal(reset.error, "The sample lab changed. Reload and confirm Reset for the current sample lab.");
-  assert.deepEqual(jiraWriteCalls(second.calls.slice(callsBefore)), []);
-  assert.deepEqual(snapshotIssues(second), before);
-  assert.equal(sampleIssues(second).length, 23);
+}
 
-  const setupStart = second.calls.length;
-  await runGuidedSetup(page);
-  assert.deepEqual(jiraWriteCalls(second.calls.slice(setupStart)), []);
-  assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
-  assert.equal(page.document.getElementById("error")!.textContent, earlierStopMessage(23));
-  assert.equal((await second.db.listRecords(SITE)).length, 0);
-  assert.equal(sampleIssues(second).length, 23);
+test("second run: Create refuses an earlier record carrying an explicit Containment property key", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const record = instrumentRecord("BAL-91");
+  const created = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(record)],
+    properties: [
+      { key: "asfound", value: record },
+      { key: "asfound-lookback", value: { hash: "e".repeat(64) } },
+    ],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, earlierStopMessage(1, created.key));
+});
+
+test("second run: Create refuses a work item carrying the held marker", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const record = instrumentRecord("BAL-92");
+  const created = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(record), "asfound-held"],
+    properties: [{ key: "asfound", value: record }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, earlierStopMessage(1, created.key));
+});
+
+test("second run: Create refuses a verified lot in a release status", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const record = lotRecord("GP-2691", "BAL-93");
+  const created = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(record)],
+    properties: [{ key: "asfound", value: record }],
+  });
+  const lot = world.issues.get(created.id)!;
+  lot.fields.status = { ...world.guardedTransitions[0].to };
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, earlierStopMessage(1, created.key));
+});
+
+test("second run: Create allows a plain instrument record carrying only asfound", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const record = instrumentRecord("BAL-94");
+  await craftSampleItem(world, {
+    labels: [recordIdentityLabel(record)],
+    properties: [{ key: "asfound", value: record }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, true, reply.error);
+});
+
+test("second run: Create ignores an unrelated third-party property on a plain record", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const record = instrumentRecord("BAL-95");
+  await craftSampleItem(world, {
+    labels: [recordIdentityLabel(record)],
+    properties: [
+      { key: "asfound", value: record },
+      { key: "third.party", value: { note: "unrelated" } },
+    ],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, true, reply.error);
+});
+
+test("second run: Create asks for inspection instead of deletion for a label-only item", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, { labels: [] });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: Create asks for inspection for an item carrying only the sample label and a third-party property", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, {
+    labels: [],
+    properties: [{ key: "third.party", value: { note: "unrelated" } }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: Create asks for inspection when the asfound property is malformed", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const created = await craftSampleItem(world, {
+    labels: ["asfound-0123456789abcdef0123"],
+    properties: [{ key: "asfound", value: { version: 1, kind: "bogus", sample: true, data: {} } }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
+});
+
+test("second run: Create excludes unrelated items from the earlier-installation count and example", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const unrelated = await craftSampleItem(world, { labels: [] });
+  const lot = lotRecord("GP-2692", "BAL-96");
+  const lotItem = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(lot)],
+    properties: [{ key: "asfound", value: lot }],
+  });
+  world.issues.get(lotItem.id)!.fields.status = { ...world.guardedTransitions[0].to };
+  const held = instrumentRecord("BAL-97");
+  const heldItem = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(held), "asfound-held"],
+    properties: [{ key: "asfound", value: held }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(
+    reply.error,
+    `${earlierStopMessage(2, lotItem.key)}${ambiguousNote(1)}`,
+  );
+  assert.equal(reply.error!.includes(unrelated.key), false);
+  assert.equal(reply.error!.includes(heldItem.key), false);
+});
+
+test("second run: Create exempts a well-formed standalone withdrawn notice draft", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const identity = draftNoticeIdentity();
+  await craftSampleItem(world, {
+    labels: ["asfound-notice-aaaaaaaaaaaaaaaaaaaaaaaa", "asfound-draft-notice", "asfound-notice-withdrawn"],
+    properties: [
+      { key: "asfound-notice", value: identity.property },
+      { key: "asfound-notice-withdrawal", value: identity.withdrawal },
+    ],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, true, reply.error);
+});
+
+test("second run: Create still counts a held marker while excluding a standalone notice draft", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const identity = draftNoticeIdentity();
+  await craftSampleItem(world, {
+    labels: ["asfound-notice-bbbbbbbbbbbbbbbbbbbbbbbb", "asfound-draft-notice"],
+    properties: [{ key: "asfound-notice", value: identity.property }],
+  });
+  const held = instrumentRecord("BAL-98");
+  const heldItem = await craftSampleItem(world, {
+    labels: [recordIdentityLabel(held), "asfound-held"],
+    properties: [{ key: "asfound", value: held }],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, earlierStopMessage(1, heldItem.key));
+});
+
+test("second run: Create asks for inspection for a notice item with a conflicting record identity", async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const identity = draftNoticeIdentity();
+  const record = instrumentRecord("BAL-99");
+  const created = await craftSampleItem(world, {
+    labels: [
+      recordIdentityLabel(record),
+      "asfound-notice-cccccccccccccccccccccccc",
+      "asfound-draft-notice",
+    ],
+    properties: [
+      { key: "asfound", value: record },
+      { key: "asfound-notice", value: identity.property },
+    ],
+  });
+  const reply = await attemptCreate(world);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, created.key));
+  assert.equal(reply.error!.includes("Delete"), false);
 });
 
 test("judging clock keeps step 1 and the gate unchanged at both window edges", { timeout: 120_000 }, async () => {

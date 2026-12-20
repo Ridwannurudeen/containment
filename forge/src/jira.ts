@@ -694,9 +694,13 @@ export class Jira {
           fields: ["project", "status", "labels"],
           properties: [
             "asfound",
+            "asfound-lookback",
+            "asfound-containment",
             "asfound-notice",
+            "asfound-notice-withdrawal",
             "asfound-event",
             "asfound-event-setup",
+            "asfound-check-proposal",
           ],
           maxResults: 100,
           ...(nextPageToken === undefined ? {} : { nextPageToken }),
@@ -1338,31 +1342,6 @@ export class Jira {
     )
       throw new Error(
         "Reset stopped: the work item no longer identifies this sample record.",
-      );
-    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
-    return true;
-  }
-
-  /** Delete a notice draft only when its labels and property still identify the stored draft. */
-  async removeNotice(
-    issueId: string,
-    expected: { projectId: string; label: string; property: unknown },
-  ): Promise<boolean> {
-    let issue: JiraIssue;
-    try {
-      issue = await this.issue(issueId);
-    } catch (error: unknown) {
-      if (error instanceof JiraError && error.status === 404) return false;
-      throw error;
-    }
-    if (
-      issue.fields.project?.id !== expected.projectId ||
-      !issue.fields.labels.includes(SAMPLE_LABEL) ||
-      !issue.fields.labels.includes(expected.label) ||
-      !isDeepStrictEqual(issue.properties?.["asfound-notice"], expected.property)
-    )
-      throw new Error(
-        "Reset stopped: the draft work item no longer identifies this sample notice.",
       );
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
     return true;

@@ -9,14 +9,14 @@ Option 2, stop early in Create. Option 1 does not hold: adoption plus the existi
 
 Chain evidence collected over the existing setup-chain world, with the search double returning the requested issue properties as Jira does:
 
-- **R1 after a full hero run (guided setup, notice drafted on GP-26Q2, original GP-26Q4 hold approved, corrected export imported, draft withdrawn, repair hold, approve, GP-26Q4 released to Done, 14 July onset approved).**
+- **R1 after a full hero run (guided setup, notice drafted on GP-26Q2, human edit to the draft description, original GP-26Q4 hold approved, corrected export imported, draft withdrawn, repair hold, approve, GP-26Q4 released to Done, 14 July onset approved through the production retry loop, GP-26Q4 back in Held).**
   - The Jira fake holds 23 items with `asfound-sample-v1`: 18 sample record items, 4 event items and 1 withdrawn notice draft (OPS-60023) carrying `asfound-notice` and `asfound-notice-withdrawal`.
-  - Reset sample lab to done deletes the 18 mapped records and the 4 event items through `removeEvents`. It leaves OPS-60023 (labels `asfound-sample-v1`, `asfound-notice-<hash>`, `asfound-draft-notice`, `asfound-notice-withdrawn`; properties `asfound-notice`, `asfound-notice-withdrawal`). **Finding:** Reset leaves the notice draft behind. Its fix is part of this lane and gets mutation 2.
+  - Reset sample lab to done deletes the 18 mapped records and the 4 event items through `removeEvents`. It retains OPS-60023: the standalone notice draft is not a Containment record, event or hold, and Reset makes no Jira write to it. The permitted R1 exception is that standalone notice draft and its two properties (`asfound-notice`, `asfound-notice-withdrawal`) plus the withdrawn label and the human edit in its description.
   - The workflow still has exactly 1 enabled Containment validator with this installation's extension key.
-- **R2 reinstall after the full hero run (GP-26Q4 in Done).** Fresh SQL world, same Jira fake.
-  - Ordinary non-sample Done transition cold, before any `prepareStorage`: HTTP 400 with `The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.` (the validator catches `StoragePendingError` from the containment status lookup). The ordinary item stays in To Do. **Finding for the orchestrator**, listed below.
+- **R2 reinstall after the full hero run with the onset approval interrupted at Done.**
+  - Ordinary non-sample Done transition cold, before any `prepareStorage`: HTTP 400 with `The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.` (the validator catches `StoragePendingError` from the containment status lookup). The ordinary item stays in To Do. This is the fail-closed outcome on this tree; the separate cold-reinstall-gate lane (SR-7) changes `containment.ts` to allow the proven-safe ordinary case (HTTP 204). The R2 test states and accepts only those two documented outcomes for the cold probe and always checks no issue or workflow mutation outside the deliberate ordinary probes.
   - Ordinary non-sample Done transition after `prepareStorage`: HTTP 204, item moves to Done.
-  - One scheduled reconcile tick (the same sequence as `index.ts` reconcile: ensure schema, `containment.reconcileReleases`, `service.reconcile`, ensure cases schema): 0 Jira calls and 0 Jira writes.
+  - One production `reconcile` handler call (the `createReconcile` factory in `index.ts`, wired the same way as the scheduled export): status code 204, 0 Jira calls and 0 Jira writes on the empty reinstalled storage.
   - One panel open on the earlier failed calibration before settings exist: `{ ok: false, error: "Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure." }`. No other wording.
   - Configure and Run guided setup today: rail `Done, Stopped, Not started, Not started`; the error is `The authoritative sample event ledger is missing. Editable Jira metadata cannot establish event ownership.` Create adopted all 18 earlier record items (18 SQL mappings, 0 Jira writes) and then failed while seeding events because the earlier installation's `asfound-event-setup` ledger is on the Jira item while the reinstalled SQL event store is empty. It never reaches step 4, and if the event ledger were bypassed the adopted GP-26Q4 is already in Done, so step 4 would stop with the `workflow.ts` already-in-release-status message.
 - **R3 reinstall after setup only (no release).** The Jira fake holds 22 sample items (18 records and 4 events). Configure and Run guided setup today ends the same way: rail `Done, Stopped, Not started, Not started`, the same missing-ledger error, 0 Jira writes, 18 adopted mappings.
@@ -26,61 +26,81 @@ So Create refuses before any Jira write when the configured space holds sample i
 ## Create early stop
 
 - Check location: `LabService.createSample` in `forge/src/service.ts`, after the requested sample is resolved and before any Jira write (before the choice write, claim, create, link or event seeding). Skipped for the optional-setup path.
-- Discovery: new `Jira.findSampleItems(projectId)` in `forge/src/jira.ts` searches `/rest/api/3/search/jql` for `project = <id> AND labels = "asfound-sample-v1"`, paginating on `nextPageToken`, returning id, key, fields, properties.
+- Discovery: `Jira.findSampleItems(projectId)` in `forge/src/jira.ts` searches `/rest/api/3/search/jql` for `project = <id> AND labels = "asfound-sample-v1"`, paginating on `nextPageToken`, returning id, key, fields and the eight app properties (`asfound`, `asfound-lookback`, `asfound-containment`, `asfound-notice`, `asfound-notice-withdrawal`, `asfound-event`, `asfound-event-setup`, `asfound-check-proposal`). `Jira.propertyKeys(issueId)` reads the full key list from `/rest/api/3/issue/{id}/properties`.
 - The check runs when the notebook has no mapped records for the site (`existing.length === 0`), which is the state after a reinstall and after Reset. Every sample-labeled item returned is then unknown to SQL. A current installation's later Create calls (existing records present, event seeding retries) are not re-scanned.
-- An unknown item carries earlier-run state when any of these holds:
-  1. its property key list from `/rest/api/3/issue/{id}/properties` contains any app key other than `asfound`;
-  2. its labels include `asfound-held` (hold marker);
-  3. its `asfound` record is a lot and its current Jira status is a configured release status (`isReleaseStatus` by id or name).
-- The count is every unknown sample item in the space, not only the items that carry state; the example key is the first stateful one in search order.
-- Exact refusal message (raised as an `Error`, returned by `failureReply`):
+- Each unknown sample-labeled item is classified. Third-party properties are ignored; only the explicit Containment keys count.
+  1. **Standalone notice draft (permitted exception).** It carries `asfound-draft-notice`, a `asfound-notice-<24 hex>` label, no record, event or hold identity, and a valid `asfound-notice` property `{ version: 1, draft: true, lotId, lotIssueId, calibrationIssueId, hash, revision }`. Optional history must agree: `asfound-notice-withdrawn` requires the matching `asfound-notice-withdrawal` property `{ version: 1, original, superseding }`, where `original` matches the draft; `asfound-notice-superseded` is accepted history. These drafts are exempt from the blocking set, the count and the deletion advice, and Reset retains them.
+  2. **Verified Containment items.** A record needs a valid `asfound` property (parseRecord) and its matching identity label `asfound-<20 hex>`. An event needs `asfound-event`, the event identity label and a valid `asfound-event` property. The held marker is the `asfound-held` label.
+  3. **Earlier-run state trigger.** At least one verified item must be stateful: a verified record with an explicit Containment property key beyond `asfound` (`asfound-lookback`, `asfound-containment`, `asfound-event-setup`, `asfound-check-proposal`), the held marker, or a verified lot whose Jira status is a configured release status (`isReleaseStatus` by id or name). A plain record carrying only `asfound` (with or without unrelated third-party properties) does not block setup.
+  4. **Ambiguous identity.** Any other sample-labeled item is ambiguous: just the sample label, only unrelated properties, a malformed or conflicting `asfound` property, a notice label or property that is incomplete or conflicts with a record, event or hold identity, or an event identity that is incomplete or conflicting. Ambiguous items are excluded from the count and deletion advice. If no stateful verified item exists, Create refuses with an inspection message that advises inspection in Jira or another space and never recommends deletion.
+- The count is every verified Containment item in the space excluding verified standalone notice drafts and excluding ambiguous or unrelated items. The example key is the first verified item in search order. With at least one stateful item the exact refusal is:
   `This space holds Containment sample work items from an earlier installation (<count>, for example <KEY>). Delete them or choose an empty software space, then run guided setup again.`
-  In R2 with a fresh SQL world the count is 23 and the example is OPS-60001. In R3 it is 22 and OPS-60001.
+  If ambiguous items also exist, one extra sentence is appended without deletion advice: `<n> other sample-labeled work item(s) could not be verified; inspect it/them in Jira or choose another space.`
+  In R2 and R4 the count is 22 (18 records and 4 events; the standalone notice draft is excluded) and the example is OPS-60001. In R3 the count is 22 and OPS-60001.
+- With no stateful item but ambiguous items, the exact refusal is:
+  `This space holds <count> sample-labeled work item(s) whose Containment identity could not be verified (for example <KEY>). Inspect it/them in Jira or choose another space, then run guided setup again.`
 - No workflow, gate, settings or refusal text changes. The gate path in `containment.ts` stays untouched.
 
-## Reset notice draft removal
+## Reset retains notice drafts
 
-- Check location: `LabService.resetSample` in `forge/src/service.ts` while removing a mapped lot record with an issue id. It reads that lot's containment state, collects notice draft issue ids from `state.notice`, `state.notice.supersedes` and `state.withdrawals`, and calls new `Jira.removeNotice(issueId, expected)` in `forge/src/jira.ts` beside `removeSample`.
-- Ownership proof: the fetched item must carry `asfound-sample-v1`, must carry the stored draft label (`asfound-notice-<hash>`), and its `asfound-notice` property must deep-equal the stored draft property identity `{ version: 1, draft: true, lotId, lotIssueId, calibrationIssueId, hash, revision }` rebuilt from the SQL containment state. Mismatch throws `Reset stopped: the draft work item no longer identifies this sample notice.` A 404 returns false (already removed, safe on retry).
+- Reset (`LabService.resetSample`) removes mapped records and owned events only. It makes no Jira write to standalone notice drafts. The earlier notice deletion call and its helpers (`removeLotNotices` in `service.ts`, `removeNotice` in `jira.ts`) are removed. This matches the Reset confirmation in `forge/static/index.html`, `docs/m2-containment.md`, `docs/privacy-policy-draft.md` and `docs/terms-draft.md`, which promise that notice drafts are retained for human disposition.
 - Reset only loops over SQL-mapped records, so on a reinstalled site with zero mappings (R4) Reset makes no Jira write to any item, owned or not. Reset does not touch the workflow, so the one enabled Containment validator remains.
-- Existing test updated for the fixed behaviour: `forge/test/service.test.ts` (`a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets`) previously asserted `[...fake.issues.keys()]` was `[noticeIssueId]` after Reset, pinning the leftover draft. It now asserts `[]` with the message "Reset removes the owned withdrawn notice draft". No other assertion changed.
+- Existing test restored in `forge/test/service.test.ts` (`a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets`): the original assertion that `[...fake.issues.keys()]` is `[noticeIssueId]` after Reset is back, and the human-edited description is read from the surviving Jira map entry instead of the detached object. No other assertion changed.
+- R1 asserts the exact retained withdrawn notice draft: id, key, labels, links, comments and the two properties `asfound-notice` and `asfound-notice-withdrawal`, plus the human-edited description, are identical before Reset, after Reset and after the new four-step guided setup run.
+- Interrupted and older drafts are retained the same way: a pending notice whose create acknowledgement was lost (no `issueId` in SQL, draft present in Jira) and three successive revisions (first withdrawn and superseded, second superseded, third active) are exempt from the Create refusal and survive Reset and a new four-step run. Ownership for deletion is never inferred from search.
 
-## Findings and decisions for the orchestrator
+## Reconcile factory
 
-1. **Ordinary Done transition on a reinstalled site with the validator still present, storage cold.** Same workflow, non-sample item. Cold: refused with the generic release gate verification message; after `prepareStorage`: allowed (204, Done). This is fail-closed while Forge SQL is unready, not a sample-state bug. The lane rules make the gate path in `containment.ts` off limits, so this lane reports it instead of fixing it. Decision requested: either accept the cold refusal as intended fail-closed behaviour (it ends as soon as storage preparation completes), or give a gate-owning lane the change to read settings through the release intake view first and treat an unknown release status before settings exist as not a release. No change made here.
-2. **Onset approval in the hero run.** One `approveOnset` call returns `{ pending: true }` because the fictional sample technician's hold is rebound to the pinned evidence. The saved onset is applied at once (panel shows 54 conforming, 4 failing, 7 indeterminate, 11 needing review) and GP-26Q4 stays Done until a second "Resume onset approval" call; the second call moves GP-26Q4 back to Held through `finishFixtureHold`. The chains treat the first approval as "the 14 July onset approved" so R2 starts with GP-26Q4 in Done as the lane spec states. No production change; noted for lane 3 wording if needed.
+`createReconcile` in `forge/src/index.ts` takes the scheduled handler's boundary dependencies (`appContext`, `db`, `prepareStorage`, `containment`, `service`, `labPath`). The scheduled export `reconcile` is created from it, and `forge/test/setup-chain.test.ts` calls the same factory over the setup-chain world. R2 asserts the returned status code 204, zero Jira calls and zero Jira writes on the empty reinstalled storage, and fails if the production reconcile body throws.
 
-## Chains added (all in `forge/test/setup-chain.test.ts`)
+## Onset approval
 
-- `createWorld(options, previous?)` shares the mutable Jira fake state (issues, properties, comments, workflow inventory, call log, counters, validator ref) so a reinstall is a new SQL world over the same Jira. The `(/search/jql)` double now returns the requested `properties` on each issue, matching Jira and required for adoption. `recorded` fixtures join the existing recorded loop unchanged.
-- **R1**: full hero run through the real admin page and lab resolver, Reset sample lab through the admin page to done, assert zero sample-labeled items and zero `jira.ts:569` app property keys left, one enabled validator, then Run guided setup again and assert four steps Done, the exact `RELEASE_APPROVAL_REQUIRED` refusal, Self-test 71 of 71 and 49 / 8 / 8 with 16 needing review.
-- **R2** and **R3**, each run twice (validator still present and validator removed from the workflow inventory): the R2 pre-setup probes above, then Configure and Run guided setup, ending at the single early-stop message with zero Jira writes before it. Never the `workflow.ts` already-in-release-status message and never `Duplicate sample records were found.`
-- **R4**: reinstall, Configure saves settings (zero mapped records, so the page keeps Reset disabled), then Reset sample lab before any Create through the resolver with `legacyResetGeneration([])`. The resolver refuses with `The sample lab changed. Reload and confirm Reset for the current sample lab.` before any Jira call; zero Jira writes and all 23 earlier items are byte-identical. Then Run guided setup reaches the same early-stop message with zero writes.
+In the production Look-back UI (`forge/ui/src/App.tsx`), `approveOnset` is repeated while it returns `pending: true`. The first call saves the 14 July onset immediately (counts 54 conforming, 4 failing, 7 indeterminate, 11 flagged) and returns pending because the fictional sample technician's hold must be rebound. The automatic repeat clears pending and moves GP-26Q4 from Done to Held (status 9002). Normal judges get the automatic retry; an interruption can expose the pending state. There is no production onset or gate change.
+
+- R1 completes the production retry loop and asserts the resulting Held status with the 54 / 4 / 7 and 11 flagged report.
+- A separately named R2 case keeps the onset approval interrupted at Done, as the reinstall-at-Done scenario requires.
+- R2 also covers completed approval on reinstall (lot at Held).
+
+## Write accounting and cold storage claim
+
+- `MemorySql` in the setup-chain world exercises the real `claimMigrationLedger` through the fake app-property HTTP endpoint (`GET`, `DELETE`, `PUT` on `/rest/forge/1/app/properties`), seeded with stale claim keys like the database test. Cold launch therefore performs the real claim: two expired claim `DELETE` calls and one reservation `PUT`.
+- Recording starts before Configure is launched. The deliberate ordinary probe transitions in R2 (create an ordinary work item and move it to Done cold and warm) are listed separately. Apart from those four deliberate ordinary calls, the test asserts no issue or workflow mutations throughout, and zero writes of any kind (including app properties) from prepared Configure through the early-stop refusal.
+- The cold storage claim writes are disclosed separately as two `DELETE` and one `PUT` against app properties; they are not issue or workflow mutations and are never counted as setup writes.
+
+## Chains added or updated (all in `forge/test/setup-chain.test.ts`)
+
+- `createWorld(options, previous?)` shares the mutable Jira state so a reinstall is a new SQL world over the same Jira. `(/search/jql)` returns the requested `properties` on each issue as Jira does, and the app-property ledger handles the cold storage claim. `world.reconcile` is the production `createReconcile` factory over the world boundary dependencies. `world.loseNextNoticeAck()` loses one notice create acknowledgement after Jira stores the draft.
+- The second-run matrix is registered for the baseline and for every eligible `RECORDED_CHAINS` entry. Project, work-item type, release status, guarded transition, start and Done statuses, and the example key are derived from that world. R1, R2, R3, R4 and the lost-acknowledgement and three-revision Reset cases all run for each registered world, and R2 and R3 run with the validator present and removed. All 59 local fixtures are currently synthesized, so no recorded entry is eligible today and the loop adds the baseline only; a future recorded fixture joins automatically.
+- **R1**: full hero run through the real admin page and lab resolver with the human edit and completed onset retry loop, Reset sample lab through the admin page to done, assert only the standalone withdrawn notice draft remains with its exact edited fields, links, comments and two properties, no other app property key and one enabled validator, then Run guided setup again and assert four steps Done, the exact `RELEASE_APPROVAL_REQUIRED` refusal, Self-test 71 of 71 and 49 / 8 / 8 with 16 needing review, with the retained draft unchanged.
+- **R2**: interrupted onset at Done and completed onset at Held, each with the validator present and removed. Pre-setup probes cover cold and prepared ordinary Done, the production reconcile handler (204, no Jira calls or writes), and the earlier calibration panel wording. Configure and Run guided setup ends at the single early-stop message (count 22, example derived from the world) with zero writes of any kind from prepared Configure through refusal, and never the `workflow.ts` already-in-release-status message or `Duplicate sample records were found.`
+- **R3**, validator present and removed: reinstall after setup only ends at the early-stop message (count 22) with zero issue or workflow mutations, cold claim writes disclosed, zero writes of any kind from prepared Configure through refusal.
+- **R4**: reinstall after the full hero run, Configure saves settings, confirmation is asserted disabled with no sample generation, typing RESET and dispatching input leaves Reset disabled, the direct resolver call with `legacyResetGeneration([])` is refused before any Jira write, all 23 items stay byte-identical through the Configure save, Reset attempt and guided setup refusal, with the cold claim writes disclosed separately and zero writes from prepared Configure through refusal.
+- **Create classifier controls**: independent tests cover the three positive triggers (explicit Containment property key, held marker, verified lot in a release status), plain instrument with only `asfound`, unrelated third-party property on a plain record, label-only item, third-party-only item, malformed `asfound` property, unrelated items excluded from count and example, well-formed withdrawn notice draft exemption, held marker counted while a standalone notice draft is excluded, and a notice item conflicting with a record identity.
+- **Reset and rerun**: a pending notice after a lost acknowledgement, and three successive revisions (withdrawn and superseded history), both survive Reset and a new four-step run.
 - **CH-1**: `{ timeout: 120_000 }` on the judging-clock test.
-
-## Planned mutations (each restored byte for byte with a SHA-256 check)
-
-1. Revert the Create early-stop call (or its state test): R2 and R3 fail (rail stops at the missing-ledger message instead of the early-stop message).
-2. Make Reset skip `removeNotice`: R1's leftover check fails (OPS-60023 remains) and the re-run guided setup is refused early by Create instead of reaching four steps Done.
-3. Remove the `prepareStorage` loop from the R2 reinstall preparation: R2 fails because the prepared ordinary transition stays refused (400) and the earlier panel returns the storage-pending reply instead of the setup-required wording.
 
 ## Mutation evidence
 
-Each mutated file was restored from a byte copy and its SHA-256 matched the pre-mutation hash.
+Each mutated compiled file was restored from a byte copy and its full SHA-256 matched the pre-mutation value (digests are recorded in `codex-runs/w2/REPORT-second-run.md` only).
 
-1. Create early-stop disabled (`existing.length < 0` in `service.ts`): R2 both variants, R3 both variants and R4 fail; R1 still passes (1 pass, 5 fail in the second-run tests). Restored `service.ts` SHA-256 `6092c2c5f9991c5e16c1271c34cb7b5f96aecd1d9b3d468bcd263ba111b662aa`.
-2. Reset notice removal skipped (`removeLotNotices` returns early in `service.ts`): R1 fails at `no work item keeps the sample label after Reset` with OPS-60023 still present (0 pass, 1 fail). Restored `service.ts` SHA-256 `6092c2c5f9991c5e16c1271c34cb7b5f96aecd1d9b3d468bcd263ba111b662aa`.
-3. `prepareStorage` call removed from the R2 reinstall preparation loop in `setup-chain.test.ts`: both R2 variants fail. With the validator installed the prepared ordinary transition returns 400 instead of 204; with the validator removed the earlier calibration panel returns `Preparing lab storage for first use: 4 of 22 steps are ready.` instead of the setup-required wording. Restored `setup-chain.test.ts` SHA-256 `be86cadd0603be689b3012c1724139183d2858d154f011e0d5991bbc1f0da6f9`.
+- Production reconcile throws: R2 variants fail.
+- Onset approval stops after the first pending response: R1 fails the completed Held assertion.
+- Notice draft exemption removed: R1 rerun, the lost-acknowledgement case, the three-revision case and the notice exemption test fail.
+- Unrelated property treated as an explicit Containment key: the third-party plain record control fails.
+- Ambiguous identity treated as verified earlier state: the inspection-only tests fail with deletion advice.
+- Create early-stop call disabled: R2, R3, R4 and the positive trigger tests fail; R1 still passes.
+- `prepareStorage` removed from the R2 reinstall preparation loop: both R2 validator variants fail.
+
+The previous notice-deletion mutation is obsolete because Reset no longer deletes notice drafts; the regression guard is the retained-draft assertion in R1 and the restored service test.
 
 ## Verification
 
-- Locked gates: forge `npm run build`, `npm run check:manifest`, `npm run check:ui-budget`, `npm test` (2091 pass, 0 fail); bench-bridge `npm test` (20 pass, 0 fail); `node scripts/check-notice.mjs` (NOTICE verified).
-- UI budget: initial gzip total 193725 bytes against a 195401 byte budget, 1676 bytes under. No UI or static change, so growth is 0 B gzip (cap 250 B).
-- Focused run: `node --test --test-force-exit --test-name-pattern="second run:" dist/forge/test/setup-chain.test.js` gives 6 tests, 6 pass.
-- Final commit details and gate log paths are in `codex-runs/w2/REPORT-second-run.md`.
+- Focused runs: all second-run tests, the full setup-chain file and the restored service test pass before the locked gates.
+- Locked gates on the final tree: forge `npm run build`, `npm run check:manifest`, `npm run check:ui-budget`, `npm test`; bench-bridge `npm test`; `node scripts/check-notice.mjs`. Logs and exact counts are in `codex-runs/w2/REPORT-second-run.md`.
+- No SHA-256 digest appears in this design note. Each matched file hash is recorded only in the report.
 
 ## Budget and rules
 
-- UI budget: production changes are backend only (`forge/src/service.ts`, `forge/src/jira.ts`). No `admin.ts`, UI or static change, so `check:ui-budget` growth is 0 B gzip against the 250 B cap.
-- Not touched: manifest, scopes, `shared/engine.ts`, `README.md`, `scripts/verify-site.md`, `containment.ts`, `workflow.ts`, `index.ts`, Jira refusal text, validator.
-- No raw engine text change is in scope for this lane; the fixed early-stop and Reset messages are app text.
+- UI budget: production changes are backend only (`forge/src/service.ts`, `forge/src/jira.ts`, `forge/src/index.ts`). No `admin.ts`, UI or static change, so `check:ui-budget` growth is 0 B gzip against the 250 B cap.
+- Not touched: manifest, scopes, `shared/engine.ts`, `README.md`, `scripts/verify-site.md`, `containment.ts`, `workflow.ts`, Jira refusal text, validator, UI and static files. `index.ts` only gains the `createReconcile` factory around the existing scheduled handler body.
+- No raw engine text change is in scope for this lane; the fixed early-stop, inspection and Reset messages are app text.
