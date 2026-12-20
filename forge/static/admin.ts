@@ -216,7 +216,7 @@ function options(
   );
 }
 
-async function projectDetails(selected = ""): Promise<void> {
+async function projectDetails(selected = "", failOnEmpty = true): Promise<void> {
   const sequence = ++projectRequest;
   const selectedProject = project.value;
   options(
@@ -238,12 +238,14 @@ async function projectDetails(selected = ""): Promise<void> {
       ? "Choose a work-item type"
       : "No available work-item types",
   );
-  if (!result.issueTypes.length) {
+  issueType.value = result.issueTypes.length
+    ? selected || (preferred(result.issueTypes, "Task") ?? "")
+    : "";
+  controls();
+  if (!result.issueTypes.length && failOnEmpty) {
     const next = selected ? "check again." : "check again or select another space.";
     throw new Error(`No work-item types are available yet. Choose Retry to ${next}`);
   }
-  issueType.value = selected || (preferred(result.issueTypes, "Task") ?? "");
-  controls();
 }
 
 function sampleState(): void {
@@ -572,16 +574,16 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
     optionalSettings();
     // Settings are incomplete until their saved work-item types load.
     state = undefined;
-    await projectDetails(next.settings?.issueTypeId);
+    await projectDetails(next.settings?.issueTypeId, false);
     dirty = false;
   } else if (project.value !== previousProject || (recoverFreshSpace && project.value && !issueType.value)) {
-    await projectDetails();
+    await projectDetails("", false);
   }
   if (selectedRecovery) {
     dirty = true;
-    if (!issueType.value)
-      throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
-    showCreateSpaceStatus(`${selectedRecovery.name} (${selectedRecovery.key}) selected.`);
+    showCreateSpaceStatus(issueType.value
+      ? `${selectedRecovery.name} (${selectedRecovery.key}) selected.`
+      : `${selectedRecovery.name} (${selectedRecovery.key}) selected. Work-item types unavailable.`);
   }
   if (
     previous?.sample.generation !== next.sample.generation ||
@@ -606,7 +608,9 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
   sampleChoice.value ||= next.sample.id ?? next.defaultSample;
   sampleState();
   controls();
-  status.textContent = "";
+  status.textContent = project.value && !issueType.value
+    ? "No work-item types are available to you in the saved space. Retry or choose another space."
+    : "";
   if (
     !preserve &&
     next.sample.operation &&

@@ -104,7 +104,7 @@ export async function createFreshSpace(dependencies: FreshSpaceDependencies, sit
       let id: string;
       try {
         id = await jira.createSoftwareSpace({
-          key, name: `As-Found Lab ${key}`, description: marker(token), leadAccountId,
+          key, name: `Containment Lab ${key}`, description: marker(token), leadAccountId,
         });
       } catch (error: unknown) {
         const invalid = error instanceof JiraError && error.status === 400;

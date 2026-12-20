@@ -398,6 +398,16 @@ test("manual selection and save work without creating any space and block Create
   assert.equal(app.posts.length, 0);
 });
 
+test("the created space uses the Containment product name with its generated key prefix", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  const project = created(await app.invoke());
+  assert.match(project.key, /^AF[0-9A-F]{8}$/);
+  assert.equal(project.name, `Containment Lab ${project.key}`);
+  assert.equal(app.posts[0].name, `Containment Lab ${project.key}`);
+  assert.match(app.posts[0].description, /^Created by Containment Configure\. Setup reference: /);
+});
+
 test("the created space runs the real simulated setup and Reset reruns without project deletion", async (t) => {
   const app = fixture(t, PROJECT_ID);
   await app.prepare();
@@ -458,7 +468,7 @@ test("the created space runs the real simulated setup and Reset reruns without p
 });
 
 test("Configure decodes a complete project receipt and rejects missing or invalid values", () => {
-  const project = { id: "14000", key: "AFABCD", name: "As-Found Lab AFABCD" };
+  const project = { id: "14000", key: "AFABCD", name: "Containment Lab AFABCD" };
   const contract: Contract = adminReplies;
   assert.deepEqual(decodeReply(contract, method, { ok: true, value: { project } }, {}), {
     ok: true, value: { project },

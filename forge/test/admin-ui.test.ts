@@ -3998,17 +3998,89 @@ test("SC-07: Retry cannot preflight a type cleared after a workflow failure", as
   assert.equal(rail(f).error(), "Choose a work-item type before continuing.");
 });
 
-test("SC-07: a saved space with empty types offers Retry while settings load", async () => {
+test("SC-07: a saved space with empty types keeps settings usable and loads another space", async () => {
   let reads = 0;
   const f = await fixture(true, undefined, {}, { count: 0, ready: false }, (name) => {
     if (name === "projectDetails" && ++reads === 1)
       return { ok: true, value: { issueTypes: [] } };
   });
-  assert.equal(rail(f).error(), "No work-item types are available yet. Choose Retry to check again.");
-  f.document.querySelector<HTMLButtonElement>("#retry")!.click();
+  const type = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+  assert.equal(f.document.querySelector<HTMLElement>("#problem")!.hidden, true);
+  assert.equal(
+    f.status.textContent,
+    "No work-item types are available to you in the saved space. Retry or choose another space.",
+  );
+  assert.equal(type.value, "");
+  assert.equal(type.options[0].text, "No available work-item types");
+  assert.equal(f.document.querySelector<HTMLButtonElement>("#save")!.disabled, true);
+  assert.equal(f.document.querySelector<HTMLButtonElement>("#check-workflow")!.disabled, true);
+  assert.equal(rail(f).prepare.disabled, true);
+  await chooseSpace(f, "5");
+  assert.equal(type.value, "2");
+  assert.equal(f.document.querySelector<HTMLElement>("#problem")!.hidden, true);
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
+});
+
+test("SC-08: a saved space with no available types keeps Create sample lab, Reset and Open actions available", async () => {
+  const details: string[] = [];
+  const f = await fixture(true, undefined, {}, undefined, (name, payload) => {
+    if (name === "projectDetails") {
+      const { projectId } = payload as { projectId: string };
+      details.push(projectId);
+      if (projectId === "1") return { ok: true, value: { issueTypes: [] } };
+    }
+  });
+  const doc = f.document;
+  const fields = doc.querySelector<HTMLFieldSetElement>("#settings-fields")!;
+  const type = doc.querySelector<HTMLSelectElement>("#issue-type")!;
+  const save = doc.querySelector<HTMLButtonElement>("#save")!;
+  const check = doc.querySelector<HTMLButtonElement>("#check-workflow")!;
+  const create = doc.querySelector<HTMLButtonElement>("#create")!;
+  const openInvestigation = doc.querySelector<HTMLButtonElement>("#open-investigation")!;
+  const openFailure = doc.querySelector<HTMLButtonElement>("#open-failure")!;
+  const confirmation = doc.querySelector<HTMLInputElement>("#confirmation")!;
+  const reset = doc.querySelector<HTMLButtonElement>("#reset")!;
+
+  assert.equal(fields.disabled, false);
+  assert.equal(doc.querySelector<HTMLElement>("#problem")!.hidden, true);
+  assert.equal(
+    f.status.textContent,
+    "No work-item types are available to you in the saved space. Retry or choose another space.",
+  );
+  assert.equal(type.value, "");
+  assert.equal(type.options[0].text, "No available work-item types");
+  assert.equal(save.disabled, true);
+  assert.equal(check.disabled, true);
+  assert.equal(rail(f).prepare.disabled, true);
+  assert.equal(create.hidden, false);
+  assert.equal(create.disabled, false);
+  assert.equal(openInvestigation.hidden, false);
+  assert.equal(openInvestigation.disabled, false);
+  assert.equal(openFailure.hidden, false);
+  assert.equal(openFailure.disabled, false);
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.equal(reset.disabled, false);
+
+  save.click();
+  check.click();
+  rail(f).prepare.click();
+  doc.querySelector<HTMLFormElement>("#settings-form")!.dispatchEvent(
+    new f.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+  );
   await f.settled();
-  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "bootstrap", "projectDetails"]);
-  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+  assert.equal(
+    f.calls.filter((name) => name === "preflightWorkflow" || name === "saveSettings").length,
+    0,
+  );
+
+  await chooseSpace(f, "5");
+  assert.deepEqual(details, ["1", "5"]);
+  assert.equal(type.value, "2");
+  assert.equal(save.disabled, false);
+  assert.equal(check.disabled, false);
+  assert.equal(rail(f).prepare.disabled, false);
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {
