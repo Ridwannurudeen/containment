@@ -10,7 +10,8 @@ import type { Client } from "../src/client.ts";
 import type { ImpactRecordData } from "../src/impact-record.ts";
 import { uncertaintyNotes } from "../src/CaseImport.tsx";
 import { Panel, type PanelData } from "../src/Panel.tsx";
-import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
+import { labReplies } from "../src/lab-replies.ts";
+import { decodeReply, PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 class TestResizeObserver implements ResizeObserver {
@@ -668,6 +669,23 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
   }
 }
 
+test("the lot snapshot contract accepts only the explicit authorized correction flag", () => {
+  const snapshot = data();
+  const reply = { ok: true, value: snapshot };
+  assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
+  const [source] = snapshot.lotContext!.sources;
+  Object.assign(source, { heroCorrectionApplied: true });
+  assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
+
+  for (const invalid of [false, "true"]) {
+    Object.assign(source, { heroCorrectionApplied: invalid });
+    assert.throws(
+      () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
+      { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
+    );
+  }
+});
+
 test("App uses the latest observed lot status, including a localized release ID and delayed refreshes", async () => {
   const done = data();
   const lot = done.lotContext!;
@@ -694,8 +712,11 @@ test("App uses the latest observed lot status, including a localized release ID 
   };
   const view = render(<App mode="panel" client={client} />);
   const region = await view.findByRole("region", { name: /Release readiness for lot/ });
-  assert.match(region.textContent!, /This lot is already in Termin\u00e9\./);
-  assert.match(region.textContent!, /Escalate to Quality/);
+  assert.match(region.textContent!, /Jira status Termin\u00e9\./);
+  assert.equal(
+    Array.from(region.querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
   assert.deepEqual(calls, ["panelSnapshot"]);
 
   let finishOldRead!: (value: PanelData) => void;

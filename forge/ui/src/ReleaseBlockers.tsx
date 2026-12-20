@@ -21,7 +21,7 @@ const SECOND_PERSON = "A different person from the one who placed the hold.";
 const ORDER = ["unchecked", "marker", "repair", "hold", "stale", "resume", "interrupted", "approve", "clear", "outstanding", "done"] as const;
 type Kind = (typeof ORDER)[number];
 
-function sourceStep(lot: LotContext, source: Source, released: boolean): { kind: Kind; step: ReleaseStep } {
+function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: ReleaseStep } {
   const name = source.calibrationId;
   const key = source.issueId;
   const step = (kind: Kind, action: string, who: string, detail?: string) =>
@@ -56,13 +56,9 @@ function sourceStep(lot: LotContext, source: Source, released: boolean): { kind:
         );
       return step(
         "stale",
-        released
-          ? `Repair the hold for ${name}. It covers older evidence.`
-          : `Repair the hold for ${name}. Its approval on lot ${lot.lotId} is for older evidence, not the current evidence.`,
+        `Repair the hold for ${name}. It covers older evidence.`,
         EDITOR,
-        released
-          ? "A different person then approves the current evidence."
-          : "A different person then approves the current evidence again.",
+        "A different person then approves the current evidence.",
       );
     case "resume-approval":
       return step("resume", `Finish the interrupted approval for ${name}.`, "You, because you started it.");
@@ -97,7 +93,7 @@ export function lotApprovalUnknown(lot: LotContext): boolean {
 export function releaseReadiness(lot: LotContext, released = false): { readiness: Readiness; steps: ReleaseStep[] } {
   const unknown = lotApprovalUnknown(lot);
   if (released && unknown) return { readiness: "unchecked", steps: [] };
-  const entries = lot.sources.map((source, index) => ({ index, ...sourceStep(lot, source, released) }));
+  const entries = lot.sources.map((source, index) => ({ index, ...sourceStep(lot, source) }));
   if (sourcesUnchecked(lot))
     entries.push({
       index: -1,
@@ -169,11 +165,11 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
     lot.sources.some(({ heldSource, approval }) => heldSource && approval === "stale");
   const headline = HEADLINE[readiness];
   const label = escalate
-    ? `This lot is already in ${lot.status}. Its hold or approval covers older evidence.`
+    ? "This lot is in a release status. Its current evidence requires review."
     : headline.label;
   let summary = headline.text;
   if (escalate)
-    summary = "Escalate to Quality. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence. Withdraw obsolete drafts where available.";
+    summary = "Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
   else if (released && readiness === "blocked")
     summary = "Review the outstanding evidence requirements for this lot.";
   else if (released && readiness === "unchecked")
@@ -183,10 +179,11 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
   return (
     <section className="advisory" aria-labelledby={id} data-readiness={readiness}>
       <h2 id={id}>Release readiness for lot {lot.lotId}</h2>
-      {released && !escalate && <p>Jira status {lot.status}.</p>}
+      {released && <p>Jira status {lot.status}.</p>}
       <p>
         <strong className={headline.className}>{label}</strong> {summary}
       </p>
+      {escalate && <p>Withdraw obsolete drafts where available.</p>}
       {steps.length > 0 && (
         <ol>
           {steps.map((step) => (

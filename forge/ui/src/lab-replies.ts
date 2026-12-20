@@ -108,6 +108,7 @@ const panel = shape({
     sources: array(shape({
       ...issue, issueKey: string, calibrationId: string, readings: array(measurementResult),
       heldSource: boolean, approvedSource: boolean, onsetNeedsReapproval: optional(literal(true)),
+      heroCorrectionApplied: optional(literal(true)),
       approval: optional(approval), readingsUnavailable: optBoolean, hash: optString,
       clearable: optional(literal(true)), maySign: optBoolean, signReason: optString,
       instruments: optional(array(instrument)),

@@ -123,7 +123,7 @@ test("the checklist puts what must happen first at the top and names who acts in
   assert.deepEqual(text(context), [
     "To do: Repair the hold for CAL-7 before approval.",
     "To do: Place a hold for CAL-5, which flags lot LOT-9 with no hold recorded.",
-    "To do: Repair the hold for CAL-4. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
+    "To do: Repair the hold for CAL-4. It covers older evidence.",
     "To do: Finish the interrupted approval for CAL-6.",
     "To do: Finish the interrupted approval for CAL-3.",
     "To do: Approve the hold for CAL-2.",
@@ -185,7 +185,7 @@ test("a stale hold in a hidden-source view is reviewed rather than called repair
   assert.equal(releaseReadiness(hiddenStale).steps[1].who, "Someone who can view every source calibration for this lot.");
   assert.equal(
     text(lot([source("1", "stale")]))[0],
-    "To do: Repair the hold for CAL-1. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
+    "To do: Repair the hold for CAL-1. It covers older evidence.",
   );
 });
 
@@ -620,7 +620,7 @@ test("release readiness agrees with validateRelease on each parity state", async
     await correctHero(world);
     await check("hero expired", world, "GP-26Q4", {
       allowed: false,
-      steps: [/^To do: Repair the hold for CAL-\S+\. Its approval on lot GP-26Q4 is for older evidence/],
+      steps: [/^To do: Repair the hold for CAL-\S+\. It covers older evidence/],
     });
   }
   await check("other cause flags without hold", await twoCauseWorld("BAL-01"), "LOT-1", {
@@ -791,7 +791,7 @@ test("the hero correction visibly turns lot GP-26Q4 from met to blocked by its s
   assert.match(content, /Blocked\./);
   assert.match(
     content,
-    /To do: Repair the hold for CAL-\S+\. Its approval on lot GP-26Q4 is for older evidence, not the current evidence\./,
+    /To do: Repair the hold for CAL-\S+\. It covers older evidence\./,
   );
   assert.doesNotMatch(content, /Evidence requirements met|Escalate to Quality/);
 });
@@ -839,11 +839,12 @@ test("a settled Done lot escalates stale evidence without changing the Jira issu
   const after = await readiness(world, lotId);
   view.rerender(<ReleaseBlockers released lot={after.context} />);
   const content = view.container.textContent!;
-  assert.match(content, /This lot is already in Done\./);
-  assert.match(content, /Escalate to Quality\. Check whether the lot shipped/);
-  assert.match(content, /review affected customer drafts/);
+  assert.match(content, /Jira status Done\./);
+  assert.equal(
+    Array.from(view.getByRole("region").querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
   assert.match(content, /withdraw obsolete drafts/i);
-  assert.match(content, /reassess the hold against the current evidence/);
   assert.match(content, /Repair the hold for CAL-\S+/);
   assert.doesNotMatch(content, /Evidence requirements met|already shipped|recalled|after release|stand between this lot/i);
   assert.equal(view.getAllByRole("listitem").length, 1);
@@ -889,13 +890,18 @@ test("Done evidence review keeps independent causes and does not invent an earli
   await world.writeMeasurement("LOT-1", "M-2", (row) => ({ ...row, value: 101 }));
   const { context } = await readiness(world, "LOT-1");
   const view = render(<ReleaseBlockers released lot={context} />);
-  assert.match(view.container.textContent!, /Escalate to Quality/);
+  assert.ok(view.container.textContent!.includes("This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold."));
   const steps = view.getAllByRole("listitem");
   assert.equal(steps.length, 2);
   assert.match(steps[0].textContent!, /Repair the hold for CAL-FAIL-1/);
   assert.doesNotMatch(steps[0].textContent!, /its approval|approve.*again/i);
   assert.match(steps[1].textContent!, /Repair the hold for CAL-FAIL-2/);
   assert.doesNotMatch(view.container.textContent!, /Its approval covers older evidence/);
+
+  view.rerender(<ReleaseBlockers lot={{ ...context, status: "Held" }} />);
+  const heldStep = view.getAllByRole("listitem")[0].textContent!;
+  assert.match(heldStep, /Repair the hold for CAL-FAIL-1/);
+  assert.doesNotMatch(heldStep, /its approval|approve.*again/i);
 });
 
 test("Done evidence review follows restoration, a new hold generation and renewed approval", async () => {
