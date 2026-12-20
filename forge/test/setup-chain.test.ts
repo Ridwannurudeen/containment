@@ -39,6 +39,7 @@ import {
   LabService,
   LEASE_WAIT_MS,
   legacyResetGeneration,
+  sampleRecords,
   SETUP_REQUIRED,
   settingsVersion,
   WRITE_LEASE_SECONDS,
@@ -2938,6 +2939,73 @@ async function resetThroughAdmin(page: AdminPage): Promise<void> {
   await page.settled();
   assert.equal(document.getElementById("status")!.textContent, "Sample lab reset. Settings retained.");
   assert.equal(document.getElementById("error")!.textContent, "");
+}
+
+if (SELECTABLE_SAMPLES.includes("thermal")) {
+  for (const rerun of ["immediate Create", "reload then Create", "guided rerun", "explicit mass-v3 switch"]) {
+    test(`SR-11: thermal Reset followed by ${rerun}`, async () => {
+      const world = createWorld({ ...SECOND_RUN_OPTIONS });
+      await configuredForCreate(world);
+      let page = await launchAdmin(world);
+      let choice = page.document.querySelector<HTMLSelectElement>("#sample-choice")!;
+      assert.equal(choice.value, "mass-v3", "a fresh site defaults to mass-v3");
+      choice.value = "thermal";
+      choice.dispatchEvent(new page.dom.window.Event("change"));
+      page.document.querySelector<HTMLButtonElement>("#create")!.click();
+      await page.settled();
+      const original = await world.db.listRecords(SITE);
+      assert.equal(original.length, 13);
+      const standards = original.filter(({ record }) => record.kind === "instrument");
+      const events = await Promise.all(standards.map(({ issueId }) => world.db.getSampleEvents(SITE, issueId!)));
+      assert.ok(events.some((entry) => entry !== undefined), "thermal Create stores event ownership");
+
+      const resetStart = page.bridgeCalls.length;
+      await resetThroughAdmin(page);
+      assert.deepEqual(await world.db.listRecords(SITE), []);
+      assert.deepEqual(sampleIssues(world), []);
+      for (const { issueId } of standards)
+        assert.equal(await world.db.getSampleEvents(SITE, issueId!), undefined);
+      assert.equal(await world.db.getSampleOperation(SITE, true), undefined);
+      assert.equal(page.bridgeCalls.slice(resetStart).some(({ name }) => name === "createSample"), false);
+
+      if (rerun === "reload then Create") {
+        page.dom.window.close();
+        page = await launchAdmin(world);
+        choice = page.document.querySelector<HTMLSelectElement>("#sample-choice")!;
+      }
+      const prepare = page.document.querySelector<HTMLButtonElement>("#prepare-walkthrough")!;
+      const create = page.document.querySelector<HTMLButtonElement>("#create")!;
+      const rerunStart = page.bridgeCalls.length;
+      const sample = rerun === "explicit mass-v3 switch" ? "mass-v3" : "thermal";
+      if (rerun === "guided rerun") {
+        prepare.dispatchEvent(new page.dom.window.Event("click"));
+        await page.settled();
+        assert.deepEqual(page.bridgeCalls.slice(rerunStart), [], "guided setup cannot start a mass sample");
+      }
+
+      assert.equal(choice.value, "thermal");
+      assert.equal(choice.disabled, false);
+      assert.ok([...page.document.querySelectorAll<HTMLElement>("[data-mass]")].every((control) => control.hidden));
+      if (sample === "mass-v3") {
+        choice.value = sample;
+        choice.dispatchEvent(new page.dom.window.Event("change"));
+        assert.equal(prepare.hidden, false);
+        await runGuidedSetup(page);
+        assert.deepEqual(railStates(page.document), ["Done", "Done", "Done", "Done"]);
+      } else {
+        assert.equal(create.disabled, false);
+        create.click();
+        await page.settled();
+      }
+      assert.deepEqual(
+        page.bridgeCalls.slice(rerunStart).find(({ name }) => name === "createSample")?.payload,
+        { sample, projectId: world.options.projectId },
+      );
+      const ids = (await world.db.listRecords(SITE)).map(({ record }) => record.data.id);
+      assert.ok(ids.includes(sample === "thermal" ? "CAL-PRT-OCT-FAILED" : "CAL-REF100G-NOV-FAILED"));
+      assert.deepEqual(ids.sort(), sampleRecords(SAMPLES[sample]).map(({ data }) => data.id).sort());
+    });
+  }
 }
 
 async function assertBaselinePanel(world: World, failureIssueId: string): Promise<void> {
