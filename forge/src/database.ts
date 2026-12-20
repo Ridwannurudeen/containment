@@ -2246,7 +2246,7 @@ export class Database {
       ]);
     }
     await this.adapter.execute(
-      "UPDATE asfound_settings SET sample_id = NULL, sample_creating = FALSE, sample_operation = NULL, resetting = FALSE WHERE site_id = ?",
+      "UPDATE asfound_settings SET sample_id = CASE WHEN sample_id = 'thermal' THEN sample_id ELSE NULL END, sample_creating = FALSE, sample_operation = NULL, resetting = FALSE WHERE site_id = ?",
       [site],
     );
   }

@@ -3101,35 +3101,32 @@ test("thermal Self-test separates the build check from sample evidence and keeps
   assert.match(f.results.textContent!, /needs attention.*70 of 71 reference rows match. Reinstall and retry/);
 });
 
-test("resetting a thermal site restores mass-v3 guided setup through all four Done states", async () => {
+test("resetting a thermal site keeps thermal selected and guided setup hidden", async () => {
   const sample = { count: 13, ready: true, id: "thermal", generation: "thermal-gen" };
   const f = await fixture(true, undefined, {}, sample, (name, payload) => {
     if (name === "resetSample") {
       assert.deepEqual({ ...(payload as object) }, { confirmation: "RESET", generation: "thermal-gen" });
-      Object.assign(sample, { count: 0, ready: false, id: "mass-v3", generation: "" });
+      Object.assign(sample, { count: 0, ready: false, generation: undefined });
       return { ok: true, value: { done: true, message: "Reset." } };
     }
     if (name === "createSample") {
-      assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "1" });
-      Object.assign(sample, { count: 18, ready: true, generation: "mass-gen" });
+      assert.deepEqual({ ...(payload as object) }, { sample: "thermal", projectId: "1" });
+      Object.assign(sample, { count: 13, ready: true, generation: "new-thermal-gen" });
       return { ok: true, value: { done: true, message: "Created." } };
     }
-    if (name === "installReleaseGate")
-      return { ok: true, value: { installed: true, transitionCount: 1, message: "Installed." } };
-    if (name === "verifyReleaseGate") return verifiedReply;
-  });
+  }, undefined, { samples: thermalSamples });
   assertThermalConfigure(f);
   const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
   confirmation.value = "RESET";
   confirmation.dispatchEvent(new f.dom.window.Event("input"));
   (f.document.getElementById("reset") as HTMLButtonElement).click();
   await f.settled();
-  const r = rail(f);
-  assert.equal(r.prepare.hidden, false);
-  r.prepare.click();
+  assertThermalConfigure(f);
+  assert.equal((f.document.getElementById("sample-choice") as HTMLSelectElement).value, "thermal");
+  assert.equal(f.calls.includes("createSample"), false);
+  (f.document.getElementById("create") as HTMLButtonElement).click();
   await f.settled();
-  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
-  assert.deepEqual(r.resolvers(), ["createSample", "installReleaseGate", "verifyReleaseGate"]);
+  assert.deepEqual(rail(f).resolvers(), ["createSample"]);
 });
 
 test("retrying a failed bootstrap keeps mass-v3 sections hidden while saved thermal loads", async () => {

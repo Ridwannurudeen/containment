@@ -5797,7 +5797,7 @@ test("R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork G
   );
 });
 
-test("R12 graph reads stay within 200 items, run in bounded parallel chunks and skip unreadable graph items", async () => {
+test("R12 graph reads stay within 200 items, run in bounded parallel chunks and skip unreadable graph items", async (t) => {
   const { db, fake, service, issueId } = await fixture();
   const records = await db.listRecords(SITE);
   const root = records.find(
@@ -5836,15 +5836,28 @@ test("R12 graph reads stay within 200 items, run in bounded parallel chunks and 
     if (id === "93002") throw new JiraError(403, "Fictional hidden item");
     return fake.issues.get(id)!;
   };
-  const started = Date.now();
-  const context = await service.investigationContext(
-    SITE,
-    issueId,
-    read,
-    undefined,
-    graph,
-  );
-  assert.ok(Date.now() - started < 5000);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const investigate = async (graphIssueIds?: string[]) => {
+    const started = Date.now();
+    let settled = false;
+    const running = service.investigationContext(
+      SITE,
+      issueId,
+      read,
+      undefined,
+      graphIssueIds,
+    ).finally(() => { settled = true; });
+    const advanceClock = async () => {
+      while (!settled && Date.now() - started < 5000) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (!settled) t.mock.timers.tick(5);
+      }
+      assert.ok(settled && Date.now() - started < 5000);
+    };
+    const [result] = await Promise.all([running, advanceClock()]);
+    return result;
+  };
+  const context = await investigate(graph);
   assert.equal(reads.length, 200);
   assert.ok(peak > 1 && peak <= 10, `peak ${peak}`);
   assert.equal(context.graphSkipped, 22);
@@ -5857,7 +5870,7 @@ test("R12 graph reads stay within 200 items, run in bounded parallel chunks and 
     190,
   );
   assert.equal(
-    (await service.investigationContext(SITE, issueId, read)).graphSkipped,
+    (await investigate()).graphSkipped,
     undefined,
   );
   await assert.rejects(
