@@ -468,12 +468,14 @@ function clearRail(): void {
   for (const step of railStates) step.textContent = "Not started";
 }
 
-async function load(preserve = false): Promise<void> {
+async function load(preserve = false, recoverFreshSpace = false): Promise<void> {
   const previous = state;
   clearSelfTest();
   let next: Bootstrap;
   try {
-    next = await request("bootstrap");
+    next = recoverFreshSpace
+      ? await request("bootstrap", { recoverFreshSpace: true })
+      : await request("bootstrap");
   } catch (error: unknown) {
     if (preserve || !(error instanceof StoragePendingError)) throw error;
     const waitCountdown = async (seconds: number, label: string) => {
@@ -517,27 +519,27 @@ async function load(preserve = false): Promise<void> {
         if (unchanged === 3) throw pending;
       }
     }
-    return load(preserve);
+    return load(preserve, recoverFreshSpace);
   }
+  const recovered = recoverFreshSpace && !next.settings ? next.recoveredProject : undefined;
+  if (recoverFreshSpace && !next.settings) freshProject = recovered;
   const confirmed = freshProject;
-  if (confirmed && next.settings?.projectId === confirmed.id && !next.projects.some(({ id }) => id === confirmed.id))
-    next.projects.push(confirmed);
+  if (confirmed && (!next.settings || next.settings.projectId === confirmed.id) &&
+      !next.projects.some(({ id }) => id === confirmed.id))
+    next = { ...next, projects: [...next.projects, confirmed] };
   nonMassSample = (next.sample.id ?? next.defaultSample) !== "mass-v3";
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
-  if (
-    !preserve ||
-    JSON.stringify(next.settings) !== JSON.stringify(state?.settings)
-  ) {
-    options(
-      project,
-      next.projects.map((entry) => ({
-        id: entry.id,
-        name: `${entry.name} (${entry.key})`,
-      })),
-      next.projects.length
-        ? "Choose a software space"
-        : "No software spaces available",
-    );
+  const resetFields = !preserve || JSON.stringify(next.settings) !== JSON.stringify(previous?.settings);
+  const previousProject = project.value;
+  options(
+    project,
+    next.projects.map(({ id, name, key }) => ({ id, name: `${name} (${key})` })),
+    next.projects.length ? "Choose a software space" : "No software spaces available",
+  );
+  project.value = (resetFields ? next.settings?.projectId : previousProject) || recovered?.id || "";
+  if (project.selectedIndex < 0) project.selectedIndex = 0;
+  const selectedRecovery = recovered && project.value === recovered.id ? recovered : undefined;
+  if (resetFields) {
     options(
       linkType,
       next.linkTypes,
@@ -546,7 +548,6 @@ async function load(preserve = false): Promise<void> {
         : "No work-item link types available",
     );
     if (next.settings) {
-      project.value = next.settings.projectId;
       linkType.value = next.settings.linkTypeId;
       policy.value = next.settings.policy;
       writeBack.value = next.settings.writeBack;
@@ -556,7 +557,6 @@ async function load(preserve = false): Promise<void> {
       approverGroup.value = next.settings.approverGroup ?? "";
       refusalStatuses.value = (next.settings.refusalStatuses ?? []).join("\n");
     } else {
-      project.value = "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
       additionalStatuses.value = "";
       approverGroup.value = "";
@@ -567,6 +567,14 @@ async function load(preserve = false): Promise<void> {
     state = undefined;
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
+  } else if (project.value !== previousProject || (recoverFreshSpace && project.value && !issueType.value)) {
+    await projectDetails();
+  }
+  if (selectedRecovery) {
+    dirty = true;
+    if (!issueType.value)
+      throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
+    showCreateSpaceStatus(`${selectedRecovery.name} (${selectedRecovery.key}) selected.`);
   }
   if (
     previous?.sample.generation !== next.sample.generation ||
@@ -608,6 +616,7 @@ async function action(
   work: () => Promise<void>,
   pending: string,
   focus?: () => HTMLElement,
+  recoverFreshSpace = false,
 ): Promise<void> {
   if (busy) return;
   busy = true;
@@ -632,8 +641,8 @@ async function action(
       (error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));
     retry.textContent = reloadOnly ? "Reload" : "Retry";
     retryAction = reloadOnly
-      ? () => action(() => load(true), "Reloading lab settings…", () => saveButton)
-      : () => action(work, pending, focus);
+      ? () => action(() => load(true, recoverFreshSpace), "Reloading lab settings…", () => recoverFreshSpace ? project : saveButton)
+      : () => action(work, pending, focus, recoverFreshSpace);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -683,7 +692,7 @@ createSpace.addEventListener("click", () => {
       if (freshProject) options(issueType, [], "Work-item types unavailable");
       throw error;
     }
-  }, "", () => project);
+  }, "", () => project, true);
 });
 project.addEventListener("change", () => {
   showCreateSpaceStatus("");

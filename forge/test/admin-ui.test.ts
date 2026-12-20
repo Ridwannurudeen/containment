@@ -3547,3 +3547,114 @@ test("fresh space creation remains unavailable when setup already exists or admi
     assert.equal(f.calls.includes("createProject"), false);
   }
 });
+
+
+test("Reload after a lost fresh-space bridge reply refreshes options and selects the verified receipt", async () => {
+  const inventory: Record<string, unknown> = { projects: [] };
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+    if (name === "createProject") {
+      inventory.projects = [freshSpace];
+      throw new Error("Bridge reply lost after Jira creation");
+    }
+    if (name === "bootstrap" && payload !== undefined) {
+      assert.deepEqual(structuredClone(payload), { recoverFreshSpace: true });
+      inventory.recoveredProject = freshSpace;
+    }
+    if (name === "projectDetails")
+      assert.deepEqual(structuredClone(payload), { projectId: freshSpace.id });
+  }, undefined, inventory);
+  const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+  assert.equal(project.options[0].text, "No software spaces available");
+  f.document.querySelector<HTMLButtonElement>("#create-space")!.click();
+  await f.settled();
+  const retry = f.document.querySelector<HTMLButtonElement>("#retry")!;
+  assert.equal(retry.textContent, "Reload");
+  retry.click();
+  await f.settled();
+  assert.equal(project.value, freshSpace.id);
+  assert.equal(project.options.length, 2);
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "bootstrap", "projectDetails"]);
+});
+
+test("Reload refreshes the project list without selecting an unverified space or overwriting manual choices", async () => {
+  for (const manual of [false, true]) {
+    const existing = { id: "5", key: "OPS", name: "Operations" };
+    const inventory: Record<string, unknown> = { projects: manual ? [existing] : [] };
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name) => {
+      if (name === "createProject") {
+        inventory.projects = manual ? [existing, freshSpace] : [freshSpace];
+        if (manual) inventory.recoveredProject = freshSpace;
+        throw new Error("Bridge reply lost");
+      }
+    }, undefined, inventory);
+    const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+    const workType = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+    if (manual) {
+      await chooseSpace(f, "5");
+      workType.value = "6";
+    }
+    f.document.querySelector<HTMLButtonElement>("#create-space")!.click();
+    await f.settled();
+    f.document.querySelector<HTMLButtonElement>("#retry")!.click();
+    await f.settled();
+    assert.equal([...project.options].some(({ value }) => value === freshSpace.id), true);
+    assert.equal(project.value, manual ? "5" : "");
+    assert.equal(workType.value, manual ? "6" : "");
+    assert.equal(f.calls.filter((name) => name === "projectDetails").length, manual ? 1 : 0);
+    assert.equal(f.calls.filter((name) => name === "createProject").length, 1);
+  }
+});
+
+
+test("Reload reconciles a lost bridge reply even when Create first needed an ordinary Retry", async () => {
+  const inventory: Record<string, unknown> = { projects: [] };
+  let creates = 0;
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+    if (name === "createProject") {
+      if (++creates === 1) return { ok: false, error: "Jira reached its rate limit. Retry later." };
+      throw new Error("Second create acknowledgement lost");
+    }
+    if (name === "bootstrap" && payload !== undefined)
+      inventory.recoveredProject = freshSpace;
+  }, undefined, inventory);
+  f.document.querySelector<HTMLButtonElement>("#create-space")!.click();
+  await f.settled();
+  const retry = f.document.querySelector<HTMLButtonElement>("#retry")!;
+  assert.equal(retry.textContent, "Retry");
+  retry.click();
+  await f.settled();
+  assert.equal(retry.textContent, "Reload");
+  retry.click();
+  await f.settled();
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#project")!.value, freshSpace.id);
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "createProject", "bootstrap", "projectDetails"]);
+});
+
+
+test("Retry drops a stale recovered option when Jira proof disappears before types load", async () => {
+  const inventory: Record<string, unknown> = { projects: [] };
+  let recoveryReads = 0;
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+    if (name === "createProject") throw new Error("Bridge reply lost");
+    if (name === "bootstrap" && payload !== undefined) {
+      if (++recoveryReads === 1) inventory.recoveredProject = freshSpace;
+      else delete inventory.recoveredProject;
+    }
+    if (name === "projectDetails") return { ok: false, error: "Types could not be read." };
+  }, undefined, inventory);
+  f.document.querySelector<HTMLButtonElement>("#create-space")!.click();
+  await f.settled();
+  const retry = f.document.querySelector<HTMLButtonElement>("#retry")!;
+  retry.click();
+  await f.settled();
+  assert.equal(retry.textContent, "Retry");
+  retry.click();
+  await f.settled();
+  const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+  assert.equal(project.value, "");
+  assert.equal(project.selectedOptions[0].text, "No software spaces available");
+  const types = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+  assert.equal(types.options[0].text, "Choose a space first");
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "bootstrap", "projectDetails", "bootstrap"]);
+});
