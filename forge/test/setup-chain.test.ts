@@ -2448,8 +2448,6 @@ async function buildClockAnswer(date: string): Promise<ClockAnswer> {
 
 
 const SIGNER_ACCOUNT = "account-signer";
-const COLD_GATE_REFUSAL =
-  "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
 const J569_PROPERTY_KEYS = [
   "asfound",
   "asfound-lookback",
@@ -3037,20 +3035,7 @@ for (const run of SECOND_RUN_CASES) {
 
         const coldItem = await createOrdinaryItem(second, "Ordinary task before storage preparation");
         const cold = await transitionOrdinary(second, coldItem.id, config.done.id);
-        if (keepValidator) {
-          // Before the separate cold-reinstall gate fix, cold storage fails closed (400).
-          // With that proven-safe short-circuit the ordinary non-held item is allowed (204).
-          if (cold.status === 400) {
-            assert.deepEqual(cold.body?.errorMessages, [COLD_GATE_REFUSAL]);
-            assert.deepEqual(cold.issueStatus, config.startStatus);
-          } else {
-            assert.equal(cold.status, 204);
-            assert.deepEqual(cold.issueStatus, config.done.to);
-          }
-        } else {
-          assert.equal(cold.status, 204);
-          assert.deepEqual(cold.issueStatus, config.done.to);
-        }
+        assert.deepEqual(cold, { status: 204, body: undefined, issueStatus: config.done.to });
 
         let prepared: ResolverReply | undefined;
         for (let attempt = 0; attempt < 12; attempt++) {
