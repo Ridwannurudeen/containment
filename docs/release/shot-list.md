@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `ce1163a` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `d4a0d4e` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -48,11 +48,11 @@ One place for every number the edit uses. No other values.
 
 ## Capture order
 
-The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:211-214`), so old drafts would appear beside new ones, and it changes every sample issue key.
+The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:211-214`), so old drafts would appear beside new ones, and the rebuilt sample uses new work-item keys. For a second rehearsal on site A after the walkthrough, finish **Reset sample lab** before clicking **Run guided setup** again.
 
 | Order | Take | Used in | State required | Action |
 |---|---|---|---|---|
-| R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Run guided setup**; capture the four steps reaching Done. Then **Self-test** off camera. |
+| R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Run guided setup**; capture the four steps reaching Done. Then run **Self-test** off camera. If **Self-test** shows `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.`, click **Run guided setup** again and rerun **Self-test**. |
 | R1 | Balance | B2 | Physical props | Weight on pan, display settles on 100.080 g. Three takes. |
 | R2 | Look-back baseline | B3, B4 | Baseline | Failed calibration, **Look-back** panel, counts, Traceability chain, Lots and customers. |
 | R3 | Test yourself | O4, F3 | Baseline | All three cards, **Reveal answer** each, **Reset challenge**. |
@@ -203,13 +203,13 @@ Settings and data
 - [ ] P1. Freeze functional merges and deploy that commit to the judged app. Record the installed Forge version and the exact source commit; it must be the build that judges will install. Re-pin every citation in both docs to that commit and re-run the label check before recording.
 - [ ] P2. Use three fresh, dedicated Jira sites (A rehearsal, B recording, C spare), each with a neutral project name. No real company, customer or person names anywhere in frame.
 - [ ] P3. The recording account has a neutral display name and a generic avatar. Its name appears in the stale-approval line of **What the correction changed** (`forge/ui/src/Reversal.tsx:216-217`). If that is not possible, blur it in the edit.
-- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:60-61`).
+- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:62-63`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `ce1163a`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
-- [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:268-270`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
+- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `d4a0d4e`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:266-268`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen
 
