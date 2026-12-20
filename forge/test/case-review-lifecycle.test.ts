@@ -1,6 +1,8 @@
 ﻿import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CASE_REVIEW_LIFECYCLE, type CaseReview, type CaseView } from "../src/case-import.ts";
+import {
+  CASE_REVIEW_LIFECYCLE, CASE_REVIEW_RESEND_SETTLE_MS, type CaseReview, type CaseView,
+} from "../src/case-import.ts";
 import { Database } from "../src/database.ts";
 import { JiraError } from "../src/jira.ts";
 import { createReviewWorld, type ReviewWorld } from "./case-review-fixture.ts";
@@ -40,6 +42,29 @@ const resendPayload = (view: CaseView) => ({
   caseId: view.caseId, revision: view.revision,
   calibrationId: view.calibrationId, reportHash: view.report!.hash,
 });
+function ageSend(world: ReviewWorld, caseId: string) {
+  const stored = JSON.parse(world.storedRow(caseId).case_json) as {
+    reviews?: (CaseReview & { jiraSentAt?: string })[];
+  };
+  for (const review of stored.reviews ?? []) {
+    if (review.jiraCreation === "sending")
+      review.jiraSentAt = new Date(Date.now() - CASE_REVIEW_RESEND_SETTLE_MS - 1_000).toISOString();
+  }
+  world.corruptStoredCase(caseId, JSON.stringify(stored));
+}
+function uiActions(view: CaseView) {
+  const actions: string[] = [];
+  for (const review of view.reviews ?? []) {
+    if (review.retained) continue;
+    if (review.hasIssue) actions.push("open");
+    if (review.state === "stale") actions.push("sync");
+    if (review.state === "pending" && review.canConfirm) actions.push("confirm");
+    else if (review.state === "pending") { actions.push("check"); if (review.canResend) actions.push("resend"); }
+  }
+  if (!view.reviews?.some((review) =>
+    !review.retained && review.state !== "stale" && review.calibrationId === view.calibrationId)) actions.push("create");
+  return actions;
+}
 const posts = (world: ReviewWorld) => world.writes.filter(({ method, path }) =>
   method === "POST" && path === "/rest/api/3/issue").length;
 
@@ -141,7 +166,7 @@ test("IE-17 discovery stays pending until same-issue confirmation and never crea
   assert.deepEqual(await closes(world, id), [false, false]);
 });
 
-const lifecycleSteps = (flow: "create" | "confirm" | "check") =>
+const lifecycleSteps = (flow: "create" | "confirm" | "check" | "resend") =>
   CASE_REVIEW_LIFECYCLE.filter(({ flows }) => flows.includes(flow));
 
 for (const { step, matches } of lifecycleSteps("create")) {
@@ -257,6 +282,80 @@ for (const { step, matches } of lifecycleSteps("check")) {
   }
 }
 
+for (const { step, matches } of lifecycleSteps("resend")) {
+  for (const fault of ["transient before write", "lost reply", "lost reply + readback fails", "timeout after commit"] as const) {
+    test(`review resend recovers ${step} / ${fault}`, async () => {
+      const world = await createReviewWorld();
+      const saved = await world.savePressure();
+      ordinaryIssue(world);
+      let firstPost = true;
+      world.beforeJira((path, request) => {
+        if (request.method === "POST" && path === "/rest/api/3/issue" && firstPost) {
+          firstPost = false;
+          throw new TypeError("fetch failed");
+        }
+      });
+      await assert.rejects(world.createReview(saved));
+      assert.equal(posts(world), 0);
+      ageSend(world, saved.caseId);
+      if (step !== "mark resend ready")
+        await assert.rejects(check(world, saved), /yet to confirm/i);
+      const execute = world.adapter.execute.bind(world.adapter);
+      let hit = false;
+      let failReads = false;
+      let skippedRetain = false;
+      world.adapter.execute = async (statement, args) => {
+        const parameters = args ?? [];
+        if (failReads && statement.includes("FROM asfound_imported_cases")) {
+          failReads = false;
+          throw new Error("readback fails");
+        }
+        if (step === "reserve send" && !skippedRetain && statement.startsWith("UPDATE asfound_imported_cases") &&
+            typeof parameters[0] === "string" && parameters[0].includes('"jiraSuperseded":true')) {
+          skippedRetain = true;
+          return execute(statement, args);
+        }
+        if (hit || !matches(statement, parameters)) return execute(statement, args);
+        hit = true;
+        if (fault !== "transient before write") await execute(statement, args);
+        if (fault === "lost reply + readback fails") failReads = true;
+        if (fault === "timeout after commit")
+          throw new DOMException("SQL response timed out", "TimeoutError");
+        throw new Error(`resend ${fault}`);
+      };
+      if (step === "mark resend ready") await attempt(() => check(world, saved));
+      else await attempt(() => world.invoke<CaseView>("resendCaseReview", resendPayload(saved)));
+      world.adapter.execute = execute;
+      assert.equal(hit, true);
+      for (let click = 0; click < 6; click++) {
+        const view = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+        const live = view.reviews?.find((review) => !review.retained);
+        if (live?.state === "current") break;
+        const offered = uiActions(view);
+        if (offered.includes("create")) {
+          await world.invoke<CaseView>("createCaseReview", {
+            ...resendPayload(saved), acknowledged: true,
+          });
+        } else if (live?.state === "pending" && live.canConfirm) {
+          await attempt(() => check(world, saved, `LAB-${world.lastCreatedIssueId()!}`));
+        } else if (live?.canResend) {
+          await attempt(() => world.invoke<CaseView>("resendCaseReview", resendPayload(saved)));
+        } else if (offered.includes("check")) {
+          const checked = await attempt(() => check(world, saved));
+          if (!checked.ok && /Check again in \d+ s/.test(checked.error)) ageSend(world, saved.caseId);
+        } else {
+          assert.fail(`no UI-reachable action for ${step} / ${fault}`);
+        }
+      }
+      const end = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+      assert.equal(end.reviews?.find((review) => !review.retained)?.state, "current");
+      assert.equal(posts(world), 1);
+      assert.deepEqual(await closes(world, world.lastCreatedIssueId()!), [true, true]);
+      assert.deepEqual(await closes(world, "900"), [true, true]);
+    });
+  }
+}
+
 for (const fault of ["empty", "timeout", "transient"] as const) {
   test(`Jira search ${fault} retains a pending issue until discovery is available`, async () => {
     const world = await createReviewWorld();
@@ -310,6 +409,9 @@ for (const failure of ["500", "network", "timeout"] as const) {
     await assert.rejects(world.invoke("resendCaseReview", resendPayload(saved)),
       /Check the existing Jira review/i);
     assert.equal(requests, 1);
+    await assert.rejects(check(world, saved), /Check again in \d+ s/);
+    assert.equal(requests, 1);
+    ageSend(world, saved.caseId);
     await assert.rejects(check(world, saved), /yet to confirm/i);
     const checked = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
     assert.deepEqual(
@@ -355,6 +457,8 @@ test("IE-18 resend checks for an existing review before sending and never duplic
   const issue = world.issues.get(id)!;
   const labels = [...issue.fields.labels];
   issue.fields.labels = [];
+  await assert.rejects(check(world, saved), /Check again in \d+ s/);
+  ageSend(world, saved.caseId);
   await assert.rejects(check(world, saved), /yet to confirm/i);
   assert.deepEqual(await closes(world, id), [false, false]);
   const checked = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });

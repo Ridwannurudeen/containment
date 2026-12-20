@@ -621,6 +621,7 @@ export function CaseImport({
         // Use the caller's Jira access; an unreadable issue has no display key.
         const key = await client.request<string>("openCaseReview", {
           caseId, revision, calibrationId, reportHash,
+          ...(review.retained ? { retained: true } : {}),
         }).catch(() => undefined);
         if (active && key) setReviewKeys((keys) => new Map(keys).set(review, key));
       }
@@ -1247,6 +1248,49 @@ export function CaseImport({
                             ? " · Jira stale label pending"
                             : review.retained ? "" : " · Awaiting Jira confirmation")}
                         </p>
+                        {review.retained && review.hasIssue && (
+                          <>
+                            <p className="field-note">
+                              This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira.
+                            </p>
+                            <div className="actions">
+                              {reviewKeys.has(review) && (
+                                <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
+                              )}
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => void request<string>(
+                                  "openCaseReview",
+                                  { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash, retained: true },
+                                  "Opening Jira review…",
+                                  (key) => client.openIssue(key),
+                                )}
+                              >
+                                {review.state === "pending" ? "Open Jira review" : `Open ${review.state} Jira review`}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                        {review.retained && !review.hasIssue && review.state === "pending" &&
+                          (saved.reviews ?? []).some((other) =>
+                            !other.retained && other.revision === review.revision &&
+                            other.calibrationId === review.calibrationId && other.reportHash === review.reportHash) && (
+                          <div className="actions">
+                            <button
+                              type="button"
+                              disabled={!!busy || !!refreshError}
+                              onClick={() => void request<CaseView>(
+                                "checkCaseReview",
+                                { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                "Checking Jira review…",
+                                applyReview,
+                              )}
+                            >
+                              Check retained Jira review
+                            </button>
+                          </div>
+                        )}
                         {!review.retained && (
                           <div className="actions">
                             {reviewKeys.has(review) && (
@@ -1338,7 +1382,7 @@ export function CaseImport({
                     ))}
                   </ul>
                 ) : null}
-                {!saved.reviews?.some((review) => review.state !== "stale" && review.calibrationId === saved.calibrationId) && (
+                {!saved.reviews?.some((review) => !review.retained && review.state !== "stale" && review.calibrationId === saved.calibrationId) && (
                   <>
                     <label>
                       <input

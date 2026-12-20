@@ -1319,6 +1319,90 @@ test("an empty Jira review check refreshes the pending entry and offers an expli
   assert.match(view.getByRole("status").textContent!, /Jira review resent/i);
 });
 
+test("a retained attempt alone keeps Create Jira review available after reload", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [{
+    revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+    state: "pending", hasIssue: false, retained: true, jiraStalePending: false,
+  }];
+  const original = app.client.request.bind(app.client);
+  const created: Array<Record<string, unknown> | undefined> = [];
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "createCaseReview") {
+      created.push(payload);
+      return {
+        ...app.saved,
+        reviews: [
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "current", hasIssue: true, jiraStalePending: false },
+          ...app.saved.reviews!,
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const create = await view.findByRole("button", { name: "Create Jira review" });
+  fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+  fireEvent.click(create);
+  await waitFor(() => assert.equal(created.length, 1));
+  assert.deepEqual(created[0], {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash, acknowledged: true,
+  });
+  await view.findByRole("button", { name: /Open current Jira review/i });
+  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+});
+
+test("Check searches a retained attempt and shows a late original with Open and duplicate guidance", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  const opened: string[] = [];
+  app.client.openIssue = async (issue) => { opened.push(issue); };
+  app.saved.reviews = [
+    { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false },
+    { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: false, retained: true, jiraStalePending: false },
+  ];
+  const original = app.client.request.bind(app.client);
+  let checkPayload: Record<string, unknown> | undefined;
+  let checked = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    if (name === "checkCaseReview") {
+      checked = true;
+      checkPayload = payload;
+      return {
+        ...app.saved,
+        reviews: [
+          app.saved.reviews![0],
+          { ...app.saved.reviews![1], hasIssue: true },
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const checkRetained = await view.findByRole("button", { name: "Check retained Jira review" });
+  fireEvent.click(checkRetained);
+  await waitFor(() => assert.equal(checked, true));
+  assert.deepEqual(checkPayload, {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash,
+  });
+  assert.match(view.getByText(/Delete this duplicate in Jira/).textContent!, /duplicate/i);
+  await view.findByText("LAB-321");
+  const openRetained = await view.findByRole("button", { name: "Open Jira review" });
+  fireEvent.click(openRetained);
+  await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
+});
+
 test("an interrupted Jira create reconciles a pending claim and exposes its check", async () => {
   const app = fixture();
   const original = app.client.request.bind(app.client);
