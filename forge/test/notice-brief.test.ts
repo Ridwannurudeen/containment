@@ -604,6 +604,9 @@ function torqueNotice() {
     async releaseLease(_site: string, name: string, _owner: string) {
       leases.delete(name);
     },
+    async releaseLeaseAndCheckOwner(_site: string, name: string, _owner: string) {
+      return leases.delete(name);
+    },
     async queueReleaseGuard(
       _site: string,
       _guard: { issueId: string; changeId: string; from: string },

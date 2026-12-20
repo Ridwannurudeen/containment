@@ -11,11 +11,11 @@ import {
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
-import { labView, sampleRecords, type LabView, type LotContext } from "../../src/service.ts";
+import { labView, orderForCalculation, sampleRecords, type LabView, type LotContext } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import type { PanelData } from "../src/Panel.tsx";
-import { walkthroughState, type Deviation } from "../src/walkthrough-state.ts";
+import { walkthroughTable, walkthroughState, type Deviation } from "../src/walkthrough-state.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://walkthrough-recovery.test" });
 class TestResizeObserver implements ResizeObserver {
@@ -59,6 +59,7 @@ function snapshot(gate: LotContainmentView["gate"] = "no-hold", corrected = fals
   if (corrected)
     for (const [id, value] of MASS_V3_CORRECTIONS)
       lab.measurements.find((row) => row.id === id)!.value = value;
+  orderForCalculation(lab);
   const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
   const view = labView({
     lab,
@@ -93,6 +94,7 @@ function snapshot(gate: LotContainmentView["gate"] = "no-hold", corrected = fals
         approved: gate === "approved",
         maySign: gate === "awaiting-approval",
         gate,
+        released: false,
         fictionalHolder: true,
       }],
     },
@@ -169,7 +171,9 @@ function lotView(frame: Frame, approval: LotContext["approval"], extra: Partial<
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: sample.failureId,
       hash: "c".repeat(64), readings: [], heldSource: true,
-      approvedSource: approval === "current", approval, ...extra,
+      approvedSource: approval === "current", approval,
+      ...(approval === "current" && !extra.readingsUnavailable ? { heroNoticeResolved: true as const } : {}),
+      ...extra,
     }],
   };
   return frame;
@@ -189,8 +193,8 @@ function labOnly(frame: Frame): LabView {
 type Context = "calibration" | "lot" | "lot-only" | "lab";
 const IMPORT = "Use Edit lab, CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const LAB_IMPORT = "Open CSV import, Load corrected export, Preview import, then Import 2 measurements.";
-const REFUSAL = "Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
-const LAB_REFUSAL = "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
+const REFUSAL = "Try the release transition on GP-26Q4 in Jira. Check whether Jira refuses it and whether the lot's status changes.";
+const CHECK_JIRA = "Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice.";
 const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release.";
 const WITHDRAW = "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft.";
 const RELEASE = "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
@@ -235,6 +239,136 @@ function invariants(label: string, frame: Frame | LabView, result: Result) {
   }
 }
 
+test("walkthrough state table covers release, approval, report identity, notice evidence, view, onset and correction", () => {
+  const approvals = [
+    { approved: false, stale: false },
+    { approved: true, stale: false },
+    { approved: false, stale: true },
+    { approved: undefined, stale: false },
+  ] as const;
+  const facts = [false, true, undefined] as const;
+  const drafts = [
+    { draft: "none", draftVisible: false, obsolete: false, mayWithdraw: false },
+    { draft: "open", draftVisible: true, obsolete: false, mayWithdraw: false },
+    { draft: "open", draftVisible: false, obsolete: true, mayWithdraw: true },
+    { draft: "open", draftVisible: false, obsolete: true, mayWithdraw: false },
+    { draft: "withdrawn", draftVisible: false, obsolete: false, mayWithdraw: false },
+    { draft: "interrupted", draftVisible: false, obsolete: false, mayWithdraw: false },
+  ] as const;
+  const noticeFacts = ["readable", "unavailable", "unverified"] as const;
+  const views = [
+    { mode: "panel", hasLotContext: false }, { mode: "panel", hasLotContext: true },
+    { mode: "lab", hasLotContext: false }, { mode: "lab", hasLotContext: true },
+  ] as const;
+  const onsets = ["unpinned", "exercise", "applied", "saved"] as const;
+  let cases = 0;
+  for (const released of facts)
+    for (const approval of approvals)
+      for (const draft of drafts)
+        for (const view of views)
+          for (const onset of onsets)
+            for (const corrected of facts)
+              for (const evidence of [false, true])
+                for (const originalReport of facts)
+                  for (const noticeEvidence of noticeFacts)
+                    for (const lookback of facts)
+                      for (const restricted of [false, true]) {
+                        const input = {
+                          ...view, ...draft, ...approval, lookback, released, corrected, onset,
+                          restricted, originalEvidence: evidence, originalReport, noticeEvidence,
+                        };
+                        const label = JSON.stringify(input);
+                        const calibrationPanel = view.mode === "panel" && !view.hasLotContext;
+                        const result = walkthroughTable(input);
+                        const visibleDraft = noticeEvidence === "readable" ? draft.draft : "unknown";
+                        const currentCorrection = corrected === true && approval.approved === true;
+                        const settled = visibleDraft === "none" || visibleDraft === "withdrawn";
+                        const withdrawable = visibleDraft === "open" && draft.mayWithdraw;
+                        cases += 1;
+                        assert.equal(result.preview, currentCorrection && settled && onset === "unpinned" && released !== undefined
+                          ? view.hasLotContext ? "source" : "marker" : "defer", label);
+                        assert.equal(result.transition, released !== false ? "none" :
+                          currentCorrection ? "release" : approval.approved === false ? "refusal" : "none", label);
+                        assert.equal(result.checkReleaseOutcome, released === false && approval.approved === false, label);
+                        assert.equal(result.noticeAction, visibleDraft === "unknown" ? "verify" :
+                          visibleDraft === "interrupted" ? "reconcile" : withdrawable ? "withdraw" : "review", label);
+                        const active = !view.hasLotContext && lookback !== true ? "lookback" :
+                          view.mode === "lab" ? corrected === true ? "refused" : "corrected" :
+                          visibleDraft === "interrupted" || draft.obsolete ? "refused" :
+                          released === true && !settled && corrected !== false ? "refused" :
+                          calibrationPanel && visibleDraft === "unknown" && corrected !== false ? "refused" :
+                          released === true && currentCorrection && onset === "unpinned" && settled ? "preview" :
+                          approval.stale && visibleDraft !== "withdrawn" ? "refused" :
+                          corrected === true ? "reapproved" :
+                          corrected === false && calibrationPanel && visibleDraft === "none" ? "drafted" :
+                          approval.approved === true ? "corrected" :
+                          released === true ? "reapproved" : "approved";
+                        assert.equal(result.active, active, label);
+                        assert.deepEqual(result.steps, {
+                          lookback: lookback === true ? "done" : lookback === undefined ? "unknown" : "next",
+                          drafted: noticeEvidence === "unverified" && calibrationPanel ? "unknown" :
+                            noticeEvidence === "readable" && draft.draftVisible ? "done" : !calibrationPanel ? "elsewhere" :
+                              corrected === true ? "earlier" : corrected === false ? "next" : "unknown",
+                          approved: restricted ? "unknown" :
+                            corrected === false && evidence && originalReport === true && approval.approved === true ? "done" :
+                              view.mode === "panel" && corrected === true || approval.stale ? "earlier" :
+                                view.mode === "lab" && approval.approved === undefined ? "elsewhere" :
+                                  approval.approved === false ? "next" : "unknown",
+                          corrected: corrected === true ? "done" : corrected === false ? "next" : "unknown",
+                          refused: "check",
+                          reapproved: currentCorrection ? "done" : view.mode === "lab" && corrected === false ? "next" :
+                            corrected === undefined || approval.approved === undefined ? "unknown" : "next",
+                          preview: "next",
+                        }, label);
+                        assert.equal(result.withdrawalState, visibleDraft === "withdrawn" ? "done" : withdrawable ? "current" :
+                          visibleDraft === "unknown" ? calibrationPanel ? "unknown" : "elsewhere" :
+                            !calibrationPanel && visibleDraft === "none" ? "elsewhere" : "next", label);
+                      }
+  assert.equal(cases, 373248);
+});
+
+test("WE-13: unknown notice evidence suppresses a stale withdrawal action", () => {
+  const frame = withObsoleteDraft(snapshot("approved", true));
+  frame.containment!.holds[1].released = true;
+  const notice = frame.containment!.holds[0];
+  notice.noticeUnresolved = "unknown";
+  notice.withdrawals = withWithdrawal(snapshot("approved", true)).containment!.holds[0].withdrawals;
+  const rail = walkthroughState(frame, "panel");
+  assert.ok(rail);
+  assert.equal(rail.withdrawalState, "unknown");
+  assert.equal(rail.active, "refused");
+  assert.match(rail.nextAction, /check Customer B's notice and its labels in Jira/i);
+  assert.doesNotMatch(rail.nextAction, /choose Withdraw draft/i);
+});
+
+test("a current approval after editing or adding another measurement leaves Step 3 unknown", () => {
+  const edited = setReading(snapshot("approved"), other.id, other.value + 1);
+  const added = snapshot("approved");
+  added.lab.measurements.push({ ...other, id: "GP-ADDED" });
+  for (const frame of [edited, added]) {
+    const result = run("calibration", frame);
+    assert.equal(result.steps.find(({ id }) => id === "approved")!.state, "unknown");
+  }
+});
+
+test("a released lot without readable approval or measurements keeps both unknown", () => {
+  const frame = lotOnly(snapshot("approved", true), "current", {
+    approval: undefined, approvedSource: false, readingsUnavailable: true,
+  });
+  frame.settings.releaseStatusIds = ["done-42"];
+  frame.lotContext!.status = "Fertig";
+  frame.lotContext!.statusId = "done-42";
+  const result = run("lot-only", frame);
+  assert.equal(result.steps.find(({ id }) => id === "reapproved")!.state, "unknown");
+  assert.equal(result.steps.find(({ id }) => id === "corrected")!.state, "unknown");
+  assert.equal(result.withdrawalState, "elsewhere");
+  assert.match(result.headline!, /GP-26Q4 already reached its Jira release status/);
+  assert.match(result.headline!, /Approval is unknown/);
+  assert.match(result.nextAction, /failed [Cc]alibration/);
+  for (const { action } of result.steps)
+    assert.doesNotMatch(action, /Try the release transition|Complete the actual Jira release transition/);
+});
+
 test("every normal step keeps its scripted action and adds no recovery in calibration, lot and Lab contexts", () => {
   const rows: { context: Context; name: string; build: () => Frame | LabView; active: string; action: string }[] = [
     { context: "calibration", name: "step 1 before the look-back", active: "lookback",
@@ -275,7 +409,7 @@ test("every normal step keeps its scripted action and adds no recovery in calibr
       action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back." },
     { context: "lab", name: "step 4", active: "corrected", build: () => labOnly(snapshot()), action: LAB_IMPORT },
     { context: "lab", name: "step 4 after import", active: "refused", build: () => labOnly(snapshot("no-hold", true)),
-      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
+      action: CHECK_JIRA },
   ];
   for (const row of rows) {
     const label = `${row.context} ${row.name}`;
@@ -304,8 +438,8 @@ test("each deviation names what is still possible, the next action and what cann
       build: () => withRecords(snapshot("awaiting-approval", true), hero([])),
       expected: ["corrected-before-approval"], action: APPROVE,
       check: ({ recoveries: [recovery] }) => {
-        assert.match(recovery.possible, /Jira's refusal on GP-26Q4 without a current approval/);
-        assert.match(recovery.next, /^Try the release transition on GP-26Q4 in Jira to see the refusal\. Choose Approve release/);
+        assert.match(recovery.possible, /Checking Jira's release response for GP-26Q4/);
+        assert.match(recovery.next, /^Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. Choose Approve release/);
         assert.match(recovery.next, /use a fresh sample and approve GP-26Q4 before you correct/);
         assert.match(recovery.unknown, /lists none for GP-26Q4/);
       } },
@@ -324,7 +458,7 @@ test("each deviation names what is still possible, the next action and what cann
       expected: ["skipped-notice"], action: `${REFUSAL} ${REVIEW_DRAFT}`,
       check: ({ recoveries: [recovery], withdrawalState }) => {
         assert.equal(withdrawalState, "next");
-        assert.match(recovery.next, /^Leave Withdraw draft aside\. Continue with step 5: Verify the refusal and withdraw the draft\./);
+        assert.match(recovery.next, /^Leave Withdraw draft aside\. Continue with step 5: Check release and review Customer B's notice\./);
         assert.match(recovery.unknown, /Whether B's notice was ever drafted/);
       } },
     { context: "calibration", deviation: "skipped-notice", name: "with correcting before approval",
@@ -397,7 +531,7 @@ test("each deviation names what is still possible, the next action and what cann
       expected: ["newer-correction"],
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.possible, /one made before the newer correction is stale/);
-        assert.equal(recovery.next, "Continue with step 5: Verify the refusal and withdraw the draft.");
+        assert.equal(recovery.next, "Continue with step 5: Check release and review Customer B's notice.");
         assert.match(recovery.unknown, /and the saved correction records\.$/);
       } },
     { context: "calibration", deviation: "newer-correction", name: "another reading edited after the hero exchange",
@@ -432,12 +566,12 @@ test("each deviation names what is still possible, the next action and what cann
     { context: "calibration", deviation: "reopened-corrected", name: "no correction record loaded",
       build: () => snapshot("stale", true), expected: ["reopened-corrected"], action: `${REFUSAL} ${REVIEW_DRAFT}`,
       check: ({ recoveries: [recovery], steps }) => {
-        assert.equal(recovery.next, "Do not import the corrected export again. Continue with step 5: Verify the refusal and withdraw the draft.");
+        assert.equal(recovery.next, "Do not import the corrected export again. Continue with step 5: Check release and review Customer B's notice.");
         assert.match(recovery.unknown, /no saved correction record is loaded/);
         assert.equal(steps[3].action, "Applied: GP-BAL01-03 reads 100015 mg and GP-BAL01-20 reads 100034 mg. Do not import the corrected export again.");
       } },
     { context: "calibration", deviation: "reopened-corrected", name: "records truncated",
-      build: () => { const frame = snapshot("approved", true); frame.containment!.correctionsTruncated = 3; return frame; },
+      build: () => { const frame = withWithdrawal(snapshot("approved", true)); frame.containment!.correctionsTruncated = 3; return frame; },
       expected: ["reopened-corrected"], action: RELEASE,
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.possible, /GP-26Q4 has a current approval/);
@@ -451,7 +585,7 @@ test("each deviation names what is still possible, the next action and what cann
       action: "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything." },
     { context: "lab", deviation: "reopened-corrected", name: "Lab resumes from evidence",
       build: () => labOnly(snapshot("approved", true)), expected: [],
-      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
+      action: CHECK_JIRA },
   ];
   const covered = new Set(rows.map(({ context, deviation }) => `${deviation}:${context === "lot-only" ? "lot" : context}`));
   for (const deviation of ["corrected-before-approval", "skipped-notice", "different-onset", "newer-correction", "reopened-corrected"])
@@ -504,6 +638,18 @@ test("the saved-onset exercise continues instead of being sent back to the unpin
   }
 });
 
+test("WE-05: Lab checks Jira status for an applied saved-onset exchange", () => {
+  const frame = MASS_V3_ONSET_CORRECTIONS.reduce(
+    (current, [id, value]) => setReading(current, id, value),
+    saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET),
+  );
+  const result = run("lab", frame);
+  assert.match(result.nextAction, /^The saved-onset exchange is applied\. .*check GP-26Q4's Jira status/);
+  assert.match(result.nextAction, /Propose restoring the unpinned assessment/);
+  assert.doesNotMatch(result.nextAction, /approve and release/);
+  assert.doesNotMatch(result.recoveries[0].possible, /and the release/);
+});
+
 test("an applied saved-onset exchange keeps the header on hold, approve and release instead of leading with restoring", async () => {
   const frame = MASS_V3_ONSET_CORRECTIONS.reduce(
     (current, [id, value]) => setReading(current, id, value),
@@ -540,6 +686,20 @@ function harness(stored: Frame | LabView) {
   };
   return { client, requests };
 }
+
+test("the initial early release points to the current step without saved-onset guidance", async () => {
+  const frame = snapshot("approved");
+  frame.containment!.holds[1].released = true;
+  const { client } = harness(frame);
+  const view = render(<App mode="panel" client={client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(rail.textContent!, /GP-26Q4 already reached its Jira release status/);
+  assert.ok(rail.querySelector('[data-deviation="different-onset"]') === null);
+  assert.equal(
+    view.container.querySelector("header.journey > p")!.textContent,
+    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
+  );
+});
 
 test("the panel header follows the rail and points to a saved correction", async () => {
   const before = harness(snapshot("awaiting-approval"));

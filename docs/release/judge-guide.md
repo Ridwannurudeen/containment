@@ -7,6 +7,8 @@ Run the fictional sample walkthrough in an isolated Jira space, about 15 minutes
 1. Install Containment from the private link as the site's organization administrator.
 2. After install, open the app's **Get started** link; it opens the Containment admin page, the **Configure** page headed `Lab settings` [VERIFY LIVE] (checklist row 8). You can also open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8). If another app name shows, open `/jira/settings/apps/configure/<appId>/<envId>`; the **Configure** entry may still show the registered app name until the owner renames the app in the developer console. Pick the isolated space, existing work-item and link types, **Step change**, **Post as the app** and release status **Done**, then click **Run guided setup** and follow the steps below.
 
+Optional before setup: in the **Preview the correction** result, open **Choose two readings** to recalculate another cross-lot exchange in memory.
+
 | Step | Do this | Expected result |
 | --- | --- | --- |
 | 1. Look-back | **Open failed calibration** > **Look-back** | Four setup steps Done; 71 measurements, 65 in scope, 49 conforming, 8 failing, 8 indeterminate, 16 needing review |
