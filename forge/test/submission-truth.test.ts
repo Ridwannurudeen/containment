@@ -671,25 +671,35 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const file of ["docs/release/judge-guide.md", "docs/release/judge-guide-final.md"]) {
       const text = readRepo(file);
       assert.ok(text.includes(copy.emptyLabHeading), `${file} names the empty Lab message`);
+      assert.ok(text.includes(`\`${copy.emptyLabGuidance}\``), `${file} quotes the empty Lab guidance verbatim in backticks`);
+      assert.ok(text.includes("open **Import case** on the Lab page"), `${file} points Import case at the Lab page`);
       assert.ok(text.includes('has no status named "Done"'), `${file} names the missing release status message`);
       assert.ok(text.includes("Statuses in this workflow (Done-category first):"), `${file} names the status-list lead`);
       assert.ok(text.includes(copy.step4Preview), `${file} quotes the step-4 sentence`);
     }
   });
 
-  test("judge-guide-final is marker-free, passes publish mode and maps every dropped marker to a checklist row", () => {
+  test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
     assert.equal(final.includes("["), false, "the judge copy has no bracket markers");
     assert.equal(final.includes("]"), false, "the judge copy has no bracket markers");
+    assert.equal(final.includes("Markers dropped"), false, "the judge copy carries no owner table");
+    assert.equal(final.includes("developer console"), false, "the judge copy carries no owner-only rename note");
+    assert.equal(final.includes("path below"), false, "the judge copy has no same-line path pointer");
     const published = checkJson(["--files", "docs/release/judge-guide-final.md", "--publish"]);
     assert.equal(published.status, 0);
     assert.deepEqual(published.report.findings, []);
 
     const checklist = readRepo("docs/release/checklist.md");
     const numbered = new Set([...checklist.matchAll(/^(\d+)\. \[ \]/gm)].map((match) => Number(match[1])));
-    const sectionAt = final.indexOf("## Markers dropped from the working copy");
+    const ownerChecklist = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    assert.ok(
+      ownerChecklist.startsWith("# Owner checklist (not for judges)\n"),
+      "the owner checklist carries its heading",
+    );
+    const sectionAt = ownerChecklist.indexOf("## Markers dropped from the working copy");
     assert.notEqual(sectionAt, -1);
-    const rows = final
+    const rows = ownerChecklist
       .slice(sectionAt)
       .split("\n")
       .filter((line) => /^\| .+\| \d/.test(line) && !line.startsWith("| ---"));

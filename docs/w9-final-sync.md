@@ -201,3 +201,26 @@ OK  Nothing was changed.                                                 forge/s
 - `judge-guide-final.md`: no bracket markers, publish mode 0 findings.
 - Submission-truth tests pin the step-4 sentence in six docs, the empty Lab strings, and the final-guide marker table.
 - Gates and commits are recorded in the lane report.
+
+
+## Fix round 1
+
+Review `REVIEW-final-sync-FINDINGS.json` F-1, F-3 and F-4 fixed; F-2 left unchanged on purpose.
+
+- F-1: `demo-script.md` D9 now says the Configure preview (`forge/static/admin.ts:1234`) shows 71 and that O3 as written does not film it. The numbers table row is `71 measurements, 65 in scope`, pointed at the B3/B4 panel header (`forge/ui/src/Panel.tsx:1133`), Configure preview only if filmed.
+- F-2: no text change. The status-list wording stays as written; the merge dependency is left to the orchestrator.
+- F-3: `judge-guide-final.md` drops the developer-console rename sentence, uses "open `/jira/settings/apps/configure/<appId>/<envId>`" instead of "open the path below", and no longer carries the dropped-marker table. The table moved to `docs/release/judge-guide-final-owner-checklist.md`, headed "Owner checklist (not for judges)". The CLI row in the working copy uses the same same-line path wording.
+- F-4: both judge guides quote the empty Lab guidance verbatim in backticks from `forge/ui/src/Lab.tsx:28`. `judge-guide.md` marks the Configure path with `[VERIFY LIVE] (checklist row 8)` and adds the path fallback. "Import case below" is reworded as "open **Import case** on the Lab page" in both guides.
+
+Label grep log for fix round 1 (case-sensitive, verbatim):
+
+```
+OK  Import case                                                             forge/ui/src/CaseImport.tsx:858
+OK  Run guided setup                                                        forge/ui/src/Lab.tsx:28, forge/static/admin.ts:1310, forge/static/index.html:168
+OK  Manage apps                                                             forge/ui/src/Lab.tsx:28, forge/static/index.html:237, forge/src/service.ts:153
+OK  Configure                                                               forge/ui/src/Lab.tsx:28, forge/ui/src/Amendment.tsx:50, forge/ui/src/App.tsx:584
+OK  A Jira admin opens Apps > Manage apps > Containment > Configure and ch forge/ui/src/Lab.tsx:28
+OK  71 measurements, 65 in scope (template)                                 forge/ui/src/Panel.tsx:1133
+```
+
+The owner checklist lists 13 dropped items, 10 naming VERIFY LIVE, matching the 10 VERIFY LIVE marker lines in the working-copy head (lines 3, 8, 22, 28, 29, 33, 34, 35, 36, 37).
