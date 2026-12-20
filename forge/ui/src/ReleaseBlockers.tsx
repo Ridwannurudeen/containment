@@ -35,7 +35,7 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
       "clear",
       `Clear the stale hold from ${name}. It no longer flags lot ${lot.lotId}.`,
       EDITOR,
-      "Clear it after every other cause has current approval.",
+      "Clear it after every other cause that still flags the lot has current approval.",
     );
   switch (approval) {
     case "none":
