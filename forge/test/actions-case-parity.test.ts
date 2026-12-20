@@ -544,7 +544,10 @@ test("run_lookback, list_suspect_results, explain_verdict, and check_fit_for_use
 
 test("imported-case next steps name the case: target for run_lookback, never a Jira key, and carry no release determination", async () => {
   const { actions } = await makeCaseParityFixture();
-  for (const caseId of ["pressure-torque-01", "org:pressure-01"]) {
+  for (const [caseId, reviewAvailable] of [
+    ["pressure-torque-01", true],
+    ["org:pressure-01", false],
+  ] as const) {
     const fit = (await actions(
       "check_fit_for_use",
       { instrumentId: `case:${caseId}:PT-101`, at: "2026-09-15T00:00:00.000Z" },
@@ -575,6 +578,11 @@ test("imported-case next steps name the case: target for run_lookback, never a J
     assert.equal(measurement.release, undefined);
     assert.match(measurement.nextStep, /no release determination and cannot confirm release status/);
     assert.match(measurement.nextStep, /explain_verdict with lotId LOT-PT-1/);
+    if (reviewAvailable) assert.match(measurement.nextStep, /case review in Jira/);
+    else {
+      assert.doesNotMatch(measurement.nextStep, /case review in Jira/);
+      assert.match(measurement.nextStep, /saved case in Lab/);
+    }
     const lot = (await actions(
       "explain_verdict",
       { issueId: target, hash: run.continuationHash, lotId: "LOT-PT-1" },
@@ -582,7 +590,10 @@ test("imported-case next steps name the case: target for run_lookback, never a J
     )) as { release?: unknown; nextStep: string };
     assert.equal(lot.release, undefined);
     assert.match(lot.nextStep, /no release determination or release authority/);
-    assert.match(lot.nextStep, /case review in Jira/);
+    assert.doesNotMatch(lot.nextStep, /Look-back panel|Containment panel|failed Calibration/);
+    assert.match(lot.nextStep, /saved case in Lab/);
+    if (reviewAvailable) assert.match(lot.nextStep, /case review in Jira/);
+    else assert.doesNotMatch(lot.nextStep, /case review in Jira/);
   }
   const pass = (await actions(
     "check_fit_for_use",
@@ -591,19 +602,30 @@ test("imported-case next steps name the case: target for run_lookback, never a J
   )) as { refused: boolean; nextStep: string };
   assert.equal(pass.refused, false);
   assert.doesNotMatch(pass.nextStep, /run_lookback|failed Calibration/);
+  assert.doesNotMatch(pass.nextStep, /Look-back panel|Containment panel|case review|Jira/);
+  assert.match(pass.nextStep, /saved case in Lab/);
 });
 
-test("imported-case suspect next steps direct to returned evidence or case review on populated and empty final pages by case URI and review key", async () => {
+test("imported-case suspect next steps direct to returned evidence, saved case in Lab or an available case review on populated and empty final pages", async () => {
   const { actions } = await makeCaseParityFixture();
-  const populatedNext = (measurementId: string, lot: string) =>
-    `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${measurementId} in lot ${lot}) to read one result's verdict or a lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority.`;
-  const emptyNext =
-    "No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority.";
+  const reviewRoute = (available: boolean) =>
+    available
+      ? "inspect the returned evidence or open the case review in Jira"
+      : "inspect the returned evidence or open the saved case in Lab";
+  const populatedNext = (
+    measurementId: string,
+    lot: string,
+    reviewAvailable: boolean,
+  ) =>
+    `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${measurementId} in lot ${lot}) to read one result's verdict or a lot's recorded results; ${reviewRoute(reviewAvailable)}; this imported case carries no release authority.`;
+  const noRowsNext = (reviewAvailable: boolean) =>
+    `No evidence rows are returned for this imported case; inspect the saved case in Lab${reviewAvailable ? " or open the case review in Jira" : ""}; this imported case carries no release authority.`;
   const list = async (issueId: string) => {
     const run = (await actions("run_lookback", { issueId }, SITE)) as {
       source: string;
       releaseAuthority: boolean;
       continuationHash: string;
+      nextStep: string;
     };
     assert.equal(run.source, "imported-case");
     assert.equal(run.releaseAuthority, false);
@@ -620,11 +642,11 @@ test("imported-case suspect next steps direct to returned evidence or case revie
       nextStep: string;
     };
   };
-  for (const issueId of [
-    "case:pressure-torque-01:CAL-PT-FAIL",
-    "case:org:pressure-01:CAL-PT-FAIL",
-    "LAB-501",
-  ]) {
+  for (const [issueId, reviewAvailable] of [
+    ["case:pressure-torque-01:CAL-PT-FAIL", true],
+    ["case:org:pressure-01:CAL-PT-FAIL", false],
+    ["LAB-501", true],
+  ] as const) {
     const page = await list(issueId);
     assert.equal(page.source, "imported-case", issueId);
     assert.equal(page.releaseAuthority, false, issueId);
@@ -633,27 +655,76 @@ test("imported-case suspect next steps direct to returned evidence or case revie
     assert.equal(page.results.length, 1, issueId);
     assert.equal(
       page.nextStep,
-      populatedNext(page.results[0].measurementId, page.results[0].lot),
+      populatedNext(page.results[0].measurementId, page.results[0].lot, reviewAvailable),
       issueId,
     );
+    if (reviewAvailable) assert.match(page.nextStep, /open the case review in Jira/, issueId);
+    else {
+      assert.doesNotMatch(page.nextStep, /case review in Jira/, issueId);
+      assert.match(page.nextStep, /saved case in Lab/, issueId);
+    }
     assert.doesNotMatch(
       page.nextStep,
       /Look-back panel|Containment panel|failed Calibration|recorded approval state/,
       issueId,
     );
+    // Follow the populated suggestion to confirm it succeeds.
+    const freshRun = (await actions("run_lookback", { issueId }, SITE)) as {
+      continuationHash: string;
+    };
+    const explained = (await actions(
+      "explain_verdict",
+      {
+        issueId,
+        hash: freshRun.continuationHash,
+        measurementId: page.results[0].measurementId,
+      },
+      SITE,
+    )) as { results: { measurementId: string }[]; release?: unknown };
+    assert.equal(explained.results.length, 1, issueId);
+    assert.equal(explained.release, undefined, issueId);
   }
-  for (const issueId of ["case:empty-case-01:CAL-PT-FAIL", "LAB-503"]) {
+  for (const [issueId, reviewAvailable] of [
+    ["case:empty-case-01:CAL-PT-FAIL", true],
+    ["LAB-503", true],
+  ] as const) {
     const page = await list(issueId);
     assert.equal(page.source, "imported-case", issueId);
     assert.equal(page.releaseAuthority, false, issueId);
     assert.equal(page.total, 0, issueId);
     assert.equal(page.nextOffset, null, issueId);
     assert.deepEqual(page.results, [], issueId);
-    assert.equal(page.nextStep, emptyNext, issueId);
+    assert.equal(page.nextStep, noRowsNext(reviewAvailable), issueId);
+    assert.doesNotMatch(page.nextStep, /explain_verdict|lotId|measurementId|recorded results/, issueId);
     assert.doesNotMatch(
       page.nextStep,
       /Look-back panel|Containment panel|failed Calibration|recorded approval state/,
       issueId,
     );
+    const run = (await actions("run_lookback", { issueId }, SITE)) as { nextStep: string };
+    assert.equal(
+      run.nextStep,
+      `No evidence rows are returned for this imported case; inspect the saved case in Lab${reviewAvailable ? " or open the case review in Jira" : ""}; this imported case is read-only and carries no release authority.`,
+      issueId,
+    );
+    assert.doesNotMatch(run.nextStep, /measurementId|lotId|explain_verdict/, issueId);
   }
+});
+
+test("imported run_lookback keeps populated lookups and omits them when evidence rows are zero", async () => {
+  const { actions } = await makeCaseParityFixture();
+  const run = (await actions(
+    "run_lookback",
+    { issueId: "case:org:pressure-01:CAL-PT-FAIL" },
+    SITE,
+  )) as { nextStep: string };
+  assert.match(run.nextStep, /list_suspect_results or explain_verdict/);
+  const emptyRun = (await actions(
+    "run_lookback",
+    { issueId: "LAB-503" },
+    SITE,
+  )) as { nextStep: string };
+  assert.match(emptyRun.nextStep, /No evidence rows are returned for this imported case/);
+  assert.match(emptyRun.nextStep, /open the case review in Jira/);
+  assert.doesNotMatch(emptyRun.nextStep, /measurementId|lotId|explain_verdict/);
 });

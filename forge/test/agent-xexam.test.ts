@@ -2235,6 +2235,502 @@ test("xexam missing release facts: a measurement explanation carries no release 
   assert.equal(results[0].measurementId, "GP-BAL01-20");
 });
 
+test("xexam H1 unaffected query: unheld, unsigned, signed and orphan states route only actual flagging sources from both keys", async () => {
+  const guidance = (explained: ExplainedValue) => {
+    const action = explained.release.requiredAction;
+    return `${action.summary} ${action.where} ${action.steps.join(" ")}`;
+  };
+  const signedState = (run4: RunValue): ContainmentRecord => ({
+    version: 1,
+    lotId: "LOT-1",
+    lotIssueId: "301",
+    hold: {
+      calibrationIssueId: "202",
+      hash: run4.report.hash,
+      revision: run4.revision,
+      calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      generation: "g4",
+      by: "holder-two",
+      signer: "signer-two",
+      ready: true,
+    },
+  });
+  const unsignedState = (run4: RunValue): ContainmentRecord => {
+    const state = signedState(run4);
+    delete state.hold!.signer;
+    return state;
+  };
+
+  // Signed hold on the sole flagging source LAB-4.
+  {
+    const app = twoCauseFixture({ clearLimit: "BAL-01" });
+    const run3 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    const run4 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    assert.deepEqual(run3.report.held, []);
+    assert.deepEqual(run4.report.held, ["LOT-1"]);
+    setTwoCauseHold(app, signedState(run4), "LAB-4");
+    for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+      const explained = success<ExplainedValue>(
+        await app.invoke("explain_verdict", {
+          issueId,
+          hash: run.continuationHash,
+          lotId: "LOT-1",
+        }),
+      );
+      const { release } = explained;
+      const action = release.requiredAction;
+      const label = `signed ${issueId}`;
+      assert.equal(release.affectedBySource, issueId === "LAB-4", label);
+      assert.equal(explained.hash, run.report.hash, label);
+      assert.equal(release.approvalMatch.current.hash, run.report.hash, label);
+      assert.equal(release.approvalState, "current", label);
+      assert.equal(action.code, "none-outstanding", label);
+      assert.equal(action.outstanding, false, label);
+      assert.equal(release.holds[0].sourceIssueKey, "LAB-4", label);
+      const text = guidance(explained);
+      assert.doesNotMatch(text, /source calibration LAB-3/, label);
+      assert.doesNotMatch(text, /Choose Hold|Repair hold/, label);
+      assert(release.requiredAction.summary.includes(run4.report.hash), label);
+      if (issueId === "LAB-3") {
+        assert.equal(release.approvalMatch.recorded, null, label);
+        assert.match(release.requiredAction.summary, /source calibration LAB-4/, label);
+      } else {
+        assert.equal(release.approvalMatch.hashMatches, true, label);
+        assert.equal(release.approvalMatch.recorded?.hash, run4.report.hash, label);
+      }
+    }
+  }
+
+  // Unsigned hold on LAB-4: only second-person approval is outstanding.
+  {
+    const app = twoCauseFixture({ clearLimit: "BAL-01" });
+    const run3 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    const run4 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    setTwoCauseHold(app, unsignedState(run4), "LAB-4");
+    for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+      const explained = success<ExplainedValue>(
+        await app.invoke("explain_verdict", {
+          issueId,
+          hash: run.continuationHash,
+          lotId: "LOT-1",
+        }),
+      );
+      const { release } = explained;
+      const action = release.requiredAction;
+      const label = `unsigned ${issueId}`;
+      assert.equal(release.affectedBySource, issueId === "LAB-4", label);
+      assert.equal(release.approvalState, "awaiting", label);
+      assert.equal(action.code, "approve", label);
+      assert.equal(action.outstanding, true, label);
+      assert.deepEqual(
+        release.conflicts.map(({ code, sourceIssueKey }) => ({ code, sourceIssueKey })),
+        [{ code: "second-person-approval-missing", sourceIssueKey: "LAB-4" }],
+        label,
+      );
+      const text = guidance(explained);
+      assert.doesNotMatch(text, /source calibration LAB-3|Repair hold|Choose Hold/, label);
+      assert.equal(
+        action.where,
+        "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Approve release under source calibration LAB-4.",
+        label,
+      );
+      assert.equal(
+        action.steps[0],
+        "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+        label,
+      );
+      assert(
+        action.steps.some((step) =>
+          step.includes("A different person chooses Approve release under source calibration LAB-4"),
+        ),
+        label,
+      );
+    }
+  }
+
+  // Orphan Jira marker with no SQL hold: reconcile it, then hold the sole flagging source.
+  {
+    const app = twoCauseFixture({ clearLimit: "BAL-01" });
+    const run3 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    const run4 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    app.items.get("301")!.fields.labels.push(HELD_LABEL);
+    for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+      const explained = success<ExplainedValue>(
+        await app.invoke("explain_verdict", {
+          issueId,
+          hash: run.continuationHash,
+          lotId: "LOT-1",
+        }),
+      );
+      const { release } = explained;
+      const action = release.requiredAction;
+      const label = `orphan ${issueId}`;
+      assert.equal(release.affectedBySource, issueId === "LAB-4", label);
+      assert.equal(release.approvalState, "repair", label);
+      assert.equal(action.code, "repair-containment", label);
+      assert.equal(action.outstanding, true, label);
+      assert.deepEqual(
+        release.conflicts.map(({ code, sourceIssueKey }) => ({ code, sourceIssueKey })),
+        [{ code: "jira-marker-without-sql-hold", sourceIssueKey: "LAB-4" }],
+        label,
+      );
+      const text = guidance(explained);
+      assert.doesNotMatch(text, /source calibration LAB-3|Repair hold/, label);
+      assert.match(
+        action.summary,
+        /Reconcile the existing unresolved Jira hold marker on lot LAB-5, then choose Hold under source calibration LAB-4/,
+        label,
+      );
+      assert.equal(
+        action.where,
+        "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration LAB-4, then Approve release.",
+        label,
+      );
+      assert.equal(
+        action.steps[0],
+        "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+        label,
+      );
+      assert(action.steps.includes("Choose Hold under source calibration LAB-4."), label);
+      assert(
+        action.steps.some((step) =>
+          step.includes("Approve release under source calibration LAB-4"),
+        ),
+        label,
+      );
+      assertLookBackTargets(text, "LAB-4");
+    }
+  }
+});
+
+test("xexam dropped secondary source is a lot-only Clear stale hold target whether the remaining source is current or stale", async () => {
+  const dropSecondSource = (app: TwoCause) => {
+    const item = app.items.get("202")!;
+    (item.properties!.asfound as { data: Calibration }).data.result = "pass";
+    item.fields.status.name = "Passed";
+  };
+  for (const remainingCurrent of [true, false]) {
+    const app = twoCauseFixture();
+    const run2 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+    dropSecondSource(app);
+    const run1 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    assert.deepEqual(run1.report.held, ["LOT-1"]);
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId: "LOT-1",
+      lotIssueId: "301",
+      hold: {
+        calibrationIssueId: "201",
+        hash: remainingCurrent ? run1.report.hash : "0".repeat(64),
+        revision: run1.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g1",
+        by: "holder-one",
+        signer: "signer-one",
+        ready: true,
+      },
+      additionalHolds: [
+        {
+          calibrationIssueId: "202",
+          hash: run2.report.hash,
+          revision: run2.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: "g2",
+          by: "holder-two",
+          signer: "signer-two",
+          ready: true,
+        },
+      ],
+    };
+    setTwoCauseHold(app, state, "LAB-3");
+    const explained = success<ExplainedValue>(
+      await app.invoke("explain_verdict", {
+        issueId: "LAB-3",
+        hash: run1.continuationHash,
+        lotId: "LOT-1",
+      }),
+    );
+    const { release } = explained;
+    const action = release.requiredAction;
+    const text = `${action.summary} ${action.where} ${action.steps.join(" ")}`;
+    const label = remainingCurrent ? "current remaining source" : "stale remaining source";
+    assert.deepEqual(
+      release.holds.map(({ flagsLot }) => flagsLot),
+      [true, undefined],
+      label,
+    );
+    assert.doesNotMatch(text, /Repair hold under source calibration LAB-4/, label);
+    assert.doesNotMatch(text, /Look-back panel on failed Calibration LAB-4/, label);
+    assert.doesNotMatch(text, /Look-back panel on lot|lot's Look-back/, label);
+    if (remainingCurrent) {
+      assert.equal(release.approvalState, "expired", label);
+      assert.deepEqual(release.conflicts.map(({ code }) => code), ["other-hold-stale"], label);
+      assert.equal(action.code, "clear-stale-hold", label);
+      assert.equal(action.whoMayApprove, null, label);
+      assert.equal(
+        action.where,
+        "Containment panel on lot LAB-5 (marked Lot): choose Clear stale hold under source calibration LAB-4.",
+        label,
+      );
+      assert.equal(
+        action.steps[0],
+        "Open the Containment panel on lot LAB-5 (marked Lot).",
+        label,
+      );
+      assert(
+        action.steps.includes(
+          "Open the Containment panel on lot LAB-5 (marked Lot) and choose Clear stale hold under source calibration LAB-4 once every other cause has current approval.",
+        ),
+        label,
+      );
+      assert.doesNotMatch(text, /Look-back panel|Repair hold/, label);
+    } else {
+      assert.equal(release.approvalState, "expired", label);
+      assert.equal(action.code, "repair-hold-and-reapprove", label);
+      assert.match(
+        action.where,
+        /^Containment panel on lot LAB-5 \(marked Lot\) or the Look-back panel on failed Calibration LAB-3: /,
+        label,
+      );
+      assert.match(action.where, /Repair hold under source calibration LAB-3/, label);
+      assert.match(
+        action.where,
+        /from the Containment panel on lot LAB-5 \(marked Lot\), choose Clear stale hold under source calibration LAB-4/,
+        label,
+      );
+      assert(
+        action.steps.some((step) => step.includes("Repair hold under source calibration LAB-3")),
+        label,
+      );
+      assert(
+        action.steps.some((step) => step.includes("Clear stale hold under source calibration LAB-4")),
+        label,
+      );
+      assertLookBackTargets(text, "LAB-3");
+    }
+  }
+});
+
+test("xexam interrupted approval resumes via Approve release while an unsigned unready hold still repairs from both sources", async () => {
+  for (const interruptedSource of ["LAB-3", "LAB-4"] as const) {
+    for (const signed of [true, false]) {
+      const app = twoCauseFixture();
+      const run1 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+      const run2 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+      const primary: NonNullable<ContainmentRecord["hold"]> = {
+        calibrationIssueId: "201",
+        hash: run1.report.hash,
+        revision: run1.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g1",
+        by: "holder-one",
+        signer: "signer-one",
+        ready: true,
+      };
+      const secondary: NonNullable<ContainmentRecord["hold"]> = {
+        calibrationIssueId: "202",
+        hash: run2.report.hash,
+        revision: run2.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g2",
+        by: "holder-two",
+        signer: "signer-two",
+        ready: true,
+      };
+      const target = interruptedSource === "LAB-3" ? primary : secondary;
+      const otherKey = interruptedSource === "LAB-3" ? "LAB-4" : "LAB-3";
+      target.ready = false;
+      if (!signed) delete target.signer;
+      setTwoCauseHold(
+        app,
+        {
+          version: 1,
+          lotId: "LOT-1",
+          lotIssueId: "301",
+          hold: primary,
+          additionalHolds: [secondary],
+        },
+        "LAB-3",
+      );
+      for (const [issueId, run] of [["LAB-3", run1], ["LAB-4", run2]] as const) {
+        const explained = success<ExplainedValue>(
+          await app.invoke("explain_verdict", {
+            issueId,
+            hash: run.continuationHash,
+            lotId: "LOT-1",
+          }),
+        );
+        const { release } = explained;
+        const action = release.requiredAction;
+        const text = `${action.summary} ${action.where} ${action.steps.join(" ")}`;
+        const label = `${signed ? "signed" : "unsigned"} ${interruptedSource} via ${issueId}`;
+        assert(action.outstanding, label);
+        assert(release.conflicts.some(({ sourceIssueKey }) => sourceIssueKey === interruptedSource), label);
+        assert(action.where.includes(interruptedSource), label);
+        if (signed) {
+          assert.equal(release.approvalState, "approval-interrupted", label);
+          assert.equal(action.code, "resume-approval", label);
+          assert.deepEqual(
+            release.conflicts.map(({ code, sourceIssueKey }) => ({ code, sourceIssueKey })),
+            [{ code: "approval-interrupted", sourceIssueKey: interruptedSource }],
+            label,
+          );
+          assert.match(text, /reviewer who started/i, label);
+          assert(
+            text.includes(`Approve release under source calibration ${interruptedSource}`),
+            label,
+          );
+          assert.doesNotMatch(text, /Repair hold|Choose Hold/, label);
+          assert.doesNotMatch(text, new RegExp(`source calibration ${otherKey}`), label);
+          assert.match(action.whoMayApprove ?? "", /reviewer who started/i, label);
+        } else {
+          assert.equal(release.approvalState, "repair", label);
+          assert.equal(action.code, "repair-containment", label);
+          assert(
+            text.includes(`Repair hold under source calibration ${interruptedSource}`),
+            label,
+          );
+          assert.doesNotMatch(text, /resume-approval|interrupted approval|reviewer who started/i, label);
+        }
+      }
+    }
+  }
+});
+
+test("xexam stale primary and current unsigned secondary separate Repair hold from Approve release for both keys", async () => {
+  const app = twoCauseFixture();
+  const run1 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+  const run2 = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-4" }));
+  const state: ContainmentRecord = {
+    version: 1,
+    lotId: "LOT-1",
+    lotIssueId: "301",
+    hold: {
+      calibrationIssueId: "201",
+      hash: "0".repeat(64),
+      revision: run1.revision,
+      calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      generation: "g1",
+      by: "holder-one",
+      signer: "signer-one",
+      ready: true,
+    },
+    additionalHolds: [
+      {
+        calibrationIssueId: "202",
+        hash: run2.report.hash,
+        revision: run2.revision,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+        generation: "g2",
+        by: "holder-one",
+        ready: true,
+      },
+    ],
+  };
+  setTwoCauseHold(app, state, "LAB-3");
+  for (const [issueId, run] of [["LAB-3", run1], ["LAB-4", run2]] as const) {
+    const explained = success<ExplainedValue>(
+      await app.invoke("explain_verdict", {
+        issueId,
+        hash: run.continuationHash,
+        lotId: "LOT-1",
+      }),
+    );
+    const { release } = explained;
+    const action = release.requiredAction;
+    const steps = action.steps.join(" ");
+    const label = issueId;
+    assert.equal(release.approvalState, "expired", label);
+    assert.equal(action.code, "repair-hold-and-reapprove", label);
+    assert.equal(action.outstanding, true, label);
+    assert.match(action.where, /Repair hold under source calibration LAB-3/, label);
+    assert.match(action.where, /Approve release under source calibration LAB-4/, label);
+    assert.doesNotMatch(action.where, /Repair hold under source calibration LAB-4/, label);
+    assert.doesNotMatch(action.where, /Repair hold under source calibration LAB-3, LAB-4/, label);
+    assert.doesNotMatch(action.summary, /choose Repair hold under source calibration LAB-3, LAB-4/, label);
+    assert.doesNotMatch(steps, /Repair hold under source calibration LAB-4/, label);
+    assert(steps.includes("Repair hold under source calibration LAB-3"), label);
+    assert(
+      action.steps.some((step) =>
+        step.includes("A different person chooses Approve release under source calibration LAB-4"),
+      ),
+      label,
+    );
+    assert.equal(
+      action.steps[0],
+      "Open the Containment panel on lot LAB-5 (marked Lot).",
+      label,
+    );
+    assert(
+      release.conflicts.some(({ sourceIssueKey }) => sourceIssueKey === "LAB-3"),
+      label,
+    );
+  }
+});
+
+test("xexam zero evidence rows omit lot lookups while conforming evidence keeps a followable lot lookup", async () => {
+  {
+    const app = twoCauseFixture();
+    app.measurements.length = 0;
+    const run = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    assert.equal(run.report.results.length, 0);
+    const list = success<{
+      total: number;
+      results: unknown[];
+      nextOffset: string | null;
+      nextStep?: string;
+    }>(await app.invoke("list_suspect_results", { issueId: "LAB-3" }));
+    assert.equal(list.total, 0);
+    assert.deepEqual(list.results, []);
+    assert.equal(list.nextOffset, null);
+    assert.match(list.nextStep ?? "", /No evidence rows/);
+    assert.doesNotMatch(list.nextStep ?? "", /explain_verdict|lotId|measurementId/);
+    assert.doesNotMatch(list.nextStep ?? "", /Look-back panel on lot|Containment panel/);
+  }
+  {
+    const app = twoCauseFixture({ clearLimit: "all" });
+    const run = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+    assert(run.report.results.length > 0);
+    const list = success<{
+      total: number;
+      results: unknown[];
+      nextOffset: string | null;
+      nextStep?: string;
+    }>(await app.invoke("list_suspect_results", { issueId: "LAB-3" }));
+    assert.equal(list.total, 0);
+    assert.deepEqual(list.results, []);
+    assert.match(list.nextStep ?? "", /explain_verdict with a lotId/);
+    assert.match(list.nextStep ?? "", /recorded approval state/);
+    const followed = success<ExplainedValue>(
+      await app.invoke("explain_verdict", {
+        issueId: "LAB-3",
+        hash: run.continuationHash,
+        lotId: "LOT-1",
+      }),
+    );
+    assert.equal(followed.results.length, 1);
+    assert.equal(followed.results[0].lot, "LOT-1");
+    assert.equal(followed.release.requiredAction.code, "not-flagged-by-source");
+  }
+});
+
+test("xexam what-if preview guidance names both the failed Calibration Look-back and Lab, without exclusivity", () => {
+  for (const [file, text] of [
+    ["agent/prompt.md", read("agent/prompt.md")],
+    ["skills/asfound-lookback-review/SKILL.md", read("skills/asfound-lookback-review/SKILL.md")],
+  ] as const) {
+    const plain = text.replace(/`/g, "").replace(/\s+/g, " ");
+    assert.doesNotMatch(
+      plain,
+      /(?:preview|hypothetical)[^.]{0,80}\bonly\b[^.]{0,80}Look-back|Look-back[^.]{0,80}\bonly\b/i,
+      `${file} still claims Look-back is the only preview location`,
+    );
+    assert.match(plain, /Look-back panel on the failed Calibration/, file);
+    assert.match(plain, /\bLab\b/, file);
+    assert.match(plain, /not saved|preview, not a saved result/, file);
+  }
+});
+
 test("xexam prompt.md and SKILL.md state the cross-examination rules and field names", () => {
   const prompt = read("agent/prompt.md").replace(/\s+/g, " ");
   const skill = read("skills/asfound-lookback-review/SKILL.md").replace(/\s+/g, " ");
