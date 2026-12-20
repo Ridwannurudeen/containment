@@ -705,7 +705,7 @@ function reviewChangesFor(previous: LookBackReport, current: LookBackReport) {
 }
 
 const NEXT_STEP_CUE =
-  /Look-back panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
+  /Look-back panel|Containment panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
 
 const FORBIDDEN_CLAIMS: readonly (readonly [string, RegExp])[] = [
   [
@@ -1228,7 +1228,25 @@ const QUESTIONS: JudgeQuestion[] = [
       );
       assert.match(release.requiredAction.whoMayApprove ?? "", /other than the person who places the hold/);
       assert.match(release.requiredAction.whoMayApprove ?? "", new RegExp(world.issueKeyOfLot("GP-26Q4")));
-      assert.match(release.requiredAction.where, /Look-back panel/);
+      const q08LotKey = world.issueKeyOfLot("GP-26Q4");
+      assert.match(release.requiredAction.where, /^Containment panel on lot /);
+      assert(release.requiredAction.where.includes(`${q08LotKey} (marked Lot)`));
+      assert(
+        release.requiredAction.where.includes(
+          `the Look-back panel on failed Calibration ${world.failureKey}`,
+        ),
+      );
+      assert.doesNotMatch(release.requiredAction.where, /Look-back panel on lot/);
+      assert(
+        release.requiredAction.steps[0].startsWith(
+          `Open the Containment panel on lot ${q08LotKey} (marked Lot)`,
+        ),
+      );
+      assert(
+        release.requiredAction.steps[0].includes(
+          `Look-back panel on failed Calibration ${world.failureKey}`,
+        ),
+      );
       const allowed = await world.validateLot("GP-26Q4");
       assert.equal(release.requiredAction.outstanding, !allowed);
       assert.equal(allowed, false);
@@ -1621,9 +1639,16 @@ const QUESTIONS: JudgeQuestion[] = [
         /^A Jira user other than the person who places the renewed hold, with permission to edit and comment on lot /,
       );
       assert(action.whoMayApprove!.includes(lotKey));
-      assert.match(action.where, /^Look-back panel on lot /);
-      assert(action.where.includes(lotKey));
+      assert.match(action.where, /^Containment panel on lot /);
+      assert(action.where.includes(`${lotKey} (marked Lot)`));
+      assert(
+        action.where.includes(
+          `Look-back panel on failed Calibration ${world.failureKey}`,
+        ),
+      );
       assert(action.where.includes(`failed Calibration ${world.failureKey}`));
+      assert.doesNotMatch(action.where, /Look-back panel on lot/);
+      assert.doesNotMatch(action.where, /lot's Look-back/);
       assert.match(action.where, /Repair hold under source calibration /);
       assert.match(action.where, /Approve release/);
       assert(
@@ -1647,8 +1672,16 @@ const QUESTIONS: JudgeQuestion[] = [
             step.includes("Done"),
         ),
       );
-      assert(action.steps[0].startsWith("Open the Look-back panel"));
+      assert(action.steps[0].startsWith("Open the Containment panel on lot "));
+      assert(action.steps[0].includes(`${lotKey} (marked Lot)`));
+      assert(
+        action.steps[0].includes(
+          `Look-back panel on failed Calibration ${world.failureKey}`,
+        ),
+      );
       assert.equal(action.steps[0].includes(world.failureKey), true);
+      const guidance = `${action.where} ${action.steps.join(" ")}`;
+      assert.doesNotMatch(guidance, /Look-back panel on lot|lot's Look-back/);
     },
   },
   {

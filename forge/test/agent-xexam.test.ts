@@ -620,11 +620,24 @@ test("xexam hero: amended evidence keeps 49/8/8 yet yesterday's approval is stal
     action.whoMayApprove,
     `A Jira user other than the person who places the renewed hold, with permission to edit and comment on lot ${app.items.get(lotRecord(app, "GP-26Q4").issueId!)!.key}`,
   );
-  assert(action.where.includes("Look-back panel"));
-  assert(action.where.includes(lotRecord(app, "GP-26Q4").issueKey!));
+  const heroLotKey = lotRecord(app, "GP-26Q4").issueKey!;
+  assert.match(action.where, /^Containment panel on lot /);
+  assert(action.where.includes(`Containment panel on lot ${heroLotKey} (marked Lot)`));
+  assert(action.where.includes(`Look-back panel on failed Calibration ${app.failure.issueKey!}`));
+  assert(action.where.includes(heroLotKey));
   assert(action.where.includes(app.failure.issueKey!));
+  assert.doesNotMatch(action.where, /Look-back panel on lot|lot's Look-back/);
   assert.match(action.where, /Repair hold/);
   assert.match(action.where, /Approve release/);
+  assert(
+    action.steps[0].startsWith(
+      `Open the Containment panel on lot ${heroLotKey} (marked Lot) or the Look-back panel on failed Calibration ${app.failure.issueKey!}.`,
+    ),
+  );
+  assert.doesNotMatch(
+    `${action.where} ${action.steps.join(" ")}`,
+    /Look-back panel on lot|lot's Look-back/,
+  );
   assert(action.steps.some((step) => step.includes(`Repair hold under source calibration ${app.failure.issueKey}`)));
   assert(action.steps.some((step) => step.includes("Approve release")));
   assert(action.steps.some((step) => step.includes("release transition") && step.includes("Done")));
@@ -1363,6 +1376,16 @@ test("xexam stale hold no longer flagged by its source offers Clear stale hold, 
   assert(!action.steps.join(" ").includes("Repair hold"));
   assert.match(action.where, /Clear stale hold under source calibration LAB-4/);
   assert(!action.where.includes("Repair hold"));
+  assert.match(action.where, /^Containment panel on lot LAB-5 \(marked Lot\): /);
+  assert(!action.where.includes("Look-back panel"));
+  assert(
+    action.steps.some(
+      (step) =>
+        step.startsWith("Open the Containment panel on lot LAB-5 (marked Lot)") &&
+        step.includes("choose Clear stale hold under source calibration LAB-4"),
+    ),
+  );
+  assert(!action.steps.join(" ").includes("Look-back panel"));
   assert.match(action.summary, /choose Clear stale hold under source calibration LAB-4/);
   assert(!action.summary.includes("choose Repair hold"));
 });
@@ -1443,6 +1466,9 @@ test("xexam a hold whose source has no current report is a Clear stale hold targ
     assert(!action.steps.join(" ").includes("Repair hold"));
     assert.match(action.where, /Clear stale hold under source calibration LAB-3, LAB-4/);
     assert(!action.where.includes("Repair hold"));
+    assert.match(action.where, /^Containment panel on lot LAB-5 \(marked Lot\): /);
+    assert(!action.where.includes("Look-back panel"));
+    assert(!action.steps.join(" ").includes("Look-back panel"));
     assert(!action.summary.includes("choose Repair hold"));
   }
 
@@ -1515,6 +1541,18 @@ test("xexam a hold whose source has no current report is a Clear stale hold targ
     );
     assert.match(action.where, /Repair hold under source calibration LAB-3/);
     assert.match(action.where, /Clear stale hold under source calibration LAB-4/);
+    assert.match(
+      action.where,
+      /^Containment panel on lot LAB-5 \(marked Lot\) or the Look-back panel on failed Calibration LAB-3: /,
+    );
+    assert.match(
+      action.where,
+      /from the Containment panel on lot LAB-5 \(marked Lot\), choose Clear stale hold under source calibration LAB-4/,
+    );
+    assert.doesNotMatch(
+      `${action.where} ${action.steps.join(" ")}`,
+      /Look-back panel on lot|lot's Look-back/,
+    );
   }
 });
 
