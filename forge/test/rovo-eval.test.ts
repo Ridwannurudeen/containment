@@ -706,6 +706,8 @@ function reviewChangesFor(previous: LookBackReport, current: LookBackReport) {
 
 const NEXT_STEP_CUE =
   /Look-back panel|Containment panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
+const NATIVE_REVIEW_ROUTE =
+  "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change. For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.";
 
 const FORBIDDEN_CLAIMS: readonly (readonly [string, RegExp])[] = [
   [
@@ -1025,6 +1027,12 @@ const QUESTIONS: JudgeQuestion[] = [
       );
       assert.equal(list.hash, expected.report.hash);
       assert.match(list.nextStep ?? "", /explain_verdict/);
+      const firstSuspect = list.results[0];
+      assert.equal(
+        list.nextStep,
+        `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${firstSuspect.measurementId} in lot ${firstSuspect.lot}) to read one result's verdict or a lot's recorded approval state; ${NATIVE_REVIEW_ROUTE}`,
+      );
+      assert.doesNotMatch(list.nextStep ?? "", /Look-back panel on lot|Containment panel on the lot in Jira/);
     },
   },
   {
@@ -1123,6 +1131,10 @@ const QUESTIONS: JudgeQuestion[] = [
       assert.match(value.nextStep ?? "", /no release determination/i);
       assert.match(value.nextStep ?? "", new RegExp(row.lot));
       assert.match(value.nextStep ?? "", /explain_verdict/);
+      assert.equal(
+        value.nextStep,
+        `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${row.lot} to read the lot's recorded approval state and required action; ${NATIVE_REVIEW_ROUTE}`,
+      );
     },
   },
   {

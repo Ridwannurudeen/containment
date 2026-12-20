@@ -75,6 +75,8 @@ export interface ActionDependencies {
 }
 
 const evidenceNote = "computed evidence; disposition by a qualified person";
+const nativeReviewRoute =
+  "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change. For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.";
 const evidenceChanged = "The evidence changed. Run run_lookback again before continuing.";
 
 type ApprovalState =
@@ -577,6 +579,7 @@ function respondSuspects(
   evidence: LookBackReport,
   offsetRaw: unknown,
   continuationHash: string,
+  imported = false,
 ) {
   const results = evidence.results.filter((entry) =>
     ["now fails", "indeterminate", "not accepted at release"].includes(
@@ -591,9 +594,13 @@ function respondSuspects(
   const first = results[0];
   const nextStep = nextOffset
     ? `Call list_suspect_results again with offset ${nextOffset} and hash set to continuationHash for the next page.`
-    : first
-      ? `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${first.measurementId} in lot ${first.lot}) to read one result's verdict or a lot's recorded approval state; open the Look-back panel on the failed Calibration or the Containment panel on the lot in Jira to review a hold, onset or release action.`
-      : "No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded approval state, or open the Look-back panel on the failed Calibration or the Containment panel on the lot in Jira.";
+    : imported
+      ? first
+        ? `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${first.measurementId} in lot ${first.lot}) to read one result's verdict or a lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority.`
+        : "No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority."
+      : first
+        ? `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${first.measurementId} in lot ${first.lot}) to read one result's verdict or a lot's recorded approval state; ${nativeReviewRoute}`
+        : `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded approval state; ${nativeReviewRoute}`;
   return {
     ...assessment,
     hash: evidence.hash,
@@ -677,6 +684,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           evidence,
           value.offset,
           continuationHash,
+          true,
         );
       if (tool === "run_lookback")
         return {
@@ -1431,8 +1439,13 @@ export function createAgentActions(dependencies: ActionDependencies) {
       }
       const unique = (values: string[]) => [...new Set(values)];
       const lotPanel = `Containment panel on lot ${item.key} (marked Lot)`;
-      const calibrationPanel = `Look-back panel on failed Calibration ${calibrationItem.key}`;
-      const openPanel = `Open the ${lotPanel} or the ${calibrationPanel}.`;
+      const panelFor = (sourceKeys: string[]) => {
+        const keys = unique(sourceKeys);
+        return keys.length === 1
+          ? `${lotPanel} or the Look-back panel on failed Calibration ${keys[0]}`
+          : lotPanel;
+      };
+      const openPanelFor = (sourceKeys: string[]) => `Open the ${panelFor(sourceKeys)}.`;
       const openLotPanel = `Open the ${lotPanel}.`;
       const transitionStep = `Complete the actual Jira release transition on lot ${item.key} to ${destination}; Jira and the Containment release gate still apply.`;
       const conflictDetails = unique(conflicts.map(({ detail }) => detail)).join(" ");
@@ -1479,15 +1492,16 @@ export function createAgentActions(dependencies: ActionDependencies) {
             releaseTransition: destination,
           };
         } else {
-          const keyList = unique(
+          const unheldKeys = unique(
             unheld.map((source) => sourceKeyOf(source) ?? source),
-          ).join(", ");
+          );
+          const keyList = unheldKeys.join(", ");
           requiredAction = {
             code: "hold-and-approve",
             outstanding: true,
             summary: `Release is refused for lot ${lotId}: it is flagged by ${keyList} and no hold is recorded. A hold must be placed under source calibration ${keyList}, then a different person must approve the current evidence before release.`,
             steps: [
-              openPanel,
+              openPanelFor(unheldKeys),
               ...unheld.flatMap((source) => {
                 const key = sourceKeyOf(source) ?? source;
                 return [
@@ -1499,7 +1513,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             ],
             whoMayApprove,
             ...(approverGroup ? { approverGroup } : {}),
-            where: `${lotPanel} or the ${calibrationPanel}: choose Hold, then Approve release under source calibration ${keyList}.`,
+            where: `${panelFor(unheldKeys)}: choose Hold, then Approve release under source calibration ${keyList}.`,
             releaseTransition: destination,
           };
         }
@@ -1535,12 +1549,13 @@ export function createAgentActions(dependencies: ActionDependencies) {
             (source) => `Approve release under source calibration ${source}`,
           ),
         ];
+        const pendingSources = unique([...pendingHold, ...pendingApprove]);
         requiredAction = {
           code: onlyApprovalMissing ? "approve" : "resolve-conflicts",
           outstanding: true,
           summary: `Release is refused for lot ${lotId} on the current evidence. ${conflictDetails} A different person must approve the current evidence under source calibration ${pendingApprove.join(", ")} before release. Who may approve: ${whoMayApprove}.`,
           steps: [
-            openPanel,
+            openPanelFor(pendingSources),
             ...pendingHold.map(
               (source) => `Choose Hold under source calibration ${source}.`,
             ),
@@ -1552,7 +1567,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           ],
           whoMayApprove,
           ...(approverGroup ? { approverGroup } : {}),
-          where: `${lotPanel} or the Look-back panel on the named failed Calibration: choose ${choices.join(", then ")}.`,
+          where: `${panelFor(pendingSources)}: choose ${choices.join(", then ")}.`,
           releaseTransition: destination,
         };
       } else if (approvalState === "expired" || approvalState === "stale-hold") {
@@ -1614,7 +1629,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           outstanding: true,
           summary,
           steps: [
-            repairTargets.length ? openPanel : openLotPanel,
+            repairTargets.length ? openPanelFor(repairTargets) : openLotPanel,
             ...repairTargets.map((target) =>
               target === calibrationItem.key
                 ? `Choose Repair hold under source calibration ${target} to place a new hold on the current evidence.`
@@ -1635,7 +1650,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             ? approverWording(renewing)
             : null,
           ...(repairTargets.length && approverGroup ? { approverGroup } : {}),
-          where: `${repairTargets.length ? `${lotPanel} or the ${calibrationPanel}` : lotPanel}: ${whereParts.join("; then ")}.`,
+          where: `${panelFor(repairTargets)}: ${whereParts.join("; then ")}.`,
           releaseTransition: destination,
         };
       } else if (approvalState === "repair") {
@@ -1656,7 +1671,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             outstanding: true,
             summary: `Release is refused for lot ${lotId}: containment must be repaired first. ${conflictDetails} Reconcile the existing unresolved Jira hold marker on lot ${item.key}, then choose Hold under source calibration ${calibrationItem.key}; after the hold is placed, a different person must approve the current evidence before the Jira release transition to ${destination}.`,
             steps: [
-              openPanel,
+              openPanelFor([calibrationItem.key]),
               `Reconcile the existing unresolved Jira hold marker on lot ${item.key} before placing another hold.`,
               `Choose Hold under source calibration ${calibrationItem.key}.`,
               `After the hold is placed, a different person chooses Approve release under source calibration ${calibrationItem.key}. Who may approve: ${placing}.`,
@@ -1664,17 +1679,18 @@ export function createAgentActions(dependencies: ActionDependencies) {
             ],
             whoMayApprove: placing,
             ...(approverGroup ? { approverGroup } : {}),
-            where: `${lotPanel} or the ${calibrationPanel}: reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration ${calibrationItem.key}, then Approve release.`,
+            where: `${panelFor([calibrationItem.key])}: reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration ${calibrationItem.key}, then Approve release.`,
             releaseTransition: destination,
           };
         } else {
           const renewing = "the person who places the renewed hold";
+          const routeTargets = targets.length ? targets : [calibrationItem.key];
           requiredAction = {
             code: "repair-containment",
             outstanding: true,
             summary: `Release is refused for lot ${lotId}: containment must be repaired first. ${conflictDetails} After repair, a different person must approve the current evidence before the Jira release transition to ${destination}.`,
             steps: [
-              openPanel,
+              openPanelFor(routeTargets),
               ...(targets.length
                 ? targets.map((target) =>
                     target === calibrationItem.key
@@ -1689,7 +1705,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             ],
             whoMayApprove: approverWording(renewing),
             ...(approverGroup ? { approverGroup } : {}),
-            where: `${lotPanel} or the ${calibrationPanel}: choose Repair hold under source calibration ${targetList}, then Approve release.`,
+            where: `${panelFor(routeTargets)}: choose Repair hold under source calibration ${targetList}, then Approve release.`,
             releaseTransition: destination,
           };
         }
@@ -1704,14 +1720,14 @@ export function createAgentActions(dependencies: ActionDependencies) {
           outstanding: true,
           summary: `Release is refused for lot ${lotId}: the recorded hold belongs to a different Calibration (${otherSource}), not to source calibration ${calibrationItem.key}. Place a hold under source calibration ${calibrationItem.key}, then a different person must approve the current evidence before the Jira release transition to ${destination}.`,
           steps: [
-            openPanel,
+            openPanelFor([calibrationItem.key]),
             `Choose Hold under source calibration ${calibrationItem.key}.`,
             `A different person chooses Approve release under source calibration ${calibrationItem.key}. Who may approve: ${placing}.`,
             transitionStep,
           ],
           whoMayApprove: placing,
           ...(approverGroup ? { approverGroup } : {}),
-          where: `${lotPanel} or the ${calibrationPanel}: choose Hold, then Approve release under source calibration ${calibrationItem.key}.`,
+          where: `${panelFor([calibrationItem.key])}: choose Hold, then Approve release under source calibration ${calibrationItem.key}.`,
           releaseTransition: destination,
         };
       }
@@ -1760,7 +1776,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
       ...(release
         ? { release }
         : {
-            nextStep: `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${rows[0].lot} to read the lot's recorded approval state and required action; open the Look-back panel on the failed Calibration or the Containment panel on the lot in Jira to review a hold, onset or release action.`,
+            nextStep: `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${rows[0].lot} to read the lot's recorded approval state and required action; ${nativeReviewRoute}`,
           }),
     };
   };

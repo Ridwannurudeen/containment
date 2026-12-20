@@ -46,6 +46,20 @@ const TOOLS: AgentTool[] = [
   "explain_verdict",
 ];
 const EVIDENCE = /GP-|BAL-0|REF-|LAB-|Fictional Customer|"report"|"results"|[a-f0-9]{64}/;
+const NATIVE_REVIEW_ROUTE =
+  "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change. For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.";
+const lookBackTargets = (value: string) =>
+  [...value.matchAll(/Look-back panel on failed Calibration ([A-Za-z0-9_-]+)/g)].map(
+    (match) => match[1],
+  );
+const assertLookBackTargets = (value: string, expected: string) => {
+  const keys = lookBackTargets(value);
+  assert(keys.length > 0, `expected a Look-back destination in ${value}`);
+  assert(
+    keys.every((key) => key === expected),
+    `expected every Look-back destination to name ${expected}, got ${keys.join(", ")}`,
+  );
+};
 
 type Reply = { ok: boolean; value?: unknown; error?: string };
 
@@ -665,7 +679,7 @@ test("xexam hero: amended evidence keeps 49/8/8 yet yesterday's approval is stal
 });
 
 function twoCauseFixture(
-  options: { clearLimit?: "BAL-01" | "REF-01" } = {},
+  options: { clearLimit?: "BAL-01" | "REF-01" | "all" } = {},
 ) {
   const settings: SiteSettings = {
     projectId: "10000",
@@ -715,16 +729,16 @@ function twoCauseFixture(
     specifications: [
       {
         instrumentId: "BAL-01",
-        lower: options.clearLimit === "BAL-01" ? 80 : 95,
-        upper: options.clearLimit === "BAL-01" ? 120 : 105,
+        lower: (options.clearLimit === "BAL-01" || options.clearLimit === "all") ? 80 : 95,
+        upper: (options.clearLimit === "BAL-01" || options.clearLimit === "all") ? 120 : 105,
         U: 2,
         k: 2,
         decisionRule: { kind: "guarded", guardBand: 1 },
       },
       {
         instrumentId: "REF-01",
-        lower: options.clearLimit === "REF-01" ? 80 : 95,
-        upper: options.clearLimit === "REF-01" ? 120 : 105,
+        lower: (options.clearLimit === "REF-01" || options.clearLimit === "all") ? 80 : 95,
+        upper: (options.clearLimit === "REF-01" || options.clearLimit === "all") ? 120 : 105,
         U: 1,
         k: 2,
         decisionRule: { kind: "simple" },
@@ -737,8 +751,8 @@ function twoCauseFixture(
       instrumentId: "BAL-01",
       at: "2026-08-10T00:00:00.000Z",
       value: 100,
-      lower: options.clearLimit === "BAL-01" ? 80 : 95,
-      upper: options.clearLimit === "BAL-01" ? 120 : 105,
+      lower: (options.clearLimit === "BAL-01" || options.clearLimit === "all") ? 80 : 95,
+      upper: (options.clearLimit === "BAL-01" || options.clearLimit === "all") ? 120 : 105,
       U: 2,
       k: 2,
       decisionRule: { kind: "guarded", guardBand: 1 },
@@ -751,8 +765,8 @@ function twoCauseFixture(
       instrumentId: "REF-01",
       at: "2026-08-10T00:00:00.000Z",
       value: 100,
-      lower: options.clearLimit === "REF-01" ? 80 : 95,
-      upper: options.clearLimit === "REF-01" ? 120 : 105,
+      lower: (options.clearLimit === "REF-01" || options.clearLimit === "all") ? 80 : 95,
+      upper: (options.clearLimit === "REF-01" || options.clearLimit === "all") ? 120 : 105,
       U: 1,
       k: 2,
       decisionRule: { kind: "simple" },
@@ -1023,6 +1037,15 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert(staleAction.steps.some((step) => step.includes("Repair hold under source calibration LAB-4")));
   assert.match(staleAction.where, /LAB-5/);
   assert.match(staleAction.where, /LAB-4/);
+  assert.equal(
+    staleAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Repair hold under source calibration LAB-4, then Approve release under the same source calibration.",
+  );
+  assert.equal(
+    staleAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(`${staleAction.where} ${staleAction.steps.join(" ")}`, "LAB-4");
 
   // Case B: both holds are current and signed; nothing is outstanding.
   setTwoCauseHold(app, base([secondary()]), "LAB-3");
@@ -1073,6 +1096,18 @@ test("xexam conflicting holds: a current approval on one source does not release
     ),
   );
   assert.match(awaiting.release.requiredAction.where, /LAB-4/);
+  assert.equal(
+    awaiting.release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Approve release under source calibration LAB-4.",
+  );
+  assert.equal(
+    awaiting.release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(
+    `${awaiting.release.requiredAction.where} ${awaiting.release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
   assert(
     !awaiting.release.requiredAction.steps
       .join(" ")
@@ -1097,6 +1132,18 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(unsignedStale.release.holds[1].staleReason ?? "", /f{64}/);
   assert.equal(unsignedStale.release.requiredAction.code, "repair-hold-and-reapprove");
   assert.equal(unsignedStale.release.requiredAction.outstanding, true);
+  assert.equal(
+    unsignedStale.release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Repair hold under source calibration LAB-4, then Approve release under the same source calibration.",
+  );
+  assert.equal(
+    unsignedStale.release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(
+    `${unsignedStale.release.requiredAction.where} ${unsignedStale.release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
 
   // Case E: the secondary hold was approved by the same person who placed it.
   setTwoCauseHold(app, base([secondary({ signer: "holder-one" })]), "LAB-3");
@@ -1116,6 +1163,18 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(selfApproved.release.requiredAction.summary, /secondary hold on this lot requires containment repair/);
   assert(selfApproved.release.requiredAction.steps.some((step) => step.includes("LAB-4")));
   assert.match(selfApproved.release.requiredAction.where, /LAB-4/);
+  assert.equal(
+    selfApproved.release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Repair hold under source calibration LAB-4, then Approve release.",
+  );
+  assert.equal(
+    selfApproved.release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(
+    `${selfApproved.release.requiredAction.where} ${selfApproved.release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
   assert(
     !selfApproved.release.requiredAction.where.includes("source calibration LAB-3"),
   );
@@ -1158,6 +1217,18 @@ test("xexam conflicting holds: a current approval on one source does not release
     ),
   );
   assert.match(unapprovedCause.release.requiredAction.where, /LAB-4/);
+  assert.equal(
+    unapprovedCause.release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold under source calibration LAB-4, then Approve release under source calibration LAB-4.",
+  );
+  assert.equal(
+    unapprovedCause.release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(
+    `${unapprovedCause.release.requiredAction.where} ${unapprovedCause.release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
   assert(
     !unapprovedCause.release.requiredAction.steps
       .join(" ")
@@ -1193,6 +1264,18 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(otherSource.release.requiredAction.summary, /different Calibration \(LAB-4\)/);
   assert.match(otherSource.release.requiredAction.summary, /source calibration LAB-3/);
   assert.match(otherSource.release.requiredAction.summary, /Release is refused for lot LOT-1/);
+  assert.equal(
+    otherSource.release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3: choose Hold, then Approve release under source calibration LAB-3.",
+  );
+  assert.equal(
+    otherSource.release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3.",
+  );
+  assertLookBackTargets(
+    `${otherSource.release.requiredAction.where} ${otherSource.release.requiredAction.steps.join(" ")}`,
+    "LAB-3",
+  );
 
   assert(app.sql.slice(sqlBefore).every((statement) => /^SELECT\b/.test(statement)));
   assert(app.requests.every(({ method }) => method === "GET"));
@@ -1250,6 +1333,18 @@ test("xexam two-cause H1: a lot this source does not flag is still refused while
   assert(release.requiredAction.where.includes("LAB-4"));
   assert(release.requiredAction.where.includes("LAB-5"));
   assert.equal(
+    release.requiredAction.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold, then Approve release under source calibration LAB-4.",
+  );
+  assert.equal(
+    release.requiredAction.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4.",
+  );
+  assertLookBackTargets(
+    `${release.requiredAction.where} ${release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
+  assert.equal(
     release.requiredAction.whoMayApprove,
     "A Jira user other than the person who places the hold, with permission to edit and comment on lot LAB-5",
   );
@@ -1267,6 +1362,57 @@ test("xexam two-cause H1: a lot this source does not flag is still refused while
   assert.equal(fromFlagging.release.requiredAction.code, "hold-and-approve");
   assert.equal(fromFlagging.release.requiredAction.outstanding, true);
   assert.match(fromFlagging.release.requiredAction.summary, /^Release is refused for lot LOT-1/);
+  assertLookBackTargets(
+    `${fromFlagging.release.requiredAction.where} ${fromFlagging.release.requiredAction.steps.join(" ")}`,
+    "LAB-4",
+  );
+});
+
+test("xexam multi-source hold-and-approve starts at the lot Containment panel marked Lot", async () => {
+  const app = twoCauseFixture();
+  const run = success<RunValue>(await app.invoke("run_lookback", { issueId: "LAB-3" }));
+  const explained = success<ExplainedValue>(
+    await app.invoke("explain_verdict", {
+      issueId: "LAB-3",
+      hash: run.continuationHash,
+      lotId: "LOT-1",
+    }),
+  );
+  const action = explained.release.requiredAction;
+  assert.equal(explained.release.approvalState, "none");
+  assert.equal(action.code, "hold-and-approve");
+  assert.equal(
+    action.where,
+    "Containment panel on lot LAB-5 (marked Lot): choose Hold, then Approve release under source calibration LAB-3, LAB-4.",
+  );
+  assert.equal(action.steps[0], "Open the Containment panel on lot LAB-5 (marked Lot).");
+  assert(action.steps.includes("Choose Hold under source calibration LAB-3."));
+  assert(action.steps.includes("Choose Hold under source calibration LAB-4."));
+  assert.doesNotMatch(`${action.where} ${action.steps[0]}`, /Look-back panel/);
+  assert.doesNotMatch(
+    `${action.where} ${action.steps.join(" ")}`,
+    /Look-back panel on lot|lot's Look-back/,
+  );
+});
+
+test("xexam native zero-suspect next step names the exact lot and onset destinations", async () => {
+  const app = twoCauseFixture({ clearLimit: "all" });
+  const list = success<{
+    total: number;
+    results: unknown[];
+    nextOffset: string | null;
+    nextStep?: string;
+  }>(await app.invoke("list_suspect_results", { issueId: "LAB-3" }));
+  assert.equal(list.total, 0);
+  assert.deepEqual(list.results, []);
+  assert.equal(list.nextOffset, null);
+  assert.equal(
+    list.nextStep,
+    `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded approval state; ${NATIVE_REVIEW_ROUTE}`,
+  );
+  assert.match(list.nextStep ?? "", /Containment panel on the lot \(marked Lot\)/);
+  assert.match(list.nextStep ?? "", /Look-back panel on the failed Calibration in Jira to explore or propose an onset change/);
+  assert.doesNotMatch(list.nextStep ?? "", /Look-back panel on lot/);
 });
 
 test("xexam orphan Jira hold marker: the action reconciles the existing marker and places a Hold, never Repair hold", async () => {
@@ -1312,6 +1458,15 @@ test("xexam orphan Jira hold marker: the action reconciles the existing marker a
     action.where,
     /reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration LAB-3/,
   );
+  assert.equal(
+    action.where,
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3: reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration LAB-3, then Approve release.",
+  );
+  assert.equal(
+    action.steps[0],
+    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3.",
+  );
+  assertLookBackTargets(`${action.where} ${action.steps.join(" ")}`, "LAB-3");
   assert.equal(
     action.whoMayApprove,
     "A Jira user other than the person who places the hold, with permission to edit and comment on lot LAB-5",
@@ -2168,8 +2323,55 @@ test("xexam prompt.md and SKILL.md state the cross-examination rules and field n
   for (const [file, text] of [
     ["agent/prompt.md", read("agent/prompt.md")],
     ["skills/asfound-lookback-review/SKILL.md", read("skills/asfound-lookback-review/SKILL.md")],
-  ] as const)
+  ] as const) {
     assert.doesNotMatch(text, /[\u2013\u2014]/, `${file} must not contain en or em dashes`);
+    const plain = text.replace(/`/g, "").replace(/\s+/g, " ");
+    assert.doesNotMatch(plain, /only the named person may act/i, `${file} invents a named person`);
+    assert.match(
+      plain,
+      /recorded approval covers only the revision it names, and Jira status is not approval/,
+      `${file} keeps approval evidence and Jira status separate`,
+    );
+    assert.match(
+      plain,
+      /For approval, report whoMayApprove and any approverGroup exactly as recorded; separately state that the person who placed the hold cannot give the second-person approval\./,
+      `${file} reports approval eligibility and the holder restriction`,
+    );
+    assert.match(
+      plain,
+      /Jira permissions and workflow rules decide who may perform the actual transition\./,
+      `${file} leaves the transition to Jira permissions and workflow rules`,
+    );
+  }
+});
+
+test("lot wording regression: judge guide and agent guidance use Containment (marked Lot) and the failed Calibration Look-back", () => {
+  const guide = read("../docs/release/judge-guide.md");
+  const prompt = read("agent/prompt.md");
+  const skill = read("skills/asfound-lookback-review/SKILL.md");
+  for (const [name, text] of [
+    ["docs/release/judge-guide.md", guide],
+    ["agent/prompt.md", prompt],
+    ["skills/asfound-lookback-review/SKILL.md", skill],
+  ] as const) {
+    assert.doesNotMatch(text, /Look-back panel on lot|lot's Look-back/i, `${name} sends lot actions to Look-back`);
+    assert.doesNotMatch(text, /only the named person may act/i, `${name} invents a named person`);
+  }
+  assert.match(guide, /Lot \*\*GP-26Q4\*\* > \*\*Containment\*\* \(marked \*\*Lot\*\*\)/);
+  assert.match(
+    guide,
+    /Lot \*\*GP-26Q4\*\* > \*\*Containment\*\* \(marked \*\*Lot\*\*\) > \*\*Repair hold\*\* > \*\*Approve release\*\*/,
+  );
+  assert.equal(
+    (guide.match(/that lot's \*\*Containment\*\* panel \(marked \*\*Lot\*\*\)/g) ?? []).length,
+    2,
+  );
+  assert.doesNotMatch(
+    guide,
+    /Lot \*\*GP-26Q4\*\* > \*\*Look-back\*\*|Lot \*\*Look-back\*\*|that lot's \*\*Look-back\*\* panel/i,
+  );
+  assert.match(guide, /\*\*Open failed calibration\*\* > \*\*Look-back\*\*/);
+  assert.match(guide, /In the failed Calibration's \*\*Look-back\*\*/);
 });
 
 test("xexam every agent action stays read-only with zero writes on the amended hero state", async () => {

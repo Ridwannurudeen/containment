@@ -116,6 +116,24 @@ async function makeCaseParityFixture() {
   };
   const storedJson = JSON.stringify({ document: doc, reviews: [review, staleReview] });
 
+  const emptyDoc: CaseDocument = {
+    ...doc,
+    caseId: "empty-case-01",
+    title: "De-identified Empty Pressure Case",
+    measurements: [],
+  };
+  const emptyPreview = previewCase(emptyDoc, settings.policy);
+  const emptyReportHash = evaluateImportedCase(emptyDoc, settings.policy, "CAL-PT-FAIL").report!.hash;
+  const emptyReviewLabel = "asfound-case-review-empty1";
+  const emptyReview: CaseReview = {
+    revision,
+    calibrationId: "CAL-PT-FAIL",
+    reportHash: emptyReportHash,
+    label: emptyReviewLabel,
+    issueId: "503",
+  };
+  const emptyStoredJson = JSON.stringify({ document: emptyDoc, reviews: [emptyReview] });
+
   const colonDoc: CaseDocument = {
     ...doc,
     caseId: "org:pressure-01",
@@ -157,6 +175,25 @@ async function makeCaseParityFixture() {
         `Failed calibration: CAL-PT-FAIL`,
         `Saved policy: ${settings.policy}`,
         `Assessment evidence: ${staleReview.reportHash}`,
+      ].join("\n")),
+    },
+  };
+
+  const emptyReviewIssue: JiraIssue = {
+    id: "503",
+    key: "LAB-503",
+    fields: {
+      summary: `Imported case review: ${emptyDoc.caseId}`,
+      status: { name: "To Do" },
+      labels: ["asfound-case-review", emptyReviewLabel],
+      project: { id: settings.projectId },
+      issuelinks: [],
+      description: commentBody([
+        `Imported case: ${emptyDoc.caseId}`,
+        `Case revision: ${revision}`,
+        "Failed calibration: CAL-PT-FAIL",
+        `Saved policy: ${settings.policy}`,
+        `Assessment evidence: ${emptyReportHash}`,
       ].join("\n")),
     },
   };
@@ -204,6 +241,7 @@ async function makeCaseParityFixture() {
       if (statement.includes("FROM asfound_imported_cases")) {
         const key = createHash("sha256").update(doc.caseId).digest("hex");
         const colonKey = createHash("sha256").update(colonDoc.caseId).digest("hex");
+        const emptyKey = createHash("sha256").update(emptyDoc.caseId).digest("hex");
         if (parameters[2] === key)
           return {
             rows: [
@@ -222,6 +260,17 @@ async function makeCaseParityFixture() {
                 case_json: colonJson,
                 policy: settings.policy,
                 source_digest: colonPreview.digest,
+                revision,
+              },
+            ],
+          };
+        if (parameters[2] === emptyKey)
+          return {
+            rows: [
+              {
+                case_json: emptyStoredJson,
+                policy: settings.policy,
+                source_digest: emptyPreview.digest,
                 revision,
               },
             ],
@@ -263,6 +312,9 @@ async function makeCaseParityFixture() {
       }
       if (id === "502" || id?.toUpperCase() === "LAB-502") {
         return response(200, staleIssue);
+      }
+      if (id === "503" || id?.toUpperCase() === "LAB-503") {
+        return response(200, emptyReviewIssue);
       }
       return response(404, {});
     }),
@@ -539,4 +591,69 @@ test("imported-case next steps name the case: target for run_lookback, never a J
   )) as { refused: boolean; nextStep: string };
   assert.equal(pass.refused, false);
   assert.doesNotMatch(pass.nextStep, /run_lookback|failed Calibration/);
+});
+
+test("imported-case suspect next steps direct to returned evidence or case review on populated and empty final pages by case URI and review key", async () => {
+  const { actions } = await makeCaseParityFixture();
+  const populatedNext = (measurementId: string, lot: string) =>
+    `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${measurementId} in lot ${lot}) to read one result's verdict or a lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority.`;
+  const emptyNext =
+    "No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded results; inspect the returned evidence or open the case review in Jira; this imported case carries no release authority.";
+  const list = async (issueId: string) => {
+    const run = (await actions("run_lookback", { issueId }, SITE)) as {
+      source: string;
+      releaseAuthority: boolean;
+      continuationHash: string;
+    };
+    assert.equal(run.source, "imported-case");
+    assert.equal(run.releaseAuthority, false);
+    return (await actions(
+      "list_suspect_results",
+      { issueId, hash: run.continuationHash },
+      SITE,
+    )) as unknown as {
+      source: string;
+      releaseAuthority: boolean;
+      total: number;
+      results: { measurementId: string; lot: string }[];
+      nextOffset: string | null;
+      nextStep: string;
+    };
+  };
+  for (const issueId of [
+    "case:pressure-torque-01:CAL-PT-FAIL",
+    "case:org:pressure-01:CAL-PT-FAIL",
+    "LAB-501",
+  ]) {
+    const page = await list(issueId);
+    assert.equal(page.source, "imported-case", issueId);
+    assert.equal(page.releaseAuthority, false, issueId);
+    assert.equal(page.total, 1, issueId);
+    assert.equal(page.nextOffset, null, issueId);
+    assert.equal(page.results.length, 1, issueId);
+    assert.equal(
+      page.nextStep,
+      populatedNext(page.results[0].measurementId, page.results[0].lot),
+      issueId,
+    );
+    assert.doesNotMatch(
+      page.nextStep,
+      /Look-back panel|Containment panel|failed Calibration|recorded approval state/,
+      issueId,
+    );
+  }
+  for (const issueId of ["case:empty-case-01:CAL-PT-FAIL", "LAB-503"]) {
+    const page = await list(issueId);
+    assert.equal(page.source, "imported-case", issueId);
+    assert.equal(page.releaseAuthority, false, issueId);
+    assert.equal(page.total, 0, issueId);
+    assert.equal(page.nextOffset, null, issueId);
+    assert.deepEqual(page.results, [], issueId);
+    assert.equal(page.nextStep, emptyNext, issueId);
+    assert.doesNotMatch(
+      page.nextStep,
+      /Look-back panel|Containment panel|failed Calibration|recorded approval state/,
+      issueId,
+    );
+  }
 });
