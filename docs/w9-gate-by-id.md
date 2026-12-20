@@ -40,17 +40,31 @@ at hand:
 `WorkflowSetup.install` resolves the release statuses and the gate is installed
 or already installed, its result carries the resolved deduplicated status ids.
 The admin resolver's `installReleaseGate` handler writes those ids beside the
-saved settings when the settings are unchanged since the install began.
-`parseSettings` accepts and validates the optional id list for storage and
-loading. No manifest, scope or schema migration is needed.
+saved settings when the settings are unchanged since the install began, under
+the site's `sample` write lease. `parseSettings` accepts and validates the
+optional id list for storage and loading. No manifest, scope or schema
+migration is needed. It stores at most 50 ids; when install resolves more, the
+overflow statuses stay protected by their configured release status names.
 
-`snapshotRevision` in `forge/src/service.ts` excludes `releaseStatusIds` from
-its settings hash. The ids do not change the evidence or its computed verdicts,
-and install persists them after the held sample exists, so including them would
-make an already placed hold stale.
+`snapshotRevision` and `settingsVersion` in `forge/src/service.ts` both exclude
+`releaseStatusIds` from their settings hash. The ids do not change the evidence,
+its computed verdicts or the Configure form, and install persists them after
+the held sample exists, so including them would make an already placed hold
+stale and would make the next Configure Save fail as stale.
 
-Saving settings again through Configure without stored ids keeps today's
-name-only behaviour until the next install resolves and stores them again.
+Configure ignores any client-supplied `releaseStatusIds`. It carries the
+previously stored ids forward only when the space, work type and lowercased
+release status names are unchanged; any change clears them until the next
+install resolves them again. Sites installed before this change have no stored
+ids and keep today's name-only behaviour until an install resolves and stores
+them.
+
+## Deployment rule (GBI-3)
+
+An older build cannot read settings that contain `releaseStatusIds`:
+`parseSettings` rejects unknown fields. Merge this lane into `codex/m2-m3`
+before deploying it to any site, and never deploy an older build to a site that
+ran install on this build.
 
 ## Files
 

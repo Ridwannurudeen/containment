@@ -4,7 +4,7 @@ import {
   MASS_V3_ONSET_CORRECTIONS,
   SAMPLES,
 } from "../../../shared/sample-lab.ts";
-import { releaseStatusesOf, type OnsetCalibration } from "../../src/records.ts";
+import { isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
 import type { LabView } from "../../src/service.ts";
 import { correctedExport } from "./corrected-export.ts";
@@ -52,9 +52,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     : undefined;
   const withdrawn = notice ? Boolean(notice.withdrawals?.length) : undefined;
   const released = lot
-    ? releaseStatusesOf(data.settings).some(
-        (status) => status.toLowerCase() === lot.status.trim().toLowerCase(),
-      )
+    ? isReleaseStatus(data.settings, lot.status, lot.statusId)
     : Boolean(hold?.released);
   const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw;
   const gate = hold?.gate;

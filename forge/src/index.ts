@@ -86,6 +86,7 @@ interface AdminDependencies {
     Database,
     | "ensureSchema"
     | "getSettings"
+    | "saveSettings"
     | "getSampleChoice"
     | "getSampleOperation"
     | "getContainment"
@@ -93,8 +94,10 @@ interface AdminDependencies {
     | "listRecords"
     | "listMeasurements"
     | "listChecks"
+    | "acquireLease"
+    | "releaseLease"
   > &
-    Partial<Pick<Database, "lotCustomerConflicts" | "saveSettings">>;
+    Partial<Pick<Database, "lotCustomerConflicts">>;
   jira: Pick<Jira, "projects" | "project" | "linkTypes">;
   user: Pick<Jira, "requireAdmin" | "requirePermission" | "issue">;
   service: Pick<
@@ -456,14 +459,19 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     const { settings } = await configuredAccess(site);
     const result = await dependencies.installGate(site, settings);
     if (result.releaseStatusIds !== undefined) {
-      const current = await dependencies.db.getSettings(site);
-      if (current && settingsVersion(current) === settingsVersion(settings)) {
-        if (!dependencies.db.saveSettings)
-          throw new Error("Settings storage is unavailable.");
-        await dependencies.db.saveSettings(site, {
-          ...current,
-          releaseStatusIds: result.releaseStatusIds,
-        });
+      const owner = randomUUID();
+      if (!(await dependencies.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+        throw new Error("Another lab operation is running. Retry shortly.");
+      try {
+        const current = await dependencies.db.getSettings(site);
+        if (current && settingsVersion(current) === settingsVersion(settings))
+          await dependencies.db.saveSettings(site, {
+            ...current,
+            // At most 50 ids are stored; overflow release statuses fall back to their names.
+            releaseStatusIds: result.releaseStatusIds.slice(0, 50),
+          });
+      } finally {
+        await dependencies.db.releaseLease(site, "sample", owner);
       }
     }
     return result;
@@ -1334,6 +1342,9 @@ export function workflowInput(settings: SiteSettings, runtime = getAppContext())
     issueTypeId: settings.issueTypeId,
     releaseStatus: settings.releaseStatus ?? LEGACY_RELEASE_STATUS,
     additionalReleaseStatuses: settings.additionalReleaseStatuses,
+    ...(settings.releaseStatusIds === undefined
+      ? {}
+      : { releaseStatusIds: settings.releaseStatusIds }),
     appId: runtime.appAri.appId,
     environmentId: runtime.environmentAri.environmentId,
     moduleKey: "asfound-release-gate",

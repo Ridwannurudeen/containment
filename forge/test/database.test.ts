@@ -4154,6 +4154,9 @@ test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22
   const resolver = createAdminResolver({
     db: {
       ensureSchema: () => blockedDb.ensureSchema(),
+      saveSettings: async () => undefined,
+      acquireLease: async () => true,
+      releaseLease: async () => undefined,
       getSampleChoice: async () => undefined,
       getContainment: async () => undefined,
       getSampleOperation: async () => undefined,

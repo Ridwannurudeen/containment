@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { JiraError, type JiraTransport } from "./jira.ts";
 import { ShapeReader, describeShape, type JsonObject } from "./jira-shapes.ts";
-import { releaseStatusesOf } from "./records.ts";
+import { isReleaseStatus, releaseStatusesOf } from "./records.ts";
 
 export interface WorkflowSetupInput {
   projectId: string;
   issueTypeId: string;
   releaseStatus: string;
+  releaseStatusIds?: string[];
   additionalReleaseStatuses?: string[];
   appId: string;
   environmentId: string;
@@ -380,7 +381,7 @@ export class WorkflowSetup {
       };
     };
     const before = await readStatus();
-    if (releaseStatusesOf(input).some((status) => status.toLowerCase() === before.name.trim().toLowerCase()))
+    if (isReleaseStatus(input, before.name, before.id))
       return "The fictional lot is already in the release status. Put it back on hold before checking protection.";
     const available = read.object(
       await this.json(`/rest/api/3/issue/${issueSegment}/transitions`, "GET"),

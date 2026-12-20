@@ -88,6 +88,7 @@ import {
   parseSettings,
   parseCheckProposal,
   parseWhatIf,
+  releaseStatusesOf,
   type AcceptedCheck,
   type CheckProposal,
   type LabRecord,
@@ -158,8 +159,15 @@ function errorSummary(error: unknown): string {
 
 /** Version of the settings shown in Configure; null identifies a new installation. */
 export function settingsVersion(settings: SiteSettings | undefined): string | null {
-  return settings ? createHash("sha256").update(canonical(settings)).digest("hex") : null;
+  if (!settings) return null;
+  // Stored gate status ids do not change Configure; install leaves its version unchanged.
+  const versioned = { ...settings };
+  delete versioned.releaseStatusIds;
+  return createHash("sha256").update(canonical(versioned)).digest("hex");
 }
+
+const releaseStatusNames = (settings: SiteSettings) =>
+  releaseStatusesOf(settings).map((status) => status.toLowerCase()).sort().join("\n");
 
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 /** Every record identity any known sample seeds: what Reset may remove. */
@@ -454,6 +462,7 @@ export interface EvidencePage {
 export interface LotContext {
   lotId: string;
   status: string;
+  statusId?: string;
   held: boolean;
   approval:
     | "none"
@@ -820,8 +829,21 @@ export class LabService {
       // Check under the same lease that serializes settings writes.
       if (expectedVersion !== settingsVersion(previous))
         throw new Error(SETTINGS_CHANGED);
-      const settings = parseSettings(value);
+      const input =
+        value !== null && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(
+              Object.entries(value).filter(([key]) => key !== "releaseStatusIds"),
+            )
+          : value;
+      const settings = parseSettings(input);
       settings.recordsMode = recordsMode;
+      if (
+        previous?.releaseStatusIds !== undefined &&
+        previous.projectId === settings.projectId &&
+        previous.issueTypeId === settings.issueTypeId &&
+        releaseStatusNames(previous) === releaseStatusNames(settings)
+      )
+        settings.releaseStatusIds = previous.releaseStatusIds;
       const project = await this.jira.project(settings.projectId);
       if (project.projectTypeKey !== "software")
         throw new Error(
@@ -1969,6 +1991,7 @@ export class LabService {
         lotContext: {
           lotId,
           status: issue.fields.status.name,
+          ...(issue.fields.status.id === undefined ? {} : { statusId: issue.fields.status.id }),
           held: sources.some(({ heldSource }) => heldSource),
           approval,
           holdRenewalAvailable,

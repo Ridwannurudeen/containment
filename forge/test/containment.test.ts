@@ -5438,3 +5438,48 @@ test("the revert guard and the lot snapshot use the stored release status id rul
   lotIssue.fields.status = { name: "Erledigt" };
   assert.equal((await lotHold()).released, true, "the name match still reports release");
 });
+
+test("revert guard leaves the lot in place when its previous status is a release status id only", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42", "41"];
+  issue.fields.status = { id: "42", name: "Fertig" };
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9031", from: "41" }, labPath);
+  assert.deepEqual(issue.fields.status, { id: "42", name: "Fertig" });
+  assert.equal(
+    f.calls.slice(before).filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transitions"),
+    ).length,
+    0,
+    "a previous status that is a release status by id is not moved back to",
+  );
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /left in place: its previous status is also a release status/);
+});
+
+test("revert guard reads a numeric Jira status id as a string against stored release status ids", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42"];
+  issue.fields.status = { id: 42 as unknown as string, name: "Done" };
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const read = await f.jira.issue(issue.id);
+  assert.deepEqual(read.fields.status, { id: "42", name: "Done" });
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9032", from: "41" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(
+    f.calls.slice(before).filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transitions"),
+    ).length,
+    1,
+  );
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /moved back to Held/);
+});

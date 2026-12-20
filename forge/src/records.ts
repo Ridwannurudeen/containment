@@ -154,8 +154,13 @@ export function releaseStatusesOf(
  * release status ids, or its name matches the configured release statuses.
  * A missing stored id list falls back to the name match only.
  */
+type ReleaseStatusSettings = Pick<
+  SiteSettings,
+  "releaseStatus" | "additionalReleaseStatuses" | "releaseStatusIds"
+>;
+
 export function isReleaseStatus(
-  settings: SiteSettings | undefined,
+  settings: ReleaseStatusSettings | undefined,
   status: string,
   statusId?: string,
 ): boolean {
