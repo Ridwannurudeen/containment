@@ -674,6 +674,82 @@ test("narrow layouts keep the key wide containers inside the page and clear the 
   await waitFor(() => assert.ok(region.querySelector("article.impact-document table"), "the impact record renders its tables"));
 });
 
+test("charts and timeline fit a 375 px viewport on first render before ResizeObserver reports", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
+  const rule = (source: string, selector: string) => {
+    const start = source.indexOf(`${selector} {`);
+    assert.ok(start >= 0, `missing ${selector} rule`);
+    const body = source.slice(start + selector.length + 2);
+    const end = body.indexOf("}");
+    assert.ok(end >= 0, `unterminated ${selector} rule`);
+    return body.slice(0, end);
+  };
+  const chartSvg = rule(css, ".control-chart svg");
+  assert.match(chartSvg, /width:\s*100%/);
+  assert.match(chartSvg, /max-width:\s*min\(100%,\s*760px\)/);
+  assert.match(chartSvg, /height:\s*auto/);
+  for (const selector of [".timeline", ".timeline-track", ".interval-strip", ".strip-track", ".control-chart"]) {
+    const declarations = rule(css, selector);
+    assert.match(declarations, /max-width:\s*(?:100%|min\(100%,\s*\d+px\))/, `${selector} must cap width at the viewport`);
+    for (const declared of declarations.matchAll(/(?<![-\w])(width|min-width)\s*:\s*([^;]+);/g))
+      for (const px of declared[2].matchAll(/(\d+(?:\.\d+)?)px/g))
+        assert.ok(Number(px[1]) <= 375, `${selector} hard-codes ${declared[0]} wider than 375 px`);
+  }
+  for (const [name, sheet] of [["styles.css", css], ["admin.css", adminCss]] as const)
+    for (const declared of sheet.matchAll(/\.(?:control-chart|timeline|interval-strip|strip-track)[^{]*\{([^}]*)\}/g))
+      for (const width of declared[1].matchAll(/(?<![-\w])(width|min-width)\s*:\s*([^;]+);/g))
+        for (const px of width[2].matchAll(/(\d+(?:\.\d+)?)px/g))
+          assert.ok(Number(px[1]) <= 375, `${name} gives a chart container a fixed width above 375 px`);
+  const markup = [
+    readFileSync(new URL("../../../../ui/src/Panel.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("../../../../static/index.html", import.meta.url), "utf8"),
+    readFileSync(new URL("../../../../ui/index.html", import.meta.url), "utf8"),
+    readFileSync(new URL("../../../../ui/public/lookback.svg", import.meta.url), "utf8"),
+  ].join("\n");
+  const svgs = [...markup.matchAll(/<svg\b[^>]*>/g)].map((match) => match[0]);
+  assert.ok(svgs.length >= 2, "the control chart and lookback SVGs are present");
+  for (const svg of svgs) {
+    assert.match(svg, /viewBox\s*=/, "every SVG scales through a viewBox");
+    const width = svg.match(/\swidth\s*=\s*["'](\d+(?:\.\d+)?)/);
+    if (width) assert.ok(Number(width[1]) <= 375, `SVG width attribute ${width[1]} exceeds 375 px`);
+  }
+  const originalObserver = globalThis.ResizeObserver;
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    configurable: true,
+  });
+  let view: ReturnType<typeof render> | undefined;
+  try {
+    const app = fixture("mass-v3");
+    view = render(<Panel data={app.snapshot()} openIssue={() => {}} />);
+  } finally {
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: originalObserver,
+      configurable: true,
+    });
+  }
+  assert.ok(view, "the panel renders");
+  const markers = [
+    ...view.container.querySelectorAll<HTMLElement>(".measurement-dot, .candidate-marker, .failure-marker"),
+  ];
+  assert.ok(markers.length > 0, "timeline markers render before ResizeObserver reports a size");
+  for (const marker of markers) {
+    const styleLeft = marker.style.left;
+    assert.match(styleLeft, /%/, "timeline markers use a percentage of the track, not a measured pixel width");
+    assert.doesNotMatch(styleLeft, /^\d+(?:\.\d+)?px$/, "timeline markers must not use a first-render pixel left");
+    for (const px of styleLeft.matchAll(/(\d+(?:\.\d+)?)px/g))
+      assert.ok(Number(px[1]) <= 375, `timeline marker offset ${px[0]} exceeds 375 px`);
+  }
+  const chart = view.container.querySelector(".control-chart svg")!;
+  assert.ok(chart.getAttribute("viewBox"), "the control chart scales with its viewBox");
+  assert.equal(chart.getAttribute("width"), null, "the control chart has no fixed pixel width attribute");
+});
+
 test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
   const app = fixture("mass-v3");
   const data = app.snapshot();
