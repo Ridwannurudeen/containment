@@ -55,7 +55,7 @@ The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (
 | R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Run guided setup**; capture the four steps reaching Done. Then run **Self-test** off camera. If **Self-test** shows `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.`, click **Run guided setup** again and rerun **Self-test**. |
 | R1 | Balance | B2 | Physical props | Weight on pan, display settles on 100.080 g. Three takes. |
 | R2 | Look-back baseline | B3, B4 | Baseline | Failed calibration, **Look-back** panel, counts, Traceability chain, Lots and customers. |
-| R3 | Test yourself | O4, F3 | Baseline | All three cards, **Reveal answer** each, **Reset challenge**. |
+| R3 | Test yourself | O4, F3 | Baseline | Under **Test yourself**, click **Show the challenge**. For O4, in **2. Swap two readings** choose **No, the totals stay the same**, then **Reveal answer**. For F3, on each of the three cards choose a prediction before **Reveal answer**. Then click **Reset challenge**. |
 | R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, **Open draft <KEY>**. One-shot. |
 | R5 | Pre-approval refusal | O2 only | GP-26Q4 held, not approved | Release transition in Jira, refusal. Slate this take "BEFORE APPROVAL". Never used in B1 or B8. |
 | R6 | Approval | B5 | GP-26Q4 held | Lot **Look-back**, **Approve release**. One-shot. |
@@ -123,7 +123,7 @@ O2 (optional, +3 s) sits between S13 and S14: R5, refusal before approval, lower
 |---|---|---:|---|---|---|---|---|
 | S16 | 1:24 (f2520) | 5.0 | R9 | Failed calibration Look-back toolbar, then Lab | **Edit lab**, **CSV import** tab | App text | Click f+1 on each press |
 | S17 | 1:29 (f2670) | 5.0 | R9 | CSV import controls, then the top of the preview panel | **Load corrected export**, **Preview import** | "2 measurements ready to import"; the step-4 verdict line: "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." | Click f+1 |
-| S18 | 1:34 (f2820) | 9.0 | R9 | Punch-in 1.33x on **Saved evidence vs Proposed evidence**, the two changed rows | Hold | 100034 to 100015 mg; 100015 to 100034 mg | Bed |
+| S18 | 1:34 (f2820) | 9.0 | R9 | Punch-in 1.33x on **Saved evidence vs Proposed evidence** and **Changed measurements**, GP-BAL01-03 and GP-BAL01-20 | Hold | 100,034 to 100,015 mg; 100,015 to 100,034 mg | Bed |
 | S19 | 1:43 (f3090) | 5.0 | R9 | Import button, then the Return control | **Import 2 measurements**, **Return to failed calibration** | App text | Click f+1; short swell f+1 after the save completes |
 
 ### B7. Same totals, decision changed (1:48 to 2:18)
@@ -151,7 +151,7 @@ S22a is the thumbnail frame. O8 (optional, owner question 4) replaces S20 with t
 |---|---|---:|---|---|---|---|---|
 | S25 | 2:37 (f4710) | 5.0 | R13 | Failed calibration Look-back, notice area, 1.2x | **Withdraw draft** (shows the draft's key). Do the optional **Open obsolete draft** off the cut, or not at all. | App text | Click f+1 |
 | S26 | 2:42 (f4860) | 4.0 | R13 | Jira draft work item, labels field and description start | Hold | `asfound-notice-withdrawn` | Bed |
-| S27 | 2:46 (f4980) | 8.0 | R13 | **Impact record**, **Show the record**, one keyboard Page Down per section to **Withdrawn customer drafts** | Hold 3 s on the two revision rows | "Original Lab revision", "Superseding Lab revision" | Bed |
+| S27 | 2:46 (f4980) | 8.0 | R13 | **Impact record**, **Show the record**, one keyboard Page Down per section to **Withdrawn customer drafts**, stopping at **Superseding Lab revision** and keeping **Stored evidence** out of frame | Hold 3 s on the two revision rows | "Original Lab revision", "Superseding Lab revision" | Bed |
 | S28 | 2:54 (f5220) | 6.0 | R14 | Jira `Lot: GP-26Q4`, Look-back source block | **Repair hold**; wait for "Hold recorded for this source. Release needs second-person approval." | App text | Click f+1 |
 | S29 | 3:00 (f5400) | 6.0 | R14 | Same block, 1.2x | **Approve release** as the reviewer | "Current approval covers this source." | Click f+1 |
 | S30 | 3:06 (f5580) | 6.0 | R16 | Jira status and transition control | Release transition; status moves to the release status | Status lozenge | Resolving chord f+1 after the status changes |
@@ -214,7 +214,7 @@ Settings and data
 Screen
 
 - [ ] P11. Chrome full screen, no address bar, no extensions, no bookmarks bar. Windows Focus or Do Not Disturb on. Mail, chat and update prompts closed.
-- [ ] P12. Keep the printed Impact record's **Confirmed by (Atlassian account ids)** audit list (`forge/ui/src/Impact.tsx:627`) closed and out of frame. The panel's Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
+- [ ] P12. Keep the record's **Stored evidence** section (`forge/ui/src/Impact.tsx:609-638`) out of frame. The one **Show the record** disclosure renders the **Confirmed by (Atlassian account ids)** list (`:627`) inline under **Stored evidence**, after **Withdrawn customer drafts** and **Assumptions**. Stop S27 at **Superseding Lab revision**. The panel's own Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
 - [ ] P13. 10 s test capture: `ffprobe` shows 30 fps constant; a 1.33x punch-in on the counts is sharp; the panel renders in the light theme; no site name, URL, avatar or personal data is visible after the top crop.
 
 Machine
