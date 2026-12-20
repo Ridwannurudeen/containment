@@ -2308,7 +2308,7 @@ test("the fictional pressure reversal compares both engine outcomes without savi
   const examples = view.getByRole("group", { name: "Fictional examples" });
   fireEvent.click(within(examples).getByRole("button", { name: "Load pressure reversal example" }));
   const heading = await view.findByRole("heading", { name: "Preview Pressure seal customer reversal" });
-  await waitFor(() => assert.equal(document.activeElement, heading));
+  await waitFor(() => assert.ok(document.activeElement === heading));
   const editor = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
   const source = editor.value;
   const original = parseCase(source);
@@ -2341,7 +2341,7 @@ test("the fictional pressure reversal compares both engine outcomes without savi
   assert.equal(app.calls.some(({ name }) => WRITE_RESOLVERS.has(name)), false);
 
   fireEvent.change(editor, { target: { value: source + " " } });
-  assert.equal(view.queryByRole("table", { name: /Before and after the pressure exchange/ }), null);
+  assert.ok(view.queryByRole("table", { name: /Before and after the pressure exchange/ }) === null);
 });
 
 test("saving the pressure exchange stales the Harbor review and a new acknowledgement creates its Valley replacement", async () => {
@@ -2384,7 +2384,7 @@ test("saving the pressure exchange stales the Harbor review and a new acknowledg
   assert.deepEqual(updatedReport.customers.map(({ customer }) => customer), ["Valley Assemblies"]);
   assert.deepEqual(updatedReport.counts, originalReport.counts);
   assert.equal(app.issues.size, 1);
-  assert.equal(view.queryByRole("button", { name: "Preview 001 ↔ 003 exchange" }), null);
+  assert.ok(view.queryByRole("button", { name: "Preview 001 ↔ 003 exchange" }) === null);
 
   createReview();
   await view.findByRole("button", { name: "Open current Jira review" });
