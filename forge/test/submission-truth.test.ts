@@ -725,6 +725,109 @@ describe("submission-truth facts match the engine and sample", () => {
     }
   });
 
+  test("judge docs quote the exact unconfirmed and recovery messages from the source", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    const draft = readRepo("docs/release/devpost-draft.md");
+    const app = readRepo("forge/ui/src/App.tsx");
+    const admin = readRepo("forge/static/admin.ts");
+    const source = `${app}\n${readRepo("forge/ui/src/platform-reply.ts")}\n${admin}`;
+    const unconfirmed = "Forge did not confirm this action. Refresh to see whether it finished before trying again.";
+    const measurement = "Measurement save could not be confirmed. Check the current lab before importing again.";
+    const readBackLookBack = "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.";
+    const readBackLot = "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.";
+    const holdAgain = "Refresh to check the lot. Try Hold again if needed.";
+    const refreshBefore = "Refresh to check the lot before trying again.";
+    const refreshThisLot = "Refresh this lot before trying again.";
+    const savedLookBack = "Saved. The Look-back tab shows the updated evidence.";
+    const savedLot = "Saved. The refreshed lot shows the current state of this source.";
+    const holdRecorded = "Hold recorded for this source. Release needs second-person approval.";
+    const approvalRecorded = "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.";
+    const drafted = "Customer notice drafted for human review and sending.";
+    const withdrawn = "Customer notice withdrawn. The Jira draft and its edits are preserved.";
+    const messages = [
+      unconfirmed,
+      measurement,
+      "Measurements saved, still reconciling. Refresh to see the current lab evidence.",
+      "The current lab contains the imported readings.",
+      "The current readings differ from the import. Check again or use the current readings.",
+      "The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.",
+      "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
+      "The current readings differ from the import. Review the current evidence before making another edit.",
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      holdRecorded,
+      approvalRecorded,
+      drafted,
+      withdrawn,
+      "Stale hold cleared. Another cause still holds this lot.",
+      "Stale hold cleared. No hold remains on this lot.",
+      "The onset proposal could not be confirmed. Review the current onset before continuing.",
+    ];
+    for (const message of messages) {
+      assert.ok(source.includes(message), `source still carries the message: ${message}`);
+      assert.ok(final.includes(`\`${message}\``), `judge-guide-final quotes the message in backticks: ${message}`);
+    }
+    const savedCorrection = "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.";
+    assert.ok(app.includes("`Saved. ${delta} Return to the failed calibration to review the correction.`"));
+    assert.ok(readRepo("forge/ui/test/components.test.tsx").includes(JSON.stringify(savedCorrection)));
+    assert.ok(final.includes(`\`${savedCorrection}\``), "judge-guide-final quotes the saved correction status");
+    assert.ok(owner.includes(`\`${savedCorrection}\``), "owner checklist quotes the saved correction status");
+    assert.ok(draft.includes(`\`${savedCorrection}\``), "devpost draft quotes the saved correction status");
+    for (const message of [
+      unconfirmed,
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      holdRecorded,
+      approvalRecorded,
+    ]) {
+      assert.ok(owner.includes(`\`${message}\``), `owner checklist quotes the message in backticks: ${message}`);
+    }
+    for (const message of [
+      unconfirmed,
+      measurement,
+      readBackLookBack,
+      readBackLot,
+      holdAgain,
+      refreshBefore,
+      refreshThisLot,
+      savedLookBack,
+      savedLot,
+      holdRecorded,
+      approvalRecorded,
+      drafted,
+      withdrawn,
+    ]) {
+      assert.ok(draft.includes(`\`${message}\``), `devpost draft quotes the message in backticks: ${message}`);
+    }
+    for (const [label, file] of [
+      ["Refresh Look-back", app],
+      ["Retry", app],
+      ["Reload", admin],
+      ["Check saved measurements", app],
+      ["Use current readings", app],
+    ] as const) {
+      assert.ok(file.includes(label), `source still carries the button label: ${label}`);
+      assert.ok(final.includes(`**${label}**`), `judge-guide-final names the button: ${label}`);
+    }
+    assert.ok(final.includes("## Save confirmations and recovery"));
+    assert.ok(final.includes("still reads `Saved.` and keeps the revision"));
+    assert.ok(final.includes("confirm only from the refreshed lot"));
+    assert.ok(final.includes("with the **Reload** button, which rereads the lab settings without repeating the action"));
+    for (const [name, text] of [["judge guide", final], ["owner checklist", owner], ["devpost draft", draft]] as const)
+      assert.equal(/residual risk/i.test(text), false, `${name} carries no residual-risk note`);
+  });
+
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
