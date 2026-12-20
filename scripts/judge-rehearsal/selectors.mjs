@@ -56,6 +56,7 @@ export const selectors = {
     consequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1116
     lotsTable: { css: "section[aria-labelledby='containment'] table.lots-table" }, // Panel.tsx:1075, 1240-1245
     lotsTableRows: { css: "section[aria-labelledby='containment'] table.lots-table tbody tr" }, // Panel.tsx:1255-1298
+    lotsQ2Row: { css: "table.lots-table tbody tr[data-lot-id='GP-26Q2']" }, // Panel.tsx:1263 (row key and data-lot-id)
     reviewContainmentLink: { role: "link", name: "Review containment", exact: true }, // App.tsx:1219
     impactRecordLink: { role: "link", name: "Impact record", exact: true }, // App.tsx:1225
     editLabButton: { role: "button", name: "Edit lab", exact: true }, // App.tsx:1210
@@ -112,6 +113,30 @@ export const selectors = {
     sourceApproveReleaseButton: { role: "button", name: /^Approve release for .+ on lot GP-26Q4$/ }, // Panel.tsx:1618 (aria-label)
     sourceSignReason: { css: "section[aria-label^='Source calibration '] p.gate-reason" }, // Panel.tsx:1633-1636
     openSourceCalibrationButton: { role: "button", name: /^Open source calibration / }, // Panel.tsx:1586
+  },
+
+  preview: {
+    // Configure preview section, forge/static/index.html:20-43 and forge/static/admin.ts:1088-1336.
+    investigationButton: { role: "button", name: "Preview the investigation", exact: true }, // index.html:28-34
+    correctionButton: { role: "button", name: "Preview the correction", exact: true }, // index.html:35-41
+    report: { css: "#preview-report" }, // index.html:43, admin.ts:1312
+    notice: { css: "#preview-notice" }, // admin.ts:1160
+    heading: { css: "#preview-heading" }, // admin.ts:1165
+    figures: { css: "#preview-figures" }, // admin.ts:1198
+    consequence: { css: "#preview-consequence" }, // admin.ts:1220
+    correctionTable: { css: "#preview-correction-table" }, // admin.ts:1095
+    correctionSummary: { css: "#preview-correction-summary" }, // admin.ts:1137
+    correctionSummaryItems: { css: "#preview-correction-summary li" }, // admin.ts:1140-1145
+    evidence: { css: "#preview-evidence" }, // admin.ts:1280
+    // Custom correction preview from lane feat-pick (commit 93183c0, pending merge). Behind REHEARSAL_CUSTOM_PREVIEW.
+    exchangeDetails: { css: "details.preview-exchange" }, // feature template in index.html
+    exchangeSummary: { text: "Choose two readings", exact: true }, // feature template summary
+    firstReadingSelect: { role: "combobox", name: "First reading", exact: true }, // feature label for preview-first-reading
+    secondReadingSelect: { role: "combobox", name: "Second reading", exact: true }, // feature label for preview-second-reading
+    recalculateExchangeButton: { role: "button", name: "Recalculate exchange", exact: true }, // feature template button
+    useCanonicalExampleButton: { role: "button", name: "Use canonical example", exact: true }, // feature template button
+    exchangeStatus: { css: "details.preview-exchange [role='status']" },
+    exchangeAlert: { css: "details.preview-exchange [role='alert']" },
   },
 
   lab: {
