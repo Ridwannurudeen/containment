@@ -2,7 +2,7 @@
 
 A deterministic offline test persists the full swap lifecycle for every eligible cross-lot BAL-01 exchange in the fictional mass-v3 sample. It drives the compiled application resolvers, the workflow release validator, in-memory SQL and the simulated Jira transport from [setup-world.ts](../../forge/test/setup-world.ts), following the harness patterns in [setup-chain.test.ts](../../forge/test/setup-chain.test.ts) and [swap-census.test.ts](../../forge/test/swap-census.test.ts).
 
-The test is committed in [swap-lifecycle.test.ts](../../forge/test/lifecycle/swap-lifecycle.test.ts) with its per-run worker in [swap-lifecycle-run.ts](../../forge/test/lifecycle/swap-lifecycle-run.ts). It enumerates the eligible pairs from the independent reference calculator, `docs/validation/reference/generate.mjs --census`, checks each run against the reference expectations for flagged measurement IDs and shipped customers, and prints the two outcome tables below.
+The test is committed in [swap-lifecycle.test.ts](../../forge/test/lifecycle/swap-lifecycle.test.ts) with its per-run worker in [swap-lifecycle-run.ts](../../forge/test/lifecycle/swap-lifecycle-run.ts). It enumerates the eligible pairs from the independent reference calculator, `docs/validation/reference/generate.mjs --census`, checks each run's totals, sorted flagged measurement ID list and shipped-customer list against the reference expectations, and prints the two outcome tables below.
 
 ## Run it
 
@@ -20,7 +20,7 @@ Each eligible pair gets two fresh simulated investigations, one for each action 
 1. Creates the fictional mass-v3 sample in a new in-memory world and installs the guarded Done transition.
 2. Drafts Customer B's notice on GP-26Q2 and records the original second-person approval on GP-26Q4.
 3. Resaves the two readings with their current values and checks that this same-value resave leaves the revision, hash, hold generation and original approval in place.
-4. Exchanges the two recorded BAL-01 values while keeping their IDs, timestamps and lots, then checks the totals, flagged IDs and shipped-customer list against the reference.
+4. Exchanges the two recorded BAL-01 values while keeping their IDs, timestamps and lots, then checks the totals, checks that the sorted flagged measurement ID list equals the reference census `report.flagged` list and changes exactly when the reference `reviewChanged` flag is set, and checks the shipped-customer list against the reference `removedCustomers`, `addedCustomers` and `customersChanged`.
 5. Attempts the guarded transition on GP-26Q4 and records the refusal response and the unchanged simulated Jira status.
 6. Repairs the hold. On non-preset exchanges the hold becomes a human hold and the same person's approval attempt is refused; on the designated solo exchange the fictional fixture holder stays in place.
 7. Attempts release again before renewal and checks that the hold alone does not permit release.

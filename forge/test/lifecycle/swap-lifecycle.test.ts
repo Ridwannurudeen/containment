@@ -25,6 +25,9 @@ interface ReferencePair {
   customersChanged: boolean;
   removedCustomers: string[];
   addedCustomers: string[];
+  report: {
+    flagged: string[];
+  };
 }
 
 const REFERENCE_GENERATOR = fileURLToPath(
@@ -138,6 +141,11 @@ test(
       expect(
         flaggedChanged === pair.reviewChanged,
         `${label}: flagged IDs changed ${flaggedChanged}, reference ${pair.reviewChanged}`,
+      );
+      const expectedFlagged = [...pair.report.flagged].sort();
+      expect(
+        sameList(fact.swappedFlagged, expectedFlagged),
+        `${label}: swapped flagged IDs ${fact.swappedFlagged.join(", ")}, reference ${expectedFlagged.join(", ")}`,
       );
       expect(sameList(fact.baselineCustomers, BASELINE_CUSTOMERS), `${label}: baseline customers ${fact.baselineCustomers.join(", ")}`);
       const expectedCustomers = [
