@@ -4893,6 +4893,29 @@ test("clearStaleHold releases a lot when NoCurrentFailure clears its sole cause,
   assert.equal(await secondaryOnly.release(), true);
 });
 
+test("RL-25: two stale holds clear in either order without approval after both flags are gone", async () => {
+  for (const firstIsPrimary of [true, false]) {
+    const t = twoCauses();
+    const [first, second] = firstIsPrimary ? [t.first, t.second.issueId] : [t.second.issueId, t.first];
+    await t.hold(t.first, HOLDER);
+    await t.hold(t.second.issueId, JUDGE);
+    t.passed.add(first);
+    await assert.rejects(t.clear(first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)));
+    t.passed.add(second);
+
+    assert.deepEqual(await t.clear(first), { lotId: "GP-26Q4", held: true });
+    const remaining = t.f.states.get(t.lotIssueId)!;
+    assert.equal(remaining.hold?.calibrationIssueId, second);
+    assert.equal(remaining.hold?.signer, undefined);
+    assert.equal(remaining.additionalHolds, undefined);
+    assert.deepEqual(await t.clear(second), { lotId: "GP-26Q4", held: false });
+    assert.equal(t.f.states.get(t.lotIssueId)?.hold, undefined);
+    const issue = t.f.issues.get(t.lotIssueId)!;
+    assert(!issue.fields.labels.includes(HELD_LABEL));
+    assert(!Object.hasOwn(issue.properties ?? {}, "asfound-containment"));
+  }
+});
+
 test("clearStaleHold refuses an unheld second flagging cause and an in-flight release check", async () => {
   const t = twoCauses();
   await t.hold(t.first, HOLDER);
