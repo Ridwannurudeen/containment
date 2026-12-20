@@ -98,3 +98,7 @@ Use a fresh sample for the separate saved-onset exercise. Choose **Approve onset
 ## What the app sends out
 
 The walkthrough uses Atlassian Forge and Jira. The saved-onset exercise keeps the approved date, ticket reference and attribution in protected Forge SQL. Optional native Rovo and Teamwork Graph use Atlassian services. Authorized MCP clients receive the evidence returned to them. Print, download and attachment create copies at the destinations selected by the user. [Data flows](../data-flows.md)
+
+## If Done is refused on a fresh reinstall
+
+Offline tests model a reinstall with fresh app storage, no saved settings and a Containment validator still attached to the workflow. The validator allows an ordinary move to **Done** when the item's Jira record has no hold marker. It refuses **Done** with a release-approval message when Jira retains the hold property, and with a verification message when reading the item fails. Live Jira confirmation is pending in [Install Test 2](judge-guide-final-owner-checklist.md#install-test-2). The retained hold gets `Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.` A failed item read gets `The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.` Ask a Jira administrator to check the retained hold and item access.

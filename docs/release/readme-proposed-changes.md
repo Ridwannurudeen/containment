@@ -1,6 +1,6 @@
 # Owner-applied README and site guide replacements
 
-These replacements target the final native-only candidate `d4a0d4e` (20 Dec 2026). Paste the indicated block as the complete file. Replace bracketed owner fields before sharing and recheck UI labels, permissions, optional features and numerical results against the final production candidate. The README and site guide are owner-maintained files.
+These replacements target the final native-only candidate `5d0fa68` (20 Dec 2026). Paste the indicated block as the complete file. Replace bracketed owner fields before sharing and recheck UI labels, permissions, optional features and numerical results against the final production candidate. The README and site guide are owner-maintained files.
 
 ## Statements requiring the owner's replacement
 
@@ -151,4 +151,5 @@ Use approved staging and production environments and record candidate commit, in
 - Run fresh and resumed setup with restricted permissions and slow SQL. Verify no duplicate records after interrupted creation, stale editor revisions fail, and the sample Reset keeps unrelated Jira items and standalone drafts. Reset only the disposable sample using the confirmation shown by Configure. Check the [data-flow inventory](../docs/data-flows.md) for residual data.
 - Verify zero remote runtime calls on fresh and populated native installations. Inspect minimal Jira properties and reconciliation of legacy notebook chunks, configuration and actor-bearing copies. Verify account reporting, erasure and cleanup retries with synthetic records before distribution.
 - Confirm local gates and cloud results separately. Confirm core behavior with optional Rovo, external MCP, Graph and Realtime unavailable, with the actual validator where the claim requires it. Record optional features only after testing their separate prerequisites. The [release checklist](../docs/release/checklist.md) records the fallback for a shared workflow or missing second person and the criteria for final distribution.
+- With explicit owner approval, rehearse a reinstall on the disposable staging site using [Install Test 2](../docs/release/judge-guide-final-owner-checklist.md#install-test-2). If Jira retained the validator, try **Done** before saving settings on an unheld item and an item with a retained hold property. Compare the allowed move with the refusal and record any item-read refusal separately. [VERIFY LIVE]
 ````

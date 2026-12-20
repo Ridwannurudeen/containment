@@ -187,3 +187,25 @@ Workflow protection is unverified. Run guided setup (install) again to record th
 
 - `Teamwork Graph: not checked` is composed in `forge/static/admin.ts:991` from the check name at `forge/src/setup.ts:174` and the `not checked` branch for `checked === false`. `forge/test/admin-ui.test.ts:2463,2470` asserts the rendered row prefix.
 - The quickstart height was measured from a Markdown rendering of the guide up to the end of its table, with Arial 16px at 1.5 line height, a 16px body margin, collapsed 1px table borders and 6px 13px cell padding.
+
+## Phase B1
+
+Source pin: `5d0fa68`. The app merge marker was absent when the lane fast-forwarded to `codex/m2-m3`. The validator change is from `2223324`; the wait-loop fixture change is from `af4a684`.
+
+The cold-reinstall comparison calls the real validator and containment service over SQLite-backed test storage and a Jira fixture. With no saved settings, the validator allows **Done** for the unheld fixture item before and after storage preparation. A retained `asfound-containment` property refuses **Done** with `RELEASE_APPROVAL_REQUIRED`. A failed item read refuses **Done** with the generic verification message. The validator also returns the approval-required refusal when the item response lacks a properties object. The first three cases are asserted in `forge/test/release-regression.test.ts:1182-1269`; the absent-object branch is in `forge/src/containment.ts:2446-2457`. The owner checklist keeps the comparable Jira exercise open and requires approval before uninstalling.
+
+Neither merge changes Self-test or Teamwork Graph production behavior. The wait-loop fixture uses microtasks for its recorded 1000 ms and 3000 ms SQL waits up to the test's watchdog bound while preserving the Graph timer. The assertions still cover the same UI outcomes. See `forge/test/admin-ui.test.ts:108-122,1712` and `docs/w10-test-flake.md`. The release checklist's earlier suite counts are historical receipts.
+
+### Phase B1 label grep log
+
+The query was `git grep -n -F -e <label> 5d0fa68 -- forge/manifest.yml forge/src forge/test`. Relevant hits:
+
+```text
+Done | forge/test/release-regression.test.ts:1081
+Containment release gate | forge/manifest.yml:125
+Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person. | forge/src/containment.ts:74
+The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval. | forge/src/index.ts:1534; forge/test/release-regression.test.ts:1064
+Teamwork Graph: not checked | forge/test/admin-ui.test.ts:2472,2479
+Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available. | forge/src/setup.ts:178
+Workflow protection is unverified. Run guided setup (install) again to record the release status ids. | forge/test/setup.test.ts:416
+```

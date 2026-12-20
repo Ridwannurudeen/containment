@@ -83,7 +83,7 @@ For the release integrator and owner. Attach evidence to the exact candidate com
 
 ### Enforcement
 
-17. [ ] **Real refusal.** Attempt the actual configured Jira transition while Q4 is held without approval. Configure multiple release statuses and verify every incoming transition is gated, including moves between release statuses; an unreached status must refuse complete install and inspection coverage. Self-test must combine a refusal on one transition and unchanged lot status with separately inspected current coverage of all configured release transitions, not claim every transition was attempted. [VERIFY LIVE]
+17. [ ] **Real refusal.** For the separate owner-approved cold reinstall comparison, follow [Install Test 2](judge-guide-final-owner-checklist.md#install-test-2). Attempt the actual configured Jira transition while Q4 is held without approval. Configure multiple release statuses and verify every incoming transition is gated, including moves between release statuses; an unreached status must refuse complete install and inspection coverage. Self-test must combine a refusal on one transition and unchanged lot status with separately inspected current coverage of all configured release transitions, not claim every transition was attempted. [VERIFY LIVE]
 18. [ ] **Self-approval refusal.** Verify holder cannot approve their own hold, and transition stays blocked.
 19. [ ] **Stale approval refusal.** Record valid approval, leave the lot unreleased, save the amendment, then verify blocked transition until current evidence is approved.
 20. [ ] **Current authorized transition.** Renew the hold against current evidence, have another authorized person approve, then verify actual Jira transition succeeds.
