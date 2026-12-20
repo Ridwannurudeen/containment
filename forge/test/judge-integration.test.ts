@@ -13,6 +13,7 @@ import {
 import {
   MASS_V3_CORRECTIONS,
   MASS_V3_JULY_ONSET,
+  MASS_V3_ORIGINAL_HASH,
   SAMPLES,
 } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
@@ -34,6 +35,7 @@ import {
 import {
   createAdminResolver,
   createLabResolver,
+  createIssueUpdated,
   createReleaseValidator,
 } from "../src/index.ts";
 import {
@@ -135,6 +137,8 @@ class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly migrations = new Set<string>();
   now = 1_800_000_000;
+  beforeExecute?: (statement: string) => void;
+  afterExecute?: (statement: string, parameters: SqlValue[]) => void | Promise<void>;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -198,10 +202,12 @@ class MemorySql implements SqlAdapter {
       .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
       .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
       .replace(/VALUES\((\w+)\)/g, "excluded.$1");
+    this.beforeExecute?.(statement);
     const handle = this.db.prepare(translated);
     const rows = translated.startsWith("UPDATE asfound_imported_cases")
       ? { affectedRows: Number(handle.run(...parameters).changes) }
       : handle.all(...parameters);
+    if (this.afterExecute) await this.afterExecute(statement, parameters);
     return { rows };
   }
 }
@@ -215,12 +221,14 @@ function createWorld() {
   const sql = new MemorySql();
   const db = new Database(sql);
   const issues = new Map<string, FakeIssue>();
+  const hiddenFromUser = new Set<string>();
   let nextId = 60000;
   let nextCommentId = 95000;
   let currentActor = "account-admin";
   let failCreateAfter: number | undefined;
   let createdCount = 0;
   let validateRelease: ReturnType<typeof createReleaseValidator>;
+  let beforeReleaseCommit: (() => Promise<boolean>) | undefined;
 
   const json = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -327,7 +335,8 @@ function createWorld() {
     const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)(?:\?(.*))?$/.exec(path);
     if (issueMatch) {
       const issue = issues.get(issueMatch[1]);
-      if (!issue) return json(404, { errorMessages: ["Not found"] });
+      if (!issue || (!asApp && method === "GET" && hiddenFromUser.has(issue.id)))
+        return json(404, { errorMessages: ["Not found"] });
       if (method === "GET") {
         const properties: Record<string, unknown> = {};
         for (const [k, v] of issue._props) properties[k] = v;
@@ -409,6 +418,7 @@ function createWorld() {
             context: { cloudId: SITE },
           });
           if (!verdict.result) return json(400, { errorMessages: [verdict.errorMessage] });
+          if (beforeReleaseCommit && !(await beforeReleaseCommit())) return json(503, {});
         }
         issue.fields.status = { name: id === "21" ? "Held" : "Done" };
         return json(204, undefined);
@@ -439,6 +449,16 @@ function createWorld() {
     appContext,
     jira: appJira,
     containment,
+  });
+
+  const issueUpdated = createIssueUpdated({
+    appContext,
+    releaseIntake: db.releaseGuardIntake(),
+    prepareStorage: async () => { await db.ensureSchema("core"); },
+    service,
+    containment,
+    labPath: (projectKey) => `/lab/${projectKey}`,
+    pause: async () => {},
   });
 
   const admin = createAdminResolver({
@@ -508,9 +528,12 @@ function createWorld() {
     sql,
     db,
     issues,
+    hiddenFromUser,
     appJira,
     userTransport,
     validateRelease,
+    issueUpdated,
+    setBeforeReleaseCommit: (hook: () => Promise<boolean>) => { beforeReleaseCommit = hook; },
     actions,
     invokeAdmin,
     invokeLab,
@@ -862,12 +885,12 @@ function customers(report: LookBackReport): string[] {
   return report.customers.map(({ customer }) => customer);
 }
 
-function railState(panel: JourneyPanel) {
+function railState(data: PanelData | LabView, mode: "panel" | "lab" = "panel") {
   const markup = renderToStaticMarkup(createElement(Walkthrough, {
-    data: panel,
+    data,
     available: true,
     busy: false,
-    mode: "panel",
+    mode,
   }));
   const dom = new JSDOM(markup);
   const document = dom.window.document;
@@ -942,23 +965,23 @@ async function releaseValidation(w: World, lotIssueId: string) {
   });
 }
 
-async function completeTransition(w: World, lotIssueId: string) {
-  const response = await w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
+function postRelease(w: World, lotIssueId: string) {
+  return w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transition: { id: "31" } }),
   });
+}
+
+async function completeTransition(w: World, lotIssueId: string) {
+  const response = await postRelease(w, lotIssueId);
   assert.equal(response.status, 204);
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, "Done");
 }
 
 async function refusedTransition(w: World, lotIssueId: string) {
   const recorded = w.issues.get(lotIssueId)!.fields.status.name;
-  const response = await w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transition: { id: "31" } }),
-  });
+  const response = await postRelease(w, lotIssueId);
   assert.equal(response.status, 400);
   assert.deepEqual(JSON.parse(await response.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, recorded);
@@ -979,7 +1002,7 @@ async function importCorrectedExport(w: World) {
   );
   const saved = await w.invokeLab("saveMeasurements", { revision: snap.revision, rows });
   assert.equal(saved.ok, true, saved.error);
-  return { rows, revision: snap.revision };
+  return { rows, revision: snap.revision, lab: saved.value as unknown as LabView };
 }
 
 async function runLookBack(w: World) {
@@ -1054,6 +1077,140 @@ function assertHeroDecision(summary: DecisionDeltaSummary, expected: { headline:
   assert.deepEqual(summary.lots, HERO_CORRECTION_LINES.slice(2, 4));
   assert.deepEqual(summary.approvals, expected.approvals);
 }
+
+describe("release lease handoff", () => {
+  async function signedOriginalHold() {
+    const w = createWorld();
+    await prepareAndConfigure(w);
+    await createSampleFully(w);
+    const records = await w.db.listRecords(SITE);
+    const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+    const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+    assert.ok(failure?.issueId && lot?.issueId);
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId } };
+    const baseline = await panelSnapshot(w, ext);
+    const signed = await w.invokeLab("signRelease", {
+      lotId: FIXTURE_HOLD_LOT,
+      hash: baseline.report.hash,
+      revision: baseline.revision,
+    }, ext, SIGNER);
+    assert.equal(signed.ok, true, signed.error);
+    assert.equal(w.issues.get(lot.issueId)?.fields.status.name, "Held");
+    assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
+    return { w, ext, lotIssueId: lot.issueId, baseline };
+  }
+
+  for (const disconnect of [false, true]) {
+    test(`refuses a correction saved after lease deletion with a ${disconnect ? "lost" : "delayed"} SQL reply`, { timeout: 15_000 }, async () => {
+      const { w, ext, lotIssueId, baseline } = await signedOriginalHold();
+      let notifyDeleted!: () => void;
+      const deleted = new Promise<void>((resolve) => { notifyDeleted = resolve; });
+      let returnReply!: () => void;
+      const reply = new Promise<void>((resolve) => { returnReply = resolve; });
+      w.sql.afterExecute = async (statement, parameters) => {
+        const unlock = statement.startsWith("DELETE FROM asfound_leases") ||
+          statement.startsWith("UPDATE asfound_leases SET expires_at = 0");
+        if (!unlock || parameters[1] !== "sample") return;
+        w.sql.afterExecute = undefined;
+        notifyDeleted();
+        await reply;
+        if (disconnect) throw new Error("SQL lease deletion reply lost");
+      };
+
+      const transition = postRelease(w, lotIssueId);
+      try {
+        await Promise.race([
+          deleted,
+          transition.then(() => assert.fail("Jira replied before the lease deletion barrier")),
+        ]);
+        assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+        await importCorrectedExport(w);
+        const measurements = await w.db.listMeasurements(SITE);
+        for (const [id, value] of MASS_V3_CORRECTIONS) {
+          assert.equal(measurements.find((row) => row.id === id)?.value, value);
+        }
+        assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      } finally {
+        returnReply();
+      }
+      const response = await transition;
+      assert.equal(response.status, 400);
+      assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+      const corrected = await panelSnapshot(w, ext);
+      assert.notEqual(corrected.revision, baseline.revision);
+      assert.notEqual(corrected.report.hash, baseline.report.hash);
+      await refusedTransition(w, lotIssueId);
+    });
+  }
+
+  test("an interrupted Jira transition leaves Held and correction is refused on retry", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.setBeforeReleaseCommit(async () => false);
+    assert.equal((await postRelease(w, lotIssueId)).status, 503);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await importCorrectedExport(w);
+    await refusedTransition(w, lotIssueId);
+  });
+
+  test("a failed expiry write releases the validator's lease for a clean retry", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.sql.beforeExecute = (statement) => {
+      if (!statement.startsWith("UPDATE asfound_leases SET expires_at = 0")) return;
+      w.sql.beforeExecute = undefined;
+      throw new Error("SQL lease expiry failed before writing");
+    };
+    assert.equal((await postRelease(w, lotIssueId)).status, 400);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await completeTransition(w, lotIssueId);
+  });
+
+  test("a lost final ownership read refuses and leaves the next attempt usable", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.sql.afterExecute = (statement) => {
+      if (statement.includes("AND expires_at = 0")) {
+        w.sql.afterExecute = undefined;
+        throw new Error("SQL ownership read reply lost");
+      }
+    };
+    assert.equal((await postRelease(w, lotIssueId)).status, 400);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await completeTransition(w, lotIssueId);
+  });
+
+  for (const boundary of ["after the final SQL read", "after the validator reply"]) {
+    test(`the issue update guard catches a correction committed ${boundary}`, async () => {
+      const { w, lotIssueId } = await signedOriginalHold();
+      if (boundary === "after the final SQL read") {
+        w.sql.afterExecute = async (statement) => {
+          if (!statement.includes("AND expires_at = 0")) return;
+          w.sql.afterExecute = undefined;
+          await importCorrectedExport(w);
+        };
+      } else {
+        w.setBeforeReleaseCommit(async () => {
+          await importCorrectedExport(w);
+          return true;
+        });
+      }
+      await completeTransition(w, lotIssueId);
+      assert.equal(w.sql.afterExecute, undefined, "the SQL barrier must be reached");
+      await w.issueUpdated({
+        issue: { id: lotIssueId, fields: { project: { id: PROJECT_ID } } },
+        changelog: {
+          id: "90001",
+          items: [{ field: "status", from: "10002", to: "10001", toString: "Done" }],
+        },
+      }, { cloudId: SITE });
+      assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      assert.deepEqual(await w.db.listReleaseGuards(SITE), []);
+      await refusedTransition(w, lotIssueId);
+    });
+  }
+});
 
 describe("seven-step judge journey integration", () => {
   test("the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview", async () => {
@@ -1285,7 +1442,7 @@ describe("seven-step judge journey integration", () => {
     await refusedTransition(w, lotQ4.issueId!);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,current,next,next");
     assert.equal(railState(panel).current, "refused");
-    assert.match(railState(panel).action!, /^Step 5 of 7: Verify the refusal and withdraw the draft\. Next action: Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
+    assert.match(railState(panel).action!, /^Step 5 of 7: Check release and review Customer B's notice\. Next action: Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "corrected" },
       approvalState: "expired",
@@ -1469,6 +1626,33 @@ describe("seven-step judge journey integration", () => {
     assert.equal(releasedQ4.generation, repairedGeneration);
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), { result: true });
     await completeTransition(w, lotQ4.issueId!);
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lotQ4.issueId! } };
+    const lotReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(lotReply.ok, true, lotReply.error);
+    const lotPanel = lotReply.value as unknown as PanelData;
+    assert.equal(lotPanel.lotContext?.status, "Done");
+    assert.equal(lotPanel.lotContext?.sources[0]?.approval, "current");
+    assert.deepEqual(lotPanel.lab.measurements, []);
+    const releasedLotRail = railState(lotPanel);
+    assert.equal(releasedLotRail.current, "preview", "WE-04: refreshed lot reaches Step 7");
+    assert.equal(releasedLotRail.states[6], "done");
+    assert.match(releasedLotRail.action!, /Open source calibration.*14 July marker/);
+
+    const otherLot = (await w.db.listRecords(SITE)).find(({ record }) => record.data.id === "GP-26Q2");
+    assert.ok(otherLot?.issueId);
+    w.hiddenFromUser.add(otherLot.issueId);
+    const restrictedReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    w.hiddenFromUser.delete(otherLot.issueId);
+    assert.equal(restrictedReply.ok, true, restrictedReply.error);
+    const restrictedLot = restrictedReply.value as unknown as PanelData;
+    const restrictedSource = restrictedLot.lotContext?.sources[0];
+    assert.ok(restrictedSource?.readingsUnavailable);
+    assert.equal(Object.hasOwn(restrictedSource, "heroCorrectionApplied"), false);
+    const restrictedRail = railState(restrictedLot);
+    assert.equal(restrictedRail.states[3], "unknown");
+    assert.equal(restrictedRail.states[6], "unknown");
+    assert.notEqual(restrictedRail.current, "preview");
+
     const renewedSummary = decisionForCorrection(panel.containment.corrections![0], panel).summary;
     assertHeroDecision(renewedSummary, {
       headline: HERO_STALE_HEADLINE,
@@ -1615,7 +1799,140 @@ describe("seven-step judge journey integration", () => {
     }
   });
 
-  test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval", async () => {
+  test("an actual early release stays Done when the correction makes its approval stale", async () => {
+    const w = createWorld();
+    await prepareAndConfigure(w);
+    await createSampleFully(w);
+    await runLookBack(w);
+
+    const gate = await w.invokeAdmin("installReleaseGate");
+    assert.equal(gate.ok, true, gate.error);
+    const records = await w.db.listRecords(SITE);
+    const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+    const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+    assert.ok(failure?.issueId && lot?.issueId);
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId } };
+    const original = await panelSnapshot(w, ext);
+    const evidence = { revision: original.revision, hash: original.report.hash };
+    const draft = await w.invokeLab("draftNotice", { ...evidence, lotId: "GP-26Q2" }, ext);
+    assert.equal(draft.ok, true, draft.error);
+    const sign = await w.invokeLab("signRelease", { ...evidence, lotId: FIXTURE_HOLD_LOT }, ext, SIGNER);
+    assert.equal(sign.ok, true, sign.error);
+    assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
+    await completeTransition(w, lot.issueId);
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lot.issueId } };
+    const originalLot = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(originalLot.ok, true, originalLot.error);
+    const originalPanel = originalLot.value as unknown as PanelData;
+    assert.equal(originalPanel.lotContext?.sources[0]?.approval, "current");
+    assert.equal(originalPanel.lotContext?.sources[0]?.heroCorrectionApplied, undefined);
+    const originalRail = railState(originalPanel);
+    assert.notEqual(originalRail.current, "preview");
+    assert.notEqual(originalRail.states[6], "done");
+
+    const { lab } = await importCorrectedExport(w);
+    const panel = await panelSnapshot(w, ext);
+    assert.equal(w.issues.get(lot.issueId)!.fields.status.name, "Done");
+    const q4 = panel.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+    assert.equal(q4?.released, true);
+    assert.equal(q4?.approved, false);
+    assert.equal(q4?.gate, "stale");
+    assert.equal(panel.containment.holds.find(({ lotId }) => lotId === "GP-26Q2")?.obsoleteNotice?.mayWithdraw, true);
+    assert.deepEqual(await releaseValidation(w, lot.issueId), {
+      result: false, errorMessage: RELEASE_APPROVAL_REQUIRED,
+    });
+
+    const rail = railState(panel);
+    assert.notEqual(rail.states[6], "done");
+    assert.equal(rail.states[5], "current");
+    assert.notEqual(rail.current, "preview");
+    assert.match(rail.action!, /Approval is stale on the current evidence.*Withdraw draft/);
+
+    const editLab = railState(lab, "lab");
+    assert.equal(editLab.states[3], "done");
+    assert.match(editLab.action!, /Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice/);
+    assert.doesNotMatch(editLab.action!, /Try the release transition|it should be refused/i);
+    assert.equal(editLab.states[6], "unknown");
+  });
+
+  for (const [assessment, expected] of [["untouched", "done"], ["edited", "unknown"]] as const) {
+    test(`WE-11: approval of the ${assessment} calibration leaves the original approval ${expected}`, async () => {
+      const w = createWorld();
+      await prepareAndConfigure(w);
+      await createSampleFully(w);
+      await runLookBack(w);
+
+      const records = await w.db.listRecords(SITE);
+      const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+      assert.ok(failure?.issueId);
+      const failed = failure.record;
+      assert.equal(failed.kind, "calibration");
+      const project = { id: PROJECT_ID };
+      const ext = { project, issue: { id: failure.issueId } };
+      const original = await panelSnapshot(w, ext);
+      assert.equal(original.report.hash, MASS_V3_ORIGINAL_HASH);
+      assert.equal(original.report.failure.asFound, 80);
+      assert.equal(original.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT)?.approved, false);
+
+      let current = original;
+      if (assessment === "edited") {
+        const saved = await w.invokeLab("saveRecord", {
+          revision: original.revision,
+          record: { ...failed, data: { ...failed.data, asFound: 81 } },
+        }, { project }, SIGNER);
+        assert.equal(saved.ok, true, saved.error);
+        current = await panelSnapshot(w, ext);
+        assert.equal(current.report.failure.asFound, 81);
+        assert.notEqual(current.report.hash, original.report.hash);
+        assert.notEqual(current.revision, original.revision);
+        assert.deepEqual(current.lab.measurements, original.lab.measurements);
+        const held = await w.invokeLab("holdLot", {
+          lotId: FIXTURE_HOLD_LOT, hash: current.report.hash, revision: current.revision,
+        }, ext, MEMBER);
+        assert.equal(held.ok, true, held.error);
+      }
+
+      const signed = await w.invokeLab("signRelease", {
+        lotId: FIXTURE_HOLD_LOT, hash: current.report.hash, revision: current.revision,
+      }, ext, SIGNER);
+      assert.equal(signed.ok, true, signed.error);
+      const refreshed = await panelSnapshot(w, ext);
+      const hold = refreshed.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
+      assert.equal(hold?.gate, "approved");
+      assert.equal(hold?.approved, true);
+      assert.equal(hold?.hash, current.report.hash);
+      assert.equal(refreshed.containment.corrections?.length ?? 0, 0);
+
+      const client: Client = {
+        request: async <T,>(name: string, payload?: Record<string, unknown>) => {
+          const reply = await w.invokeLab(name, payload ?? {}, ext);
+          if (!reply.ok) throw new Error(reply.error);
+          return reply.value as T;
+        },
+        watch: async () => async () => {},
+        notify: async () => {},
+        openIssue: async () => {},
+        openLab: async () => {},
+      };
+      const view = render(createElement(App, { mode: "panel", client }));
+      try {
+        const rendered = await waitFor(() => {
+          const step = view.container.querySelector('[data-step="approved"]:not([data-state="checking"])');
+          assert.ok(step);
+          return step.getAttribute("data-state");
+        });
+        assert.deepEqual(
+          [railState(refreshed).states[2], rendered],
+          [expected, expected],
+          "Step 3 must reflect approval of the original evidence in both the resolver reply's walkthrough and the App",
+        );
+      } finally {
+        cleanup();
+      }
+    });
+  }
+
+  test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval (WE-10)", async () => {
     const w = createWorld();
     await prepareAndConfigure(w);
 
@@ -1803,5 +2120,31 @@ describe("seven-step judge journey integration", () => {
         lines: HERO_CORRECTION_LINES.slice(0, 4),
       },
     });
+
+    // The lot has a current signature on the corrected evidence only.
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lotQ4.issueId! } };
+    const lotReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(lotReply.ok, true, lotReply.error);
+    const lotPanel = lotReply.value as unknown as PanelData;
+    assert.equal(lotPanel.lotContext?.status, "Done");
+    assert.equal(lotPanel.lotContext?.sources[0]?.heroCorrectionApplied, true);
+    assert.equal(railState(lotPanel).states[2], "earlier");
+
+    const lotQ2 = records.find(({ record }) => record.kind === "lot" && record.data.id === "GP-26Q2");
+    assert.ok(lotQ2?.issueId);
+    w.hiddenFromUser.add(lotQ2.issueId);
+    const restrictedReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(restrictedReply.ok, true, restrictedReply.error);
+    const restrictedLot = restrictedReply.value as unknown as PanelData;
+    assert.equal(restrictedLot.lotContext?.status, "Done");
+    const restrictedSource = restrictedLot.lotContext?.sources[0];
+    assert.ok(restrictedSource?.readingsUnavailable);
+    assert.equal(Object.hasOwn(restrictedSource, "heroCorrectionApplied"), false);
+    assert.equal(restrictedSource.approval, "current");
+    assert.equal(restrictedSource.approvedSource, true);
+    const restrictedRail = railState(restrictedLot);
+    assert.equal(restrictedRail.states[3], "unknown");
+    assert.equal(restrictedRail.states[6], "unknown");
+    assert.equal(restrictedRail.states[2], "unknown", "WE-10: current approval cannot establish an original signature");
   });
 });

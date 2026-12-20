@@ -174,6 +174,12 @@ function savedNotebook() {
     async releaseLease(_site: string, _name: string, owner: string) {
       if (lease?.owner === owner) lease = undefined;
     },
+    async releaseLeaseAndCheckOwner(_site: string, _name: string, owner: string) {
+      if (lease?.owner !== owner || lease.expiry <= Math.floor(Date.now() / 1000))
+        return false;
+      lease.expiry = 0;
+      return true;
+    },
     putRecord: async () => {},
     async putMeasurements(_site: string, rows: { row: Measurement }[]) {
       for (const { row } of rows) measurements.set(row.id, row);

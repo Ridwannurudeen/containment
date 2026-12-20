@@ -319,7 +319,9 @@ test("R12 impact record renders the look-back facts and its evidence hash", asyn
   if (report.held.length) {
     assert(record.getAllByText(/second-person approval recorded/).length);
   }
-  assert(record.getByText("fictional-confirmer"));
+  assert(record.getByText("Atlassian account ID: fictional-confirmer", {
+    selector: "details div.hash",
+  }));
   assert(
     record.getByText("Computed evidence; disposition by a qualified person", {
       exact: false,
@@ -685,12 +687,11 @@ test("R12 impact download right after a data change matches its own hash", async
   );
 });
 
-test("R12 impact sources load nothing from outside the app", async () => {
-  for (const file of ["ui/src/impact-record.ts", "ui/src/Impact.tsx"])
-    assert.doesNotMatch(
-      await readFile(file, "utf8"),
-      /https?:\/\/|fetch\(|XMLHttpRequest|import\(/,
-    );
+test("R12 impact sources allow only the local bridge import for Jira name lookup", async () => {
+  const outbound = /https?:\/\/|fetch\(|XMLHttpRequest|import\(/;
+  assert.doesNotMatch(await readFile("ui/src/impact-record.ts", "utf8"), outbound);
+  const impact = await readFile("ui/src/Impact.tsx", "utf8");
+  assert.doesNotMatch(impact.replace('import("@forge/bridge")', ""), outbound);
 });
 
 type Call = {

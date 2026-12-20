@@ -16,7 +16,9 @@ import { reportForCalibration } from "../src/core.ts";
 import { parseSettings } from "../src/records.ts";
 import { orderForCalculation, sampleRecords } from "../src/service.ts";
 
-function enginePreview() {
+function enginePreview(
+  exchange: [string, string] = [MASS_V3_CORRECTIONS[0][0], MASS_V3_CORRECTIONS[1][0]],
+) {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   orderForCalculation(lab);
@@ -25,10 +27,6 @@ function enginePreview() {
   );
   assert.ok(failure?.kind === "calibration");
   const report = reportForCalibration(lab, failure.data, "step");
-  const exchange: [string, string] = [
-    MASS_V3_CORRECTIONS[0][0],
-    MASS_V3_CORRECTIONS[1][0],
-  ];
   const sourceLab = { ...lab, calibrations: [...lab.calibrations, failure.data] };
   orderForCalculation(sourceLab);
   const correctedLab = exchangedLab(
@@ -2629,7 +2627,6 @@ test("Preview the investigation renders resolver text without executing markup",
     customer: injected,
   };
   payload.report.assumptions = [injected];
-  payload.correction.exchange = [injected, injected];
   payload.correction.report.customers = [{ customer: injected, lots: ["GP-26Q3"] }];
   payload.correction.report.hash = injected;
   const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name) =>
@@ -2648,7 +2645,6 @@ test("Preview the investigation renders resolver text without executing markup",
   assert.equal(report.querySelectorAll("img").length, 0);
   assert.equal((f.dom.window as unknown as { previewInjected?: boolean }).previewInjected, undefined);
   assert.match(report.querySelector("#preview-correction-table tbody")!.textContent!, /<img src=x onerror=/);
-  assert.match(f.document.getElementById("preview-correction-help")!.textContent!, /<img src=x onerror=/);
   assert.match(report.querySelector("#preview-correction-summary")!.textContent!, /<img src=x onerror=/);
 });
 
@@ -2776,7 +2772,9 @@ test("Preview the correction reaches the unchanged-totals insight in one click f
   assert.ok(f.document.activeElement === button, "focus stays on the preview action");
   assert.match(f.status.textContent!, /Correction preview on.*in memory only.*Nothing is held or released in Jira/);
   assert.deepEqual(
-    [...report.children].map((child) => child.id || child.className),
+    [...report.children]
+      .filter((child) => child.querySelector("summary")?.textContent !== "Choose two readings")
+      .map((child) => child.id || child.className),
     [
       "preview-notice",
       "preview-heading",
@@ -2827,6 +2825,378 @@ test("Preview the correction reaches the unchanged-totals insight in one click f
     f.status.textContent!,
     /Correction preview on.*in memory only.*Nothing is held or released in Jira/,
   );
+});
+
+const unchangedExchange: [string, string] = ["GP-BAL01-03", "GP-BAL01-18"];
+const changedExchange: [string, string] = ["GP-BAL01-03", "GP-BAL01-17"];
+const exchangeReplies = [enginePreview(unchangedExchange), enginePreview(changedExchange)];
+
+function readingChooser(f: Awaited<ReturnType<typeof fixture>>) {
+  const report = f.document.getElementById("preview-report")!;
+  const summary = [...report.querySelectorAll("details > summary")].find(
+    (entry) => entry.textContent?.trim() === "Choose two readings",
+  ) as HTMLElement | undefined;
+  assert.ok(summary, "the correction offers Choose two readings inside its result");
+  const details = summary.closest("details")!;
+  details.open = true;
+  const [first, second] = details.querySelectorAll("select");
+  assert.ok(first && second, "two native selects manage the reading pair");
+  const buttons = [...details.querySelectorAll("button")];
+  const recalculate = buttons.find((entry) => entry.textContent?.trim() === "Recalculate exchange");
+  const canonical = buttons.find((entry) => entry.textContent?.trim() === "Use canonical example");
+  assert.ok(recalculate && canonical, "the exchange can be recalculated or reset to the preset");
+  const caption = () => report.querySelector("#preview-correction-table caption")?.textContent ?? "";
+  const result = () => report.querySelector("#preview-correction-summary")?.textContent ?? "";
+  const choose = (select: HTMLSelectElement, id: string) => {
+    select.value = id;
+    assert.equal(select.value, id, `${id} is offered for selection`);
+    select.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+  };
+  return { report, summary, first, second, recalculate, canonical, caption, result, choose };
+}
+
+for (const [label, exchange, customers] of [
+  ["03 ↔ 18 (control)", unchangedExchange, "Fictional Customer B, Fictional Customer C"],
+  ["03 ↔ 17", changedExchange, "Fictional Customer C"],
+  ["03 ↔ 20 (canonical example)", previewValue.correction.exchange, "Fictional Customer C"],
+] as const) {
+  test(`Exchange amendment shortcut ${label} selects readings for live recalculation`, async () => {
+    const requests: unknown[] = [];
+    const calculated = enginePreview(exchange);
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) => {
+      if (name !== "previewInvestigation" || !payload) return;
+      requests.push(structuredClone(payload));
+      return { ok: true, value: calculated };
+    });
+    (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+    await f.settled();
+    const ui = readingChooser(f);
+    assert.match(ui.caption(), new RegExp(previewValue.correction.exchange.join(" ↔ ")));
+    if (exchange !== unchangedExchange) ui.choose(ui.first, "GP-BAL01-01");
+    const shortcut = [...ui.first.closest("details")!.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === label);
+    assert.ok(shortcut, `the chooser offers ${label}`);
+    shortcut.click();
+    assert.deepEqual([ui.first.value, ui.second.value], exchange);
+    assert.equal(ui.caption(), "", "selection leaves the comparison empty");
+    assert.equal(ui.result(), "", "selection leaves the consequences empty");
+    assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
+    assert.deepEqual(requests, []);
+    ui.recalculate.click();
+    await waitFor(() => assert.match(ui.caption(), new RegExp(exchange.join(" ↔ "))), {
+      container: f.document.body,
+    });
+    assert.deepEqual(requests, [{ exchange }]);
+    const shipped = [...ui.report.querySelectorAll("#preview-correction-table tbody tr")].find(
+      (row) => row.querySelector("th")?.textContent?.startsWith("Shipped customers needing review"),
+    );
+    assert.equal(shipped?.querySelector("td:last-child")?.textContent, customers);
+    assert.match(ui.report.querySelector("#preview-evidence")!.textContent!, new RegExp(calculated.correction.report.hash));
+    if (exchange === unchangedExchange) {
+      assert.deepEqual(
+        calculated.correction.report.results.map(({ overall }) => overall),
+        calculated.report.results.map(({ overall }) => overall),
+      );
+    }
+    assert.deepEqual(rail(f).resolvers(), []);
+  });
+}
+
+test("Exchange amendment explains the scope and overlap of the independent census beside the fields", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.first.closest("details")!.textContent!.replace(/\s+/g, " "),
+    /Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list\. The 16 are included in the 52\./);
+});
+
+test("Exchange amendment explains who renews the hold after a saved exchange outside the canonical example", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.first.closest("details")!.textContent!.replace(/\s+/g, " "),
+    /Renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person\./);
+});
+
+test("Exchange amendment repeats the preview-only disclosure inside the chooser", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.report.querySelector("#preview-notice")!.textContent!, /Preview only.*nothing is saved/i);
+  assert.match(ui.first.closest("details")!.textContent!, /Preview only, nothing saved/i);
+});
+
+test("Feature 1.7 clears an old exchange result and ignores a delayed reply for an earlier pair", async () => {
+  const requests: unknown[] = [];
+  let deliverEarlier: (reply: unknown) => void = () => assert.fail("earlier exchange was not requested");
+  const earlier = new Promise((resolve) => { deliverEarlier = resolve; });
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) => {
+    if (name !== "previewInvestigation" || !payload) return;
+    requests.push(structuredClone(payload));
+    const exchange = (payload as { exchange: [string, string] }).exchange;
+    if (exchange[1] === unchangedExchange[1]) return earlier;
+    return { ok: true, value: exchangeReplies[1] };
+  });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  let ui = readingChooser(f);
+  assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-20/);
+  ui.choose(ui.second, unchangedExchange[1]);
+  assert.equal(ui.caption(), "", "changing the selection clears the old calculation");
+  assert.equal(ui.result(), "", "changing the selection clears the old consequence summary");
+  assert.doesNotMatch(ui.report.querySelector("#preview-evidence")!.textContent!, /Evidence hash after the exchange/);
+  ui = readingChooser(f);
+  ui.recalculate.click();
+  await waitFor(() => assert.deepEqual(requests, [{ exchange: unchangedExchange }]), { container: f.document.body });
+
+  ui = readingChooser(f);
+  ui.choose(ui.second, changedExchange[1]);
+  ui = readingChooser(f);
+  ui.recalculate.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-17/), { container: f.document.body });
+  assert.match(ui.result(), /Fictional Customer B leaves review/);
+  assert.match(ui.result(), /GP-26Q2 loses a failure.*GP-26Q4 gains a failure/);
+  deliverEarlier({ ok: true, value: exchangeReplies[0] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [{ exchange: unchangedExchange }, { exchange: changedExchange }]);
+  assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-17/);
+  assert.equal(readingChooser(f).second.value, changedExchange[1]);
+  assert.match(ui.result(), /Fictional Customer B leaves review/);
+  assert.doesNotMatch(ui.report.textContent!, new RegExp(exchangeReplies[0].correction.report.hash));
+  assert.deepEqual(rail(f).resolvers(), []);
+});
+
+test("Feature 1.8 refuses a different or reversed returned pair and accepts the matching reply", async () => {
+  let reply = exchangeReplies[1];
+  const requests: unknown[] = [];
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) => {
+    if (name !== "previewInvestigation" || !payload) return;
+    requests.push(structuredClone(payload));
+    return { ok: true, value: reply };
+  });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  let ui = readingChooser(f);
+  ui.choose(ui.second, unchangedExchange[1]);
+  for (const badReply of [
+    exchangeReplies[1],
+    enginePreview([unchangedExchange[1], unchangedExchange[0]]),
+  ]) {
+    reply = badReply;
+    readingChooser(f).recalculate.click();
+    await waitFor(() => {
+      const alert = ui.report.querySelector("[role=alert]");
+      assert.match(alert?.textContent ?? "", /exchange|reading/i, "the failed calculation has visible guidance");
+    }, { container: f.document.body });
+    ui = readingChooser(f);
+    assert.equal(ui.caption(), "", "a mismatched reply cannot produce a comparison");
+    assert.equal(ui.result(), "", "a mismatched reply cannot replace the consequences");
+    assert.equal(ui.second.value, unchangedExchange[1]);
+    assert.doesNotMatch(ui.report.textContent!, new RegExp(badReply.correction.report.hash));
+  }
+  reply = exchangeReplies[0];
+  readingChooser(f).recalculate.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-18/), { container: f.document.body });
+  assert.deepEqual(requests, Array.from({ length: 3 }, () => ({ exchange: unchangedExchange })));
+  assert.match(ui.result(), /Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate/);
+  assert.match(ui.result(), /No customer enters or leaves review\. Fictional Customer B and Fictional Customer C stay in review\./);
+  assert.match(ui.report.textContent!, /in memory|in-memory/);
+  const shipped = [...ui.report.querySelectorAll("#preview-correction-table tbody tr")].find(
+    (entry) => entry.querySelector("th")?.textContent?.startsWith("Shipped customers needing review"),
+  );
+  assert.match(shipped?.querySelector("th")?.textContent ?? "", /unchanged/);
+  assert.deepEqual([...shipped!.querySelectorAll("td")].map((cell) => cell.textContent), [
+    "Fictional Customer B, Fictional Customer C",
+    "Fictional Customer B, Fictional Customer C",
+  ]);
+});
+
+for (const buttonId of ["preview-investigation-button", "preview-correction-button"]) {
+  test(`FP-01 refuses a noncanonical default from ${buttonId}, then retries the canonical exchange`, async () => {
+    let reply = exchangeReplies[0];
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name) =>
+      name === "previewInvestigation" ? { ok: true, value: reply } : undefined,
+    );
+    const click = async (id: string) => {
+      (f.document.getElementById(id) as HTMLButtonElement).click();
+      await f.settled();
+    };
+    const report = f.document.getElementById("preview-report")!;
+    const problem = f.document.getElementById("problem")!;
+    await click(buttonId);
+    assert.equal(report.hidden, true, "an inconsistent default must never render");
+    assert.equal(problem.hidden, false);
+    assert.match(problem.textContent!, /canonical/i);
+
+    reply = previewValue;
+    await click("retry");
+    assert.equal(problem.hidden, true);
+    await click("preview-correction-button");
+    let ui = readingChooser(f);
+    assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-20/);
+
+    reply = exchangeReplies[0];
+    await click("preview-investigation-button");
+    assert.equal(problem.hidden, false, "refresh must also refuse a bad default");
+    ui = readingChooser(f);
+    ui.canonical.click();
+    assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-20/);
+    assert.match(ui.result(), /Fictional Customer B leaves review/);
+    assert.deepEqual(f.calls, ["bootstrap", ...Array(3).fill("previewInvestigation")]);
+  });
+}
+
+test("FP-02 refuses the canonical corrected report labelled as 03 and 18 and permits retry", async () => {
+  const selected = exchangeReplies[0];
+  const staleReplies = [
+    { ...previewValue, correction: { ...previewValue.correction, exchange: unchangedExchange } },
+    { ...selected, report: { ...selected.report, hash: previewValue.correction.report.hash } },
+    {
+      ...selected,
+      correction: {
+        ...selected.correction,
+        report: {
+          ...selected.correction.report,
+          calculationSemanticsVersion: selected.report.calculationSemanticsVersion - 1,
+        },
+      },
+    },
+  ];
+  let reply = staleReplies[0];
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) =>
+    name === "previewInvestigation" && payload ? { ok: true, value: reply } : undefined,
+  );
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  ui.choose(ui.second, unchangedExchange[1]);
+  const alert = ui.report.querySelector("[role=alert]")!;
+  for (const stale of staleReplies) {
+    reply = stale;
+    ui.recalculate.click();
+    await waitFor(() => assert.ok(alert.textContent || ui.caption()), { container: f.document.body });
+    assert.match(alert.textContent!, /exchange/i);
+    assert.equal(ui.caption(), "");
+    assert.equal(ui.result(), "");
+    assert.equal(ui.second.value, unchangedExchange[1]);
+    assert.doesNotMatch(ui.report.textContent!, new RegExp(stale.correction.report.hash));
+  }
+
+  reply = selected;
+  ui.recalculate.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-18/), { container: f.document.body });
+  assert.equal(alert.textContent, "");
+  assert.match(ui.result(), /Fictional Customer B and Fictional Customer C stay in review/);
+});
+
+test("Feature 1.9 keeps the original investigation and restores the canonical correction in one action", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) =>
+    name === "previewInvestigation" && payload ? { ok: true, value: exchangeReplies[0] } : undefined,
+  );
+  const before = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
+  const correction = f.document.getElementById("preview-correction-button") as HTMLButtonElement;
+  before.click();
+  await f.settled();
+  const report = f.document.getElementById("preview-report")!;
+  assert.match(report.querySelector("#preview-figures")!.textContent!, /Step change policy/);
+  assert.doesNotMatch(report.textContent!, /Choose two readings/);
+  correction.click();
+  await f.settled();
+  let ui = readingChooser(f);
+  ui.choose(ui.second, unchangedExchange[1]);
+  readingChooser(f).recalculate.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-18/), { container: f.document.body });
+  ui = readingChooser(f);
+  ui.canonical.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-20/), { container: f.document.body });
+  assert.match(ui.result(), /Fictional Customer B leaves review/);
+  assert.equal(readingChooser(f).second.value, previewValue.correction.exchange[1]);
+  const toggle = () => f.document.getElementById("preview-correction-toggle") as HTMLButtonElement;
+  toggle().click();
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.match(report.querySelector("#preview-figures")!.textContent!, /16 requiring review/);
+  assert.doesNotMatch(report.textContent!, /Choose two readings/);
+  toggle().click();
+  assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  assert.match(readingChooser(f).caption(), /GP-BAL01-03 ↔ GP-BAL01-20/);
+  assert.deepEqual(rail(f).resolvers(), []);
+});
+
+test("Feature 1.10 Thermal removes the chooser and refuses a late mass exchange result", async () => {
+  let deliver: (reply: unknown) => void = () => assert.fail("exchange was not requested");
+  const pending = new Promise((resolve) => { deliver = resolve; });
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) =>
+    name === "previewInvestigation" && payload ? pending : undefined,
+    undefined, { samples: thermalSamples },
+  );
+  const preview = f.document.getElementById("preview-correction-button") as HTMLButtonElement;
+  preview.click();
+  await f.settled();
+  let ui = readingChooser(f);
+  ui.choose(ui.second, unchangedExchange[1]);
+  ui = readingChooser(f);
+  ui.recalculate.click();
+  await waitFor(() => assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 2), {
+    container: f.document.body,
+  });
+  const thermal = f.document.getElementById("sample-choice") as HTMLSelectElement;
+  ui.choose(thermal, "thermal");
+  assertThermalConfigure(f);
+  deliver({ ok: true, value: exchangeReplies[0] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  ui.recalculate.dispatchEvent(new f.dom.window.Event("click"));
+  preview.dispatchEvent(new f.dom.window.Event("click"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(ui.report.childElementCount, 0);
+  assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 2);
+  assert.doesNotMatch(f.status.textContent!, /exchange|correction/i);
+});
+
+test("Feature 1.11 exposes labelled native controls, recorded readings and readable comparison structure in dark mode", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  f.document.documentElement.dataset.colorMode = "dark";
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  const eligible = previewValue.report.results.filter((row) => row.instrumentId === "BAL-01");
+  assert.equal(eligible.length, 23);
+  const choices = (select: HTMLSelectElement) => [...select.options].filter((option) => option.value);
+  const checkChoices = (select: HTMLSelectElement, expected: typeof eligible) => {
+    assert.deepEqual(choices(select).map((option) => option.value).sort(), expected.map((row) => row.measurementId).sort());
+    for (const option of choices(select)) {
+      const row = expected.find((reading) => reading.measurementId === option.value)!;
+      assert.ok(option.textContent?.includes(row.measurementId), option.value);
+      assert.ok(option.textContent?.includes(row.lot), option.value);
+      assert.ok(option.textContent?.replace(/[ ,]/g, "").includes(`${row.value}${row.unit}`), option.value);
+    }
+  };
+  checkChoices(ui.first, eligible);
+  for (const current of eligible) {
+    const { first } = readingChooser(f);
+    ui.choose(first, current.measurementId);
+    checkChoices(readingChooser(f).second, eligible.filter((row) => row.lot !== current.lot));
+  }
+  const controls = readingChooser(f);
+  controls.choose(controls.first, changedExchange[0]);
+  controls.choose(readingChooser(f).second, changedExchange[1]);
+  const draft = readingChooser(f);
+  assert.match(draft.first.labels?.[0]?.textContent ?? "", /\S/);
+  assert.match(draft.second.labels?.[0]?.textContent ?? "", /\S/);
+  for (const control of [draft.summary, draft.first, draft.second, draft.recalculate, draft.canonical]) {
+    control.focus();
+    assert.ok(f.document.activeElement === control, `${control.tagName} is keyboard-focusable`);
+  }
+  draft.canonical.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 ↔ GP-BAL01-20/), { container: f.document.body });
+  const restored = readingChooser(f);
+  const table = restored.report.querySelector("#preview-correction-table")!;
+  assert.ok(table.closest(".table-scroll"), "the comparison has a local overflow wrapper");
+  assert.equal(table.querySelectorAll("thead th[scope=col]").length, 3);
+  assert.ok(table.querySelector("tbody th[scope=row]"));
+  assert.match(restored.report.querySelector("#preview-notice")!.textContent!, /fictional/i);
 });
 
 test("Try the correction keeps a customer name containing a comma in one sentence", async () => {
@@ -3603,6 +3973,42 @@ test("SC-07: choosing an existing space with empty types offers Retry", async ()
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
   assert.equal(type.value, "2");
   assert.equal(problem.hidden, true);
+});
+
+test("SC-07: Retry cannot preflight a type cleared after a workflow failure", async () => {
+  const submitted: unknown[] = [];
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name, payload) => {
+    if (name === "preflightWorkflow") {
+      submitted.push((payload as Record<string, unknown>).issueTypeId);
+      return { ok: true, value: { compatible: false, message: "Workflow needs attention." } };
+    }
+  });
+  const type = f.document.querySelector<HTMLSelectElement>("#issue-type")!;
+  const retry = f.document.querySelector<HTMLButtonElement>("#retry")!;
+
+  await chooseSpace(f, "5");
+  rail(f).prepare.click();
+  await f.settled();
+  assert.equal(rail(f).error(), "Workflow needs attention.");
+  type.value = "";
+  type.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  retry.click();
+  await f.settled();
+  assert.deepEqual(submitted, ["2"]);
+  assert.equal(rail(f).error(), "Choose a work-item type before continuing.");
+});
+
+test("SC-07: a saved space with empty types offers Retry while settings load", async () => {
+  let reads = 0;
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false }, (name) => {
+    if (name === "projectDetails" && ++reads === 1)
+      return { ok: true, value: { issueTypes: [] } };
+  });
+  assert.equal(rail(f).error(), "No work-item types are available yet. Choose Retry to check again.");
+  f.document.querySelector<HTMLButtonElement>("#retry")!.click();
+  await f.settled();
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "bootstrap", "projectDetails"]);
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {

@@ -2240,6 +2240,31 @@ export class Database {
     );
   }
 
+  async releaseLeaseAndCheckOwner(site: string, name: string, owner: string): Promise<boolean> {
+    await this.ensureSchema();
+    // Expire the lease without losing its owner. Every later acquirer replaces
+    // that owner before doing any work, even if it finishes and deletes the row
+    // while this UPDATE's reply is in flight.
+    try {
+      await this.adapter.execute(
+        `UPDATE asfound_leases SET expires_at = 0
+         WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at > UNIX_TIMESTAMP()`,
+        [site, name, owner],
+      );
+    } catch (error: unknown) {
+      // The write may have landed. Owner-scoped cleanup cannot remove a
+      // successor's lease.
+      await this.releaseLease(site, name, owner);
+      throw error;
+    }
+    const rows = await this.rows<{ owner: string }>(
+      `SELECT owner FROM asfound_leases
+       WHERE site_id = ? AND lease_name = ? AND owner = ? AND expires_at = 0`,
+      [site, name, owner],
+    );
+    return rows.length === 1;
+  }
+
   async probeStorage(site: string): Promise<void> {
     const owner = randomUUID();
     const name = `self-test:${owner}`;

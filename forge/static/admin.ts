@@ -238,8 +238,10 @@ async function projectDetails(selected = ""): Promise<void> {
       ? "Choose a work-item type"
       : "No available work-item types",
   );
-  if (!result.issueTypes.length)
-    throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
+  if (!result.issueTypes.length) {
+    const next = selected ? "check again." : "check again or select another space.";
+    throw new Error(`No work-item types are available yet. Choose Retry to ${next}`);
+  }
   issueType.value = selected || (preferred(result.issueTypes, "Task") ?? "");
   controls();
 }
@@ -709,9 +711,11 @@ function validSettingsDraft(): boolean {
   return form.reportValidity() && !!project.value && !!issueType.value;
 }
 function settingsDraft() {
+  const issueTypeId = issueType.value;
+  if (!issueTypeId) throw new Error("Choose a work-item type before continuing.");
   return {
     projectId: project.value,
-    issueTypeId: issueType.value,
+    issueTypeId,
     linkTypeId: linkType.value,
     policy: policy.value,
     writeBack: writeBack.value,
@@ -1143,6 +1147,7 @@ function correctionLines(
     ].filter((part): part is string => part !== undefined);
     lines.push(`${subject}: ${parts.join(", ")}.`);
   }
+  if (lines.length === 2) lines.push("Lot failure and review counts are unchanged.");
   return lines;
 }
 
@@ -1175,6 +1180,8 @@ function comparisonTable(
     const term = document.createElement("th");
     term.scope = "row";
     term.textContent = line.label;
+    if (!changed && line.label === "Shipped customers needing review")
+      term.append(" (unchanged)");
     if (changed) {
       const marker = document.createElement("span");
       marker.className = "change-marker";
@@ -1204,6 +1211,162 @@ function comparisonTable(
     summary.append(item);
   }
   return [changesHeading, summary, tableWrap];
+}
+
+function exchangeHelp(exchange: [string, string]): string {
+  return `Fictional preview: runs the ${exchange.join(" ↔ ")} reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.`;
+}
+
+function samePreviewSource(before: LookBackReport, after: LookBackReport): boolean {
+  return before.failure.instrumentId === after.failure.instrumentId &&
+    before.failure.at === after.failure.at &&
+    before.policy === after.policy &&
+    before.calculationSemanticsVersion === after.calculationSemanticsVersion;
+}
+
+function matchesExchange(
+  before: LookBackReport,
+  correction: InvestigationPreview["correction"],
+  [left, right]: [string, string],
+): boolean {
+  const { report: after, exchange } = correction;
+  if (exchange[0] !== left || exchange[1] !== right ||
+    !samePreviewSource(before, after) || after.hash === before.hash ||
+    before.results.length !== after.results.length) return false;
+
+  const values = new Map(before.results.map(({ measurementId, value }) => [measurementId, value]));
+  const first = values.get(left);
+  const second = values.get(right);
+  if (first === undefined || second === undefined || values.size !== before.results.length) return false;
+  values.set(left, second);
+  values.set(right, first);
+  return after.results.every(({ measurementId, value }) =>
+    values.get(measurementId) === value && values.delete(measurementId),
+  );
+}
+
+async function requestCanonicalPreview(): Promise<InvestigationPreview> {
+  const preview = await request("previewInvestigation");
+  if (!matchesExchange(preview.report, preview.correction, ["GP-BAL01-03", "GP-BAL01-20"]))
+    throw new Error("The returned preview did not match the canonical example. Retry the preview.");
+  return preview;
+}
+
+function exchangeChooser(
+  preview: InvestigationPreview,
+  help: HTMLElement,
+  evidence: HTMLDetailsElement,
+): DocumentFragment {
+  const { report, correction: canonical } = preview;
+  const template = element<HTMLTemplateElement>("preview-exchange-template");
+  const content = template.content.cloneNode(true) as DocumentFragment;
+  const chooser = content.querySelector("details")!;
+  const [first, second] = chooser.querySelectorAll("select");
+  const recalculate = chooser.querySelector<HTMLButtonElement>("#preview-exchange-recalculate")!;
+  const reset = chooser.querySelector<HTMLButtonElement>("#preview-exchange-reset")!;
+  const feedback = chooser.querySelector('[role="status"]')!;
+  const error = chooser.querySelector('[role="alert"]')!;
+  const readings = report.results
+    .filter((row) => row.instrumentId === "BAL-01")
+    .map((row) => ({
+      id: row.measurementId,
+      lot: row.lot,
+      name: `${row.measurementId} · ${number(row.value)} ${row.unit} · ${row.lot}`,
+    }));
+  const afterHash = document.createElement("p");
+  afterHash.className = "hash";
+  let comparison: HTMLElement[] = [];
+  let sequence = 0;
+
+  options(first, readings, "Choose first reading");
+  function partners() {
+    const current = second.value;
+    const lot = readings.find((row) => row.id === first.value)?.lot;
+    options(
+      second,
+      lot ? readings.filter((row) => row.lot !== lot) : [],
+      "Choose a reading from another lot",
+    );
+    if (Array.from(second.options).some((option) => option.value === current))
+      second.value = current;
+    second.disabled = !lot;
+  }
+
+  function clearComparison() {
+    sequence += 1;
+    for (const node of comparison) node.remove();
+    comparison = [];
+    afterHash.remove();
+    feedback.textContent = "";
+    error.textContent = "";
+    help.textContent = "Fictional preview: compares the original sample with a reading exchange in memory.";
+    recalculate.disabled = !first.value || !second.value;
+  }
+
+  function showComparison(correction: InvestigationPreview["correction"]) {
+    comparison = comparisonTable(report, correction.report, correction.exchange);
+    chooser.after(...comparison);
+    afterHash.textContent = `Evidence hash after the exchange: ${correction.report.hash}`;
+    evidence.append(afterHash);
+    help.textContent = exchangeHelp(correction.exchange);
+  }
+
+  function selectPair(firstId: string, secondId: string) {
+    first.value = firstId;
+    partners();
+    second.value = secondId;
+    clearComparison();
+  }
+
+  function restoreCanonical() {
+    selectPair(...canonical.exchange);
+    showComparison(canonical);
+  }
+
+  for (const shortcut of chooser.querySelectorAll<HTMLButtonElement>("button[data-partner]")) {
+    shortcut.addEventListener("click", () => {
+      selectPair("GP-BAL01-03", shortcut.dataset.partner!);
+      feedback.textContent = "Readings selected. Recalculate exchange to see the result.";
+    });
+  }
+
+  first.addEventListener("change", () => {
+    partners();
+    clearComparison();
+  });
+  second.addEventListener("change", clearComparison);
+  reset.addEventListener("click", () => {
+    restoreCanonical();
+    feedback.textContent = "Canonical example restored.";
+  });
+  recalculate.addEventListener("click", async () => {
+    if (!chooser.isConnected || prepare.hidden || !first.value || !second.value) return;
+    const exchange: [string, string] = [first.value, second.value];
+    clearComparison();
+    const requested = sequence;
+    const current = () => requested === sequence && chooser.isConnected && !prepare.hidden;
+    const payload = { exchange };
+    feedback.textContent = "Recalculating the exchange in memory…";
+    try {
+      const result = await request("previewInvestigation", payload);
+      if (!current()) return;
+      if (
+        result.report.hash !== report.hash ||
+        !samePreviewSource(report, result.report) ||
+        !matchesExchange(report, result.correction, exchange)
+      )
+        throw new Error("The returned exchange did not match this preview. Recalculate the selected exchange.");
+      showComparison(result.correction);
+      feedback.textContent = `Exchange ready: ${exchange.join(" ↔ ")}.`;
+    } catch (reason) {
+      if (!current()) return;
+      feedback.textContent = "";
+      error.textContent = reason instanceof Error ? reason.message : replyError("previewInvestigation", payload).message;
+    }
+  });
+
+  restoreCanonical();
+  return content;
 }
 
 let shownPreview: InvestigationPreview | undefined;
@@ -1249,13 +1412,9 @@ function renderPreview(
   const help = document.createElement("p");
   help.id = "preview-correction-help";
   help.className = "subtle";
-  help.textContent = `Fictional preview: runs the ${preview.correction.exchange.join(" ↔ ")} reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.`;
-  const detail: HTMLElement[] = [];
-  if (correction) {
-    detail.push(
-      ...comparisonTable(report, preview.correction.report, preview.correction.exchange),
-    );
-  } else {
+  help.textContent = exchangeHelp(preview.correction.exchange);
+  const detail: Node[] = [];
+  if (!correction) {
     const figures = document.createElement("p");
     figures.id = "preview-figures";
     figures.className = "verdict-counts";
@@ -1348,19 +1507,12 @@ function renderPreview(
     item.textContent = assumption;
     assumptionList.append(item);
   }
-  const hashes: [string, string][] = correction
-    ? [
-        ["Evidence hash before the exchange", report.hash],
-        ["Evidence hash after the exchange", preview.correction.report.hash],
-      ]
-    : [["Evidence hash", report.hash]];
-  const hashLines = hashes.map(([label, value]) => {
-    const line = document.createElement("p");
-    line.className = "hash";
-    line.textContent = `${label}: ${value}`;
-    return line;
-  });
-  evidence.append(evidenceSummary, assumptionList, ...hashLines);
+  const originalHash = document.createElement("p");
+  originalHash.className = "hash";
+  const hashLabel = correction ? "Evidence hash before the exchange" : "Evidence hash";
+  originalHash.textContent = `${hashLabel}: ${report.hash}`;
+  evidence.append(evidenceSummary, assumptionList, originalHash);
+  if (correction) detail.push(exchangeChooser(preview, help, evidence));
   previewReport.replaceChildren(
     notice,
     heading,
@@ -1379,7 +1531,7 @@ previewButton.addEventListener("click", () => {
   if (prepare.hidden) return;
   void action(async () => {
     if (prepare.hidden) return;
-    const preview = await request("previewInvestigation");
+    const preview = await requestCanonicalPreview();
     renderPreview(preview, false);
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
@@ -1390,8 +1542,7 @@ previewCorrectionButton.addEventListener("click", () => {
   if (prepare.hidden) return;
   void action(async () => {
     if (prepare.hidden) return;
-    const preview =
-      shownPreview ?? (await request("previewInvestigation"));
+    const preview = shownPreview ?? (await requestCanonicalPreview());
     renderPreview(preview, true);
     status.textContent =
       "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.";
