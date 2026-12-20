@@ -451,7 +451,7 @@ test("explain_verdict checks additionalHolds and never reports current while a s
   assert.equal(explain1E.release.fictionalHolder, false);
   assert.equal(explain1E.release.approvalState, "different-source");
 
-  // Case F: single-cause different-source with fixture holder reports fictionalHolder true.
+  // Case F: the fictional primary hold requires repair, independently of the unheld query source.
   const stateF: ContainmentRecord = {
     ...stateE,
     hold: { ...stateE.hold!, by: FIXTURE_HOLDER },
@@ -468,12 +468,19 @@ test("explain_verdict checks additionalHolds and never reports current while a s
       sqlHoldRecorded: boolean;
       fictionalHolder: boolean;
       approvalState: string;
+      approvalMatch: { recorded: unknown; staleReason?: string };
+      conflicts: { code: string; sourceIssueKey?: string }[];
     };
   };
   assert.equal(explain1F.release.held, true);
   assert.equal(explain1F.release.sqlHoldRecorded, true);
   assert.equal(explain1F.release.fictionalHolder, true);
-  assert.equal(explain1F.release.approvalState, "different-source");
+  assert.equal(explain1F.release.approvalState, "repair");
+  assert.equal(explain1F.release.approvalMatch.recorded, null);
+  assert.equal(explain1F.release.approvalMatch.staleReason, undefined);
+  assert(explain1F.release.conflicts.some(
+    ({ code, sourceIssueKey }) => code === "fixture-hold-invalid" && sourceIssueKey === "LAB-4",
+  ));
 
   // Case G: state.hold absent with additionalHolds present fails closed as repair with sqlHoldRecorded true.
   containment.set("301", {
@@ -613,6 +620,20 @@ test("check_fit_for_use refuses Out of Tolerance, Quarantined, Held, compound/to
   assert.match(unknownFit.statusWarning ?? "", /Needs Metrology Review/);
 });
 
+test("fitness evidence with a failed Calibration and no Jira key asks for a visible key", async () => {
+  const { actions, items } = makeFixture();
+  Reflect.deleteProperty(items.get("201")!, "key");
+  const fit = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "BAL-01", at: "2026-08-15T00:00:00.000Z" },
+    SITE,
+  )) as { refused: boolean; reasons: string[]; nextStep: string };
+  assert.equal(fit.refused, true);
+  assert(fit.reasons.some((reason) => reason.includes("failed calibration CAL-FAIL-1")));
+  assert.match(fit.nextStep, /Ask for the visible Jira key of the failed Calibration/);
+  assert.doesNotMatch(fit.nextStep, /LAB-3|Look-back panel/);
+});
+
 test("check_fit_for_use falls back to Jira lab for a colon-bearing instrument ID when no imported case matches", async () => {
   const { actions, items, records, measurements } = makeFixture();
   const inst = records[0].record.data as Instrument;
@@ -721,4 +742,171 @@ test("run_lookback and explain_verdict include non-mutating uncertaintyAdvisory 
   assert.equal(cleanRun.report.hash, cleanExpected.hash);
   assert.equal(cleanRun.uncertaintyAdvisory, undefined);
   assert.equal(cleanRun.resolutionNote, undefined);
+});
+
+const RELEASED_ESCALATION =
+  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+const REPEATED_TRANSITION =
+  /Complete the actual Jira release transition|before the Jira release transition|release transition to Done/;
+
+function singleSourceFixture(
+  status: JiraIssue["fields"]["status"] | null = { name: "Done" },
+  overrides: Partial<SiteSettings> = {},
+) {
+  const fixture = makeFixture({ releaseStatus: "Done", ...overrides });
+  (fixture.records[3].record.data as Calibration).result = "pass";
+  (fixture.items.get("202")!.properties!.asfound as { data: Calibration }).data.result =
+    "pass";
+  const lotFields = fixture.items.get("301")!.fields;
+  if (status === null) Reflect.deleteProperty(lotFields, "status");
+  else lotFields.status = status;
+  return fixture;
+}
+
+async function releaseEvidence(
+  fixture: ReturnType<typeof singleSourceFixture>,
+  approval: "current" | "stale" | "awaiting" | "none",
+) {
+  const snapshot = await fixture.service.readSnapshot(SITE);
+  const run = (await fixture.actions("run_lookback", { issueId: "LAB-3" }, SITE)) as {
+    report: { hash: string };
+    continuationHash: string;
+  };
+  if (approval !== "none") {
+    const state: ContainmentRecord = {
+      version: 1,
+      lotId: "LOT-1",
+      lotIssueId: "301",
+      hold: {
+        calibrationIssueId: "201",
+        hash: run.report.hash,
+        revision: snapshot.revision,
+        generation: "released-gen",
+        by: "holder-1",
+        ...(approval === "awaiting" ? {} : { signer: "approver-1" }),
+        ready: true,
+        calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+      },
+    };
+    fixture.containment.set("301", state);
+    const lot = fixture.items.get("301")!;
+    lot.fields.labels.push(HELD_LABEL);
+    lot.properties!["asfound-containment"] = mirror(state, evidenceLinkOf("LAB-3"));
+  }
+  let continuationHash = run.continuationHash;
+  if (approval === "stale") {
+    fixture.measurements[0].value = 101;
+    const updated = (await fixture.actions(
+      "run_lookback",
+      { issueId: "LAB-3" },
+      SITE,
+    )) as { continuationHash: string };
+    continuationHash = updated.continuationHash;
+  }
+  return async () =>
+    (await fixture.actions(
+      "explain_verdict",
+      { issueId: "LAB-3", hash: continuationHash, lotId: "LOT-1" },
+      SITE,
+    )) as {
+      saved: boolean;
+      release: {
+        observedStatus: { name?: string; id?: string } | null;
+        inReleaseStatus: boolean | null;
+        approvalState: string;
+        approvalMatch: { hashMatches: boolean };
+        requiredAction: { outstanding: boolean; summary: string; where: string; steps: string[] };
+      };
+    };
+}
+
+for (const [approval, approvalState] of [
+  ["stale", "expired"],
+  ["awaiting", "awaiting"],
+  ["none", "none"],
+] as const) {
+  test(`rovo escalates released lots with ${approval} approval using the council wording without mutation or a repeated transition`, async () => {
+    const status = { name: "Freigegeben", id: "10007" };
+    const fixture = singleSourceFixture(status, { releaseStatusIds: ["10007"] });
+    const explain = await releaseEvidence(fixture, approval);
+    const savedState = () =>
+      JSON.stringify({
+        containment: [...fixture.containment],
+        jira: [...fixture.items],
+        records: fixture.records,
+        measurements: fixture.measurements,
+      });
+    const before = savedState();
+
+    const { saved, release } = await explain();
+
+    assert.equal(saved, false);
+    assert.deepEqual(release.observedStatus, status);
+    assert.equal(release.inReleaseStatus, true);
+    assert.equal(release.approvalState, approvalState);
+    const action = release.requiredAction;
+    assert.equal(action.outstanding, true);
+    assert.equal(action.summary, RELEASED_ESCALATION);
+    assert.match(action.where, /Containment panel on lot LAB-5 \(marked Lot\)/);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.doesNotMatch(guidance, REPEATED_TRANSITION);
+    assert.doesNotMatch(guidance, /Choose Hold|Repair hold|Approve release/);
+    assert.equal(savedState(), before);
+  });
+}
+
+test("rovo recognizes current approvals for a released lot without escalation or a repeated transition", async () => {
+  const fixture = singleSourceFixture();
+  const explain = await releaseEvidence(fixture, "current");
+  const { release } = await explain();
+  const action = release.requiredAction;
+
+  assert.deepEqual(release.observedStatus, { name: "Done" });
+  assert.equal(release.inReleaseStatus, true);
+  assert.equal(release.approvalState, "current");
+  assert.equal(release.approvalMatch.hashMatches, true);
+  assert.equal(action.outstanding, false);
+  const instructions = [action.summary, action.where, ...action.steps].join(" ");
+  assert(!instructions.includes(RELEASED_ESCALATION));
+  assert.doesNotMatch(instructions, REPEATED_TRANSITION);
+});
+
+test("rovo refuses a released lot that becomes hidden between the initial evidence and a follow-up", async () => {
+  const fixture = singleSourceFixture({ name: "Freigegeben", id: "10007" }, {
+    releaseStatusIds: ["10007"],
+  });
+  const explain = await releaseEvidence(fixture, "stale");
+  assert((await explain()).release.requiredAction.summary.includes(RELEASED_ESCALATION));
+
+  fixture.items.delete("301");
+  await assert.rejects(explain, { message: "The requested evidence is unavailable." });
+});
+
+test("rovo reports the observed non-release status independently of unchanged approval evidence", async () => {
+  const status = { name: "In Review", id: "3" };
+  const fixture = singleSourceFixture(status);
+  const explain = await releaseEvidence(fixture, "current");
+  const { release } = await explain();
+  const action = release.requiredAction;
+
+  assert.deepEqual(release.observedStatus, status);
+  assert.equal(release.inReleaseStatus, false);
+  assert.equal(release.approvalState, "current");
+  assert(action.steps.some((step) => /Jira release transition on lot LAB-5 to Done/.test(step)));
+  assert(![action.summary, action.where, ...action.steps].join(" ").includes(RELEASED_ESCALATION));
+});
+
+test("rovo requests a Jira status check before transition when the observed status is unknown", async () => {
+  const fixture = singleSourceFixture(null);
+  const explain = await releaseEvidence(fixture, "current");
+  const { release } = await explain();
+  const action = release.requiredAction;
+
+  assert.equal(release.approvalState, "current");
+  assert.equal(release.observedStatus, null);
+  assert.equal(release.inReleaseStatus, null);
+  const instructions = [action.summary, action.where, ...action.steps].join(" ");
+  assert.match(instructions, /(?:check|confirm|verify).{0,80}(?:Jira )?status/i);
+  assert(!instructions.includes(RELEASED_ESCALATION));
+  assert.doesNotMatch(instructions, REPEATED_TRANSITION);
 });

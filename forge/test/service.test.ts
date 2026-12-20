@@ -8271,3 +8271,189 @@ test("Create proposes the 14 July ticket as the onset as the fictional technicia
   await containment.sign(SITE, failure.issueId!, "GP-26Q4", amended.report!.hash, judge, undefined, amended.revision);
   assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
 });
+
+async function rovoMassV3Fixture() {
+  const sample = SAMPLES["mass-v3"];
+  const { db, fake, service, issueId } = await fixture("jira", sample);
+  const jira = new Jira(fake.transport);
+  const containment = new ContainmentService(db, jira, service);
+  const issueKey = (await jira.issue(issueId)).key;
+  assert.equal(issueKey, "LAB-14");
+  const actions = createAgentActions({
+    db: {
+      getSettings: db.getSettings.bind(db),
+      listRecords: db.listRecords.bind(db),
+      getContainment: db.getContainment.bind(db),
+      getImportedCase: async () => assert.fail("A mapped calibration must use the live notebook."),
+    },
+    service, user: jira, now: () => sample.failure.at,
+  });
+  const explainLot = async (lotId: string, panel: PanelView) => {
+    const releases = [];
+    for (const target of [issueKey, issueId]) {
+      const run = await actions("run_lookback", { issueId: target }, SITE);
+      assert("continuationHash" in run && "report" in run);
+      assert.equal(run.report.hash, panel.report!.hash);
+      assert.equal(run.revision, panel.revision);
+      const explanation = await actions("explain_verdict", {
+        issueId: target, lotId, hash: run.continuationHash,
+      }, SITE);
+      assert("release" in explanation && explanation.release);
+      releases.push(explanation.release);
+    }
+    assert.deepEqual(releases[0], releases[1]);
+    return releases[0];
+  };
+  return { db, fake, jira, service, containment, issueId, issueKey, actions, explainLot };
+}
+
+async function approveSampleOnsetForRovo(
+  { service, containment, issueId, jira }: Awaited<ReturnType<typeof rovoMassV3Fixture>>,
+  judge: string,
+) {
+  const before = await service.panel(SITE, issueId);
+  const access = { async verifySnapshot() {}, readIssue: (id: string) => jira.issue(id) };
+  const proposal = (await containment.snapshot(SITE, issueId, judge, before.revision, access)).onset!.proposal!;
+  assert.equal(proposal.date, "2026-07-14T09:00:00.000Z");
+  await untilDone(async () => ({
+    done: !(await containment.approveOnset(SITE, issueId, proposal.generation, judge, undefined, before.revision, access)).pending,
+  }));
+  const pinned = await service.panel(SITE, issueId);
+  assert.equal(pinned.report!.pinnedOnset, proposal.date);
+  assert.equal((await containment.sign(SITE, issueId, "GP-26Q4", pinned.report!.hash, judge, undefined, pinned.revision)).approved, true);
+  return pinned;
+}
+
+test("RL-20 a current signed hold on an unflagged lot agrees with the release validator", async (context) => {
+  const { fake, service, containment, issueId, explainLot } = await rovoMassV3Fixture();
+  const panel = await service.panel(SITE, issueId);
+  const lotId = "GP-26Q1";
+  const lot = panel.records.find(({ record }) => record.kind === "lot" && record.data.id === lotId)!;
+  assert.equal(lot.issueKey, "LAB-15");
+  assert.equal(panel.report!.pinnedOnset, undefined);
+  const rows = panel.report!.results.filter(({ lot }) => lot === lotId);
+  assert(rows.length > 0);
+  assert.equal(rows.some(flagged), false);
+  await containment.hold(SITE, issueId, lotId, panel.report!.hash, "holder", undefined, panel.revision);
+  assert.equal((await containment.sign(SITE, issueId, lotId, panel.report!.hash, "reviewer", undefined, panel.revision)).approved, true);
+
+  for (const status of ["To Do", "Released"]) {
+    await context.test(status, async () => {
+      const issue = fake.issues.get(lot.issueId!)!;
+      issue.fields.status.name = status;
+      const lotPanel = (await service.panel(SITE, lot.issueId!)).lotContext!;
+      const source = lotPanel.sources.find((source) => source.issueId === issueId);
+      assert.equal(source?.approval, "current");
+      assert.equal(source?.clearable, true);
+      assert.equal(lotPanel.releaseBlocked, false);
+      assert.equal(await containment.validateRelease(SITE, lot.issueId!, "Released"), true);
+
+      const release = await explainLot(lotId, panel);
+      assert.equal(release.affectedBySource, false);
+      assert.equal(release.inReleaseStatus, status === "Released");
+      assert.equal(release.approvalMatch.hashMatches, true);
+      assert.equal(release.approvalMatch.revisionMatches, true);
+      assert.equal(release.approvalMatch.calculationSemanticsMatches, true);
+      assert.equal(release.requiredAction.code, "none-outstanding", release.requiredAction.summary);
+      assert.equal(release.requiredAction.outstanding, false);
+      assert.equal(release.approvalState, "current");
+      assert.doesNotMatch(release.requirement, /needs review/i);
+      assert.equal(release.conflicts.some(({ code }) => code === "historical-hold"), false);
+      assert.doesNotMatch(JSON.stringify(release.requiredAction), /release is refused|escalate to quality|choose clear stale hold/i);
+    });
+  }
+});
+
+test("RL-21 the judge can renew and approve the corrected sample while a human hold needs a second reviewer", async (context) => {
+  const app = await rovoMassV3Fixture();
+  const { service, containment, issueId, issueKey, explainLot } = app;
+  const judge = "fictional-solo-judge";
+  const sampleLot = "GP-26Q4";
+  const humanLot = "GP-26Q3";
+  const pinned = await approveSampleOnsetForRovo(app, judge);
+  const lotIssueId = (lotId: string) => pinned.records.find(({ record }) => record.kind === "lot" && record.data.id === lotId)!.issueId!;
+  await containment.hold(SITE, issueId, humanLot, pinned.report!.hash, judge, undefined, pinned.revision);
+  assert.equal((await containment.sign(SITE, issueId, humanLot, pinned.report!.hash, "reviewer", undefined, pinned.revision)).approved, true);
+  const csv = correctedExport(pinned.lab)!;
+  await service.saveMeasurements(SITE, pinned.revision, parseMeasurementCsv(csv, pinned.records.map(({ record }) => record)));
+  const amended = await service.panel(SITE, issueId);
+  assert.notEqual(amended.report!.hash, pinned.report!.hash);
+
+  for (const lotId of [sampleLot, humanLot]) {
+    const fictional = lotId === sampleLot;
+    const id = lotIssueId(lotId);
+    assert.equal(await containment.validateRelease(SITE, id, "Released"), false);
+    const stale = await explainLot(lotId, amended);
+    const renewed = await containment.hold(SITE, issueId, lotId, amended.report!.hash, judge, undefined, amended.revision);
+    assert.equal(renewed.fictionalHolder, fictional);
+    assert.equal(renewed.maySign, fictional);
+    const awaiting = await explainLot(lotId, amended);
+    const sign = (actor: string) => containment.sign(SITE, issueId, lotId, amended.report!.hash, actor, undefined, amended.revision);
+    if (!fictional)
+      await assert.rejects(sign(judge), /A different person must give the second-person approval/);
+    assert.equal((await sign(fictional ? judge : "reviewer")).approved, true);
+    assert.equal(await containment.validateRelease(SITE, id, "Released"), true);
+
+    for (const [phase, release] of [["before repair", stale], ["after repair", awaiting]] as const) {
+      await context.test(`${lotId} ${phase}`, () => {
+        const { summary, steps, whoMayApprove } = release.requiredAction;
+        const directions = [summary, ...steps].join(" ");
+        assert.equal(release.requiredAction.outstanding, true);
+        assert.match(directions, new RegExp(`Approve release under source calibration ${issueKey}`));
+        if (phase === "before repair")
+          assert.match(directions, new RegExp(`Repair hold under source calibration ${issueKey}`));
+        assert.match(whoMayApprove!, /permission to edit and comment on lot/);
+        if (fictional) {
+          assert.match(directions, /fictional sample technician/i);
+          assert.doesNotMatch(directions, /(?:a different|another|a second) person/i);
+          assert.match(whoMayApprove!, /other than the fictional sample technician who placed the hold/i);
+          assert.doesNotMatch(whoMayApprove!, /other than the person who place[ds] the (?:renewed )?hold/i);
+        } else {
+          assert.match(directions, /a different person/i);
+          assert.match(whoMayApprove!, /other than the person who place[ds] the (?:renewed )?hold/i);
+        }
+      });
+    }
+  }
+});
+
+test("RL-22 repair guidance requires the saved calibration link even with a readable Jira item", async () => {
+  const app = await rovoMassV3Fixture();
+  const { db, jira, service, containment, issueId, issueKey, actions, explainLot } = app;
+  const judge = "fictional-solo-judge";
+  const lotId = "GP-26Q4";
+  const pinned = await approveSampleOnsetForRovo(app, judge);
+  const csv = correctedExport(pinned.lab)!;
+  await service.saveMeasurements(SITE, pinned.revision, parseMeasurementCsv(csv, pinned.records.map(({ record }) => record)));
+  const calibration = (await db.listRecords(SITE)).find((entry) => entry.issueId === issueId)!;
+  assert.equal(calibration.issueKey, issueKey);
+  await db.putRecord(SITE, calibration.record, calibration.issueId, undefined, calibration.ready);
+  assert.equal((await jira.issue(issueId)).key, issueKey);
+  const amended = await service.panel(SITE, issueId);
+  assert.notEqual(amended.report!.hash, pinned.report!.hash);
+  await assert.rejects(
+    containment.hold(SITE, issueId, lotId, amended.report!.hash, judge, undefined, amended.revision),
+    /The calibration has no evidence work-item link/,
+  );
+
+  const { requiredAction } = await explainLot(lotId, amended);
+  const guidance = [requiredAction.summary, requiredAction.where, ...requiredAction.steps].join(" ");
+  assert.match(guidance, /mapping/i);
+  assert.match(guidance, /reconcil|administrator/i);
+  assert.match(guidance, /refresh/i);
+  assert.doesNotMatch(guidance, /(?:Repair hold|Approve release|Choose Hold) under source calibration/i);
+  assert.equal(requiredAction.whoMayApprove, null);
+
+  const run = await actions("run_lookback", { issueId: issueKey }, SITE);
+  assert("continuationHash" in run && "report" in run);
+  const target = { issueId: issueKey, hash: run.continuationHash };
+  const suspects = await actions("list_suspect_results", target, SITE);
+  const measurement = await actions("explain_verdict", {
+    ...target, measurementId: run.report.results.find(({ lot }) => lot === lotId)!.measurementId,
+  }, SITE);
+  for (const reply of [suspects, measurement]) {
+    assert("nextStep" in reply && typeof reply.nextStep === "string");
+    assert.doesNotMatch(reply.nextStep, /Repair hold|Approve release|Clear stale hold/i);
+    assert.match(reply.nextStep, /open the Look-back panel/i);
+  }
+});
