@@ -1161,7 +1161,8 @@ function exchangeChooser(
   const content = template.content.cloneNode(true) as DocumentFragment;
   const chooser = content.querySelector("details")!;
   const [first, second] = chooser.querySelectorAll("select");
-  const [recalculate, reset] = chooser.querySelectorAll("button");
+  const recalculate = chooser.querySelector<HTMLButtonElement>("#preview-exchange-recalculate")!;
+  const reset = chooser.querySelector<HTMLButtonElement>("#preview-exchange-reset")!;
   const feedback = chooser.querySelector('[role="status"]')!;
   const error = chooser.querySelector('[role="alert"]')!;
   const readings = report.results
@@ -1209,12 +1210,23 @@ function exchangeChooser(
     help.textContent = exchangeHelp(correction.exchange);
   }
 
-  function restoreCanonical() {
-    first.value = canonical.exchange[0];
+  function selectPair(firstId: string, secondId: string) {
+    first.value = firstId;
     partners();
-    second.value = canonical.exchange[1];
+    second.value = secondId;
     clearComparison();
+  }
+
+  function restoreCanonical() {
+    selectPair(...canonical.exchange);
     showComparison(canonical);
+  }
+
+  for (const shortcut of chooser.querySelectorAll<HTMLButtonElement>("button[data-partner]")) {
+    shortcut.addEventListener("click", () => {
+      selectPair("GP-BAL01-03", shortcut.dataset.partner!);
+      feedback.textContent = "Readings selected. Recalculate exchange to see the result.";
+    });
   }
 
   first.addEventListener("change", () => {

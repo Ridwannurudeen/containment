@@ -2856,6 +2856,80 @@ function readingChooser(f: Awaited<ReturnType<typeof fixture>>) {
   return { report, summary, first, second, recalculate, canonical, caption, result, choose };
 }
 
+for (const [label, exchange, customers] of [
+  ["03 ↔ 18 (control)", unchangedExchange, "Fictional Customer B, Fictional Customer C"],
+  ["03 ↔ 17", changedExchange, "Fictional Customer C"],
+  ["03 ↔ 20 (canonical example)", previewValue.correction.exchange, "Fictional Customer C"],
+] as const) {
+  test(`Exchange amendment shortcut ${label} selects readings for live recalculation`, async () => {
+    const requests: unknown[] = [];
+    const calculated = enginePreview(exchange);
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) => {
+      if (name !== "previewInvestigation" || !payload) return;
+      requests.push(structuredClone(payload));
+      return { ok: true, value: calculated };
+    });
+    (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+    await f.settled();
+    const ui = readingChooser(f);
+    assert.match(ui.caption(), new RegExp(previewValue.correction.exchange.join(" ↔ ")));
+    if (exchange !== unchangedExchange) ui.choose(ui.first, "GP-BAL01-01");
+    const shortcut = [...ui.first.closest("details")!.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === label);
+    assert.ok(shortcut, `the chooser offers ${label}`);
+    shortcut.click();
+    assert.deepEqual([ui.first.value, ui.second.value], exchange);
+    assert.equal(ui.caption(), "", "selection leaves the comparison empty");
+    assert.equal(ui.result(), "", "selection leaves the consequences empty");
+    assert.deepEqual(f.calls, ["bootstrap", "previewInvestigation"]);
+    assert.deepEqual(requests, []);
+    ui.recalculate.click();
+    await waitFor(() => assert.match(ui.caption(), new RegExp(exchange.join(" ↔ "))), {
+      container: f.document.body,
+    });
+    assert.deepEqual(requests, [{ exchange }]);
+    const shipped = [...ui.report.querySelectorAll("#preview-correction-table tbody tr")].find(
+      (row) => row.querySelector("th")?.textContent?.startsWith("Shipped customers needing review"),
+    );
+    assert.equal(shipped?.querySelector("td:last-child")?.textContent, customers);
+    assert.match(ui.report.querySelector("#preview-evidence")!.textContent!, new RegExp(calculated.correction.report.hash));
+    if (exchange === unchangedExchange) {
+      assert.deepEqual(
+        calculated.correction.report.results.map(({ overall }) => overall),
+        calculated.report.results.map(({ overall }) => overall),
+      );
+    }
+    assert.deepEqual(rail(f).resolvers(), []);
+  });
+}
+
+test("Exchange amendment explains the scope and overlap of the independent census beside the fields", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.first.closest("details")!.textContent!.replace(/\s+/g, " "),
+    /Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list\. The 16 are included in the 52\./);
+});
+
+test("Exchange amendment explains who renews the hold after a saved exchange outside the canonical example", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.first.closest("details")!.textContent!.replace(/\s+/g, " "),
+    /Renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person\./);
+});
+
+test("Exchange amendment repeats the preview-only disclosure inside the chooser", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  assert.match(ui.report.querySelector("#preview-notice")!.textContent!, /Preview only.*nothing is saved/i);
+  assert.match(ui.first.closest("details")!.textContent!, /Preview only, nothing saved/i);
+});
+
 test("Feature 1.7 clears an old exchange result and ignores a delayed reply for an earlier pair", async () => {
   const requests: unknown[] = [];
   let deliverEarlier: (reply: unknown) => void = () => assert.fail("earlier exchange was not requested");
