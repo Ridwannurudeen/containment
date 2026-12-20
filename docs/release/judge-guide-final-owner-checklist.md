@@ -15,7 +15,19 @@ The judge copy `judge-guide-final.md` drops the live-check markers and staging r
 | Troubleshooting row: exclusive use | Checklist row reference | 17 |
 | Troubleshooting row: missing release status | Checklist row reference | 17 |
 | Troubleshooting row: No sample lab is set up | VERIFY LIVE marker on the Configure path and checklist row reference | 8, 9 |
+| Troubleshooting row: Workflow protection is unverified | VERIFY LIVE marker on re-running guided setup to store release status IDs | 17 |
 | Troubleshooting row: No Rovo entry point | VERIFY LIVE marker and the staging candidate 4 note | 27 |
 | Troubleshooting row: Teamwork Graph returned nothing | VERIFY LIVE marker | 27 |
-| Troubleshooting row: Forge CLI Check it out link | VERIFY LIVE marker on the Configure path and the staging observation note on the 404 | 8 |
+| Troubleshooting row: Forge CLI app link | VERIFY LIVE marker on the Configure path and the staging observation note on the 404 | 8 |
 | Troubleshooting row: Containment is not set up yet | VERIFY LIVE marker and checklist row references | 8, 9 |
+
+## Install Test 2
+
+- [ ] **Live-only. Cold first open.** On a fresh installation, time from opening the failed calibration's **Look-back** to usable content. Record the build, elapsed time and any storage preparation separately. Keep the corresponding timing and any available request counts from the Forge logs.
+- [ ] **Live-only. Reinstall.** With explicit owner approval, uninstall and reinstall on the disposable staging site. Observe first-use storage preparation and check the app user's displayed name on a sample Jira comment and in the Reporter field.
+- [ ] **Live-only. U1 and U2.** Click **Hold** or **Repair hold** in the lots table. Check that the acted-on row stays in view (U1) and the table keeps its layout through the update (U2).
+- [ ] **Live-only. U6(a).** Use a fresh hero run. Complete the Jira release transition and check that the failed calibration walkthrough advances to step 7.
+- [ ] **Live-only. 375 px.** In Chrome DevTools device mode at 375 CSS pixels, open **Configure**, Lab and **Look-back**. Check for horizontal page scrolling and confirm the walkthrough controls and lot actions remain usable.
+- [ ] **Live-only. Existing install.** Keep the existing mass-v3 sample intact. Check that GP-26Q4 has a current, unapproved hold from the fictional technician. If needed, use **Repair hold** before setup verification. Click **Run guided setup** again to store the release status IDs and check that all four steps reach **Done**. Run **Self-test** and check **Workflow protection: ready** and 71 of 71 matching reference rows. Try the release transition on the held sample lot and confirm the refusal. Change only the approver group with **Save settings**, then retry and confirm the refusal again.
+
+**GBI-3.** After a site stores release status IDs, never deploy a build older than `ec4b273` to it. Earlier builds reject settings containing those IDs.
