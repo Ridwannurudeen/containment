@@ -1,4 +1,4 @@
-import { APP_ERROR_CODE, appError } from "./app-error.ts";
+import { APP_ERROR_CODE, appError, engineCalculation } from "./app-error.ts";
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
@@ -392,7 +392,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       throw appError(APP_ERROR_CODE, "The mass-v3 sample has no failed calibration.");
     orderForCalculation(lab);
     // "step" is the sample's default policy; the preview reads no saved settings.
-    const report = reportForCalibration(lab, failure.data, "step");
+    const report = engineCalculation(reportForCalibration, lab, failure.data, "step");
     const instrument = lab.instruments.find(
       (entry) => entry.id === report.failure.instrumentId,
     );
@@ -404,7 +404,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     // The saved sample lab holds its failed calibration; the exchange preview reads it the same way.
     const sourceLab = { ...lab, calibrations: [...lab.calibrations, failure.data] };
     orderForCalculation(sourceLab);
-    const correctedLab = exchangedLab(
+    const correctedLab = engineCalculation(
+      exchangedLab,
       { lab: sourceLab, failures: [{ id: sample.failureId }], settings: { policy: "step" } },
       exchange,
     );
@@ -415,7 +416,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       report,
       correction: {
         exchange,
-        report: reportForCalibration(correctedLab, failure.data, "step"),
+        report: engineCalculation(reportForCalibration, correctedLab, failure.data, "step"),
       },
     } satisfies InvestigationPreview;
   });

@@ -35,7 +35,8 @@ import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import { evidenceError, sanitizeReply } from "../src/read-auth.ts";
 import { LabService, labView, sampleRecords, SETUP_REQUIRED } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
-import { SAMPLES } from "../../shared/sample-lab.ts";
+import { SELECTABLE_SAMPLES, SAMPLES, type SampleId } from "../../shared/sample-lab.ts";
+import { parseRecord } from "../src/records.ts";
 import { CalibrationError, PinnedOnsetError } from "../../shared/engine.ts";
 import { appError, markDeliberate } from "../src/app-error.ts";
 
@@ -378,7 +379,7 @@ export function createWorld() {
     service,
     appContext,
     recordsMode: "forge-storage",
-    selectable: ["mass-v3", "mass-v2"],
+    selectable: SELECTABLE_SAMPLES,
     prepareStorage: async () => { await db.ensureSchema("cases"); },
     preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
     installGate: async () => ({ message: "Installed" }),
@@ -522,8 +523,8 @@ export async function prepareAndConfigure(w: ReturnType<typeof createWorld>) {
   if (!saved.ok) throw new Error(saved.error);
 }
 
-export async function createSampleFully(w: ReturnType<typeof createWorld>) {
-  let res = await w.invokeAdmin("createSample", { sample: "mass-v3", projectId: PROJECT_ID });
+export async function createSampleFully(w: ReturnType<typeof createWorld>, sample: SampleId = "mass-v3") {
+  let res = await w.invokeAdmin("createSample", { sample, projectId: PROJECT_ID });
   if (!res.ok) throw new Error(res.error);
   while (res.value && !res.value.done && typeof res.value.operation === "string") {
     res = await w.invokeAdmin("createSample", { operation: res.value.operation });
@@ -1391,12 +1392,70 @@ const FIXED_ROUND_3_REPLY =
 
 const forgeSource = (path: string) =>
   readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
-const engineSource = () =>
-  readFileSync(new URL("../../../../shared/engine.ts", import.meta.url), "utf8");
+const sharedSource = (path: string) =>
+  readFileSync(new URL(`../../../../shared/${path}`, import.meta.url), "utf8");
 
 function substituted(literal: string): string {
   return literal.replace(/\$\{[^}]*\}/g, "1").replace(/\s+/g, " ").trim();
 }
+
+test("FV-01 thermal saveRecord preserves the missing comparison load refusal", async () => {
+  const w = createWorld();
+  await prepareAndConfigure(w);
+  await createSampleFully(w, "thermal");
+
+  const snapshot = await w.invokeProdLab("labSnapshot");
+  assert.equal(snapshot.ok, true, snapshot.error);
+  const { records, revision } = snapshot.value!;
+  assert.ok(Array.isArray(records));
+  assert.equal(typeof revision, "string");
+  const calibration = records.find(({ record }) =>
+    record.kind === "calibration" && record.data.id === "CAL-TPAC1-JUN",
+  );
+  assert.ok(calibration);
+  const record = parseRecord(calibration.record);
+  assert.equal(record.kind, "calibration");
+
+  const reply = await w.invokeProdLab("saveRecord", {
+    revision,
+    record: { ...record, data: { ...record.data, link: "relative", point: undefined } },
+  });
+  assert.deepEqual(reply, {
+    ok: false,
+    error:
+      "calibration CAL-TPAC1-JUN needs a point, or REF-PRT a nominal, to carry its error over a relative link",
+  });
+  const after = await w.invokeProdLab("labSnapshot");
+  assert.equal(after.ok, true, after.error);
+  assert.equal(after.value!.revision, revision);
+});
+
+test("thermal labSnapshot preserves the incompatible legacy link refusal", async () => {
+  const w = createWorld();
+  await prepareAndConfigure(w);
+  await createSampleFully(w, "thermal");
+
+  // Normal edits cannot change a historical instrument's unit.
+  const legacy = (await w.db.listRecords(SITE)).find(({ record }) =>
+    record.kind === "instrument" && record.data.id === "TP-AC1",
+  );
+  assert.ok(legacy);
+  assert.equal(legacy.record.kind, "instrument");
+  await w.db.putRecord(
+    SITE,
+    { ...legacy.record, data: { ...legacy.record.data, unit: "g" } },
+    legacy.issueId,
+    legacy.issueKey,
+    legacy.ready,
+  );
+
+  const reply = await w.invokeProdLab("labSnapshot");
+  assert.equal(reply.ok, true, reply.error);
+  assert.deepEqual(reply.value!.lookBacks, [{
+    failureId: "CAL-PRT-OCT-FAILED",
+    error: "calibration CAL-TPAC1-JUN links °C to g, which do not convert",
+  }]);
+});
 
 test("R2-01 an out-of-window pinned onset refusal reaches the caller unchanged", async () => {
   const w = await coldWorld();
@@ -1596,9 +1655,32 @@ test("R2-04 a provider subclass or raw name never appears in the public sentence
     assert.doesNotMatch(reply.error!, new RegExp(raw));
 });
 
+test("every plain Error throw in the engine and sample has resolver coverage or is unreachable", () => {
+  const throwsIn = (path: string) => {
+    const source = sharedSource(path);
+    return [...source.matchAll(/\bthrow\s+new\s+Error\s*\(/g)].map((match) => {
+      const literal = /^\s*(["'`])([\s\S]*?)\1/.exec(source.slice(match.index + match[0].length));
+      assert.ok(literal, `${path}: classify the new plain Error throw`);
+      return literal[2];
+    });
+  };
+  assert.deepEqual(throwsIn("engine.ts"), [
+    // Unreachable: lookBack validates the supplied calibration and all lab
+    // calibration, measurement and check references before instrumentFor.
+    // Forge derives the failure instrument from that calibration. Case import checks
+    // both IDs before calling calibrationComparisonLoad.
+    "unknown instrument ${id}",
+    // Covered through saveRecord in the FV-01 test above.
+    "calibration ${cal.id} needs a point, or ${parent.id} a nominal, to carry its error over a ${cal.link} link",
+    // Covered through labSnapshot in the incompatible legacy link test above.
+    "calibration ${cal.id} links ${parent.unit} to ${child.unit}, which do not convert",
+  ]);
+  assert.deepEqual(throwsIn("sample-lab.ts"), []);
+});
+
 test("main deliberate messages enumerated from source pass unchanged", async () => {
   const engineMessages = [
-    ...engineSource().matchAll(/new (?:CalibrationError|PinnedOnsetError)\(\s*(["'`])([\s\S]*?)\1/g),
+    ...sharedSource("engine.ts").matchAll(/new (?:CalibrationError|PinnedOnsetError)\(\s*(["'`])([\s\S]*?)\1/g),
   ].map((match) => substituted(match[2]));
   assert.ok(
     engineMessages.includes("failure: invalid as-found, uncertainty, coverage factor or time"),

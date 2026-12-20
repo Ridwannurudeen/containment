@@ -1,4 +1,4 @@
-import { APP_ERROR_CODE, appError, markDeliberate } from "./app-error.ts";
+import { APP_ERROR_CODE, appError, engineCalculation, markDeliberate } from "./app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { guardBandFits } from "../../shared/decimal.ts";
@@ -456,7 +456,8 @@ export function labView(snapshot: LabSnapshot): LabView {
             return [
               {
                 failureId: failure.id,
-                report: reports?.get(failure.id) ?? reportForCalibration(
+                report: reports?.get(failure.id) ?? engineCalculation(
+                  reportForCalibration,
                   snapshot.lab,
                   calibration,
                   snapshot.settings.policy,
@@ -657,12 +658,12 @@ export function validateLabEdit({
     )
   )
     throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
-  validateCalibrations(lab);
+  engineCalculation(validateCalibrations, lab);
   const validationLab = keepReportsFor ? labWithDistinctReadings(lab) : lab;
   const reports = new Map<string, LookBackReport>();
   for (const calibration of lab.calibrations) {
     const keep = !keepReportsFor || keepReportsFor.has(calibration.id);
-    const report = reportForCalibration(keep ? lab : validationLab, calibration, settings.policy);
+    const report = engineCalculation(reportForCalibration, keep ? lab : validationLab, calibration, settings.policy);
     assertFiniteEvidence(report);
     if (keep) reports.set(calibration.id, report);
   }
@@ -1952,7 +1953,8 @@ export class LabService {
           )
         : [],
     );
-    validateCalibrations(
+    engineCalculation(
+      validateCalibrations,
       guardBandRepairs.length
         ? {
             ...notebook.lab,
@@ -2574,7 +2576,8 @@ export class LabService {
         entry.id === calibration.id ? calibration : entry,
       ),
     };
-    const baseline = reportForCalibration(
+    const baseline = engineCalculation(
+      reportForCalibration,
       lab,
       calibration,
       snapshot.settings.policy,
@@ -2584,7 +2587,8 @@ export class LabService {
       snapshot.lab.checks as AcceptedCheck[] | undefined
     )?.some((check) => check.assessment?.calibrationId === calibration.id);
     const ranking = options.check
-      ? rankChecks(
+      ? engineCalculation(
+          rankChecks,
           {
             ...lab,
             calibrations: lab.calibrations.filter(
@@ -2605,7 +2609,8 @@ export class LabService {
         )
       : [];
     const report = options.check
-      ? reportForCalibration(
+      ? engineCalculation(
+          reportForCalibration,
           { ...lab, checks: [...(lab.checks ?? []), options.check] },
           calibration,
           snapshot.settings.policy,
@@ -3134,7 +3139,7 @@ export class LabService {
         reports = Object.fromEntries(
           (["step", "linear", "bounded"] as Model[]).map((policy) => [
             policy,
-            reportForCalibration(snapshot.lab, calibration, policy),
+            engineCalculation(reportForCalibration, snapshot.lab, calibration, policy),
           ]),
         ) as Record<Model, LookBackReport>;
     } catch (error) {
@@ -4243,7 +4248,7 @@ export class LabService {
       await this.recoverEvidence(site, settings, issueId);
       return undefined;
     }
-    const report = reportForCalibration(lab, calibration, settings.policy);
+    const report = engineCalculation(reportForCalibration, lab, calibration, settings.policy);
     const previous = await this.db.getRun(site, issueId, report.hash);
     if (!previous) {
       await this.db.putResults(site, issueId, report);

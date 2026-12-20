@@ -41,6 +41,22 @@ export function markDeliberate<T extends Error>(
   return error;
 }
 
+/** Runs a synchronous calculation with no transport or caller callbacks. */
+export function engineCalculation<Args extends unknown[], Result>(
+  calculate: (...args: Args) => Result,
+  ...args: Args
+): Result {
+  try {
+    return calculate(...args);
+  } catch (error: unknown) {
+    // The engine's plain Errors are domain refusals. Built-in exceptions and
+    // coded runtime errors still go through the public error mapper.
+    if (error instanceof Error && Object.getPrototypeOf(error) === Error.prototype && !("code" in error))
+      throw markDeliberate(error, ERROR_CODES.engine);
+    throw error;
+  }
+}
+
 /** Creates an app-authored error with a deliberate, user-facing message and code. */
 export function appError(code: typeof APP_ERROR_CODE, message: string, options?: ErrorOptions): Error;
 /** Without an explicit app code the error is not a trusted public refusal. */
